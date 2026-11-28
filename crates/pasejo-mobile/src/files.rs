@@ -23,7 +23,7 @@ use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordTyp
 use zeroize::Zeroizing;
 
 use crate::device::StoreView;
-use crate::error::MobileError;
+use crate::error::{FileRefusal, MobileError};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::keys::{AgreementIdentity, KeyAgreement, Shared, recipient};
 use crate::otp::{TotpCode, now_seconds, totp_at};
@@ -85,9 +85,7 @@ impl OpenFile {
 
     fn edit(&mut self) -> Result<&mut PasswordStore, MobileError> {
         if self.pending.is_some() {
-            return Err(MobileError::invalid(
-                "a save of this store is not written yet",
-            ));
+            return Err(FileRefusal::SaveNotWritten.into());
         }
         self.edited = true;
         Ok(&mut self.store)
@@ -168,7 +166,7 @@ fn decrypt(bytes: &[u8], identity: Arc<dyn KeyAgreement>) -> Result<PasswordStor
             pasejo_store::Error::Decrypt(age::DecryptError::NoMatchingKeys) => {
                 MobileError::NotARecipient
             }
-            other => MobileError::invalid(other.to_string()),
+            _ => FileRefusal::NotAStoreFile.into(),
         })
     })
 }
@@ -270,7 +268,7 @@ impl FileStores {
         let recipients = encryption_recipients(&store.recipients)
             .map_err(|_| MobileError::key("the device's recipient does not parse"))?;
         let bytes = pasejo_store::encrypt_store(&store, &recipients)
-            .map_err(|error| MobileError::invalid(error.to_string()))?;
+            .map_err(|_| MobileError::from(FileRefusal::EncryptionFailed))?;
         self.keep(id, label, bytes.clone(), store, device);
         Ok(bytes)
     }
@@ -318,14 +316,12 @@ impl FileStores {
         match parse_recipient(&public_key) {
             Ok(ParsedRecipient::Supported(_)) => {}
             Ok(ParsedRecipient::Unsupported(_)) => {
-                return Err(MobileError::invalid(
-                    "this device cannot encrypt to that recipient",
-                ));
+                return Err(FileRefusal::RecipientUnsupported.into());
             }
-            Err(_) => return Err(MobileError::invalid("not a public key")),
+            Err(_) => return Err(FileRefusal::NotAKey.into()),
         }
         if name.trim().is_empty() {
-            return Err(MobileError::invalid("a recipient needs a name"));
+            return Err(FileRefusal::NameMissing.into());
         }
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
@@ -335,7 +331,7 @@ impl FileStores {
             .iter()
             .any(|entry| entry.public_key == public_key)
         {
-            return Err(MobileError::invalid("that recipient is already listed"));
+            return Err(FileRefusal::RecipientListed.into());
         }
         opened
             .edit()?
@@ -356,9 +352,7 @@ impl FileStores {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         if public_key == opened.device {
-            return Err(MobileError::invalid(
-                "this device's own recipient stays in the store",
-            ));
+            return Err(FileRefusal::DeviceRecipient.into());
         }
         if !opened
             .store
@@ -460,12 +454,12 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         let current = opened.otp(&name)?;
         if current.otp_type != OneTimePasswordType::Hotp {
-            return Err(MobileError::invalid("not a HOTP entry"));
+            return Err(FileRefusal::NotHotp.into());
         }
         let mut next = current.clone();
         let code = next
             .generate()
-            .map_err(|error| MobileError::invalid(error.to_string()))?;
+            .map_err(|_| MobileError::from(FileRefusal::OneTimePasswordInvalid))?;
         let digits = usize::from(next.digits);
         opened.edit()?.otp.insert(name, next);
         Ok(format!("{code:0digits$}"))
@@ -478,7 +472,7 @@ impl FileStores {
     /// Fails while locked and while a save is not written.
     pub fn set_secret(&self, id: String, name: String, value: String) -> Result<(), MobileError> {
         if name.trim().is_empty() {
-            return Err(MobileError::invalid("a secret needs a name"));
+            return Err(FileRefusal::NameMissing.into());
         }
         let mut files = self.lock_files();
         file(&mut files, &id)?.edit()?.secrets.insert(name, value);
@@ -506,7 +500,7 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         opened.secret(&from)?;
         if opened.store.secrets.contains_key(&to) || to.trim().is_empty() {
-            return Err(MobileError::invalid("the new name is taken or empty"));
+            return Err(FileRefusal::NameTaken.into());
         }
         let store = opened.edit()?;
         if let Some(value) = store.secrets.remove(&from) {
@@ -565,7 +559,7 @@ impl FileStores {
             }
         };
         let bytes = pasejo_store::encrypt_store(&target, &recipients)
-            .map_err(|error| MobileError::invalid(error.to_string()))?;
+            .map_err(|_| MobileError::from(FileRefusal::EncryptionFailed))?;
         opened.pending = Some((bytes.clone(), target));
         Ok(SaveOutcome::Write { bytes })
     }
@@ -590,7 +584,7 @@ impl FileStores {
             }
             other => {
                 opened.pending = other;
-                Err(MobileError::invalid("these bytes are not the last save"))
+                Err(FileRefusal::NotLastSave.into())
             }
         }
     }
@@ -1042,16 +1036,15 @@ mod tests {
         let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
         let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
         let (_, public) = laptop();
-        for (name, key) in [
-            ("token", plugin.as_str()),
-            ("junk", "not a key"),
-            ("me", phone.recipient.as_str()),
-            ("", public.as_str()),
+        for (name, key, refusal) in [
+            ("token", plugin.as_str(), FileRefusal::RecipientUnsupported),
+            ("junk", "not a key", FileRefusal::NotAKey),
+            ("me", phone.recipient.as_str(), FileRefusal::RecipientListed),
+            ("", public.as_str(), FileRefusal::NameMissing),
         ] {
-            assert!(
-                files
-                    .add_recipient("f".into(), name.into(), key.into())
-                    .is_err(),
+            assert_eq!(
+                files.add_recipient("f".into(), name.into(), key.into()),
+                Err(refusal.into()),
                 "{name}"
             );
         }
@@ -1063,10 +1056,9 @@ mod tests {
         let phone = phone();
         let (identity, public) = laptop();
         let (files, bytes) = opened(&phone, &store(&[&phone.recipient, &public], &[]));
-        assert!(
-            files
-                .remove_recipient("f".into(), phone.recipient.clone())
-                .is_err()
+        assert_eq!(
+            files.remove_recipient("f".into(), phone.recipient.clone()),
+            Err(FileRefusal::DeviceRecipient.into())
         );
         files.remove_recipient("f".into(), public).unwrap();
         let next = written(files.save("f".into(), bytes, None).unwrap());
