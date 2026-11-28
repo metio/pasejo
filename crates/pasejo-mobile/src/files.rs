@@ -436,6 +436,17 @@ impl FileStores {
         totp_at(&params(file(&mut files, &id)?.otp(&name)?), now_seconds())
     }
 
+    /// Whether one-time password `name` is a HOTP entry, whose code
+    /// [`Self::hotp`] emits, rather than a TOTP entry for [`Self::totp`].
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for unknown names.
+    pub fn is_hotp(&self, id: String, name: String) -> Result<bool, MobileError> {
+        let mut files = self.lock_files();
+        Ok(file(&mut files, &id)?.otp(&name)?.otp_type == OneTimePasswordType::Hotp)
+    }
+
     /// The HOTP code at the entry's counter, and the counter advanced.
     /// Show the code only once a save of the advanced counter is written,
     /// or the same code could be handed out twice.
@@ -916,6 +927,11 @@ mod tests {
             },
         );
         let (files, bytes) = opened(&phone, &file);
+        assert!(files.is_hotp("f".into(), "bank".into()).unwrap());
+        assert_eq!(
+            files.is_hotp("f".into(), "shop".into()),
+            Err(MobileError::NotFound)
+        );
         assert!(files.totp("f".into(), "bank".into()).is_err());
         assert_eq!(files.hotp("f".into(), "bank".into()).unwrap(), "755224");
         let next = written(files.save("f".into(), bytes, None).unwrap());
@@ -1077,5 +1093,26 @@ mod tests {
         let listed = files.recipients("f".into()).unwrap();
         assert!(listed[0].device && listed[0].supported);
         assert!(!listed[1].device && !listed[1].supported);
+    }
+
+    #[test]
+    fn totp_entries_are_not_hotp() {
+        let phone = phone();
+        let mut file = store(&[&phone.recipient], &[]);
+        file.otp.insert(
+            "mail".into(),
+            OneTimePassword {
+                secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+                otp_type: OneTimePasswordType::Totp,
+                algorithm: OneTimePasswordAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+                counter: 0,
+                skew: 0,
+            },
+        );
+        let (files, _) = opened(&phone, &file);
+        assert!(!files.is_hotp("f".into(), "mail".into()).unwrap());
+        assert!(files.hotp("f".into(), "mail".into()).is_err());
     }
 }
