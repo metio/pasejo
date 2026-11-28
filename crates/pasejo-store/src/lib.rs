@@ -1,0 +1,22 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! The age-encrypted store file of pasejo: a TOML document holding the
+//! store's recipients, secrets and one-time passwords, encrypted to every
+//! recipient. The CLI and the apps read and write it through this crate, so
+//! both produce the same bytes and merge concurrent edits the same way.
+//!
+//! The crate carries no user-facing text. Errors and merge conflicts are
+//! data, which callers turn into localized messages.
+
+mod crypto;
+mod error;
+pub mod merge;
+mod model;
+pub mod recipient;
+
+pub use crate::crypto::{decrypt_bytes, decrypt_store, encrypt, encrypt_store};
+pub use crate::error::Error;
+pub use crate::model::{
+    OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
+};

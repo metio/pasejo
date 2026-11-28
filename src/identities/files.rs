@@ -236,7 +236,7 @@ mod tests {
 
     fn decrypts(identities: &[Box<dyn age::Identity>], recipient: &impl age::Recipient) -> bool {
         let ciphertext = age::encrypt(recipient, b"plaintext").unwrap();
-        crate::secrets::decrypt_bytes(&ciphertext, identities)
+        pasejo_store::decrypt_bytes(&ciphertext, identities)
             .is_ok_and(|plaintext| plaintext.as_str() == "plaintext")
     }
 
