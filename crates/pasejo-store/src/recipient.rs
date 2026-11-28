@@ -61,8 +61,9 @@ pub enum RecipientError {
 /// Why a recipient cannot be encrypted to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsupportedReason {
-    /// An age plugin recipient, such as `age1yubikey1…`, which needs the
-    /// plugin `age-plugin-<name>` to wrap a file key.
+    /// An age plugin recipient, such as `age1fido2-hmac1…`, which needs
+    /// the plugin `age-plugin-<name>` to wrap a file key. `age1yubikey1…`
+    /// recipients are encrypted to natively.
     Plugin { name: String },
     /// An SSH key of a type age does not encrypt to, such as an `ecdsa-…`
     /// or `sk-ssh-ed25519@openssh.com` key.
@@ -103,6 +104,11 @@ pub fn parse_recipient(public_key: &str) -> Result<ParsedRecipient, RecipientErr
             return unsupported(UnsupportedReason::RsaModulusTooLarge);
         }
         Err(_) => {}
+    }
+    // age-plugin-yubikey's recipients wrap with the recipient's public key
+    // alone, so they are encrypted to without the plugin.
+    if let Some(recipient) = crate::yubikey::YubiKeyRecipient::parse(public_key) {
+        return Ok(ParsedRecipient::Supported(Box::new(recipient)));
     }
     if let Some(name) = plugin_name(public_key) {
         return unsupported(UnsupportedReason::Plugin { name });
@@ -200,8 +206,8 @@ mod tests {
 
     #[test]
     fn plugin_recipient_is_reported_as_unsupported_with_its_name() {
-        let public = plugin_recipient("yubikey");
-        assert!(public.starts_with("age1yubikey1"), "{public}");
+        let public = plugin_recipient("fido2-hmac");
+        assert!(public.starts_with("age1fido2-hmac1"), "{public}");
         let ParsedRecipient::Unsupported(unsupported) = parse_recipient(&public).unwrap() else {
             panic!("a plugin recipient is unsupported");
         };
@@ -210,10 +216,25 @@ mod tests {
             UnsupportedRecipient {
                 public_key: public,
                 reason: UnsupportedReason::Plugin {
-                    name: String::from("yubikey")
+                    name: String::from("fido2-hmac")
                 },
             }
         );
+    }
+
+    #[test]
+    fn yubikey_recipient_is_supported() {
+        use p256::SecretKey;
+        use p256::elliptic_curve::rand_core::OsRng;
+
+        let public = crate::yubikey::YubiKeyRecipient::from_public_key(
+            SecretKey::random(&mut OsRng).public_key(),
+        )
+        .to_string();
+        assert!(matches!(
+            parse_recipient(&public).unwrap(),
+            ParsedRecipient::Supported(_)
+        ));
     }
 
     #[test]
@@ -244,7 +265,7 @@ mod tests {
             "",
             "age1notakey",
             "ssh-ed25519 AAAA",
-            &corrupt_checksum(&plugin_recipient("yubikey")),
+            &corrupt_checksum(&plugin_recipient("fido2-hmac")),
         ] {
             assert!(
                 matches!(parse_recipient(public), Err(RecipientError::Invalid { .. })),
@@ -256,7 +277,7 @@ mod tests {
     #[test]
     fn encryption_recipients_names_the_first_unsupported_recipient() {
         let native = age::x25519::Identity::generate().to_public().to_string();
-        let plugin = plugin_recipient("yubikey");
+        let plugin = plugin_recipient("fido2-hmac");
         let recipients = [
             Recipient {
                 name: String::from("laptop"),

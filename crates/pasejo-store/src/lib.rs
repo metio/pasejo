@@ -14,6 +14,7 @@ mod error;
 pub mod merge;
 mod model;
 pub mod recipient;
+pub mod yubikey;
 
 pub use crate::crypto::{decrypt_bytes, decrypt_store, encrypt, encrypt_store};
 pub use crate::error::Error;
