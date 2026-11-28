@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use pasejo_client::keys::KeyRing;
 use pasejo_client::session::AppLogin;
@@ -31,10 +31,12 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::MobileError;
-use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult};
-use crate::keys::{AgreementIdentity, DeviceSigner, KeyAgreement, SignerAdapter, recipient};
+use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
+use crate::keys::{
+    AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
+};
 use crate::offline::{self, Record};
-use crate::otp::{TotpCode, totp_at};
+use crate::otp::{TotpCode, now_seconds, totp_at};
 
 const STATE_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -130,14 +132,6 @@ struct Opened {
     snapshot: Snapshot,
 }
 
-/// The lookup texts of one store, with what matching needs around them.
-struct Source {
-    store: Id,
-    label: String,
-    settings: StoreSettings,
-    texts: BTreeMap<String, String>,
-}
-
 struct Inner {
     client: Client,
     state: State,
@@ -180,35 +174,6 @@ fn parse_id(text: &str) -> Result<Id, MobileError> {
         .map_err(|_| MobileError::invalid("not an identifier"))
 }
 
-/// The matches best first, and look-alikes only when nothing matched.
-fn query_result(
-    mut matches: Vec<fill::FillMatch>,
-    mut lookalikes: Vec<String>,
-    request: FillRequest,
-) -> QueryResult {
-    matches.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    if !matches.is_empty() {
-        lookalikes.clear();
-    }
-    lookalikes.sort();
-    lookalikes.dedup();
-    QueryResult {
-        matches,
-        lookalikes,
-        request,
-    }
-}
-
-fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
 fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Client {
     let identity = DeviceIdentity {
         id: state.device,
@@ -226,19 +191,6 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         }));
     }
     client
-}
-
-/// An age identity sharing one [`AgreementIdentity`], so the failure it
-/// records can be read after age is done with it.
-struct Shared(Arc<AgreementIdentity>);
-
-impl age::Identity for Shared {
-    fn unwrap_stanza(
-        &self,
-        stanza: &age_core::format::Stanza,
-    ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
-        self.0.unwrap_stanza(stanza)
-    }
 }
 
 impl Device {
@@ -475,12 +427,11 @@ impl Inner {
                 let mut texts = BTreeMap::new();
                 for (name, entry) in &copy.secrets {
                     if let ObjectPlain::Secret { secret } = &opened.value(entry)? {
-                        let below = secret.split_once('\n').map_or("", |(_, rest)| rest);
-                        texts.insert(name.clone(), below.to_owned());
+                        texts.insert(name.clone(), fill::lookup_text(secret).to_owned());
                     }
                 }
                 sources.push(Source {
-                    store: *store,
+                    store: store.to_string(),
                     label: copy.label.clone(),
                     settings: copy.settings.clone(),
                     texts,
@@ -499,7 +450,7 @@ impl Inner {
             let opened = self.stores.get(&store).ok_or(MobileError::NotFound)?;
             let lookup = self.client.lookup(log, &opened.ring, &opened.snapshot)?;
             sources.push(Source {
-                store,
+                store: store.to_string(),
                 label: opened.snapshot.plain.label.clone(),
                 settings: opened.snapshot.plain.settings.clone(),
                 texts: lookup.secrets.clone(),
@@ -1008,35 +959,8 @@ impl Device {
         request: FillRequest,
         verifier: Option<Arc<dyn DomainVerifier>>,
     ) -> Result<QueryResult, MobileError> {
-        let mut inner = self.lock_inner();
-        let mut sources = inner.lookups()?;
-        let candidates = request.app.as_ref().map_or_else(Vec::new, |app| {
-            let mut all: Vec<String> = sources
-                .iter()
-                .flat_map(|source| fill::app_candidates(&source.texts, &source.settings, app))
-                .collect();
-            all.sort();
-            all.dedup();
-            all
-        });
-        let request = fill::with_candidates(request, candidates, verifier.as_deref());
-        let mut matches = Vec::new();
-        let mut lookalikes = Vec::new();
-        for source in &mut sources {
-            let found = fill::matches(
-                &source.texts,
-                &source.store.to_string(),
-                &source.label,
-                &source.settings,
-                &request,
-            );
-            if found.is_empty() {
-                lookalikes.extend(fill::lookalikes(&source.texts, &source.settings, &request));
-            }
-            matches.extend(found);
-            source.texts.values_mut().for_each(Zeroize::zeroize);
-        }
-        Ok(query_result(matches, lookalikes, request))
+        let sources = self.lock_inner().lookups()?;
+        Ok(fill::search(sources, request, verifier.as_deref()))
     }
 
     /// The credential of one secret, released only when the secret still

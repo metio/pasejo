@@ -7,6 +7,13 @@ use zeroize::Zeroizing;
 
 use crate::error::MobileError;
 
+/// Seconds since the Unix epoch, 0 on a clock set before it.
+pub fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// A TOTP code and the seconds until the next one.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TotpCode {

@@ -277,6 +277,19 @@ pub fn software_agreement(secret: Vec<u8>) -> Result<Arc<dyn KeyAgreement>, Mobi
     )))
 }
 
+/// An age identity sharing one [`AgreementIdentity`], so the failure it
+/// records can be read after age is done with it.
+pub struct Shared(pub Arc<AgreementIdentity>);
+
+impl age::Identity for Shared {
+    fn unwrap_stanza(
+        &self,
+        stanza: &age_core::format::Stanza,
+    ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
+        self.0.unwrap_stanza(stanza)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

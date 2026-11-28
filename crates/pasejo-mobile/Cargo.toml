@@ -35,6 +35,7 @@ otp-std = { version = "0.2.3", features = ["sha2", "unsafe-length"] }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-match = { path = "../pasejo-match" }
 pasejo-protocol = { path = "../pasejo-protocol" }
+pasejo-store = { path = "../pasejo-store" }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
@@ -44,3 +45,6 @@ uniffi = { version = "0.32.2" }
 ureq = { version = "3.3.0" }
 x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 zeroize = { version = "1.8.2" }
+
+[dev-dependencies]
+p256 = { version = "0.13.2" }
