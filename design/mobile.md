@@ -307,6 +307,10 @@ The document is written in one `openOutputStream(uri, "wt")` call; the documents
 
 A write needs every recipient to be one `pasejo-store` can encrypt to. YubiKey recipients of `age-plugin-yubikey` are: a file the phone wrote for one was decrypted by age-plugin-yubikey 0.5.0 with the token. A store with another plugin recipient, such as `age1fido2-hmac1…`, stays readable when the phone is a recipient, and the app refuses writes with a message naming the recipient.
 
+### Creating a store on the phone
+
+The app creates a store file too: the core builds an empty store whose only recipient is the phone, encrypts it, and the app writes it where the person picks (`ACTION_CREATE_DOCUMENT`). The store's recipients screen adds age X25519 keys, SSH keys and `age1yubikey1…` recipients by their public key, and removes them; the core refuses a recipient the phone cannot encrypt to, so adding one never makes the store read-only, and keeps the phone's own recipient, so the phone always reads what it writes. A removed recipient cannot read later saves, but copies and history of earlier versions stay readable with its key. The CLI uses the file once a computer's key is a recipient: `pasejo store add --path <file> --name <name>`.
+
 ### Devices without a server
 
 The first screen offers both ways in: connecting to a server, and opening a store file. The stores screen lists remote and file stores together, marked by source, and the settings offer adding either later. Reset deletes the keys, the server device and the list of file stores; the documents themselves stay where they are.
@@ -361,4 +365,3 @@ A credential stolen from the phone reaches only the age-encrypted file, which is
 - A custom rustls verifier restricted to the organization's certificate authority, supplied through managed configuration, for organizations that do not want user certificates trusted.
 - How long an offline copy may live without reconnecting before the app deletes it on its own.
 - Which device management products to test beyond a test DPC.
-- Whether the app should offer creating a new file store on the phone, or only opening existing ones.

@@ -16,14 +16,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pasejo_protocol::store::{OtpParams, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
-use pasejo_store::recipient::{RecipientError, encryption_recipients};
+use pasejo_store::recipient::{
+    ParsedRecipient, RecipientError, encryption_recipients, parse_recipient,
+};
 use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore};
 use zeroize::Zeroizing;
 
 use crate::device::StoreView;
 use crate::error::MobileError;
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
-use crate::keys::{AgreementIdentity, KeyAgreement, Shared};
+use crate::keys::{AgreementIdentity, KeyAgreement, Shared, recipient};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 
 /// An entry both the file and this device changed differently since the
@@ -66,6 +68,9 @@ struct OpenFile {
     edited: bool,
     /// The bytes and store of a save the app has not reported as written.
     pending: Option<(Vec<u8>, PasswordStore)>,
+    /// This device's own recipient, which stays in the store so the device
+    /// can read what it writes.
+    device: String,
 }
 
 impl OpenFile {
@@ -97,6 +102,17 @@ impl OpenFile {
     }
 }
 
+/// A recipient of a store file.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileRecipient {
+    pub name: String,
+    pub public_key: String,
+    /// Whether this is the device's own recipient.
+    pub device: bool,
+    /// Whether this device can encrypt to it.
+    pub supported: bool,
+}
+
 /// The store files this device has open. Every call runs alone.
 #[derive(uniffi::Object)]
 pub struct FileStores {
@@ -104,6 +120,28 @@ pub struct FileStores {
 }
 
 impl FileStores {
+    fn keep(
+        &self,
+        id: String,
+        label: String,
+        bytes: Vec<u8>,
+        store: PasswordStore,
+        device: String,
+    ) -> StoreView {
+        let opened = OpenFile {
+            label,
+            base_bytes: bytes,
+            base: store.clone(),
+            store,
+            edited: false,
+            pending: None,
+            device,
+        };
+        let view = opened.view(&id);
+        self.lock_files().insert(id, opened);
+        view
+    }
+
     fn lock_files(&self) -> MutexGuard<'_, BTreeMap<String, OpenFile>> {
         self.files
             .lock()
@@ -203,18 +241,138 @@ impl FileStores {
         bytes: Vec<u8>,
         identity: Arc<dyn KeyAgreement>,
     ) -> Result<StoreView, MobileError> {
+        let device = recipient(identity.public_key())?;
         let store = decrypt(&bytes, identity)?;
-        let opened = OpenFile {
-            label,
-            base_bytes: bytes,
-            base: store.clone(),
-            store,
-            edited: false,
-            pending: None,
-        };
-        let view = opened.view(&id);
-        self.lock_files().insert(id, opened);
-        Ok(view)
+        Ok(self.keep(id, label, bytes, store, device))
+    }
+
+    /// Creates an empty store encrypted to this device alone, named
+    /// `device_name` among its recipients, and keeps it open under `id`.
+    /// Returns the bytes for the app to write to the new file; a write that
+    /// fails is followed by [`Self::close`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the device's public key is not an X25519 key.
+    pub fn create(
+        &self,
+        id: String,
+        label: String,
+        device_name: String,
+        identity: Arc<dyn KeyAgreement>,
+    ) -> Result<Vec<u8>, MobileError> {
+        let device = recipient(identity.public_key())?;
+        let mut store = PasswordStore::default();
+        store.recipients.push(pasejo_store::Recipient {
+            name: device_name,
+            public_key: device.clone(),
+        });
+        let recipients = encryption_recipients(&store.recipients)
+            .map_err(|_| MobileError::key("the device's recipient does not parse"))?;
+        let bytes = pasejo_store::encrypt_store(&store, &recipients)
+            .map_err(|error| MobileError::invalid(error.to_string()))?;
+        self.keep(id, label, bytes.clone(), store, device);
+        Ok(bytes)
+    }
+
+    /// The recipients of store `id`, in the store's order.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn recipients(&self, id: String) -> Result<Vec<FileRecipient>, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        Ok(opened
+            .store
+            .recipients
+            .iter()
+            .map(|entry| FileRecipient {
+                name: entry.name.clone(),
+                public_key: entry.public_key.clone(),
+                device: entry.public_key == opened.device,
+                supported: matches!(
+                    parse_recipient(&entry.public_key),
+                    Ok(ParsedRecipient::Supported(_))
+                ),
+            })
+            .collect())
+    }
+
+    /// Adds a recipient, which the next save encrypts to. Only recipients
+    /// this device can encrypt to are accepted, so adding one never makes
+    /// the store read-only.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, for a key that does not
+    /// parse or that this device cannot encrypt to, for a key already
+    /// listed and while a save is not written.
+    pub fn add_recipient(
+        &self,
+        id: String,
+        name: String,
+        public_key: String,
+    ) -> Result<(), MobileError> {
+        let public_key = public_key.trim().to_owned();
+        match parse_recipient(&public_key) {
+            Ok(ParsedRecipient::Supported(_)) => {}
+            Ok(ParsedRecipient::Unsupported(_)) => {
+                return Err(MobileError::invalid(
+                    "this device cannot encrypt to that recipient",
+                ));
+            }
+            Err(_) => return Err(MobileError::invalid("not a public key")),
+        }
+        if name.trim().is_empty() {
+            return Err(MobileError::invalid("a recipient needs a name"));
+        }
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if opened
+            .store
+            .recipients
+            .iter()
+            .any(|entry| entry.public_key == public_key)
+        {
+            return Err(MobileError::invalid("that recipient is already listed"));
+        }
+        opened
+            .edit()?
+            .recipients
+            .push(pasejo_store::Recipient { name, public_key });
+        Ok(())
+    }
+
+    /// Removes a recipient; the next save no longer encrypts to it. Earlier
+    /// versions of the file, such as copies and git history, stay readable
+    /// with its key.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store or recipient, for this
+    /// device's own recipient and while a save is not written.
+    pub fn remove_recipient(&self, id: String, public_key: String) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if public_key == opened.device {
+            return Err(MobileError::invalid(
+                "this device's own recipient stays in the store",
+            ));
+        }
+        if !opened
+            .store
+            .recipients
+            .iter()
+            .any(|entry| entry.public_key == public_key)
+        {
+            return Err(MobileError::NotFound);
+        }
+        opened
+            .edit()?
+            .recipients
+            .retain(|entry| entry.public_key != public_key);
+        Ok(())
     }
 
     /// Forgets every open store, with edits that were not saved.
@@ -492,11 +650,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use pasejo_store::Recipient;
-    use pasejo_store::recipient::parse_recipient;
 
     use super::*;
     use crate::fill::FillRequest;
-    use crate::keys::{generate_secret, recipient, software_agreement};
+    use crate::keys::{generate_secret, software_agreement};
 
     struct Phone {
         key: Arc<dyn KeyAgreement>,
@@ -797,5 +954,128 @@ mod tests {
             files.fill(request, "f".into(), "shop".into()),
             Err(MobileError::NotFound)
         );
+    }
+
+    fn laptop() -> (age::x25519::Identity, String) {
+        let identity = age::x25519::Identity::generate();
+        let public = identity.to_public().to_string();
+        (identity, public)
+    }
+
+    fn opens_with(identity: age::x25519::Identity, bytes: &[u8]) -> bool {
+        let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(identity)];
+        pasejo_store::decrypt_store(bytes, &identities).is_ok()
+    }
+
+    #[test]
+    fn a_created_store_is_encrypted_to_the_device_alone() {
+        let phone = phone();
+        let files = FileStores::new();
+        let bytes = files
+            .create(
+                "f".into(),
+                "new".into(),
+                "Pixel".into(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let store = decrypted(&phone, &bytes);
+        assert_eq!(store.recipients.len(), 1);
+        assert_eq!(store.recipients[0].public_key, phone.recipient);
+        assert_eq!(files.stores()[0].label, "new");
+        assert_eq!(
+            files.recipients("f".into()).unwrap(),
+            vec![FileRecipient {
+                name: "Pixel".into(),
+                public_key: phone.recipient,
+                device: true,
+                supported: true,
+            }]
+        );
+        assert_eq!(
+            files.save("f".into(), bytes, None).unwrap(),
+            SaveOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn an_added_recipient_reads_the_next_save() {
+        let phone = phone();
+        let files = FileStores::new();
+        let bytes = files
+            .create(
+                "f".into(),
+                "new".into(),
+                "Pixel".into(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let (identity, public) = laptop();
+        files
+            .add_recipient("f".into(), "laptop".into(), format!(" {public}\n"))
+            .unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert!(opens_with(identity, &next));
+        assert_eq!(decrypted(&phone, &next).recipients.len(), 2);
+    }
+
+    #[test]
+    fn recipients_this_device_cannot_encrypt_to_are_refused() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &store(&[&phone.recipient], &[]));
+        let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
+        let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
+        let (_, public) = laptop();
+        for (name, key) in [
+            ("token", plugin.as_str()),
+            ("junk", "not a key"),
+            ("me", phone.recipient.as_str()),
+            ("", public.as_str()),
+        ] {
+            assert!(
+                files
+                    .add_recipient("f".into(), name.into(), key.into())
+                    .is_err(),
+                "{name}"
+            );
+        }
+        assert!(!files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_removed_recipient_cannot_read_the_next_save() {
+        let phone = phone();
+        let (identity, public) = laptop();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient, &public], &[]));
+        assert!(
+            files
+                .remove_recipient("f".into(), phone.recipient.clone())
+                .is_err()
+        );
+        files.remove_recipient("f".into(), public).unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert!(!opens_with(identity, &next));
+        assert_eq!(decrypted(&phone, &next).recipients.len(), 1);
+    }
+
+    #[test]
+    fn listed_plugin_recipients_are_marked_unsupported() {
+        let phone = phone();
+        let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
+        let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
+        let (files, _) = opened(&phone, &store(&[&phone.recipient], &[]));
+        files
+            .lock_files()
+            .get_mut("f")
+            .unwrap()
+            .store
+            .recipients
+            .push(Recipient {
+                name: "token".into(),
+                public_key: plugin,
+            });
+        let listed = files.recipients("f".into()).unwrap();
+        assert!(listed[0].device && listed[0].supported);
+        assert!(!listed[1].device && !listed[1].supported);
     }
 }

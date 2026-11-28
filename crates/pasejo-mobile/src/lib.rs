@@ -20,7 +20,7 @@ mod otp;
 
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
 pub use error::MobileError;
-pub use files::{FileConflict, FileStores, SaveOutcome};
+pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
     package_domains,
