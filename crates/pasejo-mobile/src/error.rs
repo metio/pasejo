@@ -20,10 +20,48 @@ pub enum MobileError {
     /// A store file that is not encrypted to this device's key.
     #[error("the store file is not encrypted to this device")]
     NotARecipient,
+    /// A store file refused a read or an edit; the app words the reason.
+    #[error("the store file refused: {refusal:?}")]
+    File { refusal: FileRefusal },
     #[error("the device key failed: {reason}")]
     Key { reason: String },
     #[error("{reason}")]
     Invalid { reason: String },
+}
+
+/// Why a store file refused a read or an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FileRefusal {
+    /// The last save is not written yet.
+    SaveNotWritten,
+    /// A secret or recipient needs a name.
+    NameMissing,
+    /// The new name is taken or empty.
+    NameTaken,
+    /// The one-time password is not a HOTP entry.
+    NotHotp,
+    /// The one-time password's secret or parameters do not produce a code.
+    OneTimePasswordInvalid,
+    /// The text is not a public key.
+    NotAKey,
+    /// This device cannot encrypt to the recipient.
+    RecipientUnsupported,
+    /// The recipient is already listed.
+    RecipientListed,
+    /// This device's own recipient stays in the store.
+    DeviceRecipient,
+    /// The bytes reported as written are not the last save's.
+    NotLastSave,
+    /// The file decrypts but holds no store.
+    NotAStoreFile,
+    /// Encrypting the store failed.
+    EncryptionFailed,
+}
+
+impl From<FileRefusal> for MobileError {
+    fn from(refusal: FileRefusal) -> Self {
+        Self::File { refusal }
+    }
 }
 
 impl MobileError {
