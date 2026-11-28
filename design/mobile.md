@@ -5,13 +5,13 @@ SPDX-License-Identifier: 0BSD
 
 # pasejo mobile design
 
-Status: draft, 2026-11-16; phases 1 and 2 implemented, 2026-11-17. This document proposes Android and iOS apps for pasejo. The server pieces (the app sign-in flow and offline-read reports), the Rust core (`pasejo-match`, `pasejo-mobile` and the signer trait) and the read-only Android app are implemented; [Phases](#phases) lists what remains. Platform facts name the documentation or source they were read from on 2026-11-16; those marked unverified need checking before an implementation relies on them.
+Status: draft, 2026-11-16; phases 1 and 2 implemented, 2026-11-17; file stores (read and write, devices without a server) designed 2026-11-28. This document proposes Android and iOS apps for pasejo. The server pieces (the app sign-in flow and offline-read reports), the Rust core (`pasejo-match`, `pasejo-mobile` and the signer trait) and the read-only Android app are implemented; [Phases](#phases) lists what remains. Platform facts name the documentation or source they were read from on 2026-11-16; those marked unverified need checking before an implementation relies on them.
 
 ## Summary
 
-The apps are full devices of a pasejo server. They read and write remote stores, fill credentials into other apps and browsers through each platform's autofill framework, and show TOTP codes. They share the protocol, the verifying client and the credential matcher with the CLI through one Rust crate with generated Kotlin and Swift bindings, so every check the CLI makes on what the server returns runs as the same code on a phone.
+The apps are full devices of a pasejo server, and work without one on file stores. They read and write remote stores and file stores, fill credentials into other apps and browsers through each platform's autofill framework, and show TOTP codes. They share the protocol, the verifying client and the credential matcher with the CLI through one Rust crate with generated Kotlin and Swift bindings, so every check the CLI makes on what the server returns runs as the same code on a phone.
 
-Seven decisions shape the design:
+Eight decisions shape the design:
 
 1. **Full devices.** An app enrolls as an `age` device like a CLI installation, so it receives full wrappings and can decrypt values. Browser devices are names-only because script in a web page can use their keys; an app's code ships signed and loads no script from the server.
 2. **One Rust core.** A new crate, `pasejo-mobile`, wraps `pasejo-protocol`, `pasejo-client` and the matcher behind a small interface for UniFFI. The apps contain the user interface, platform key storage and autofill glue, and no protocol logic.
@@ -20,6 +20,7 @@ Seven decisions shape the design:
 5. **Autofill reuses the browser host's two phases.** A fill request matches against the lookup object, which the server audits as one lookup, and the chosen credential is one object fetch, which the server audits as one read. The app verifies which domains a requesting app belongs to itself, through Digital Asset Links.
 6. **The platform's trust store.** TLS trusts what the phone trusts, including certificate authorities a device management system installs.
 7. **Offline reads only where the organization allows them.** By default every value comes from the server. An organization can allow an offline copy in its membership log; the app then reports reads from the copy when it reconnects, and the audit views name the periods in which such reads could go unreported.
+8. **A server is optional.** The app opens and writes the same age-encrypted store files the CLI keeps, through the platform's document picker, so a person without a server shares a store between computer and phone with whatever moves files: a sync app, a cloud folder or a cable (see [File stores](#file-stores)).
 
 ## Goals and non-goals
 
@@ -32,12 +33,13 @@ Seven decisions shape the design:
 - creating and editing secrets in remote stores;
 - approving other devices and running the pending actions a device with full keys can run;
 - managed configuration and work profiles on company phones, including phones without Google Play services;
+- reading and writing file stores, on a phone with or without a server;
 - an offline copy of values in organizations that allow it;
 - Android first, iOS from the same core.
 
 **Non-goals:**
 
-- running hooks or syncing file stores;
+- running hooks, or syncing a file store's file: moving the file is left to the app or folder that holds it;
 - age plugins and hardware tokens on the phone;
 - Android 12 and earlier;
 - a web view or any server-provided script inside the app;
@@ -59,7 +61,8 @@ The web extension cannot fill on Android either: Firefox for Android does not su
 | Component | Location | License | Role |
 |---|---|---|---|
 | `pasejo-match` | `crates/pasejo-match` | 0BSD | credential matcher, look-alike detection, fill policies and the field grammar, moved out of the CLI |
-| `pasejo-mobile` | `crates/pasejo-mobile` | 0BSD | UniFFI interface over `pasejo-client` and `pasejo-match` |
+| `pasejo-store` | `crates/pasejo-store` | 0BSD | the file store format: its encryption, recipients, one-time passwords and the three-way merge, moved out of the CLI |
+| `pasejo-mobile` | `crates/pasejo-mobile` | 0BSD | UniFFI interface over `pasejo-client`, `pasejo-match` and `pasejo-store` |
 | pasejo for Android | `metio/pasejo-android` | 0BSD | Kotlin app: user interface, key sealing, autofill and credential provider services |
 | pasejo for iOS | `metio/pasejo-ios` | 0BSD | Swift app: user interface, key sealing, credential provider extension |
 
@@ -266,15 +269,55 @@ Creating, editing, moving and removing secrets go through `pasejo_client::store:
 
 ## File stores
 
-A file store is one age-encrypted file synced by hooks. The apps can open such a file read-only through the platform's document picker, for example a file another app keeps in sync, after the person adds the phone's age recipient to the store with `pasejo recipient add`. Writing is out of scope: a phone writing the file would race the desktop's hooks, and conflicts are resolved by the merge driver Git runs. Reading needs `models::password_store` and the store decryption moved out of the CLI into a shared crate, so it comes after the remote-store app.
+A file store is one age-encrypted file: TOML with the store's `recipients`, `secrets` and `otp`, encrypted to every recipient (`models::password_store` and `secrets::age` in the CLI). The apps read and write such files, so a person without a server shares a store between computer and phone. Writing is in scope from the start, because a password manager on a phone that cannot save a new login is not one people keep.
+
+### Store format crate
+
+`pasejo-store` (0BSD, published with the CLI like `pasejo-match`) holds what the CLI and `pasejo-mobile` must agree on byte for byte:
+
+- `PasswordStore`, `Recipient` and `OneTimePassword` with their serde form and zeroization;
+- encrypting a store to its recipients and decrypting it with given identities, as `secrets::age` does;
+- parsing recipients: age X25519 and SSH keys (age's `ssh` feature). Plugin recipients need the plugin binary to wrap a file key, so the crate reports them instead of encrypting to them;
+- the three-way merge of `store merge`, returning conflicts as data. The CLI localizes the conflict messages; the app shows them.
+
+The CLI keeps its commands, hooks, locking and messages and calls the crate, and its tests pass unchanged. `dev/set-version.sh` and the release workflow publish the crate before the CLI.
+
+### Adding a file store
+
+1. The app shows the phone's age recipient (`age1…`, derived from the device's X25519 key) and the command that adds it, for example `pasejo recipient add --store personal-ls --public-key age1… --name "Pixel 9a"`, with a copy button and a QR code.
+2. The person runs it, which re-encrypts the store to all its recipients, and makes the file reachable from the phone: a sync app's folder, a cloud provider's document provider, or a copy.
+3. The app opens the file with `ACTION_OPEN_DOCUMENT` and takes a persistable URI permission, so it reads and writes the same document later without asking again. It stores the URI, a label and the **base**: the encrypted bytes it last read or wrote, in its private storage. The base is already encrypted to the store's recipients and needs no further protection.
+
+A file store needs no server, no sign-in and no enrollment. Its keys are the device keys of [Device keys](#device-keys), created on first use in either tier. A phone can hold file stores and a server device at the same time; one authentication opens both, since the age identity is the same.
+
+### Reading
+
+Unlocking reads every file store's document, decrypts it with the age identity (one key agreement per file, well within the hardware tier's window) and keeps the decrypted stores in the core's memory for the unlock period, like remote key rings. Names, reveal, copy, TOTP and autofill work as for remote stores: `pasejo-match` matches the decrypted secrets with the same fill policies, so a file store's `pasejo-fill: never` holds on the phone too. File stores have no audit log and no offline mode; the document is the store.
+
+### Writing
+
+Edits, new secrets, renames, removals and HOTP counter updates are writes. A write:
+
+1. reads the document's current bytes;
+2. if they equal the base, encrypts the edited store to its recipients and writes it;
+3. otherwise decrypts the current bytes (**theirs**) and merges three ways with the base and the edited store (**ours**), with `pasejo-store`'s merge. A clean merge is encrypted and written; a conflict writes nothing and names the entries, and the person picks a side per entry or discards the edit;
+4. records the written bytes as the new base.
+
+The document is written in one `openOutputStream(uri, "wt")` call; the documents provider API has no atomic replace, so a sync app could observe a partial file while it is being written. Stores are small, and the next write's comparison with the base notices a document that changed underneath. A sync app's conflict copy (Syncthing's `.sync-conflict-…`, Nextcloud's conflicted copies) can be merged with the same three-way merge from a "merge another file" action.
+
+A write needs every recipient to be one `pasejo-store` can encrypt to. A store with a plugin recipient, such as `age1yubikey1…`, stays readable when the phone is a recipient, and the app refuses writes with a message naming the recipient. Encrypting to `age-plugin-yubikey`'s recipient type natively is possible, because wrapping needs only its public P-256 key, and is left for later.
+
+### Devices without a server
+
+The first screen offers both ways in: connecting to a server, and opening a store file. The stores screen lists remote and file stores together, marked by source, and the settings offer adding either later. Reset deletes the keys, the server device and the list of file stores; the documents themselves stay where they are.
 
 ## Phases
 
 1. **Core.** Signing behind a trait in `pasejo-client`; `pasejo-match` extracted with the CLI's tests passing unchanged; `pasejo-mobile` with UniFFI bindings and tests that drive it against the real server, as `crates/pasejo-server/tests/client.rs` does for the client. The app sign-in flow and offline-read reports are already in the server.
 2. **Android, read-only.** Sign-in, enrollment in both key tiers, managed configuration, store and name lists, reveal and copy with clipboard clearing, TOTP, the autofill service with app associations, offline reads. Implemented, in the CLI's eight languages; the security-level checks and biometric prompts are untested on hardware.
 3. **Android, writing.** Secret editing, device approval, pending actions and the Credential Manager provider.
-4. **iOS.** The same scope on the same core.
-5. **File stores.** Read-only import.
+4. **File stores.** `pasejo-store` extracted with the CLI's tests passing unchanged; file stores in `pasejo-mobile` with Rust tests for reading, writing, the base comparison, merges and refused plugin recipients; on Android, the first screen without a server, adding, unlocking, editing and filling from file stores.
+5. **iOS.** The same scope on the same core, file stores included.
 
 ## Testing
 
@@ -299,3 +342,5 @@ A file store is one age-encrypted file synced by hooks. The apps can open such a
 - A custom rustls verifier restricted to the organization's certificate authority, supplied through managed configuration, for organizations that do not want user certificates trusted.
 - How long an offline copy may live without reconnecting before the app deletes it on its own.
 - Which device management products to test beyond a test DPC.
+- Whether to encrypt natively to `age-plugin-yubikey` recipients, so phones can write stores that include hardware-token recipients.
+- Whether the app should offer creating a new file store on the phone, or only opening existing ones.
