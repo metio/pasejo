@@ -13,7 +13,7 @@ use crate::models::cli::{Cli, OtpCommands};
 use crate::models::configuration::{
     Configuration, DEFAULT_CLIPBOARD_NOTIFY, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS,
 };
-use crate::models::password_store::{OneTimePassword, OneTimePasswordType, PasswordStore};
+use crate::models::password_store::{self, OneTimePassword, OneTimePasswordType, PasswordStore};
 use crate::remote::funnel::Fetch;
 use crate::secrets;
 
@@ -186,7 +186,7 @@ fn show(
             anyhow::bail!(i18n::error_no_one_time_password_found(password_path))
         };
         let is_hotp = password.otp_type == OneTimePasswordType::Hotp;
-        let code = password.generate()?;
+        let code = password.generate().map_err(password_store::localize)?;
         let formatted = format_code(code, password.digits);
         let pending_clipboard = if clip {
             let duration = Duration::from_secs(

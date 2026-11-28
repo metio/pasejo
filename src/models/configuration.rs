@@ -12,10 +12,9 @@ use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use toml::Table;
-use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, constants, environment_variables, i18n};
-use crate::models::password_store::PasswordStore;
+use crate::models::password_store::{self, PasswordStore};
 use crate::{identities, recipients, secrets};
 
 static CACHED_CONFIGURATION: OnceLock<Configuration> = OnceLock::new();
@@ -530,9 +529,7 @@ pub fn decrypt_store_bytes(
     encrypted: &[u8],
     identities: &[Box<dyn age::Identity>],
 ) -> Result<PasswordStore> {
-    let decrypted_store = secrets::decrypt_bytes(encrypted, identities)?;
-    let store: PasswordStore = toml::from_str(&decrypted_store)?;
-    Ok(store)
+    pasejo_store::decrypt_store(encrypted, identities).map_err(password_store::localize)
 }
 
 pub fn encrypt_store(registration: &StoreRegistration, store: &PasswordStore) -> Result<()> {
@@ -541,11 +538,7 @@ pub fn encrypt_store(registration: &StoreRegistration, store: &PasswordStore) ->
 
 pub fn encrypt_store_to_path(store: &PasswordStore, store_path: &Path) -> Result<()> {
     let recipients = recipients::read_recipients(&store.recipients)?;
-    // The serialized TOML is the full plaintext store in a buffer that
-    // escapes `PasswordStore`'s `ZeroizeOnDrop`; `toml` has no scrubbing
-    // serializer, so wrap the result to clear it once `encrypt` has
-    // consumed it.
-    let store_toml = Zeroizing::new(toml::to_string_pretty(&store)?);
+    let store_toml = store.to_toml().map_err(password_store::localize)?;
     secrets::encrypt(&store_toml, store_path, &recipients)?;
     Ok(())
 }

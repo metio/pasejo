@@ -3731,6 +3731,7 @@ dependencies = [
  "pasejo-client",
  "pasejo-match",
  "pasejo-protocol",
+ "pasejo-store",
  "passwords",
  "pinentry",
  "predicates",
@@ -3887,6 +3888,22 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "pasejo-store"
+version = "1.0.0"
+dependencies = [
+ "age",
+ "age-core",
+ "bech32",
+ "clap",
+ "otp-std",
+ "serde",
+ "ssh-key",
+ "thiserror 2.0.21",
+ "toml 1.2.0+spec-1.1.0",
  "zeroize",
 ]
 

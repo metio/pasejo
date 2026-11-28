@@ -262,8 +262,9 @@ jobs:
         run: gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes dist/*
         env:
           GH_TOKEN: ${{ github.token }}
-      # Publishes pasejo-protocol, pasejo-client and pasejo in dependency
-      # order; pasejo-server and pasejo-bridge are publish = false.
+      # Publishes pasejo-protocol, pasejo-client, pasejo-match, pasejo-store
+      # and pasejo in dependency order; pasejo-server, pasejo-bridge and
+      # pasejo-mobile are publish = false.
       - name: Publish to crates.io
         run: |
           dev/set-version.sh "$VERSION"

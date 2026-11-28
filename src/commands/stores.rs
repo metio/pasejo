@@ -8,14 +8,13 @@ use std::{fs, path};
 use anyhow::Context;
 use zeroize::Zeroizing;
 
-use crate::cli::i18n;
+use crate::cli::{i18n, merger};
 use crate::commands::remote_stores;
 use crate::commands::store_op::{
     acquire_store_lock, open_store, require_file_store, require_store,
 };
 use crate::models::cli::StoreCommands;
 use crate::models::configuration::{Configuration, encrypt_store_to_path};
-use crate::{one_time_passwords, recipients, secrets};
 
 pub fn dispatch(
     command: &StoreCommands,
@@ -217,60 +216,20 @@ fn merge(
     let common_ancestor_store = configuration
         .decrypt_store_from_path(registration, common_ancestor)
         .context(i18n::error_cannot_decrypt_common_ancestor_store())?;
-    let mut current_version_store = configuration
+    let current_version_store = configuration
         .decrypt_store_from_path(registration, current_version)
         .context(i18n::error_cannot_decrypt_current_version_store())?;
     let other_version_store = configuration
         .decrypt_store_from_path(registration, other_version)
         .context(i18n::error_cannot_decrypt_other_version_store())?;
 
-    let mut errors = vec![];
-
-    match recipients::merge_recipients(
-        &common_ancestor_store.recipients,
-        &current_version_store.recipients,
-        &other_version_store.recipients,
+    match pasejo_store::merge::merge_stores(
+        &common_ancestor_store,
+        &current_version_store,
+        &other_version_store,
     ) {
-        Ok(merged_recipients) => {
-            current_version_store.recipients = merged_recipients;
-        }
-        Err(error) => {
-            errors.push(error);
-        }
-    }
-
-    match secrets::merge_secrets(
-        &common_ancestor_store.secrets,
-        &current_version_store.secrets,
-        &other_version_store.secrets,
-    ) {
-        Ok(merged_secrets) => {
-            current_version_store.secrets = merged_secrets;
-        }
-        Err(error) => {
-            errors.push(error);
-        }
-    }
-
-    match one_time_passwords::merge_one_time_passwords(
-        &common_ancestor_store.otp,
-        &current_version_store.otp,
-        &other_version_store.otp,
-    ) {
-        Ok(merged_one_time_passwords) => {
-            current_version_store.otp = merged_one_time_passwords;
-        }
-        Err(error) => {
-            errors.push(error);
-        }
-    }
-
-    if errors.is_empty() {
-        encrypt_store_to_path(&current_version_store, current_version)
-    } else {
-        let error_messages: Vec<String> =
-            errors.into_iter().map(|error| error.to_string()).collect();
-        anyhow::bail!(error_messages.join("\n       "))
+        Ok(merged) => encrypt_store_to_path(&merged, current_version),
+        Err(conflicts) => Err(merger::conflict_error(&conflicts)),
     }
 }
 
