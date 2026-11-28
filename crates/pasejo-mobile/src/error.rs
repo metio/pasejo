@@ -17,6 +17,9 @@ pub enum MobileError {
     Locked,
     #[error("not found")]
     NotFound,
+    /// A store file that is not encrypted to this device's key.
+    #[error("the store file is not encrypted to this device")]
+    NotARecipient,
     #[error("the device key failed: {reason}")]
     Key { reason: String },
     #[error("{reason}")]

@@ -10,8 +10,76 @@ use std::collections::BTreeMap;
 use pasejo_match::matcher::{self, Credential, Match};
 use pasejo_match::parser::fields;
 use pasejo_protocol::store::StoreSettings;
+use zeroize::Zeroize;
 
 use crate::links::normalize_fingerprint;
+
+/// The lookup texts of one store, with what matching needs around them.
+pub struct Source {
+    pub store: String,
+    pub label: String,
+    pub settings: StoreSettings,
+    pub texts: BTreeMap<String, String>,
+}
+
+/// The part of a secret a lookup object holds: everything below the
+/// password line.
+pub fn lookup_text(secret: &str) -> &str {
+    secret.split_once('\n').map_or("", |(_, rest)| rest)
+}
+
+/// The matches of `request` across `sources`, or the stored domains
+/// resembling it when nothing matches. For an app, the hosts of secrets
+/// naming it through `androidapp://` join the request when `verifier`
+/// accepts them; the result carries the request a fill passes on. Every
+/// text is zeroized once searched.
+pub fn search(
+    mut sources: Vec<Source>,
+    request: FillRequest,
+    verifier: Option<&dyn DomainVerifier>,
+) -> QueryResult {
+    let candidates = request.app.as_ref().map_or_else(Vec::new, |app| {
+        let mut all: Vec<String> = sources
+            .iter()
+            .flat_map(|source| app_candidates(&source.texts, &source.settings, app))
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    });
+    let request = with_candidates(request, candidates, verifier);
+    let mut found = Vec::new();
+    let mut lookalike = Vec::new();
+    for source in &mut sources {
+        let matched = matches(
+            &source.texts,
+            &source.store,
+            &source.label,
+            &source.settings,
+            &request,
+        );
+        if matched.is_empty() {
+            lookalike.extend(lookalikes(&source.texts, &source.settings, &request));
+        }
+        found.extend(matched);
+        source.texts.values_mut().for_each(Zeroize::zeroize);
+    }
+    found.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    if !found.is_empty() {
+        lookalike.clear();
+    }
+    lookalike.sort();
+    lookalike.dedup();
+    QueryResult {
+        matches: found,
+        lookalikes: lookalike,
+        request,
+    }
+}
 
 /// The field holding the SHA-256 fingerprint of the certificate an app
 /// named by an `androidapp://` URL must be signed with.

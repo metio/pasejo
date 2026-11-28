@@ -1,0 +1,801 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! Store files the app reads and writes without a server: the age-encrypted
+//! store file of the CLI, opened through the platform's document picker.
+//!
+//! The app passes the file's bytes in and writes the bytes a save returns;
+//! the core never touches the file. Each open store keeps the bytes it last
+//! read or wrote (the base). A save of a file that still holds the base
+//! encrypts the edited store to its recipients, which needs no private key.
+//! A file that changed meanwhile is decrypted and merged three ways against
+//! the base, which needs the device's key; conflicts write nothing.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use pasejo_protocol::store::{OtpParams, StoreSettings};
+use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
+use pasejo_store::recipient::{RecipientError, encryption_recipients};
+use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore};
+use zeroize::Zeroizing;
+
+use crate::device::StoreView;
+use crate::error::MobileError;
+use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
+use crate::keys::{AgreementIdentity, KeyAgreement, Shared};
+use crate::otp::{TotpCode, now_seconds, totp_at};
+
+/// An entry both the file and this device changed differently since the
+/// device last read it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileConflict {
+    /// `recipient`, `secret` or `otp`.
+    pub kind: String,
+    /// The entry's name, or the recipient's public key.
+    pub name: String,
+}
+
+/// What a save asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SaveOutcome {
+    /// Nothing changed since the last read or write.
+    Unchanged,
+    /// Write these bytes to the file, then report them with
+    /// [`FileStores::committed`].
+    Write { bytes: Vec<u8> },
+    /// The file changed since the device read it; merging needs the
+    /// device's key, so save again with an identity.
+    NeedsIdentity,
+    /// The file and the device changed these entries differently. Nothing
+    /// is written.
+    Conflicts { conflicts: Vec<FileConflict> },
+    /// The store lists a recipient this device cannot encrypt to, such as
+    /// a plugin other than age-plugin-yubikey. Nothing is written.
+    Unwritable { recipient: String },
+}
+
+struct OpenFile {
+    label: String,
+    /// The bytes last read from or written to the file.
+    base_bytes: Vec<u8>,
+    /// The store those bytes hold.
+    base: PasswordStore,
+    /// The store with this device's edits.
+    store: PasswordStore,
+    edited: bool,
+    /// The bytes and store of a save the app has not reported as written.
+    pending: Option<(Vec<u8>, PasswordStore)>,
+}
+
+impl OpenFile {
+    fn view(&self, id: &str) -> StoreView {
+        StoreView {
+            id: id.to_owned(),
+            label: self.label.clone(),
+            secrets: self.store.secrets.keys().cloned().collect(),
+            otp: self.store.otp.keys().cloned().collect(),
+        }
+    }
+
+    fn edit(&mut self) -> Result<&mut PasswordStore, MobileError> {
+        if self.pending.is_some() {
+            return Err(MobileError::invalid(
+                "a save of this store is not written yet",
+            ));
+        }
+        self.edited = true;
+        Ok(&mut self.store)
+    }
+
+    fn secret(&self, name: &str) -> Result<&String, MobileError> {
+        self.store.secrets.get(name).ok_or(MobileError::NotFound)
+    }
+
+    fn otp(&self, name: &str) -> Result<&OneTimePassword, MobileError> {
+        self.store.otp.get(name).ok_or(MobileError::NotFound)
+    }
+}
+
+/// The store files this device has open. Every call runs alone.
+#[derive(uniffi::Object)]
+pub struct FileStores {
+    files: Mutex<BTreeMap<String, OpenFile>>,
+}
+
+impl FileStores {
+    fn lock_files(&self) -> MutexGuard<'_, BTreeMap<String, OpenFile>> {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The open file `id`; `Locked` when nothing is open.
+fn file<'a>(
+    files: &'a mut BTreeMap<String, OpenFile>,
+    id: &str,
+) -> Result<&'a mut OpenFile, MobileError> {
+    if files.is_empty() {
+        return Err(MobileError::Locked);
+    }
+    files.get_mut(id).ok_or(MobileError::NotFound)
+}
+
+fn decrypt(bytes: &[u8], identity: Arc<dyn KeyAgreement>) -> Result<PasswordStore, MobileError> {
+    let identity = Arc::new(AgreementIdentity::new(identity)?);
+    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Shared(Arc::clone(&identity)))];
+    pasejo_store::decrypt_store(bytes, &identities).map_err(|error| {
+        identity.take_failure().unwrap_or_else(|| match error {
+            pasejo_store::Error::Decrypt(age::DecryptError::NoMatchingKeys) => {
+                MobileError::NotARecipient
+            }
+            other => MobileError::invalid(other.to_string()),
+        })
+    })
+}
+
+fn conflict(conflict: Conflict) -> FileConflict {
+    let kind = match conflict.kind {
+        EntryKind::Recipient => "recipient",
+        EntryKind::Secret => "secret",
+        EntryKind::OneTimePassword => "otp",
+    };
+    FileConflict {
+        kind: kind.to_owned(),
+        name: conflict.name,
+    }
+}
+
+fn params(otp: &OneTimePassword) -> OtpParams {
+    OtpParams {
+        secret: otp.secret.clone(),
+        otp_type: match otp.otp_type {
+            OneTimePasswordType::Totp => "totp",
+            OneTimePasswordType::Hotp => "hotp",
+        }
+        .to_owned(),
+        algorithm: match otp.algorithm {
+            OneTimePasswordAlgorithm::Sha1 => "sha1",
+            OneTimePasswordAlgorithm::Sha256 => "sha256",
+            OneTimePasswordAlgorithm::Sha512 => "sha512",
+        }
+        .to_owned(),
+        digits: otp.digits,
+        period: otp.period,
+        counter: otp.counter,
+        skew: otp.skew,
+    }
+}
+
+/// The first recipient of `store` this device cannot encrypt to.
+fn unwritable(store: &PasswordStore) -> Option<String> {
+    match encryption_recipients(&store.recipients) {
+        Ok(_) => None,
+        Err(RecipientError::Unsupported(unsupported)) => Some(unsupported.public_key),
+        Err(RecipientError::Invalid { public_key }) => Some(public_key),
+    }
+}
+
+#[uniffi::export]
+#[allow(clippy::needless_pass_by_value, clippy::significant_drop_tightening)]
+impl FileStores {
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            files: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Decrypts the file's `bytes` with the device's key and keeps the store
+    /// open under `id` until [`Self::lock`], replacing what `id` held.
+    ///
+    /// # Errors
+    ///
+    /// `NotARecipient` when the file is not encrypted to this device, a key
+    /// error when `identity` refuses, and `Invalid` for bytes that are not a
+    /// store file.
+    pub fn open(
+        &self,
+        id: String,
+        label: String,
+        bytes: Vec<u8>,
+        identity: Arc<dyn KeyAgreement>,
+    ) -> Result<StoreView, MobileError> {
+        let store = decrypt(&bytes, identity)?;
+        let opened = OpenFile {
+            label,
+            base_bytes: bytes,
+            base: store.clone(),
+            store,
+            edited: false,
+            pending: None,
+        };
+        let view = opened.view(&id);
+        self.lock_files().insert(id, opened);
+        Ok(view)
+    }
+
+    /// Forgets every open store, with edits that were not saved.
+    pub fn lock(&self) {
+        self.lock_files().clear();
+    }
+
+    /// Forgets one open store.
+    pub fn close(&self, id: String) {
+        self.lock_files().remove(&id);
+    }
+
+    #[must_use]
+    pub fn unlocked(&self) -> bool {
+        !self.lock_files().is_empty()
+    }
+
+    #[must_use]
+    pub fn stores(&self) -> Vec<StoreView> {
+        self.lock_files()
+            .iter()
+            .map(|(id, opened)| opened.view(id))
+            .collect()
+    }
+
+    /// The first recipient of store `id` this device cannot encrypt to, so
+    /// the app can say why the store is read-only; `None` when it is
+    /// writable.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn unwritable(&self, id: String) -> Result<Option<String>, MobileError> {
+        let mut files = self.lock_files();
+        Ok(unwritable(&file(&mut files, &id)?.store))
+    }
+
+    /// Whether store `id` holds edits that are not written.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn edited(&self, id: String) -> Result<bool, MobileError> {
+        let mut files = self.lock_files();
+        Ok(file(&mut files, &id)?.edited)
+    }
+
+    /// # Errors
+    ///
+    /// Fails while locked and for unknown names.
+    pub fn reveal(&self, id: String, name: String) -> Result<String, MobileError> {
+        let mut files = self.lock_files();
+        file(&mut files, &id)?.secret(&name).cloned()
+    }
+
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names and for HOTP entries.
+    pub fn totp(&self, id: String, name: String) -> Result<TotpCode, MobileError> {
+        let mut files = self.lock_files();
+        totp_at(&params(file(&mut files, &id)?.otp(&name)?), now_seconds())
+    }
+
+    /// The HOTP code at the entry's counter, and the counter advanced.
+    /// Show the code only once a save of the advanced counter is written,
+    /// or the same code could be handed out twice.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names, for TOTP entries, for a
+    /// counter at its maximum and while a save is not written.
+    pub fn hotp(&self, id: String, name: String) -> Result<String, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        let current = opened.otp(&name)?;
+        if current.otp_type != OneTimePasswordType::Hotp {
+            return Err(MobileError::invalid("not a HOTP entry"));
+        }
+        let mut next = current.clone();
+        let code = next
+            .generate()
+            .map_err(|error| MobileError::invalid(error.to_string()))?;
+        let digits = usize::from(next.digits);
+        opened.edit()?.otp.insert(name, next);
+        Ok(format!("{code:0digits$}"))
+    }
+
+    /// Adds or replaces a secret.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and while a save is not written.
+    pub fn set_secret(&self, id: String, name: String, value: String) -> Result<(), MobileError> {
+        if name.trim().is_empty() {
+            return Err(MobileError::invalid("a secret needs a name"));
+        }
+        let mut files = self.lock_files();
+        file(&mut files, &id)?.edit()?.secrets.insert(name, value);
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names and while a save is not
+    /// written.
+    pub fn remove_secret(&self, id: String, name: String) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        opened.secret(&name)?;
+        opened.edit()?.secrets.remove(&name);
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names, when `to` exists and while a
+    /// save is not written.
+    pub fn rename_secret(&self, id: String, from: String, to: String) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        opened.secret(&from)?;
+        if opened.store.secrets.contains_key(&to) || to.trim().is_empty() {
+            return Err(MobileError::invalid("the new name is taken or empty"));
+        }
+        let store = opened.edit()?;
+        if let Some(value) = store.secrets.remove(&from) {
+            store.secrets.insert(to, value);
+        }
+        Ok(())
+    }
+
+    /// Encrypts the edits of store `id` for writing. `current` is what the
+    /// file holds now; when it differs from what this device last read or
+    /// wrote, it is decrypted with `identity` and merged.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, when `identity` refuses and
+    /// for a changed file that does not decrypt.
+    pub fn save(
+        &self,
+        id: String,
+        current: Vec<u8>,
+        identity: Option<Arc<dyn KeyAgreement>>,
+    ) -> Result<SaveOutcome, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        opened.pending = None;
+        if !opened.edited {
+            return Ok(SaveOutcome::Unchanged);
+        }
+        let target = if current == opened.base_bytes {
+            opened.store.clone()
+        } else {
+            let Some(identity) = identity else {
+                return Ok(SaveOutcome::NeedsIdentity);
+            };
+            let theirs = decrypt(&current, identity)?;
+            match merge_stores(&opened.base, &opened.store, &theirs) {
+                Ok(merged) => merged,
+                Err(conflicts) => {
+                    return Ok(SaveOutcome::Conflicts {
+                        conflicts: conflicts.into_iter().map(conflict).collect(),
+                    });
+                }
+            }
+        };
+        let recipients = match encryption_recipients(&target.recipients) {
+            Ok(recipients) => recipients,
+            Err(RecipientError::Unsupported(unsupported)) => {
+                return Ok(SaveOutcome::Unwritable {
+                    recipient: unsupported.public_key,
+                });
+            }
+            Err(RecipientError::Invalid { public_key }) => {
+                return Ok(SaveOutcome::Unwritable {
+                    recipient: public_key,
+                });
+            }
+        };
+        let bytes = pasejo_store::encrypt_store(&target, &recipients)
+            .map_err(|error| MobileError::invalid(error.to_string()))?;
+        opened.pending = Some((bytes.clone(), target));
+        Ok(SaveOutcome::Write { bytes })
+    }
+
+    /// Records that the file now holds `bytes`, the last
+    /// [`SaveOutcome::Write`] of store `id`.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, and for bytes that are not
+    /// the last save's.
+    pub fn committed(&self, id: String, bytes: Vec<u8>) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        match opened.pending.take() {
+            Some((written, store)) if written == bytes => {
+                opened.base_bytes = written;
+                opened.base = store.clone();
+                opened.store = store;
+                opened.edited = false;
+                Ok(())
+            }
+            other => {
+                opened.pending = other;
+                Err(MobileError::invalid("these bytes are not the last save"))
+            }
+        }
+    }
+
+    /// The secrets of every open store that match `request`, without
+    /// secret material.
+    #[must_use]
+    pub fn query(
+        &self,
+        request: FillRequest,
+        verifier: Option<Arc<dyn DomainVerifier>>,
+    ) -> QueryResult {
+        let sources = self
+            .lock_files()
+            .iter()
+            .map(|(id, opened)| Source {
+                store: id.clone(),
+                label: opened.label.clone(),
+                settings: StoreSettings::default(),
+                texts: opened
+                    .store
+                    .secrets
+                    .iter()
+                    .map(|(name, secret)| (name.clone(), fill::lookup_text(secret).to_owned()))
+                    .collect(),
+            })
+            .collect();
+        fill::search(sources, request, verifier.as_deref())
+    }
+
+    /// The credential of one secret, released only when it still matches
+    /// `request`. A TOTP entry of the same name is attached only when a URL
+    /// field names the requested host itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names and for a secret that does not
+    /// match the request.
+    pub fn fill(
+        &self,
+        request: FillRequest,
+        store: String,
+        name: String,
+    ) -> Result<FillCredential, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &store)?;
+        let secret = Zeroizing::new(opened.secret(&name)?.clone());
+        let totp = || {
+            let otp = opened.store.otp.get(&name)?;
+            totp_at(&params(otp), now_seconds())
+                .ok()
+                .map(|code| code.code)
+        };
+        fill::release(
+            &name,
+            &secret,
+            &opened.label,
+            &StoreSettings::default(),
+            &request,
+            totp,
+        )
+        .ok_or(MobileError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use pasejo_store::Recipient;
+    use pasejo_store::recipient::parse_recipient;
+
+    use super::*;
+    use crate::fill::FillRequest;
+    use crate::keys::{generate_secret, recipient, software_agreement};
+
+    struct Phone {
+        key: Arc<dyn KeyAgreement>,
+        recipient: String,
+    }
+
+    fn phone() -> Phone {
+        let key = software_agreement(generate_secret()).unwrap();
+        let recipient = recipient(key.public_key()).unwrap();
+        Phone { key, recipient }
+    }
+
+    fn store(recipients: &[&str], secrets: &[(&str, &str)]) -> PasswordStore {
+        PasswordStore {
+            recipients: recipients
+                .iter()
+                .map(|key| Recipient {
+                    name: String::from("someone"),
+                    public_key: (*key).to_owned(),
+                })
+                .collect(),
+            secrets: secrets
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            otp: BTreeMap::new(),
+        }
+    }
+
+    fn encrypt(store: &PasswordStore) -> Vec<u8> {
+        pasejo_store::encrypt_store(store, &encryption_recipients(&store.recipients).unwrap())
+            .unwrap()
+    }
+
+    fn decrypted(phone: &Phone, bytes: &[u8]) -> PasswordStore {
+        decrypt(bytes, Arc::clone(&phone.key)).unwrap()
+    }
+
+    fn opened(phone: &Phone, store: &PasswordStore) -> (Arc<FileStores>, Vec<u8>) {
+        let files = FileStores::new();
+        let bytes = encrypt(store);
+        files
+            .open(
+                "f".into(),
+                "personal".into(),
+                bytes.clone(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        (files, bytes)
+    }
+
+    fn written(outcome: SaveOutcome) -> Vec<u8> {
+        match outcome {
+            SaveOutcome::Write { bytes } => bytes,
+            other => panic!("expected bytes to write, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_opened_file_lists_and_reveals_its_secrets() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &store(&[&phone.recipient], &[("mail", "hunter2")]));
+        let views = files.stores();
+        assert_eq!(views[0].label, "personal");
+        assert_eq!(views[0].secrets, vec!["mail"]);
+        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), "hunter2");
+        assert_eq!(
+            files.reveal("f".into(), "bank".into()),
+            Err(MobileError::NotFound)
+        );
+    }
+
+    #[test]
+    fn a_file_for_other_recipients_is_not_opened() {
+        let phone = phone();
+        let other = age::x25519::Identity::generate().to_public().to_string();
+        let bytes = encrypt(&store(&[&other], &[("mail", "hunter2")]));
+        let files = FileStores::new();
+        assert_eq!(
+            files.open("f".into(), "p".into(), bytes, Arc::clone(&phone.key)),
+            Err(MobileError::NotARecipient)
+        );
+        assert!(!files.unlocked());
+    }
+
+    #[test]
+    fn a_locked_device_has_no_stores() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        files.lock();
+        assert_eq!(
+            files.reveal("f".into(), "mail".into()),
+            Err(MobileError::Locked)
+        );
+        assert_eq!(files.stores(), Vec::<StoreView>::new());
+    }
+
+    #[test]
+    fn a_save_without_edits_writes_nothing() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[]));
+        assert_eq!(
+            files.save("f".into(), bytes, None).unwrap(),
+            SaveOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn an_unchanged_file_is_written_without_the_key() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[("mail", "old")]));
+        files
+            .set_secret("f".into(), "mail".into(), "new".into())
+            .unwrap();
+        assert!(files.edited("f".into()).unwrap());
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(decrypted(&phone, &next).secrets["mail"], "new");
+        files.committed("f".into(), next.clone()).unwrap();
+        assert!(!files.edited("f".into()).unwrap());
+        assert_eq!(
+            files.save("f".into(), next, None).unwrap(),
+            SaveOutcome::Unchanged
+        );
+    }
+
+    #[test]
+    fn a_changed_file_needs_the_key_and_is_merged() {
+        let phone = phone();
+        let base = store(&[&phone.recipient], &[("mail", "x")]);
+        let (files, _) = opened(&phone, &base);
+        let mut theirs = base;
+        theirs
+            .secrets
+            .insert("bank".into(), "from the laptop".into());
+        let theirs = encrypt(&theirs);
+        files
+            .set_secret("f".into(), "shop".into(), "from the phone".into())
+            .unwrap();
+        assert_eq!(
+            files.save("f".into(), theirs.clone(), None).unwrap(),
+            SaveOutcome::NeedsIdentity
+        );
+        let next = written(
+            files
+                .save("f".into(), theirs, Some(Arc::clone(&phone.key)))
+                .unwrap(),
+        );
+        let merged = decrypted(&phone, &next);
+        assert_eq!(
+            merged.secrets.keys().collect::<Vec<_>>(),
+            vec!["bank", "mail", "shop"]
+        );
+    }
+
+    #[test]
+    fn conflicting_edits_write_nothing_and_name_the_entry() {
+        let phone = phone();
+        let base = store(&[&phone.recipient], &[("mail", "x")]);
+        let (files, _) = opened(&phone, &base);
+        let mut theirs = base;
+        theirs.secrets.insert("mail".into(), "laptop".into());
+        files
+            .set_secret("f".into(), "mail".into(), "phone".into())
+            .unwrap();
+        let outcome = files
+            .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+            .unwrap();
+        assert_eq!(
+            outcome,
+            SaveOutcome::Conflicts {
+                conflicts: vec![FileConflict {
+                    kind: "secret".into(),
+                    name: "mail".into()
+                }]
+            }
+        );
+        assert!(files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_store_with_an_unsupported_plugin_recipient_is_read_only() {
+        let phone = phone();
+        let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
+        let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
+        let mut file = store(&[&phone.recipient], &[("mail", "x")]);
+        let (files, bytes) = opened(&phone, &file);
+        // The CLI wrote the plugin's stanza; only the recipient list matters here.
+        file.recipients.push(Recipient {
+            name: "token".into(),
+            public_key: plugin.clone(),
+        });
+        files.lock_files().get_mut("f").unwrap().store.recipients = file.recipients.clone();
+        assert_eq!(files.unwritable("f".into()).unwrap(), Some(plugin.clone()));
+        files
+            .set_secret("f".into(), "mail".into(), "y".into())
+            .unwrap();
+        assert_eq!(
+            files.save("f".into(), bytes, None).unwrap(),
+            SaveOutcome::Unwritable { recipient: plugin }
+        );
+    }
+
+    #[test]
+    fn a_store_with_a_yubikey_recipient_is_written_for_it() {
+        let phone = phone();
+        let token = p256::SecretKey::random(&mut rand_core::OsRng);
+        let yubikey = pasejo_store::yubikey::YubiKeyRecipient::from_public_key(token.public_key())
+            .to_string();
+        assert!(matches!(
+            parse_recipient(&yubikey).unwrap(),
+            pasejo_store::recipient::ParsedRecipient::Supported(_)
+        ));
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient, &yubikey], &[]));
+        assert_eq!(files.unwritable("f".into()).unwrap(), None);
+        files
+            .set_secret("f".into(), "mail".into(), "y".into())
+            .unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        let header = String::from_utf8_lossy(&next[..next.len().min(400)]).to_string();
+        assert!(header.contains("-> piv-p256 "), "{header}");
+        assert!(header.contains("-> X25519 "), "{header}");
+    }
+
+    #[test]
+    fn edits_wait_for_the_last_save_to_be_written() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[]));
+        files
+            .set_secret("f".into(), "a".into(), "1".into())
+            .unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert!(
+            files
+                .set_secret("f".into(), "b".into(), "2".into())
+                .is_err()
+        );
+        assert!(files.committed("f".into(), b"other".to_vec()).is_err());
+        files.committed("f".into(), next).unwrap();
+        files
+            .set_secret("f".into(), "b".into(), "2".into())
+            .unwrap();
+    }
+
+    #[test]
+    fn hotp_codes_advance_the_counter() {
+        let phone = phone();
+        let mut file = store(&[&phone.recipient], &[]);
+        file.otp.insert(
+            "bank".into(),
+            OneTimePassword {
+                // RFC 4226's test secret, "12345678901234567890".
+                secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+                otp_type: OneTimePasswordType::Hotp,
+                algorithm: OneTimePasswordAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+                counter: 0,
+                skew: 0,
+            },
+        );
+        let (files, bytes) = opened(&phone, &file);
+        assert!(files.totp("f".into(), "bank".into()).is_err());
+        assert_eq!(files.hotp("f".into(), "bank".into()).unwrap(), "755224");
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(decrypted(&phone, &next).otp["bank"].counter, 1);
+        files.committed("f".into(), next).unwrap();
+        assert_eq!(files.hotp("f".into(), "bank".into()).unwrap(), "287082");
+    }
+
+    #[test]
+    fn autofill_lists_metadata_and_releases_a_matching_secret() {
+        let phone = phone();
+        let (files, _) = opened(
+            &phone,
+            &store(
+                &[&phone.recipient],
+                &[
+                    ("bank", "hunter2\nusername: me\nurl: https://bank.example"),
+                    ("shop", "pw\nurl: https://shop.example"),
+                ],
+            ),
+        );
+        let request = FillRequest {
+            domains: vec!["bank.example".into()],
+            app: None,
+        };
+        let found = files.query(request.clone(), None);
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].name, "bank");
+        assert_eq!(found.matches[0].username, "me");
+        assert!(!format!("{found:?}").contains("hunter2"));
+        let credential = files
+            .fill(request.clone(), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.password, "hunter2");
+        assert_eq!(
+            files.fill(request, "f".into(), "shop".into()),
+            Err(MobileError::NotFound)
+        );
+    }
+}
