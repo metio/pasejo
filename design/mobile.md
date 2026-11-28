@@ -277,7 +277,7 @@ A file store is one age-encrypted file: TOML with the store's `recipients`, `sec
 
 - `PasswordStore`, `Recipient` and `OneTimePassword` with their serde form and zeroization;
 - encrypting a store to its recipients and decrypting it with given identities, as `secrets::age` does;
-- parsing recipients: age X25519 and SSH keys (age's `ssh` feature). Plugin recipients need the plugin binary to wrap a file key, so the crate reports them instead of encrypting to them;
+- parsing recipients: age X25519 and SSH keys (age's `ssh` feature), and `age-plugin-yubikey`'s `age1yubikey1…` recipients, whose `piv-p256` stanza the crate writes itself because wrapping needs only the token's public P-256 key. Other plugin recipients need the plugin binary to wrap a file key, so the crate reports them instead of encrypting to them;
 - the three-way merge of `store merge`, returning conflicts as data. The CLI localizes the conflict messages; the app shows them.
 
 The CLI keeps its commands, hooks, locking and messages and calls the crate, and its tests pass unchanged. `dev/set-version.sh` and the release workflow publish the crate before the CLI.
@@ -305,11 +305,28 @@ Edits, new secrets, renames, removals and HOTP counter updates are writes. A wri
 
 The document is written in one `openOutputStream(uri, "wt")` call; the documents provider API has no atomic replace, so a sync app could observe a partial file while it is being written. Stores are small, and the next write's comparison with the base notices a document that changed underneath. A sync app's conflict copy (Syncthing's `.sync-conflict-…`, Nextcloud's conflicted copies) can be merged with the same three-way merge from a "merge another file" action.
 
-A write needs every recipient to be one `pasejo-store` can encrypt to. A store with a plugin recipient, such as `age1yubikey1…`, stays readable when the phone is a recipient, and the app refuses writes with a message naming the recipient. Encrypting to `age-plugin-yubikey`'s recipient type natively is possible, because wrapping needs only its public P-256 key, and is left for later.
+A write needs every recipient to be one `pasejo-store` can encrypt to. YubiKey recipients of `age-plugin-yubikey` are: a file the phone wrote for one was decrypted by age-plugin-yubikey 0.5.0 with the token. A store with another plugin recipient, such as `age1fido2-hmac1…`, stays readable when the phone is a recipient, and the app refuses writes with a message naming the recipient.
 
 ### Devices without a server
 
 The first screen offers both ways in: connecting to a server, and opening a store file. The stores screen lists remote and file stores together, marked by source, and the settings offer adding either later. Reset deletes the keys, the server device and the list of file stores; the documents themselves stay where they are.
+
+### Git sync
+
+Many CLI stores live in a git repository, pulled and pushed by the store's hooks. A file store can name such a repository instead of a document, so the phone syncs without another app.
+
+The core reads the store file at the remote's head as the current file and hands the bytes a save returns to a commit on top of that head. The base comparison of [Writing](#writing) carries over unchanged: an unchanged file is written without the device key, and a remote that moved is merged three ways by `pasejo-store`, never by git, which cannot merge an encrypted file. A push the remote rejects because another device pushed first is fetched, merged and retried. The app pulls on unlock, on a periodic background job (WorkManager runs periodic work at most every 15 minutes) and before a save; a push that fails for want of a network stays pending and is retried by the next job. HOTP codes are shown only once the push of their advanced counter succeeded.
+
+Transports:
+
+| Transport | Reaches | Credential on the phone |
+|---|---|---|
+| git over SSH | any git host | an Ed25519 key the app generates and shows for the person to add as a deploy key with write access to one repository |
+| GitHub's contents API over HTTPS | GitHub only | a fine-grained token limited to one repository |
+
+The contents API updates one file and requires the blob hash of the version it replaces, so a concurrent push fails instead of being overwritten, which matches the base comparison without any git machinery. Git over SSH needs a git implementation in the core: gitoxide (`gix`) is pure Rust but lists push as not implemented in its crate status (v0.62.0, November 2026), so it would be libgit2 through the `git2` crate with libssh2 and in-memory keys, cross-compiled for Android. Whether that build works for every Android target is unverified.
+
+A credential stolen from the phone reaches only the age-encrypted file, which is useless without a recipient's key. It can replace the file, though, and a replaced file merged by the next save could add a recipient; git offers no record of who read what and no revocation, so the server stays the answer for teams.
 
 ## Phases
 
@@ -317,7 +334,8 @@ The first screen offers both ways in: connecting to a server, and opening a stor
 2. **Android, read-only.** Sign-in, enrollment in both key tiers, managed configuration, store and name lists, reveal and copy with clipboard clearing, TOTP, the autofill service with app associations, offline reads. Implemented, in the CLI's eight languages; the security-level checks and biometric prompts are untested on hardware.
 3. **Android, writing.** Secret editing, device approval, pending actions and the Credential Manager provider.
 4. **File stores.** `pasejo-store` extracted with the CLI's tests passing unchanged; file stores in `pasejo-mobile` with Rust tests for reading, writing, the base comparison, merges and refused plugin recipients; on Android, the first screen without a server, adding, unlocking, editing and filling from file stores.
-5. **iOS.** The same scope on the same core, file stores included.
+5. **Git sync.** A file store backed by a git repository, pulled in the background and pushed on save (see [Git sync](#git-sync)).
+6. **iOS.** The same scope on the same core, file stores included.
 
 ## Testing
 
@@ -338,9 +356,9 @@ The first screen offers both ways in: connecting to a server, and opening a stor
 
 ## Open questions
 
+- Which git transport comes first: SSH through libgit2 for any host, or GitHub's contents API.
 - Whether approvers should see a device's key tier, and whether enrollment should carry a key attestation chain that the approver's client verifies.
 - A custom rustls verifier restricted to the organization's certificate authority, supplied through managed configuration, for organizations that do not want user certificates trusted.
 - How long an offline copy may live without reconnecting before the app deletes it on its own.
 - Which device management products to test beyond a test DPC.
-- Whether to encrypt natively to `age-plugin-yubikey` recipients, so phones can write stores that include hardware-token recipients.
 - Whether the app should offer creating a new file store on the phone, or only opening existing ones.
