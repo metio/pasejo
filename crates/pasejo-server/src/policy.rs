@@ -6,6 +6,9 @@
 use std::collections::BTreeMap;
 
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::attestation::requirement::{
+    self, Level, Requirement, Shortfall, parse_boot_keys,
+};
 use pasejo_protocol::log::{Approval, Body, Entry, OrgLog, PolicySetting, Settings};
 use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Scope, Source};
 
@@ -29,69 +32,14 @@ fn networks(value: &serde_json::Value) -> Option<Vec<Network>> {
         .collect()
 }
 
-/// The most verified boot keys one `attestation_boot_keys` value may list.
-const MAX_BOOT_KEYS: usize = 32;
-
-/// What `attestation_required` asks of a person's device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum AttestationLevel {
-    #[default]
-    None,
-    /// Both device keys were generated in secure hardware.
-    Hardware,
-    /// `Hardware`, on a phone whose locked bootloader verified the operating
-    /// system with the manufacturer's key or with a key the organization
-    /// accepts.
-    VerifiedBoot,
-}
-
-impl AttestationLevel {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Hardware => "hardware",
-            Self::VerifiedBoot => "verified_boot",
-        }
-    }
-}
-
-fn attestation_level(value: &serde_json::Value) -> Option<AttestationLevel> {
-    match value.as_str()? {
-        "none" => Some(AttestationLevel::None),
-        "hardware" => Some(AttestationLevel::Hardware),
-        "verified_boot" => Some(AttestationLevel::VerifiedBoot),
-        _ => None,
-    }
-}
-
-/// The verified boot keys of an `attestation_boot_keys` value: 1 to 32
-/// SHA-256 digests in lowercase hexadecimal, as Android reports them for a
-/// self-signed boot.
-fn boot_keys(value: &serde_json::Value) -> Option<Vec<String>> {
-    let list = value.as_array()?;
-    if list.is_empty() || list.len() > MAX_BOOT_KEYS {
-        return None;
-    }
-    list.iter()
-        .map(|item| {
-            let key = item.as_str()?;
-            (key.len() == 64
-                && key
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-            .then(|| key.to_owned())
-        })
-        .collect()
-}
-
 /// Whether this server knows the server-scoped `key` and accepts `value`.
 /// Clients keep such keys without parsing them; the server enforces them.
 #[must_use]
 pub fn parse_server(key: &str, value: &serde_json::Value) -> bool {
     match key {
         "allowed_networks" => networks(value).is_some(),
-        "attestation_required" => attestation_level(value).is_some(),
-        "attestation_boot_keys" => boot_keys(value).is_some(),
+        "attestation_required" => Level::parse(value).is_some(),
+        "attestation_boot_keys" => parse_boot_keys(value).is_some(),
         _ => false,
     }
 }
@@ -126,112 +74,48 @@ fn organization_value<'a>(log: &'a OrgLog, key: &str) -> Option<&'a serde_json::
         .map(|held| &held.value)
 }
 
-/// The attestation a person's device needs in an organization.
-///
-/// The level is the stricter of the organization's and the operator's, and
-/// the boot keys are the self-signed ones either accepts. Without listed
-/// keys only the manufacturer's verified boot counts.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AttestationPolicy {
-    pub level: AttestationLevel,
-    pub boot_keys: std::collections::BTreeSet<String>,
-}
-
+/// The attestation a person's device needs in the organization `log`
+/// describes, under the organization's and the operator's layers.
 #[must_use]
-pub fn attestation_policy(config: &Config, log: &OrgLog) -> AttestationPolicy {
-    let layers = [
-        organization_value(log, "attestation_required"),
-        config.policy.get("attestation_required"),
-    ];
-    let keys = [
-        organization_value(log, "attestation_boot_keys"),
-        config.policy.get("attestation_boot_keys"),
-    ];
-    AttestationPolicy {
-        level: layers
-            .into_iter()
-            .flatten()
-            .filter_map(attestation_level)
-            .max()
-            .unwrap_or_default(),
-        boot_keys: keys
-            .into_iter()
-            .flatten()
-            .filter_map(boot_keys)
-            .flatten()
-            .collect(),
-    }
+pub fn attestation_policy(config: &Config, log: &OrgLog) -> Requirement {
+    Requirement::from_layers(
+        [
+            organization_value(log, "attestation_required"),
+            config.policy.get("attestation_required"),
+        ]
+        .into_iter()
+        .flatten(),
+        [
+            organization_value(log, "attestation_boot_keys"),
+            config.policy.get("attestation_boot_keys"),
+        ]
+        .into_iter()
+        .flatten(),
+    )
 }
 
-fn unattested(message: impl Into<String>) -> ApiError {
-    ApiError::policy("attestation_required", message)
-}
-
-/// Refuses `device` when `policy` asks for an attestation its record does
-/// not carry, at `now` (seconds since the Unix epoch). Machine users'
-/// devices are exempt, as they are from `key_protection`.
+/// Refuses `device` when `requirement` asks for an attestation its record
+/// does not carry, at `now` (seconds since the Unix epoch).
 ///
 /// # Errors
 ///
 /// Fails with `policy`, naming `attestation_required`.
 pub fn require_attestation(
-    policy: &AttestationPolicy,
+    requirement: &Requirement,
     anchors: &pasejo_protocol::attestation::Anchors,
     device: &pasejo_protocol::device::DeviceRecord,
     now: u64,
 ) -> ApiResult<()> {
-    use pasejo_protocol::attestation::{self, BootState, KeyAlgorithm, SecurityLevel};
-    if policy.level == AttestationLevel::None
-        || device.protection == Some(policy::Protection::Machine)
-    {
-        return Ok(());
-    }
-    let required = policy.level.as_str();
-    let Some(evidence) = &device.attestation else {
-        return Err(unattested(format!(
-            "the organization requires a {required} attestation of the device's keys"
-        )));
-    };
-    let (signing, agreement) = attestation::verify(evidence, anchors, now).map_err(|error| {
-        unattested(format!("the device's attestation does not verify: {error}"))
-    })?;
-    let agreement_key = pasejo_protocol::device::agreement_key(device.kind, &device.recipient);
-    if signing.algorithm != KeyAlgorithm::Ed25519
-        || signing.key != device.signing_key.0
-        || agreement.algorithm != KeyAlgorithm::X25519
-        || agreement_key.is_none_or(|key| agreement.key != key)
-    {
-        return Err(unattested(
-            "the device's attestation names keys other than the device's",
-        ));
-    }
-    if signing.security < SecurityLevel::TrustedEnvironment
-        || agreement.security < SecurityLevel::TrustedEnvironment
-    {
-        return Err(unattested(
-            "the device's attestation does not place its keys in secure hardware",
-        ));
-    }
-    if policy.level == AttestationLevel::VerifiedBoot {
-        let booted = |attested: &attestation::Attested| {
-            attested.root_of_trust.as_ref().is_some_and(|root| {
-                root.locked
-                    && match root.state {
-                        BootState::Verified => true,
-                        BootState::SelfSigned => {
-                            policy.boot_keys.contains(&attestation::hex(&root.boot_key))
-                        }
-                        BootState::Unverified | BootState::Failed => false,
-                    }
-            })
+    requirement::check(requirement, anchors, device, now).map_err(|shortfall| {
+        let message = match shortfall {
+            Shortfall::Missing => format!(
+                "the organization requires a {} attestation of the device's keys",
+                requirement.level.as_str()
+            ),
+            other => other.to_string(),
         };
-        if !booted(&signing) || !booted(&agreement) {
-            return Err(unattested(
-                "the device did not boot an operating system the organization accepts",
-            ));
-        }
-    }
-    Ok(())
+        ApiError::policy("attestation_required", message)
+    })
 }
 
 /// Refuses a `device.add` whose device lacks the attestation the

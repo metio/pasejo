@@ -200,6 +200,27 @@ impl Client {
         (self.clock)()
     }
 
+    /// Checks `device` against the attestation the organization in `state`
+    /// requires, with the bundled roots and this client's clock, as an
+    /// approver does before signing its `device.add`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the device's shortfall.
+    pub fn attestation_shortfall(
+        &self,
+        state: &pasejo_protocol::log::OrgState,
+        device: &DeviceRecord,
+    ) -> std::result::Result<(), pasejo_protocol::attestation::requirement::Shortfall> {
+        use pasejo_protocol::attestation::{Anchors, requirement};
+        requirement::check(
+            &requirement::Requirement::of_organization(state),
+            &Anchors::bundled(),
+            device,
+            self.now() / 1000,
+        )
+    }
+
     #[must_use]
     pub fn base_url(&self) -> &str {
         &self.base

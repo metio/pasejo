@@ -268,6 +268,13 @@ error-remote-bad-request = 服务器未接受该请求。
 error-remote-checkpoint-key-changed = { $url } 的检查点密钥与首次登录时固定的密钥不同。服务器可能已被替换；请在再次登录前询问其运维人员。
 error-remote-concurrent-change = 其他人同时修改了 '{ $name }'。请重新运行该命令，将您的更改应用到新版本。
 error-remote-conflict = 服务器上有更新的版本。请重新运行该命令。
+error-remote-device-attestation = { $device } 不满足组织要求的认证:{ $reason ->
+        [missing] 它没有提供密钥的认证。
+        [invalid] 它的认证无法验证。
+        [foreign] 它的认证指向的不是它自己的密钥。
+        [software] 它的认证表明密钥不在安全硬件中。
+       *[boot] 它启动的操作系统不被组织接受。
+    }
 error-remote-device-user-not-member = { $email } 不是该组织的成员。请先使用 'pasejo org role { $email } member' 添加。
 error-remote-fingerprint-mismatch = 指纹不匹配。服务器报告的是 { $expected }。
 error-remote-fingerprint-not-confirmed = 指纹未被确认。

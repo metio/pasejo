@@ -86,6 +86,9 @@ impl Client {
                 if !state.members.contains_key(&enrollment.device.user) {
                     return Ok(Some("the device's user is no member".into()));
                 }
+                if let Err(shortfall) = self.attestation_shortfall(state, &enrollment.device) {
+                    return Ok(Some(shortfall.to_string()));
+                }
                 self.append_fresh(
                     log,
                     Body::DeviceAdd {

@@ -1787,3 +1787,31 @@ async fn export_controls_refuse_printing_values_and_file_stores() {
         "{shown}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approver_refuses_a_device_short_of_the_attestation_the_organization_requires() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = Installation::new(&harness);
+    bob.login(&harness, "bob").await;
+    let (device, device_fingerprint) = bob.join(&org, &fingerprint);
+    alice.ok(&["org", "role", "bob@example.com", "member"]);
+    alice.ok(&[
+        "org",
+        "policy",
+        "set",
+        "--server",
+        "attestation_required=\"hardware\"",
+    ]);
+    let refused = alice.fails(&[
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ]);
+    assert!(
+        refused.contains("falls short of the attestation the organization requires: it carries no attestation of its keys."),
+        "{refused}"
+    );
+}
