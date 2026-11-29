@@ -16,6 +16,8 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
+      --attestation-from-yubikey
+          Record the attestation of the age-plugin-yubikey recipient from the connected YubiKey that holds it, instead of reading --attestation. Needs a pasejo built with the yubikey feature
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...
@@ -45,6 +47,8 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
+      --attestation-from-yubikey
+          Record the attestation of the age-plugin-yubikey recipient from the connected YubiKey that holds it, instead of reading --attestation. Needs a pasejo built with the yubikey feature
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...
@@ -74,6 +78,8 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
+      --attestation-from-yubikey
+          Record the attestation of the age-plugin-yubikey recipient from the connected YubiKey that holds it, instead of reading --attestation. Needs a pasejo built with the yubikey feature
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...

@@ -146,6 +146,12 @@ pub struct ServerLoginArgs {
     #[arg(long, value_hint = FilePath)]
     pub attestation: Option<PathBuf>,
 
+    /// Record the attestation of the age-plugin-yubikey recipient from the
+    /// connected YubiKey that holds it, instead of reading --attestation.
+    /// Needs a pasejo built with the yubikey feature
+    #[arg(long, conflicts_with_all = ["attestation", "emergency"])]
+    pub attestation_from_yubikey: bool,
+
     /// Sign in with this device's key while the server's emergency window
     /// is open, without the identity provider
     #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token", "attestation"])]

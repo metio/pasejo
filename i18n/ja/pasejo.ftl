@@ -273,6 +273,15 @@ error-remote-attestation-file = { $reason ->
         [foreign] { $file } の構成証明は受信者 { $recipient } とは別の鍵のものです。
        *[invalid] { $file } の構成証明を Yubico の PIV アンカーで検証できません。
     }
+error-remote-attestation-yubikey = { $reason ->
+        [not-yubikey] { $recipient } は age-plugin-yubikey の受信者ではないため、YubiKey で構成証明できません。
+        [unsupported] この pasejo は YubiKey 対応なしでビルドされています。ykman で構成証明を記録し、--attestation で渡してください。
+        [no-yubikey] { $recipient } を構成証明するための YubiKey に PC/SC で接続できませんでした。
+        [no-slot] 接続された YubiKey に { $recipient } の鍵を持つものはありません。
+        [refused] { $recipient } を持つ YubiKey がそのスロットを構成証明しませんでした。
+        [foreign] YubiKey は受信者 { $recipient } とは別の鍵を構成証明しました。
+       *[invalid] YubiKey による { $recipient } の構成証明は Yubico の PIV アンカーで検証できません。
+    }
 error-remote-device-attestation = { $device } は組織が求める構成証明を満たしていません: { $reason ->
         [missing] 鍵の構成証明がありません。
         [invalid] 構成証明を検証できません。

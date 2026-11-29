@@ -273,6 +273,15 @@ error-remote-attestation-file = { $reason ->
         [foreign] { $file }의 증명은 수신자 { $recipient }가 아닌 다른 키에 대한 것입니다.
        *[invalid] { $file }의 증명을 Yubico의 PIV 앵커로 검증할 수 없습니다.
     }
+error-remote-attestation-yubikey = { $reason ->
+        [not-yubikey] { $recipient }은(는) age-plugin-yubikey 수신자가 아니므로 YubiKey가 증명할 수 없습니다.
+        [unsupported] 이 pasejo는 YubiKey 지원 없이 빌드되었습니다. ykman으로 증명을 기록한 뒤 --attestation으로 전달하세요.
+        [no-yubikey] { $recipient }을(를) 증명할 YubiKey에 PC/SC로 연결할 수 없습니다.
+        [no-slot] 연결된 YubiKey 중 { $recipient }의 키를 가진 것이 없습니다.
+        [refused] { $recipient }을(를) 가진 YubiKey가 해당 슬롯을 증명하지 않았습니다.
+        [foreign] YubiKey가 수신자 { $recipient }가 아닌 다른 키를 증명했습니다.
+       *[invalid] YubiKey의 { $recipient } 증명을 Yubico PIV 앵커로 검증할 수 없습니다.
+    }
 error-remote-device-attestation = { $device }은(는) 조직이 요구하는 증명을 충족하지 않습니다: { $reason ->
         [missing] 키에 대한 증명이 없습니다.
         [invalid] 증명을 검증할 수 없습니다.

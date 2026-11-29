@@ -273,6 +273,15 @@ error-remote-attestation-file = { $reason ->
         [foreign] { $file } 中的认证针对的不是接收者 { $recipient } 的密钥。
        *[invalid] { $file } 中的认证无法用 Yubico 的 PIV 锚点验证。
     }
+error-remote-attestation-yubikey = { $reason ->
+        [not-yubikey] { $recipient } 不是 age-plugin-yubikey 接收者，因此没有 YubiKey 能认证它。
+        [unsupported] 此 pasejo 构建时未包含 YubiKey 支持。请用 ykman 记录认证，并通过 --attestation 传入。
+        [no-yubikey] 无法通过 PC/SC 连接到任何 YubiKey 来认证 { $recipient }。
+        [no-slot] 已连接的 YubiKey 中没有持有 { $recipient } 密钥的。
+        [refused] 持有 { $recipient } 的 YubiKey 没有认证其槽位。
+        [foreign] YubiKey 认证的密钥不是接收者 { $recipient } 的密钥。
+       *[invalid] YubiKey 对 { $recipient } 的认证无法通过 Yubico 的 PIV 锚点验证。
+    }
 error-remote-device-attestation = { $device } 不满足组织要求的认证:{ $reason ->
         [missing] 它没有提供密钥的认证。
         [invalid] 它的认证无法验证。
