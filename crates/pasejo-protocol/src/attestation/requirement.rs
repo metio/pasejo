@@ -8,8 +8,10 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use super::{Anchors, AttestationError, Attested, BootState, KeyAlgorithm, SecurityLevel, hex};
-use crate::device::{DeviceRecord, agreement_key};
+use super::{
+    Anchors, AttestationError, Attested, BootState, KeyAlgorithm, SecurityLevel, Verified, hex,
+};
+use crate::device::{DeviceKind, DeviceRecord, agreement_key, yubikey_agreement_key};
 use crate::log::OrgState;
 use crate::policy::{Protection, Scope};
 
@@ -21,7 +23,9 @@ pub const MAX_BOOT_KEYS: usize = 32;
 pub enum Level {
     #[default]
     None,
-    /// Both device keys were generated in secure hardware.
+    /// Both device keys were generated in secure hardware; for a CLI with
+    /// an age-plugin-yubikey identity, whose signing key lives in a file,
+    /// the agreement key that opens store keys.
     Hardware,
     /// `Hardware`, on a phone whose locked bootloader verified the operating
     /// system with the manufacturer's key or with a key the organization
@@ -146,6 +150,21 @@ fn booted(requirement: &Requirement, attested: &Attested) -> bool {
     })
 }
 
+/// Whether `attested` is the key of the agreement `recipient`: an X25519
+/// age or HPKE key, or the P-256 key of an age-plugin-yubikey recipient.
+#[must_use]
+pub fn attests_recipient(attested: &Attested, kind: DeviceKind, recipient: &str) -> bool {
+    match attested.algorithm {
+        KeyAlgorithm::X25519 => {
+            agreement_key(kind, recipient).is_some_and(|key| attested.key == key)
+        }
+        KeyAlgorithm::P256 => yubikey_agreement_key(kind, recipient).is_some_and(|key| {
+            p256::PublicKey::from_sec1_bytes(&attested.key).is_ok_and(|point| point == key)
+        }),
+        KeyAlgorithm::Ed25519 | KeyAlgorithm::Other => false,
+    }
+}
+
 /// Checks `device` against `requirement` at `now` (seconds since the Unix
 /// epoch). Machine users' devices are exempt, as they are from
 /// `key_protection`.
@@ -163,22 +182,22 @@ pub fn check(
         return Ok(());
     }
     let evidence = device.attestation.as_ref().ok_or(Shortfall::Missing)?;
-    let (signing, agreement) = super::verify(evidence, anchors, now).map_err(Shortfall::Invalid)?;
-    let agreement_key = agreement_key(device.kind, &device.recipient);
-    if signing.algorithm != KeyAlgorithm::Ed25519
-        || signing.key != device.signing_key.0
-        || agreement.algorithm != KeyAlgorithm::X25519
-        || agreement_key.is_none_or(|key| agreement.key != key)
-    {
+    let Verified { signing, agreement } =
+        super::verify(evidence, anchors, now).map_err(Shortfall::Invalid)?;
+    let agreement_matches = attests_recipient(&agreement, device.kind, &device.recipient);
+    let signing_matches = signing.as_ref().is_none_or(|signing| {
+        signing.algorithm == KeyAlgorithm::Ed25519 && signing.key == device.signing_key.0
+    });
+    if !agreement_matches || !signing_matches {
         return Err(Shortfall::ForeignKeys);
     }
-    if signing.security < SecurityLevel::TrustedEnvironment
-        || agreement.security < SecurityLevel::TrustedEnvironment
-    {
+    let attested = || signing.iter().chain(std::iter::once(&agreement));
+    if attested().any(|key| key.security < SecurityLevel::TrustedEnvironment) {
         return Err(Shortfall::Software);
     }
+    // A YubiKey has no boot to report, so only a phone meets `verified_boot`.
     if requirement.level == Level::VerifiedBoot
-        && !(booted(requirement, &signing) && booted(requirement, &agreement))
+        && !(signing.is_some() && attested().all(|key| booted(requirement, key)))
     {
         return Err(Shortfall::Boot);
     }

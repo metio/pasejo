@@ -151,6 +151,11 @@ pub struct ServerRegistration {
     /// Organizations whose genesis this device pinned
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orgs: Vec<OrgRegistration>,
+
+    /// The hardware attestation of the recipient, carried into every
+    /// enrollment of the device
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
 }
 
 /// An organization and the hash of its genesis entry.

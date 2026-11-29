@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! Hardware attestations of device keys: a pure verifier of Android Key
-//! Attestation chains against bundled roots and a bundled revocation list.
+//! Hardware attestations of device keys, verified against bundled anchors.
+//!
+//! Android Key Attestation chains are checked against Google's roots and
+//! revocation list, YubiKey PIV attestations against Yubico's anchors.
 //!
 //! A chain proves where its leaf key was generated and what the bootloader
 //! reported at that moment. It proves nothing about the code running now.
@@ -40,13 +42,18 @@ const P256: &str = "1.2.840.10045.3.1.7";
 const P384: &str = "1.3.132.0.34";
 const ED25519: &str = "1.3.101.112";
 const X25519: &str = "1.3.101.110";
+/// The PIN and touch policies of a key a YubiKey attests, which only its
+/// PIV attestation certificates carry.
+const PIV_POLICY: &str = "1.3.6.1.4.1.41482.3.8";
 
 /// The attestation evidence of one device: per key, the chain as base64 DER
 /// certificates, leaf first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAttestation {
-    /// `android` for Android Key Attestation.
+    /// `android` for Android Key Attestation of both keys, `yubikey-piv`
+    /// for a YubiKey PIV attestation of the agreement key alone.
     pub platform: String,
+    /// Empty for `yubikey-piv`: the CLI's signing key lives in a file.
     pub signing: Vec<String>,
     pub agreement: Vec<String>,
 }
@@ -57,6 +64,7 @@ pub struct DeviceAttestation {
 pub enum SecurityLevel {
     Software,
     TrustedEnvironment,
+    /// A discrete secure element: Android's StrongBox, or a YubiKey.
     StrongBox,
 }
 
@@ -90,7 +98,8 @@ pub struct RootOfTrust {
 pub enum KeyAlgorithm {
     Ed25519,
     X25519,
-    /// Any other algorithm, such as the P-256 keys of older devices.
+    /// NIST P-256, the curve of age-plugin-yubikey identities.
+    P256,
     Other,
 }
 
@@ -100,7 +109,8 @@ pub struct Attested {
     /// The weaker of the attestation's and the key store's security level.
     pub security: SecurityLevel,
     pub algorithm: KeyAlgorithm,
-    /// The leaf's public key: 32 bytes for Ed25519 and X25519.
+    /// The leaf's public key: 32 bytes for Ed25519 and X25519, a SEC1
+    /// point for P-256.
     pub key: Vec<u8>,
     pub challenge: Vec<u8>,
     /// Present when the secure hardware enforces it.
@@ -128,8 +138,10 @@ pub enum AttestationError {
     MisplacedKeyDescription,
     #[error("the key was imported, not generated in the key store")]
     Imported,
-    #[error("the platform {0} is unknown")]
+    #[error("the platform {0} is unknown, or its evidence has the wrong shape")]
     Platform(String),
+    #[error("the leaf is no YubiKey PIV attestation")]
+    NotPiv,
 }
 
 /// The trust anchors and revocations a verification uses.
@@ -137,6 +149,10 @@ pub enum AttestationError {
 pub struct Anchors {
     roots: Vec<Vec<u8>>,
     revoked: BTreeSet<String>,
+    /// The certificates that sign YubiKey PIV attestation certificates.
+    /// They stay apart from `roots`, so a Yubico anchor never vouches for
+    /// an Android chain and a Google root never for a YubiKey.
+    yubico: Vec<Certificate>,
 }
 
 impl Anchors {
@@ -160,6 +176,11 @@ impl Anchors {
             revoked: revoked::GOOGLE
                 .iter()
                 .map(|serial| (*serial).to_owned())
+                .collect(),
+            yubico: roots::YUBICO_PIV
+                .iter()
+                .filter_map(|anchor| STANDARD.decode(anchor).ok())
+                .filter_map(|der| Certificate::from_der(&der).ok())
                 .collect(),
         }
     }
@@ -188,22 +209,7 @@ pub fn verify_android(
     anchors: &Anchors,
     now: u64,
 ) -> Result<Attested, AttestationError> {
-    if chain.is_empty() || chain.len() > MAX_CHAIN {
-        return Err(AttestationError::Shape);
-    }
-    let certificates = chain
-        .iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let der = STANDARD
-                .decode(text)
-                .map_err(|_| AttestationError::Encoding(index))?;
-            if der.len() > MAX_CERTIFICATE {
-                return Err(AttestationError::Shape);
-            }
-            Certificate::from_der(&der).map_err(|_| AttestationError::Encoding(index))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let certificates = certificates(chain)?;
     let last = certificates.last().ok_or(AttestationError::Shape)?;
     let anchor = last
         .tbs_certificate
@@ -214,10 +220,7 @@ pub fn verify_android(
         return Err(AttestationError::UnknownRoot);
     }
     for (index, certificate) in certificates.iter().enumerate() {
-        let validity = &certificate.tbs_certificate.validity;
-        let from = validity.not_before.to_unix_duration().as_secs();
-        let until = validity.not_after.to_unix_duration().as_secs();
-        if now < from || now > until {
+        if !valid_at(certificate, now) {
             return Err(AttestationError::Expired(index));
         }
         if anchors.revoked.contains(&serial(
@@ -237,32 +240,158 @@ pub fn verify_android(
     let description = key_description(leaf).ok_or(AttestationError::KeyDescription)?;
     let mut attested = parse_key_description(description)?;
     let spki = &leaf.tbs_certificate.subject_public_key_info;
-    attested.algorithm = match spki.algorithm.oid.to_string().as_str() {
-        ED25519 => KeyAlgorithm::Ed25519,
-        X25519 => KeyAlgorithm::X25519,
-        _ => KeyAlgorithm::Other,
-    };
+    attested.algorithm = algorithm(leaf);
     attested.key = spki.subject_public_key.raw_bytes().to_vec();
     Ok(attested)
 }
 
-/// Verifies both chains of `attestation` at `now`.
+/// Verifies a YubiKey PIV attestation `chain` (base64 DER, leaf first).
+///
+/// The chain holds the attestation certificate of one slot and the
+/// YubiKey's own attestation certificate from slot `f9`, which one of
+/// Yubico's anchors signed. The YubiKey generated the leaf key itself; PIV
+/// refuses to attest an imported key.
 ///
 /// # Errors
 ///
-/// Fails for an unknown platform and like [`verify_android`].
+/// Fails when any certificate is malformed, expired or not signed by the
+/// next, when no Yubico anchor signed the last, and when the leaf carries
+/// no PIN and touch policy.
+pub fn verify_piv(
+    chain: &[String],
+    anchors: &Anchors,
+    now: u64,
+) -> Result<Attested, AttestationError> {
+    let certificates = certificates(chain)?;
+    for (index, certificate) in certificates.iter().enumerate() {
+        if !valid_at(certificate, now) {
+            return Err(AttestationError::Expired(index));
+        }
+        match certificates.get(index + 1) {
+            Some(issuer) if !signed_by(certificate, issuer) => {
+                return Err(AttestationError::Signature(index));
+            }
+            Some(_) => {}
+            None => {
+                if !anchors
+                    .yubico
+                    .iter()
+                    .any(|anchor| valid_at(anchor, now) && signed_by(certificate, anchor))
+                {
+                    return Err(AttestationError::UnknownRoot);
+                }
+            }
+        }
+    }
+    let leaf = &certificates[0];
+    let policy = leaf
+        .tbs_certificate
+        .extensions
+        .as_ref()
+        .and_then(|extensions| {
+            extensions
+                .iter()
+                .find(|extension| extension.extn_id.to_string() == PIV_POLICY)
+        })
+        .ok_or(AttestationError::NotPiv)?;
+    if policy.extn_value.as_bytes().len() != 2 {
+        return Err(AttestationError::NotPiv);
+    }
+    Ok(Attested {
+        security: SecurityLevel::StrongBox,
+        algorithm: algorithm(leaf),
+        key: leaf
+            .tbs_certificate
+            .subject_public_key_info
+            .subject_public_key
+            .raw_bytes()
+            .to_vec(),
+        challenge: Vec::new(),
+        root_of_trust: None,
+    })
+}
+
+/// The certificates of `chain`, with its shape checked.
+fn certificates(chain: &[String]) -> Result<Vec<Certificate>, AttestationError> {
+    if chain.is_empty() || chain.len() > MAX_CHAIN {
+        return Err(AttestationError::Shape);
+    }
+    chain
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let der = STANDARD
+                .decode(text)
+                .map_err(|_| AttestationError::Encoding(index))?;
+            if der.len() > MAX_CERTIFICATE {
+                return Err(AttestationError::Shape);
+            }
+            Certificate::from_der(&der).map_err(|_| AttestationError::Encoding(index))
+        })
+        .collect()
+}
+
+fn valid_at(certificate: &Certificate, now: u64) -> bool {
+    let validity = &certificate.tbs_certificate.validity;
+    let from = validity.not_before.to_unix_duration().as_secs();
+    let until = validity.not_after.to_unix_duration().as_secs();
+    from <= now && now <= until
+}
+
+fn algorithm(certificate: &Certificate) -> KeyAlgorithm {
+    let spki = &certificate.tbs_certificate.subject_public_key_info;
+    match spki.algorithm.oid.to_string().as_str() {
+        ED25519 => KeyAlgorithm::Ed25519,
+        X25519 => KeyAlgorithm::X25519,
+        EC_PUBLIC_KEY
+            if spki
+                .algorithm
+                .parameters
+                .as_ref()
+                .and_then(|parameters| {
+                    parameters
+                        .decode_as::<x509_cert::der::asn1::ObjectIdentifier>()
+                        .ok()
+                })
+                .is_some_and(|curve| curve.to_string() == P256) =>
+        {
+            KeyAlgorithm::P256
+        }
+        _ => KeyAlgorithm::Other,
+    }
+}
+
+/// What a device's attestation says about its keys: the signing key's
+/// attestation, absent where the platform cannot attest it, and the
+/// agreement key's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    pub signing: Option<Attested>,
+    pub agreement: Attested,
+}
+
+/// Verifies the chains of `attestation` at `now`.
+///
+/// # Errors
+///
+/// Fails for an unknown platform, for a `yubikey-piv` attestation that
+/// carries a signing chain, and like [`verify_android`] and [`verify_piv`].
 pub fn verify(
     attestation: &DeviceAttestation,
     anchors: &Anchors,
     now: u64,
-) -> Result<(Attested, Attested), AttestationError> {
-    if attestation.platform != "android" {
-        return Err(AttestationError::Platform(attestation.platform.clone()));
+) -> Result<Verified, AttestationError> {
+    match attestation.platform.as_str() {
+        "android" => Ok(Verified {
+            signing: Some(verify_android(&attestation.signing, anchors, now)?),
+            agreement: verify_android(&attestation.agreement, anchors, now)?,
+        }),
+        "yubikey-piv" if attestation.signing.is_empty() => Ok(Verified {
+            signing: None,
+            agreement: verify_piv(&attestation.agreement, anchors, now)?,
+        }),
+        _ => Err(AttestationError::Platform(attestation.platform.clone())),
     }
-    Ok((
-        verify_android(&attestation.signing, anchors, now)?,
-        verify_android(&attestation.agreement, anchors, now)?,
-    ))
 }
 
 /// A serial number as Google's revocation list writes it.

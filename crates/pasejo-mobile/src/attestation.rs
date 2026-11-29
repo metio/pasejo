@@ -7,7 +7,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pasejo_protocol::attestation::{
-    Anchors, Attested, BootState, DeviceAttestation, SecurityLevel, verify,
+    Anchors, Attested, BootState, DeviceAttestation, SecurityLevel, Verified, verify,
 };
 
 /// The attestation of the device keys as the server will judge it.
@@ -71,7 +71,12 @@ pub fn attestation_report(
         agreement: encode(&agreement_chain),
     };
     match verify(&attestation, &Anchors::bundled(), now_seconds) {
-        Ok((signing, agreement)) => report(&signing, &agreement),
+        Ok(Verified {
+            signing: Some(signing),
+            agreement,
+        }) => report(&signing, &agreement),
+        // An Android attestation always carries the signing key's chain.
+        Ok(Verified { signing: None, .. }) => missing_signing_report(),
         Err(error) => AttestationReport {
             problem: Some(error.to_string()),
             security: None,
@@ -79,6 +84,16 @@ pub fn attestation_report(
             locked: false,
             boot_key: None,
         },
+    }
+}
+
+fn missing_signing_report() -> AttestationReport {
+    AttestationReport {
+        problem: Some("the attestation carries no signing key".to_owned()),
+        security: None,
+        boot_state: None,
+        locked: false,
+        boot_key: None,
     }
 }
 

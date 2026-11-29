@@ -100,6 +100,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
                 .workload_token
                 .clone_from(&workload_token);
         }
+        if let Some(path) = &args.attestation {
+            let attestation =
+                crate::remote::attestation::read(path, &configuration.servers[index].recipient)?;
+            configuration.servers[index].attestation = Some(attestation);
+        }
         index
     } else {
         let recipient = match &args.recipient {
@@ -107,6 +112,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             None => derive_recipient(&configuration)?,
         };
         crate::remote::funnel::validate_recipient(&recipient)?;
+        let attestation = args
+            .attestation
+            .as_deref()
+            .map(|path| crate::remote::attestation::read(path, &recipient))
+            .transpose()?;
         let device = Id::random();
         DeviceFiles::new(device)?.create_signing_key()?;
         configuration.servers.push(ServerRegistration {
@@ -117,6 +127,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             checkpoint_key: String::new(),
             workload_token,
             orgs: Vec::new(),
+            attestation,
         });
         configuration.servers.len() - 1
     };

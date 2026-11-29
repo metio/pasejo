@@ -13,10 +13,10 @@ Device posture turns the protection a device declares when it enrolls (see [Key 
 |---|---|---|
 | Android | the Android Key Attestation certificate chain of each device key, rooted in Google's attestation roots | the key's security level (TEE or StrongBox), that it cannot be exported, the verified boot state and the verified boot key |
 | GrapheneOS | the same chain, with the verified boot key checked against the key GrapheneOS publishes | that the phone runs a GrapheneOS build signed by GrapheneOS |
-| CLI with age-plugin-yubikey | the YubiKey PIV attestation of the slot holding the age identity, chained to Yubico's PIV root | that the agreement key was generated on a YubiKey and its PIN and touch policies |
+| CLI with age-plugin-yubikey | the YubiKey PIV attestation of the slot holding the age identity and the YubiKey's `f9` certificate, signed by Yubico's PIV root or one of its PIV attestation intermediates | that the agreement key was generated on a YubiKey; the leaf also carries its PIN and touch policies, which no key reads yet |
 | browser, file identities | none | nothing; they cannot attest |
 
-The CLI's signing key lives in a file even with a YubiKey identity, so a CLI attestation covers the agreement key only. That is the key that opens store keys, which is what `key_protection` protects.
+The CLI's signing key lives in a file even with a YubiKey identity, so a CLI attestation covers the agreement key only. That is the key that opens store keys, which is what `key_protection` protects. A YubiKey has no boot to report, so a CLI meets `hardware` and never `verified_boot`. The verifier anchors on the PIV root and the PIV attestation intermediates rather than on `Yubico Attestation Root 1`, which also signs FIDO, OpenPGP and Secure Domain attestations. `server login --attestation` reads the chain from a PEM file, checks it against the device's recipient and keeps it with the server registration, so every later enrollment carries it.
 
 ## Protocol
 

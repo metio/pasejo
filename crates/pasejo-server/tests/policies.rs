@@ -885,4 +885,60 @@ mod attestation {
         harness.advance(3_601_000);
         assert!(actions().await.contains(&aged));
     }
+
+    /// An age-plugin-yubikey recipient for a fresh P-256 key, and the key.
+    fn yubikey() -> (String, p256::PublicKey) {
+        use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+        let key = p256::PublicKey::from(
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key(),
+        );
+        let recipient = bech32::encode::<bech32::Bech32>(
+            bech32::Hrp::parse("age1yubikey").unwrap(),
+            key.to_encoded_point(true).as_bytes(),
+        )
+        .unwrap();
+        (recipient, key)
+    }
+
+    #[tokio::test]
+    async fn a_yubikey_attests_a_cli_device_for_hardware_but_not_for_a_verified_boot() {
+        let authority = Authority::new();
+        let harness = harness(&authority).await;
+        let alice = harness.member("alice").await;
+        let org = harness.org(&alice, Settings::default()).await;
+        let require = |level: &str| {
+            patch(
+                &[("attestation_required", Scope::Server, json!(level))],
+                &[],
+            )
+        };
+        alice
+            .append(org, require("hardware"))
+            .await
+            .ok::<Appended>();
+        let now = harness.now() / 1000;
+        let piv = |key: &p256::PublicKey| DeviceAttestation {
+            platform: "yubikey-piv".into(),
+            signing: Vec::new(),
+            agreement: authority.piv_chain(key, now - DAY, now + DAY),
+        };
+
+        let mut bob = harness.member("bob").await;
+        let (recipient, key) = yubikey();
+        bob.record.recipient = recipient;
+        bob.record.attestation = Some(piv(&yubikey().1));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+        bob.record.attestation = Some(piv(&key));
+        bob.enroll(org).await.ok::<Value>();
+
+        alice
+            .append(org, require("verified_boot"))
+            .await
+            .ok::<Appended>();
+        let mut carol = harness.member("carol").await;
+        let (recipient, key) = yubikey();
+        carol.record.recipient = recipient;
+        carol.record.attestation = Some(piv(&key));
+        refused_by(&carol.enroll(org).await, "attestation_required");
+    }
 }

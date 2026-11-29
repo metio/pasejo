@@ -268,6 +268,11 @@ error-remote-bad-request = 服务器未接受该请求。
 error-remote-checkpoint-key-changed = { $url } 的检查点密钥与首次登录时固定的密钥不同。服务器可能已被替换；请在再次登录前询问其运维人员。
 error-remote-concurrent-change = 其他人同时修改了 '{ $name }'。请重新运行该命令，将您的更改应用到新版本。
 error-remote-conflict = 服务器上有更新的版本。请重新运行该命令。
+error-remote-attestation-file = { $reason ->
+        [unreadable] { $file } 中没有 PEM 证书。
+        [foreign] { $file } 中的认证针对的不是接收者 { $recipient } 的密钥。
+       *[invalid] { $file } 中的认证无法用 Yubico 的 PIV 锚点验证。
+    }
 error-remote-device-attestation = { $device } 不满足组织要求的认证:{ $reason ->
         [missing] 它没有提供密钥的认证。
         [invalid] 它的认证无法验证。

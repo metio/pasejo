@@ -40,11 +40,13 @@ url = { version = "2.5.4", features = ["serde"] }
 zeroize = { version = "1.8.2" }
 
 [dev-dependencies]
+bech32 = { version = "0.11.1" }
 age = { version = "0.12.0", default-features = false }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core", "pkcs8"] }
 pasejo-bridge = { path = "../pasejo-bridge" }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-mobile = { path = "../pasejo-mobile" }
 pasejo-protocol = { path = "../pasejo-protocol", features = ["testing"] }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "std"] }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 tempfile = { version = "3.23.0" }

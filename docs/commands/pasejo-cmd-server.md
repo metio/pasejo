@@ -23,6 +23,16 @@ Options:
 
 `server login URL` creates the device on first use: a random device identifier, an Ed25519 signing key kept mode `0600` in the data directory, and the age recipient the server encrypts store keys to. The recipient is `--recipient`, or else the recipient of the first global identity pasejo can derive one from (an X25519 identity, or an SSH key with a `.pub` file beside it); X25519, SSH and plugin recipients are accepted. `--label` names the device for approvers and defaults to the host name.
 
+`--attestation FILE` attests an age-plugin-yubikey recipient for organizations that set `attestation_required=hardware`. The file holds two PEM certificates: the attestation certificate of the slot that holds the identity, then the YubiKey's own attestation certificate from slot `f9`. With [ykman](https://developers.yubico.com/yubikey-manager/), for the identity in retired slot 1 (`82`, the slot `age-plugin-yubikey --list` calls `Slot: 1`):
+
+```shell
+ykman piv keys attest 82 - > attestation.pem
+ykman piv certificates export f9 - >> attestation.pem
+pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation attestation.pem
+```
+
+pasejo checks the chain against Yubico's PIV anchors and refuses a file that attests another key than the recipient. The attestation is kept with the server registration and goes with every later `org create` and `org join`; passing `--attestation` to `server login` for a registered server replaces it. Enrollments made before keep the attestation they carried.
+
 Without `--workload-token`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the device's fingerprint, which an approver compares before admitting the device to an organization. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
 
 With `--emergency`, a device that is already registered signs in with its own signing key while the server's break-glass administrator has opened an emergency window, for example during an outage of the identity provider. The session lasts at most one hour and never outlasts the window. The window admits only devices that are active in an organization, so it creates no new trust, and a new installation cannot use it.

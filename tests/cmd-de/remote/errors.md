@@ -49,4 +49,8 @@ $ pasejo org policy unset Bad_Key
 ? 1
 Error: Bad_Key ist kein Richtlinienname: Namen bestehen aus Kleinbuchstaben, Ziffern und Unterstrichen und beginnen mit einem Buchstaben.
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem enthält keine PEM-Zertifikate.
+
 ```

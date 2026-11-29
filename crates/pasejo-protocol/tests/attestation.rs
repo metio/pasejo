@@ -42,7 +42,7 @@ fn an_x25519_key_and_a_strongbox_key_attest_their_levels() {
     assert_eq!(agreement.security, SecurityLevel::TrustedEnvironment);
     let strongbox = verify_android(&chain("p256-strongbox"), &Anchors::bundled(), NOW).unwrap();
     assert_eq!(strongbox.security, SecurityLevel::StrongBox);
-    assert_eq!(strongbox.algorithm, KeyAlgorithm::Other);
+    assert_eq!(strongbox.algorithm, KeyAlgorithm::P256);
 }
 
 #[test]
@@ -52,9 +52,9 @@ fn both_chains_of_a_device_verify_together() {
         signing: chain("ed25519-tee"),
         agreement: chain("x25519-tee"),
     };
-    let (signing, agreement) = verify(&attestation, &Anchors::bundled(), NOW).unwrap();
-    assert_eq!(signing.algorithm, KeyAlgorithm::Ed25519);
-    assert_eq!(agreement.algorithm, KeyAlgorithm::X25519);
+    let verified = verify(&attestation, &Anchors::bundled(), NOW).unwrap();
+    assert_eq!(verified.signing.unwrap().algorithm, KeyAlgorithm::Ed25519);
+    assert_eq!(verified.agreement.algorithm, KeyAlgorithm::X25519);
     let other = DeviceAttestation {
         platform: "yubikey-piv".into(),
         ..attestation
@@ -135,7 +135,8 @@ fn malformed_chains_are_refused() {
 mod authority {
     use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
     use pasejo_protocol::attestation::{
-        AttestationError, BootState, KeyAlgorithm, SecurityLevel, verify_android,
+        Anchors, AttestationError, BootState, DeviceAttestation, KeyAlgorithm, SecurityLevel,
+        verify, verify_android, verify_piv,
     };
 
     use super::NOW;
@@ -183,5 +184,75 @@ mod authority {
         let attested = verify_android(&chain, &authority.anchors(), NOW).unwrap();
         assert_eq!(attested.security, SecurityLevel::Software);
         assert_eq!(attested.root_of_trust, None);
+    }
+
+    fn yubikey() -> p256::PublicKey {
+        p256::PublicKey::from(
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key(),
+        )
+    }
+
+    #[test]
+    fn a_yubikey_chain_verifies_only_as_piv_and_only_under_its_anchors() {
+        let authority = Authority::new();
+        let key = yubikey();
+        let chain = authority.piv_chain(&key, NOW - DAY, NOW + DAY);
+        let attested = verify_piv(&chain, &authority.anchors(), NOW).unwrap();
+        assert_eq!(attested.algorithm, KeyAlgorithm::P256);
+        assert_eq!(attested.security, SecurityLevel::StrongBox);
+        assert_eq!(
+            p256::PublicKey::from_sec1_bytes(&attested.key).unwrap(),
+            key
+        );
+        assert_eq!(attested.root_of_trust, None);
+        assert_eq!(
+            verify_piv(&chain, &Anchors::bundled(), NOW),
+            Err(AttestationError::UnknownRoot)
+        );
+        assert_eq!(
+            verify_piv(&chain, &authority.anchors(), NOW + 2 * DAY),
+            Err(AttestationError::Expired(0))
+        );
+        assert_eq!(
+            verify_android(&chain, &authority.anchors(), NOW),
+            Err(AttestationError::UnknownRoot)
+        );
+        let android = authority.chain(
+            LeafKey::X25519([6; 32]),
+            &Description::verified(),
+            NOW - DAY,
+            NOW + DAY,
+        );
+        assert_eq!(
+            verify_piv(&android, &authority.anchors(), NOW),
+            Err(AttestationError::NotPiv)
+        );
+        let reversed: Vec<String> = chain.iter().rev().cloned().collect();
+        assert_eq!(
+            verify_piv(&reversed, &authority.anchors(), NOW),
+            Err(AttestationError::Signature(0))
+        );
+    }
+
+    #[test]
+    fn a_yubikey_attests_the_agreement_key_alone() {
+        let authority = Authority::new();
+        let chain = authority.piv_chain(&yubikey(), NOW - DAY, NOW + DAY);
+        let attestation = DeviceAttestation {
+            platform: "yubikey-piv".into(),
+            signing: Vec::new(),
+            agreement: chain.clone(),
+        };
+        let verified = verify(&attestation, &authority.anchors(), NOW).unwrap();
+        assert_eq!(verified.signing, None);
+        assert_eq!(verified.agreement.algorithm, KeyAlgorithm::P256);
+        let with_signing = DeviceAttestation {
+            signing: chain,
+            ..attestation
+        };
+        assert_eq!(
+            verify(&with_signing, &authority.anchors(), NOW),
+            Err(AttestationError::Platform("yubikey-piv".into()))
+        );
     }
 }

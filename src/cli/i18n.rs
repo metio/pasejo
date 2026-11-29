@@ -1170,6 +1170,13 @@ fl_string!(
 );
 fl_string!(error_remote_conflict, "error-remote-conflict");
 fl_string!(
+    error_remote_attestation_file,
+    "error-remote-attestation-file",
+    file,
+    reason,
+    recipient
+);
+fl_string!(
     error_remote_device_attestation,
     "error-remote-device-attestation",
     device,

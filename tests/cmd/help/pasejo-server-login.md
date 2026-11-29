@@ -14,6 +14,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --attestation <ATTESTATION>
+          A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...
@@ -41,6 +43,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --attestation <ATTESTATION>
+          A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...
@@ -68,6 +72,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --attestation <ATTESTATION>
+          A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --emergency
           Sign in with this device's key while the server's emergency window is open, without the identity provider
   -v, --verbose...
