@@ -328,7 +328,10 @@ remote-action-join-member = aggiungere { $email } come membro
 remote-action-remove-member = rimuovere { $user } dall'organizzazione
 remote-action-revoke-grant = revocare il permesso di { $principal } sull'archivio { $store }
 remote-action-rotate-epoch = ruotare le chiavi dell'archivio { $store }
-remote-action-replace-device = sostituire il dispositivo { $device } di { $user }, la cui protezione delle chiavi non soddisfa la policy key_protection
+remote-action-replace-device = { $reason ->
+        [attestation-age] sostituire il dispositivo { $device } di { $user }, aggiunto da più tempo di quanto consenta la policy attestation_max_age_seconds
+       *[key-protection] sostituire il dispositivo { $device } di { $user }, la cui protezione delle chiavi non soddisfa la policy key_protection
+    }
 remote-action-sync-team = aggiornare i membri del team { $team }
 remote-action-wrap-keys = dare a { $count } dispositivi le chiavi dell'archivio { $store }
 remote-device-state-active = attivo

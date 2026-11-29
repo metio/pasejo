@@ -328,7 +328,10 @@ remote-action-join-member = 将 { $email } 添加为成员
 remote-action-remove-member = 将 { $user } 移出组织
 remote-action-revoke-grant = 撤销 { $principal } 对存储 { $store } 的授权
 remote-action-rotate-epoch = 轮换存储 { $store } 的密钥
-remote-action-replace-device = 替换 { $user } 的设备 { $device },其密钥保护未达到 key_protection 策略
+remote-action-replace-device = { $reason ->
+        [attestation-age] 替换 { $user } 的设备 { $device },其加入时间已超过 attestation_max_age_seconds 策略允许的期限
+       *[key-protection] 替换 { $user } 的设备 { $device },其密钥保护未达到 key_protection 策略
+    }
 remote-action-sync-team = 更新团队 { $team } 的成员
 remote-action-wrap-keys = 向 { $count } 台设备提供存储 { $store } 的密钥
 remote-device-state-active = 已启用

@@ -328,7 +328,10 @@ remote-action-join-member = { $email } をメンバーとして追加
 remote-action-remove-member = { $user } を組織から削除
 remote-action-revoke-grant = ストア { $store } に対する { $principal } の権限を取り消し
 remote-action-rotate-epoch = ストア { $store } の鍵をローテーション
-remote-action-replace-device = { $user } のデバイス { $device } を置き換える(鍵の保護が key_protection ポリシーを満たしていません)
+remote-action-replace-device = { $reason ->
+        [attestation-age] { $user } のデバイス { $device } を置き換える(追加されてから attestation_max_age_seconds ポリシーが認める期間を超えています)
+       *[key-protection] { $user } のデバイス { $device } を置き換える(鍵の保護が key_protection ポリシーを満たしていません)
+    }
 remote-action-sync-team = チーム { $team } のメンバーを更新
 remote-action-wrap-keys = { $count } 台のデバイスにストア { $store } の鍵を渡す
 remote-device-state-active = 有効

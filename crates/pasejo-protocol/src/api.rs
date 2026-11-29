@@ -448,13 +448,36 @@ pub enum Action {
     CosignCheckpoint {
         seq: u64,
     },
-    /// A device whose protection falls short of `key_protection`: it holds
-    /// no keys of new epochs until an admin revokes it and its owner enrolls
-    /// one that meets the policy.
+    /// A device to replace with a new one: its protection falls short of
+    /// `key_protection`, and it holds no keys of new epochs until an admin
+    /// revokes it and its owner enrolls one that meets the policy, or it
+    /// was added longer ago than `attestation_max_age_seconds` allows.
     ReplaceDevice {
         device: Id,
         user: Id,
+        /// Absent from servers that list only `key_protection`.
+        #[serde(default)]
+        reason: ReplaceReason,
     },
+}
+
+/// Why a device is listed for replacement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplaceReason {
+    #[default]
+    KeyProtection,
+    AttestationAge,
+}
+
+impl ReplaceReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::KeyProtection => "key-protection",
+            Self::AttestationAge => "attestation-age",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

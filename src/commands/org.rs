@@ -604,7 +604,8 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
         Action::ReplaceDevice {
             device,
             user: owner,
-        } => i18n::remote_action_replace_device(&device.to_string(), &user(owner)),
+            reason,
+        } => i18n::remote_action_replace_device(&device.to_string(), &user(owner), reason.as_str()),
     }
 }
 

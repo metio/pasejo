@@ -10,7 +10,8 @@ mod common;
 use common::{Client, Harness, Options};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Action, Actions, Append, Appended, Cosign, CreateOrg, ErrorBody, Proposal, ServerInfo,
+    Action, Actions, Append, Appended, Cosign, CreateOrg, ErrorBody, Proposal, ReplaceReason,
+    ServerInfo,
 };
 use pasejo_protocol::encoding::Fixed;
 use pasejo_protocol::envelope::{Context, Signature, sign};
@@ -88,6 +89,7 @@ async fn the_server_refuses_policies_it_does_not_know_or_cannot_parse() {
         ("attestation_required", Scope::Server, json!("always")),
         ("attestation_boot_keys", Scope::Server, json!([])),
         ("attestation_boot_keys", Scope::Server, json!(["ABCD"])),
+        ("attestation_max_age_seconds", Scope::Server, json!(60)),
         ("clipboard_clear_seconds", Scope::Client, json!(2)),
         ("clipboard_allowed", Scope::Server, json!(false)),
     ] {
@@ -109,7 +111,7 @@ async fn the_server_refuses_policies_it_does_not_know_or_cannot_parse() {
         .filter(|event| event.action == "log.append" && event.outcome == "denied")
         .filter_map(|event| event.detail.as_deref())
         .collect();
-    assert_eq!(refused.len(), 7, "{refused:?}");
+    assert_eq!(refused.len(), 8, "{refused:?}");
     assert!(
         refused[0].starts_with("org.policy: set org_future: ")
             && refused[0].contains("the policy org_future is unknown"),
@@ -421,6 +423,7 @@ async fn devices_short_of_the_key_protection_policy_are_refused_and_replaced() {
     assert!(actions.actions.contains(&Action::ReplaceDevice {
         device: alice.record.id,
         user: alice.user(),
+        reason: ReplaceReason::KeyProtection,
     }));
     assert!(
         actions
@@ -847,5 +850,39 @@ mod attestation {
             &Description::verified(),
         ));
         carol.enroll(org).await.ok::<Value>();
+    }
+
+    #[tokio::test]
+    async fn a_device_older_than_the_attestation_max_age_is_listed_for_replacement() {
+        let authority = Authority::new();
+        let harness = harness(&authority).await;
+        let alice = harness.member("alice").await;
+        let org = harness.org(&alice, Settings::default()).await;
+        let actions = || async {
+            alice
+                .client
+                .get(&format!("/v1/orgs/{org}/actions"))
+                .await
+                .ok::<Actions>()
+                .actions
+        };
+        let aged = Action::ReplaceDevice {
+            device: alice.record.id,
+            user: alice.user(),
+            reason: ReplaceReason::AttestationAge,
+        };
+        alice
+            .append(
+                org,
+                patch(
+                    &[("attestation_max_age_seconds", Scope::Server, json!(3600))],
+                    &[],
+                ),
+            )
+            .await
+            .ok::<Appended>();
+        assert!(!actions().await.contains(&aged));
+        harness.advance(3_601_000);
+        assert!(actions().await.contains(&aged));
     }
 }

@@ -328,7 +328,10 @@ remote-action-join-member = ajouter { $email } comme membre
 remote-action-remove-member = retirer { $user } de l'organisation
 remote-action-revoke-grant = révoquer l'accès de { $principal } au coffre { $store }
 remote-action-rotate-epoch = renouveler les clés du coffre { $store }
-remote-action-replace-device = remplacer l’appareil { $device } de { $user }, dont la protection des clés ne satisfait pas la politique key_protection
+remote-action-replace-device = { $reason ->
+        [attestation-age] remplacer l’appareil { $device } de { $user }, ajouté depuis plus longtemps que ne le permet la politique attestation_max_age_seconds
+       *[key-protection] remplacer l’appareil { $device } de { $user }, dont la protection des clés ne satisfait pas la politique key_protection
+    }
 remote-action-sync-team = mettre à jour les membres de l'équipe { $team }
 remote-action-wrap-keys = donner à { $count } appareils les clés du coffre { $store }
 remote-device-state-active = actif
