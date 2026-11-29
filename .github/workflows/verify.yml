@@ -94,6 +94,48 @@ jobs:
         run: cargo test --package pasejo-server
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+  # The Quint model of the mobile core's file stores (crates/pasejo-mobile/
+  # model). No fixed seed: every run explores new paths, and a violation or a
+  # failed replay prints the seed that reproduces it.
+  model:
+    name: File-store model
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: model-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: metio/ci/breto@4ffe6343c7dad75502de503165b853f1959afc8c # 2026.11.21090200
+        with:
+          registries: github:metio/toolchains
+      - name: Install Quint
+        working-directory: crates/pasejo-mobile/model
+        run: npm ci
+      - name: Type-check the model
+        working-directory: crates/pasejo-mobile/model
+        run: npm run typecheck
+      - name: Run the model's tests
+        working-directory: crates/pasejo-mobile/model
+        run: npm test
+      - name: Simulate the model and check its invariants
+        working-directory: crates/pasejo-mobile/model
+        run: npm run simulate
+      - name: Replay fresh model traces against the core
+        run: |
+          set -eu
+          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
+          echo "Replaying traces of seed ${seed}"
+          crates/pasejo-mobile/model/traces.sh "${RUNNER_TEMP}/traces" "${seed}" 300
+          PASEJO_MODEL_TRACES="${RUNNER_TEMP}/traces" cargo test --package pasejo-mobile --test model_replay
   # pasejo-git sits outside the workspace with its own Cargo.lock, so the
   # workspace jobs never build it. Its SSH tests run the runner's git.
   git:
