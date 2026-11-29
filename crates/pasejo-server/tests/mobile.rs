@@ -941,3 +941,31 @@ async fn an_app_matches_hosts_whose_statement_file_names_it() {
     .unwrap();
     assert!(other.matches.is_empty());
 }
+
+/// The app joins again only while `organization()` is `None`, so a join
+/// that fails, such as without network, leaves the device unjoined and a
+/// later join enrolls it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_join_that_fails_leaves_the_device_unjoined() {
+    let harness = Harness::start().await;
+    let alice = laptop(&harness, "alice").await;
+    let org = Id::random();
+    let log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let phone = phone(&harness);
+    sync(|| phone.device.connect(None)).unwrap();
+    sign_in(&harness, &phone, "alice").await;
+    let offline = without_network(&phone.device, &phone.signer);
+    let genesis = log.genesis_hash().to_string();
+    let error = sync(|| offline.join(org.to_string(), genesis.clone())).unwrap_err();
+    assert!(matches!(error, MobileError::Network { .. }), "{error}");
+    let online = with_server(&offline, &phone.signer, &harness.url);
+    let enrollment = sync(|| online.enrollment());
+    assert_eq!(
+        None,
+        online.organization(),
+        "the failed join left the device joined but never enrolled; its enrollment reads {enrollment:?}"
+    );
+    let enrollment = sync(|| online.join(org.to_string(), genesis.clone())).unwrap();
+    assert!(enrollment.pending, "{enrollment:?}");
+    assert_eq!(Some(org.to_string()), online.organization());
+}
