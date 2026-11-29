@@ -351,11 +351,12 @@ pub enum Rejection {
     InvalidRecovery,
 }
 
-/// A device and whether it is still active.
+/// A device, whether it is still active, and when the log added it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceState {
     pub record: DeviceRecord,
     pub active: bool,
+    pub added: Millis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -604,6 +605,7 @@ impl OrgLog {
             DeviceState {
                 record: device.clone(),
                 active: true,
+                added: entry.time,
             },
         );
         let state = OrgState {
@@ -1040,6 +1042,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 DeviceState {
                     record: device.clone(),
                     active: true,
+                    added: entry.time,
                 },
             );
         }

@@ -328,7 +328,10 @@ remote-action-join-member = { $email }을(를) 구성원으로 추가
 remote-action-remove-member = { $user }을(를) 조직에서 제거
 remote-action-revoke-grant = 저장소 { $store }에 대한 { $principal }의 권한 철회
 remote-action-rotate-epoch = 저장소 { $store }의 키 교체
-remote-action-replace-device = 키 보호가 key_protection 정책에 미치지 못하는 { $user }의 기기 { $device } 교체
+remote-action-replace-device = { $reason ->
+        [attestation-age] 추가된 지 attestation_max_age_seconds 정책이 허용하는 기간을 넘긴 { $user }의 기기 { $device } 교체
+       *[key-protection] 키 보호가 key_protection 정책에 미치지 못하는 { $user }의 기기 { $device } 교체
+    }
 remote-action-sync-team = 팀 { $team }의 구성원 갱신
 remote-action-wrap-keys = 기기 { $count }대에 저장소 { $store }의 키 전달
 remote-device-state-active = 활성

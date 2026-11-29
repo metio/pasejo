@@ -40,8 +40,38 @@ pub fn parse_server(key: &str, value: &serde_json::Value) -> bool {
         "allowed_networks" => networks(value).is_some(),
         "attestation_required" => Level::parse(value).is_some(),
         "attestation_boot_keys" => parse_boot_keys(value).is_some(),
+        "attestation_max_age_seconds" => max_age(value).is_some(),
         _ => false,
     }
+}
+
+/// The shortest and longest `attestation_max_age_seconds`: an hour and a
+/// year.
+const MAX_AGE_RANGE: std::ops::RangeInclusive<u64> = 3_600..=31_536_000;
+
+/// An `attestation_max_age_seconds` value, in seconds.
+fn max_age(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|seconds| MAX_AGE_RANGE.contains(seconds))
+}
+
+/// The longest a person's device may stay before it is listed for
+/// replacement, in milliseconds.
+///
+/// It is the shorter of the organization's and the operator's
+/// `attestation_max_age_seconds`.
+#[must_use]
+pub fn attestation_max_age(config: &Config, log: &OrgLog) -> Option<u64> {
+    [
+        organization_value(log, "attestation_max_age_seconds"),
+        config.policy.get("attestation_max_age_seconds"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(max_age)
+    .min()
+    .map(|seconds| seconds * 1000)
 }
 
 /// Whether this server accepts `key` set to `value` with `scope`.
@@ -57,7 +87,10 @@ fn known(key: &str, scope: Scope, value: &serde_json::Value) -> bool {
 pub fn operator_scope(key: &str) -> Scope {
     if matches!(
         key,
-        "allowed_networks" | "attestation_required" | "attestation_boot_keys"
+        "allowed_networks"
+            | "attestation_required"
+            | "attestation_boot_keys"
+            | "attestation_max_age_seconds"
     ) {
         Scope::Server
     } else {

@@ -1479,7 +1479,8 @@ fl_string!(
     remote_action_replace_device,
     "remote-action-replace-device",
     device,
-    user
+    user,
+    reason
 );
 fl_string!(
     remote_action_rotate_epoch,

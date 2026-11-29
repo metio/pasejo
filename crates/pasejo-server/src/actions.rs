@@ -8,8 +8,9 @@ use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use pasejo_protocol::api::{Action, Actions, Decision};
+use pasejo_protocol::api::{Action, Actions, Decision, ReplaceReason};
 use pasejo_protocol::log::{OrgState, Role, StoreRole};
+use pasejo_protocol::policy::Protection;
 use pasejo_protocol::{Id, Millis};
 use sqlx::Row;
 
@@ -109,11 +110,33 @@ pub async fn compute(state: &AppState, org: Id, now: Millis) -> ApiResult<Vec<Ac
     // Devices short of `key_protection` hold no keys of new epochs, so a
     // device that holds the current one makes it stale.
     let policy = crate::policy::effective(state, &log);
+    let mut replaced = BTreeSet::new();
     for device in policy.short_devices(org_state) {
+        replaced.insert(device.id);
         actions.push(Action::ReplaceDevice {
             device: device.id,
             user: device.user,
+            reason: ReplaceReason::KeyProtection,
         });
+    }
+    // An attestation proves where keys were generated and what the phone
+    // booted then; neither platform attests an existing key afresh, so an
+    // aged attestation is renewed by a new device with new keys.
+    if let Some(max_age) = crate::policy::attestation_max_age(&state.config, &log) {
+        for device in org_state.devices.values() {
+            let person = device.record.protection != Some(Protection::Machine);
+            if device.active
+                && person
+                && !replaced.contains(&device.record.id)
+                && now.saturating_sub(device.added) > max_age
+            {
+                actions.push(Action::ReplaceDevice {
+                    device: device.record.id,
+                    user: device.record.user,
+                    reason: ReplaceReason::AttestationAge,
+                });
+            }
+        }
     }
     for (store, store_state) in &org_state.stores {
         if store_state.deleted {

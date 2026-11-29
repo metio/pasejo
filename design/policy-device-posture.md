@@ -29,11 +29,11 @@ The CLI's signing key lives in a file even with a YubiKey identity, so a CLI att
 | Key | Values | Default | Scope | Enforced by |
 |---|---|---|---|---|
 | `attestation_required` | `none`, `hardware`, `verified_boot` | `none` | `server` | the server refuses enrollments and `device.add` appends of persons' devices without a chain that proves the level; approving clients verify the chain before signing |
-| `attestation_max_age_seconds` | 3600 to 31536000 | none | `server` | the server lists devices whose last attestation is older under the pending action `replace-device`, as it lists devices short of `key_protection` |
+| `attestation_max_age_seconds` | 3600 to 31536000 | none | `server` | the server lists persons' devices added longer ago under the pending action `replace-device` with the reason `attestation-age`, beside devices short of `key_protection` |
 
 `verified_boot` needs `hardware` plus a locked bootloader and a verified boot state of `verified`, or of `self-signed` with a boot key the organization accepts. The maintainer decided on 2026-11-29 that the default is the strictest reading, which accepts only the manufacturer's verified boot, and that organizations adjust it: `attestation_boot_keys` (server scope, 1 to 32 SHA-256 digests in lowercase hexadecimal) lists the self-signed boot keys an organization accepts, such as GrapheneOS's for the phones it uses. The operator may set both keys; the stricter level and the union of the boot keys apply.
 
-Re-attestation without a new device needs a log entry that replaces a device's attestation, signed by the device itself and checked like enrollment. It is the one part that needs a new entry kind, so it waits until `attestation_max_age_seconds` is scheduled.
+There is no re-attestation of an existing device. Android's attestation extension describes "the state of the device at key generation time" (source.android.com, Key and ID attestation), and pasejo-android requests an attestation only when it generates the keys. A YubiKey's attestation of a slot reports the same key and policies however often it is asked. A log entry replacing a device's attestation would carry no newer evidence from either. Whether KeyMint's `attestKey` could give an app a fresh attestation of an existing key was not checked; if it can, re-attestation is worth revisiting. The age counts from the entry that added the device (`DeviceState::added`), and a device is renewed by enrolling a new one with new keys. The operator may set the key too; the shorter age applies. Listed devices keep their keys until an admin revokes them, unlike devices short of `key_protection`, which receive no keys of new epochs.
 
 ## Approvers
 
@@ -46,5 +46,5 @@ An attestation proves where a key was generated and what the bootloader reported
 ## Tests
 
 - Protocol unit tests over recorded chains: a StrongBox key, a TEE key, a software key, an unverified boot state, an expired chain and a chain whose leaf names another key.
-- Server integration tests: enrollment refused without a chain under `hardware`, accepted with one, and `replace-device` for an expired attestation.
+- Server integration tests: enrollment refused without a chain under `hardware`, accepted with one, and `replace-device` for a device older than `attestation_max_age_seconds`.
 - An instrumented Android test producing a real chain on the test phone and verifying it with the core.
