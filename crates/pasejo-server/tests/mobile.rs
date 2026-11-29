@@ -19,8 +19,9 @@ use pasejo_client::store::Changes;
 use pasejo_client::transport::Clock;
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_mobile::{
-    AppRequest, Device, DeviceSigner, DomainVerifier, FillRequest, InvalidReason, KeyAgreement,
-    MobileError, generate_secret, software_agreement, software_signer,
+    AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FillRequest, InvalidReason,
+    KeyAgreement, MobileError, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
+    generate_secret, software_agreement, software_signer,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::device::DeviceKind;
@@ -973,4 +974,215 @@ async fn a_join_that_fails_leaves_the_device_unjoined() {
     let enrollment = sync(|| online.join(org.to_string(), genesis.clone())).unwrap();
     assert!(enrollment.pending, "{enrollment:?}");
     assert_eq!(Some(org.to_string()), online.organization());
+}
+
+fn set_policy(w: &mut World, key: &str, value: serde_json::Value) {
+    sync(|| {
+        w.alice.client.append_fresh(
+            &mut w.log,
+            Body::OrgPolicy {
+                set: std::collections::BTreeMap::from([(
+                    key.to_owned(),
+                    pasejo_protocol::log::PolicySetting {
+                        scope: pasejo_protocol::policy::Scope::Client,
+                        value,
+                    },
+                )]),
+                unset: Vec::new(),
+            },
+        )
+    })
+    .unwrap();
+}
+
+fn denied(result: Result<impl std::fmt::Debug, MobileError>) -> PolicyDenial {
+    match result {
+        Err(MobileError::Policy { denial }) => denial,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_enforces_the_organization_and_device_layers() {
+    let mut w = world().await;
+    set_policy(&mut w, "clipboard_allowed", serde_json::json!(false));
+    set_policy(&mut w, "clipboard_clear_seconds", serde_json::json!(20));
+    let phone = Arc::clone(&w.phone.device);
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let view = phone.policy();
+    assert!(!view.clipboard_allowed);
+    assert_eq!(view.clipboard_clear_seconds, Some(20));
+    assert!(!view.outdated);
+    assert_eq!(
+        denied(phone.allow_copy()),
+        PolicyDenial {
+            key: "clipboard_allowed".into(),
+            reason: PolicyReason::Forbidden,
+            source: Some(PolicySource::Organization),
+        }
+    );
+    assert_eq!(phone.clipboard_seconds(45), 20);
+    assert_eq!(phone.clipboard_seconds(10), 10);
+    sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
+
+    phone.set_device_policy(vec![
+        PolicyEntry {
+            key: "export_allowed".into(),
+            value: PolicyValue::Flag { value: false },
+        },
+        PolicyEntry {
+            key: "clipboard_allowed".into(),
+            value: PolicyValue::Flag { value: true },
+        },
+        PolicyEntry {
+            key: "offline_reads".into(),
+            value: PolicyValue::Text {
+                value: "yes".into(),
+            },
+        },
+    ]);
+    let view = phone.policy();
+    assert!(!view.export_allowed, "the device layer tightens");
+    assert!(!view.clipboard_allowed, "and never loosens");
+
+    // The phone declared no tier, so its keys count as a plain file.
+    set_policy(&mut w, "key_protection", serde_json::json!("verified"));
+    sync(|| phone.refresh()).unwrap();
+    let short = denied(sync(|| phone.reveal(w.store.to_string(), "example".into())));
+    assert_eq!(
+        (short.key.as_str(), short.reason),
+        (
+            "key_protection",
+            PolicyReason::Protection {
+                required: "verified".into()
+            }
+        )
+    );
+    assert!(matches!(
+        sync(|| phone.fill(web("example.com"), w.store.to_string(), "example".into())),
+        Err(MobileError::Policy { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stores_lock_once_the_unlock_period_ends() {
+    let mut w = world().await;
+    set_policy(&mut w, "unlock_max_seconds", serde_json::json!(60));
+    let phone = Arc::clone(&w.phone.device);
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let ticks = Arc::clone(&now);
+    phone.use_clock(Arc::new(move || {
+        ticks.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    assert_eq!(phone.policy().unlock_max_seconds, Some(60));
+    now.fetch_add(59_000, std::sync::atomic::Ordering::SeqCst);
+    assert!(phone.unlocked());
+    sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
+    now.fetch_add(2_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        sync(|| phone.reveal(w.store.to_string(), "example".into())).err(),
+        Some(MobileError::Locked)
+    );
+    assert!(!phone.unlocked());
+    assert_eq!(phone.stores().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_layer_without_offline_reads_keeps_no_copy() {
+    let mut w = world().await;
+    set_offline_reads(&mut w, true);
+    let phone = Arc::clone(&w.phone.device);
+    phone.set_device_policy(vec![PolicyEntry {
+        key: "offline_reads".into(),
+        value: PolicyValue::Flag { value: false },
+    }]);
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
+    assert_eq!(records(&phone), 0);
+    assert!(!sync(|| phone.refresh()).unwrap().offline_reads);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_outdated_phone_is_told_which_release_the_organization_requires() {
+    let mut w = world().await;
+    let phone = Arc::clone(&w.phone.device);
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    set_policy(&mut w, "min_client_version", serde_json::json!("9999.1.1"));
+    sync(|| phone.refresh()).unwrap();
+    assert!(phone.policy().outdated);
+    let denial = denied(sync(|| phone.reveal(w.store.to_string(), "example".into())));
+    assert_eq!(
+        (denial.key.as_str(), denial.reason),
+        (
+            "min_client_version",
+            PolicyReason::Outdated {
+                minimum: "9999.1.1".into()
+            }
+        )
+    );
+    phone.lock();
+    let refused = denied(sync(|| phone.unlock(Arc::clone(&w.phone.agreement))));
+    assert_eq!(refused.key, "min_client_version");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_declares_its_tier_when_it_enrolls() {
+    let harness = Harness::start().await;
+    let alice = laptop(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    sync(|| {
+        alice.client.append_fresh(
+            &mut log,
+            Body::OrgPolicy {
+                set: std::collections::BTreeMap::from([(
+                    "key_protection".to_owned(),
+                    pasejo_protocol::log::PolicySetting {
+                        scope: pasejo_protocol::policy::Scope::Client,
+                        value: serde_json::json!("hardware"),
+                    },
+                )]),
+                unset: Vec::new(),
+            },
+        )
+    })
+    .unwrap();
+    let genesis = log.genesis_hash().to_string();
+
+    let sealed = phone(&harness);
+    sync(|| sealed.device.connect(None)).unwrap();
+    sign_in(&harness, &sealed, "bob").await;
+    sealed.device.declare_tier(DeviceTier::Sealed);
+    let refused = denied(sync(|| {
+        sealed.device.join(org.to_string(), genesis.clone())
+    }));
+    assert_eq!(
+        (refused.key.as_str(), refused.reason),
+        ("key_protection", PolicyReason::Server)
+    );
+    assert_eq!(sealed.device.organization(), None);
+
+    let hardware = phone(&harness);
+    sync(|| hardware.device.connect(None)).unwrap();
+    sign_in(&harness, &hardware, "carol").await;
+    hardware.device.declare_tier(DeviceTier::Hardware);
+    sync(|| hardware.device.join(org.to_string(), genesis)).unwrap();
+    let id: Id = hardware.device.device_id().parse().unwrap();
+    let enrollment = sync(|| alice.client.enrollments(org))
+        .unwrap()
+        .into_iter()
+        .find(|enrollment| enrollment.device.id == id)
+        .unwrap();
+    assert_eq!(
+        enrollment.device.protection,
+        Some(pasejo_protocol::policy::Protection::Hardware)
+    );
+    let restored = Device::restore(
+        hardware.device.state(),
+        Arc::clone(&hardware.signer),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(restored.fingerprint(), hardware.device.fingerprint());
 }

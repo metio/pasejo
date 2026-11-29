@@ -32,6 +32,10 @@ pub enum MobileError {
     /// not know; the app asks the person to upgrade.
     #[error("the organization uses a newer pasejo")]
     Outdated,
+    /// An organization, device or operator policy refused the request; the
+    /// app words the denial.
+    #[error("the policy {key} forbids this", key = denial.key)]
+    Policy { denial: crate::policy::PolicyDenial },
     /// A request the core refused before doing anything; the app words the
     /// reason.
     #[error("refused: {reason:?}")]
@@ -177,6 +181,17 @@ impl From<pasejo_client::Error> for MobileError {
                 code: Some(ErrorCode::NotFound),
                 ..
             } => Self::NotFound,
+            Error::Api {
+                code: Some(ErrorCode::Policy),
+                ref policy,
+                ..
+            } => Self::Policy {
+                denial: crate::policy::PolicyDenial {
+                    key: policy.clone().unwrap_or_default(),
+                    reason: crate::policy::PolicyReason::Server,
+                    source: None,
+                },
+            },
             Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
                 reason: error.to_string(),
             },

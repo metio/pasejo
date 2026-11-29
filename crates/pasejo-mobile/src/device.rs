@@ -18,13 +18,14 @@ use std::time::Duration;
 use pasejo_client::keys::KeyRing;
 use pasejo_client::session::AppLogin;
 use pasejo_client::store::{Kind, Snapshot};
-use pasejo_client::transport::system_clock;
+use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, Signer};
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::log::{OrgLog, PolicySetting};
+use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
 use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::keys::{
 };
 use crate::offline::{self, Record};
 use crate::otp::{TotpCode, now_seconds, totp_at};
+use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
 
 const STATE_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,6 +109,14 @@ struct State {
     /// system may end the app while the browser is in front.
     #[serde(default)]
     login: Option<PendingLogin>,
+    /// How the device keys are protected, as the device declares when it
+    /// enrolls.
+    #[serde(default)]
+    protection: Option<Protection>,
+    /// The server operator's policy layer, as the server last published it,
+    /// so it also holds while the server cannot be reached.
+    #[serde(default)]
+    operator: BTreeMap<String, PolicySetting>,
 }
 
 /// An app sign-in in progress, as [`AppLogin`] without its URL.
@@ -140,6 +150,11 @@ struct Inner {
     /// The opened offline copy, used instead of `stores` while the server
     /// cannot be reached.
     offline: Option<offline::Opened>,
+    /// The policy layer of the phone's managed configuration.
+    device_layer: Policy,
+    /// When the stores were last unlocked.
+    unlocked_at: Option<Millis>,
+    clock: Clock,
 }
 
 /// A pasejo app installation.
@@ -182,7 +197,7 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         kind: DeviceKind::Age,
         recipient: state.recipient.clone(),
         label: state.label.clone(),
-        protection: None,
+        protection: state.protection,
     };
     let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots)
         .identify_as(pasejo_protocol::api::ClientKind::Mobile);
@@ -205,6 +220,84 @@ impl Device {
 }
 
 impl Inner {
+    /// The policy in force under `log`: the organization's, merged with the
+    /// device layer and the operator's.
+    fn merged(&self, log: &OrgLog) -> Policy {
+        Policy::merge(&[
+            Policy::from_log(log),
+            self.device_layer.clone(),
+            Policy::operator(&self.state.operator),
+        ])
+    }
+
+    /// The policy in force: under the verified log, or the cached one while
+    /// the server cannot be reached.
+    fn policy(&self) -> Policy {
+        self.log.as_ref().map_or_else(
+            || {
+                let cached = self.org().ok().and_then(|(_, genesis)| {
+                    OrgLog::replay(self.state.log.clone())
+                        .ok()
+                        .filter(|log| log.genesis_hash() == genesis)
+                });
+                cached.map_or_else(
+                    || {
+                        Policy::merge(&[
+                            self.device_layer.clone(),
+                            Policy::operator(&self.state.operator),
+                        ])
+                    },
+                    |log| self.merged(&log),
+                )
+            },
+            |log| self.merged(log),
+        )
+    }
+
+    fn facts(&self) -> ClientFacts {
+        ClientFacts {
+            kind: pasejo_protocol::api::ClientKind::Mobile,
+            version: crate::policy::version(),
+            protection: self.state.protection.unwrap_or(Protection::File),
+            machine: false,
+        }
+    }
+
+    /// Refuses `action` when the policy in force forbids it.
+    fn decide(&self, action: Action) -> Result<(), MobileError> {
+        self.policy()
+            .decide(action, &self.facts())
+            .map_err(|denial| MobileError::Policy {
+                denial: crate::policy::denial(denial),
+            })
+    }
+
+    /// Locks the stores once they have been open longer than
+    /// `unlock_max_seconds` allows.
+    fn expire(&mut self) -> Result<(), MobileError> {
+        let now = (self.clock)();
+        let expired =
+            if let (Some(at), Some(max)) = (self.unlocked_at, self.policy().unlock_max_seconds) {
+                now.saturating_sub(at) > Millis::from(max) * 1000
+            } else {
+                false
+            };
+        if expired {
+            self.stores.clear();
+            self.offline = None;
+            self.unlocked_at = None;
+            return Err(MobileError::Locked);
+        }
+        Ok(())
+    }
+
+    /// Refuses `action` on a value while the stores are locked, after the
+    /// unlock period ended, or when the policy forbids it.
+    fn release(&mut self, action: Action) -> Result<(), MobileError> {
+        self.expire()?;
+        self.decide(action)
+    }
+
     const fn org(&self) -> Result<(Id, Hash), MobileError> {
         match (self.state.org, self.state.genesis) {
             (Some(org), Some(genesis)) => Ok((org, genesis)),
@@ -278,7 +371,7 @@ impl Inner {
             self.stores.clear();
             self.state.offline.clear();
         }
-        if !log.state().settings.offline_reads {
+        if !self.merged(&log).offline_reads {
             self.state.offline.clear();
         }
         Ok(self.log.insert(log))
@@ -339,7 +432,7 @@ impl Inner {
                 .ok()
                 .filter(|log| log.genesis_hash() == genesis)
                 .is_some_and(|log| {
-                    log.state().settings.offline_reads
+                    self.merged(&log).offline_reads
                         && log.state().active_device(self.state.device).is_some()
                 })
     }
@@ -356,7 +449,7 @@ impl Inner {
         let allowed = self
             .log
             .as_ref()
-            .is_some_and(|log| log.state().settings.offline_reads);
+            .is_some_and(|log| self.merged(log).offline_reads);
         if !allowed {
             return Ok(());
         }
@@ -570,6 +663,8 @@ impl Device {
             offline: Vec::new(),
             journal: BTreeMap::new(),
             login: None,
+            protection: None,
+            operator: BTreeMap::new(),
         };
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
@@ -578,6 +673,9 @@ impl Device {
                 log: None,
                 stores: BTreeMap::new(),
                 offline: None,
+                device_layer: Policy::default(),
+                unlocked_at: None,
+                clock: system_clock(),
             }),
         }))
     }
@@ -612,6 +710,9 @@ impl Device {
                 log: None,
                 stores: BTreeMap::new(),
                 offline: None,
+                device_layer: Policy::default(),
+                unlocked_at: None,
+                clock: system_clock(),
             }),
         }))
     }
@@ -672,6 +773,7 @@ impl Device {
             ));
         }
         inner.state.checkpoint_key = Some(offered.clone());
+        inner.state.operator = info.policy.clone();
         Ok(ServerInfo {
             version: info.version,
             checkpoint_key: offered,
@@ -808,12 +910,12 @@ impl Device {
     pub fn refresh(&self) -> Result<OrgInfo, MobileError> {
         let mut inner = self.lock_inner();
         let device = inner.state.device;
-        let log = inner.fetch_log()?;
+        let log = inner.fetch_log()?.clone();
         let state = log.state();
         Ok(OrgInfo {
             name: state.name.clone(),
             active: state.active_device(device).is_some(),
-            offline_reads: state.settings.offline_reads,
+            offline_reads: inner.merged(&log).offline_reads,
         })
     }
 
@@ -841,6 +943,7 @@ impl Device {
                         .map_err(|error| identity.take_failure().unwrap_or(error))?;
                 inner.stores.clear();
                 inner.offline = Some(stores);
+                inner.unlocked_at = Some((inner.clock)());
                 return Ok(inner.views());
             }
             Err(error) => return Err(error),
@@ -889,6 +992,7 @@ impl Device {
             .state
             .offline
             .retain(|record| kept.contains(&record.store));
+        inner.unlocked_at = Some((inner.clock)());
         Ok(inner.views())
     }
 
@@ -897,12 +1001,52 @@ impl Device {
         let mut inner = self.lock_inner();
         inner.stores.clear();
         inner.offline = None;
+        inner.unlocked_at = None;
     }
 
+    /// Whether the stores are open. They lock themselves once open longer
+    /// than `unlock_max_seconds` allows.
     #[must_use]
     pub fn unlocked(&self) -> bool {
-        let inner = self.lock_inner();
-        !inner.stores.is_empty() || inner.offline.is_some()
+        let mut inner = self.lock_inner();
+        inner.expire().is_ok() && (!inner.stores.is_empty() || inner.offline.is_some())
+    }
+
+    /// Declares where the device keys live. The declaration goes into the
+    /// enrollment, so call it before [`Device::join`].
+    pub fn declare_tier(&self, tier: DeviceTier) {
+        let mut inner = self.lock_inner();
+        inner.state.protection = Some(tier.protection());
+        inner.client.device.protection = Some(tier.protection());
+    }
+
+    /// Sets the policy layer of the phone's managed configuration, which
+    /// tightens the organization's policy and never loosens it. Keys this
+    /// release does not know and values of the wrong type are ignored.
+    pub fn set_device_policy(&self, entries: Vec<PolicyEntry>) {
+        self.lock_inner().device_layer = crate::policy::device_layer(&entries);
+    }
+
+    /// The policy in force on this device.
+    #[must_use]
+    pub fn policy(&self) -> PolicyView {
+        crate::policy::view(&self.lock_inner().policy())
+    }
+
+    /// Refuses a copy to the clipboard the policy forbids.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the denial, or while locked.
+    pub fn allow_copy(&self) -> Result<(), MobileError> {
+        self.lock_inner().release(Action::Copy)
+    }
+
+    /// The time after which a copied value is cleared: `wanted` seconds,
+    /// capped by `clipboard_clear_seconds`.
+    #[must_use]
+    pub fn clipboard_seconds(&self, wanted: u32) -> u32 {
+        self.lock_inner().policy().clipboard_clear(wanted)
     }
 
     /// Whether the stores are open from the offline copy because the
@@ -927,6 +1071,7 @@ impl Device {
     pub fn reveal(&self, store: String, name: String) -> Result<String, MobileError> {
         let store = parse_id(&store)?;
         let mut inner = self.lock_inner();
+        inner.release(Action::Reveal)?;
         match &inner.read(store, Kind::Secret, &name)? {
             ObjectPlain::Secret { secret } => Ok(secret.clone()),
             ObjectPlain::Otp { .. } => Err(MobileError::verification("the object is not a secret")),
@@ -942,6 +1087,7 @@ impl Device {
     pub fn totp(&self, store: String, name: String) -> Result<TotpCode, MobileError> {
         let store = parse_id(&store)?;
         let mut inner = self.lock_inner();
+        inner.release(Action::Reveal)?;
         match &inner.read(store, Kind::Otp, &name)? {
             ObjectPlain::Otp { otp } => totp_at(otp, now_seconds()),
             ObjectPlain::Secret { .. } => Err(MobileError::verification(
@@ -964,7 +1110,11 @@ impl Device {
         request: FillRequest,
         verifier: Option<Arc<dyn DomainVerifier>>,
     ) -> Result<QueryResult, MobileError> {
-        let sources = self.lock_inner().lookups()?;
+        let sources = {
+            let mut inner = self.lock_inner();
+            inner.expire()?;
+            inner.lookups()?
+        };
         Ok(fill::search(sources, request, verifier.as_deref()))
     }
 
@@ -984,6 +1134,7 @@ impl Device {
     ) -> Result<FillCredential, MobileError> {
         let store = parse_id(&store)?;
         let mut inner = self.lock_inner();
+        inner.release(Action::Fill)?;
         let ObjectPlain::Secret { secret } = &inner.read(store, Kind::Secret, &name)? else {
             return Err(MobileError::verification("the object is not a secret"));
         };
@@ -1000,6 +1151,15 @@ impl Device {
         };
         fill::release(&name, &secret, &label, &settings, &request, totp)
             .ok_or(MobileError::NotFound)
+    }
+}
+
+impl Device {
+    /// Replaces the clock the unlock period is measured with, so tests can
+    /// let time pass.
+    #[doc(hidden)]
+    pub fn use_clock(&self, clock: Clock) {
+        self.lock_inner().clock = clock;
     }
 }
 
