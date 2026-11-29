@@ -9,12 +9,13 @@ import { fromUtf8, utf8 } from "./encoding.js";
 import { prove } from "./request.js";
 
 export class ApiError extends Error {
-  constructor(status, code, message, currentVersion = null) {
+  constructor(status, code, message, currentVersion = null, policy = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.currentVersion = currentVersion;
+    this.policy = policy;
   }
 }
 
@@ -22,7 +23,8 @@ function apiError(status, bytes) {
   try {
     const body = JSON.parse(fromUtf8(bytes));
     if (typeof body?.code === "string" && typeof body.message === "string") {
-      return new ApiError(status, body.code, body.message, body.current_version ?? null);
+      const policy = typeof body.policy === "string" ? body.policy : null;
+      return new ApiError(status, body.code, body.message, body.current_version ?? null, policy);
     }
   } catch {
     // Not an error body; reported with its text below.

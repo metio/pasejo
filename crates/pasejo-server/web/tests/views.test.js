@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
 import { errorText } from "../js/views.js";
@@ -28,5 +29,12 @@ describe("errorText", () => {
     const t = translator("en");
     assert.throws(() => parseEntry(encode({ kind: 7 })), (error) => error.code === "Malformed");
     assert.match(errorText(t, new Rejection("Malformed")), /^Verification failed/);
+  });
+
+  test("a refusal by a policy names the policy", () => {
+    const refusal = new ApiError(403, "policy", "detail", null, "export_allowed");
+    assert.equal(errorText(translator("en"), refusal), "The organization's policy export_allowed forbids this.");
+    assert.match(errorText(translator("de"), refusal), /Richtlinie export_allowed/);
+    assert.equal(errorText(translator("en"), new ApiError(403, "forbidden", "detail")), translator("en")("forbidden"));
   });
 });

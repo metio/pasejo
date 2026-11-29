@@ -14,6 +14,8 @@ pub enum Error {
         code: Option<ErrorCode>,
         message: String,
         current_version: Option<u64>,
+        /// The policy key that forbids the request, on `policy`.
+        policy: Option<String>,
     },
     /// The request did not reach the server or its answer did not arrive.
     #[error("cannot reach the server: {0}")]

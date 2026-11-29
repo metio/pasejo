@@ -1261,6 +1261,7 @@ fl_string!(
 fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
 fl_string!(error_remote_outdated, "error-remote-outdated");
+fl_string!(error_remote_policy, "error-remote-policy", policy);
 fl_string!(error_remote_unavailable, "error-remote-unavailable");
 fl_string!(
     error_remote_unknown_device,

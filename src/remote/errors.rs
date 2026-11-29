@@ -13,6 +13,11 @@ use crate::cli::i18n;
 pub fn message(error: &Error) -> String {
     match error {
         Error::Api {
+            code: Some(ErrorCode::Policy),
+            policy,
+            ..
+        } => i18n::error_remote_policy(policy.as_deref().unwrap_or("?")),
+        Error::Api {
             code: Some(code), ..
         } => match code {
             ErrorCode::Unauthorized | ErrorCode::InvalidProof | ErrorCode::ExpiredToken => {
@@ -31,7 +36,9 @@ pub fn message(error: &Error) -> String {
             ErrorCode::BadRequest | ErrorCode::AuthorizationPending | ErrorCode::SlowDown => {
                 i18n::error_remote_bad_request()
             }
-            ErrorCode::Unavailable | ErrorCode::Internal => i18n::error_remote_server_failed(),
+            ErrorCode::Unavailable | ErrorCode::Internal | ErrorCode::Policy => {
+                i18n::error_remote_server_failed()
+            }
         },
         Error::Api { code: None, .. } => i18n::error_remote_server_failed(),
         Error::Transport(_) => i18n::error_remote_unreachable(),
@@ -74,6 +81,7 @@ mod tests {
             code,
             message: "detail".into(),
             current_version: None,
+            policy: None,
         };
         let errors = [
             api(Some(ErrorCode::Forbidden)),
@@ -91,6 +99,18 @@ mod tests {
             let text = message(&error);
             assert!(!text.contains("No localization"), "{text}");
         }
+        let refused = Error::Api {
+            status: 403,
+            code: Some(ErrorCode::Policy),
+            message: "detail".into(),
+            current_version: None,
+            policy: Some("export_allowed".into()),
+        };
+        assert!(
+            message(&refused).contains("export_allowed"),
+            "{}",
+            message(&refused)
+        );
         let chained = Err::<(), _>(Error::Verification("index hash".into()))
             .localized()
             .unwrap_err();

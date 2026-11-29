@@ -15,7 +15,7 @@ use pasejo_protocol::log::{
     Approval, Body, OrgLog, PolicySetting, Principal, Rejection, RoleChange, Settings, StoreRole,
     StoreRoleChange, genesis, next_entry, seal_entry,
 };
-use pasejo_protocol::policy::Scope;
+use pasejo_protocol::policy::{ApprovalPolicy, Direction, Policy, Scope, Source};
 use pasejo_protocol::store::{IndexPayload, sign_index};
 use pasejo_protocol::{Bytes, Error};
 use rand_core::OsRng;
@@ -2060,4 +2060,162 @@ fn a_policy_value_without_a_scope_is_a_client_key_and_one_without_a_value_is_mal
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_log_without_policies_yields_the_default_policy_apart_from_its_settings() {
+    let founder = founder();
+    let org = Org::new(&founder);
+    let policy = Policy::from_log(&org.log);
+    assert!(!policy.offline_reads);
+    assert_eq!(policy.device_approval, ApprovalPolicy::Manual);
+    assert_eq!(
+        Policy {
+            offline_reads: true,
+            device_approval: ApprovalPolicy::Automatic,
+            sources: BTreeMap::new(),
+            ..policy.clone()
+        },
+        Policy::default()
+    );
+    assert_eq!(
+        policy.sources["offline_reads"],
+        Source::Organization {
+            seq: 0,
+            time: 1_000,
+            author: founder.id()
+        }
+    );
+}
+
+#[test]
+fn a_known_key_with_a_value_this_release_cannot_parse_is_unsupported() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    org.append(
+        &founder,
+        policy(
+            &[
+                ("clipboard_allowed", Scope::Client, json!(false)),
+                ("clipboard_clear_seconds", Scope::Client, json!("twenty")),
+            ],
+            &[],
+        ),
+    );
+    let derived = Policy::from_log(&org.log);
+    assert!(!derived.clipboard_allowed);
+    assert_eq!(
+        derived
+            .unsupported
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["clipboard_clear_seconds"]
+    );
+    assert_eq!(
+        derived.sources["clipboard_allowed"],
+        Source::Organization {
+            seq: 1,
+            time: org.time,
+            author: founder.id()
+        }
+    );
+}
+
+#[test]
+fn approval_compare_raises_manual_approval_only() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    org.append(
+        &founder,
+        policy(&[("approval_compare", Scope::Client, json!(true))], &[]),
+    );
+    let compared = Policy::from_log(&org.log);
+    assert_eq!(compared.device_approval, ApprovalPolicy::Compared);
+    assert!(matches!(
+        compared.sources["device_approval"],
+        Source::Organization { seq: 1, .. }
+    ));
+    org.append(
+        &founder,
+        Body::OrgSettings {
+            settings: Settings {
+                device_approval: Approval::Automatic,
+                ..Settings::default()
+            },
+        },
+    );
+    let automatic = Policy::from_log(&org.log);
+    assert_eq!(automatic.device_approval, ApprovalPolicy::Automatic);
+    assert!(matches!(
+        automatic.sources["device_approval"],
+        Source::Organization { seq: 2, .. }
+    ));
+}
+
+#[test]
+fn the_policy_history_says_how_each_change_moved_each_key() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    org.append(
+        &founder,
+        policy(
+            &[
+                ("unlock_max_seconds", Scope::Client, json!(300)),
+                ("export_allowed", Scope::Client, json!(true)),
+                ("org_future", Scope::Client, json!(1)),
+            ],
+            &[],
+        ),
+    );
+    org.append(
+        &founder,
+        policy(
+            &[
+                ("unlock_max_seconds", Scope::Client, json!(600)),
+                ("key_protection", Scope::Client, json!("verified")),
+                ("clipboard_clear_seconds", Scope::Client, json!("soon")),
+            ],
+            &["export_allowed"],
+        ),
+    );
+    org.append(
+        &founder,
+        policy(
+            &[("unlock_max_seconds", Scope::Client, json!(60))],
+            &["key_protection"],
+        ),
+    );
+    let directions: Vec<Vec<(String, Direction)>> = org
+        .log
+        .policy_history()
+        .into_iter()
+        .map(|change| change.directions.into_iter().collect())
+        .collect();
+    let row = |pairs: &[(&str, Direction)]| -> Vec<(String, Direction)> {
+        pairs
+            .iter()
+            .map(|(key, direction)| ((*key).to_owned(), *direction))
+            .collect()
+    };
+    assert_eq!(
+        directions,
+        [
+            row(&[
+                ("export_allowed", Direction::Unchanged),
+                ("org_future", Direction::Unknown),
+                ("unlock_max_seconds", Direction::Tightened),
+            ]),
+            row(&[
+                ("clipboard_clear_seconds", Direction::Unknown),
+                ("export_allowed", Direction::Unchanged),
+                ("key_protection", Direction::Tightened),
+                ("unlock_max_seconds", Direction::Loosened),
+            ]),
+            row(&[
+                ("key_protection", Direction::Loosened),
+                ("unlock_max_seconds", Direction::Tightened),
+            ]),
+        ]
+    );
 }

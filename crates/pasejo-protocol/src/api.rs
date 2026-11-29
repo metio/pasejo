@@ -72,6 +72,9 @@ pub enum ErrorCode {
     AccessDenied,
     Unavailable,
     Internal,
+    /// An organization policy forbids the request; `ErrorBody::policy`
+    /// names the key.
+    Policy,
 }
 
 impl ErrorCode {
@@ -85,7 +88,7 @@ impl ErrorCode {
             | Self::ExpiredToken
             | Self::AccessDenied => 400,
             Self::Unauthorized | Self::InvalidProof => 401,
-            Self::Forbidden | Self::PendingDevice => 403,
+            Self::Forbidden | Self::PendingDevice | Self::Policy => 403,
             Self::NotFound | Self::UnknownOrg | Self::UnknownStore => 404,
             Self::Conflict => 409,
             Self::TooLarge => 413,
@@ -104,6 +107,9 @@ pub struct ErrorBody {
     /// The store's current index version, on `conflict`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_version: Option<u64>,
+    /// The policy key that forbids the request, on `policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,16 +614,33 @@ mod tests {
     }
 
     #[test]
+    fn policy_refusals_name_their_key_and_answer_403() {
+        let body = ErrorBody {
+            code: ErrorCode::Policy,
+            message: "x".into(),
+            current_version: None,
+            policy: Some("export_allowed".into()),
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["code"], "policy");
+        assert_eq!(json["policy"], "export_allowed");
+        assert_eq!(ErrorCode::Policy.status(), 403);
+        assert_eq!(serde_json::from_value::<ErrorBody>(json).unwrap(), body);
+    }
+
+    #[test]
     fn conflict_bodies_carry_the_current_version_only_when_set() {
         let body = ErrorBody {
             code: ErrorCode::Conflict,
             message: "x".into(),
             current_version: None,
+            policy: None,
         };
         assert!(
             !serde_json::to_string(&body)
                 .unwrap()
                 .contains("current_version")
         );
+        assert!(!serde_json::to_string(&body).unwrap().contains("policy"));
     }
 }

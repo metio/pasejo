@@ -333,12 +333,14 @@ fn api_error(status: u16, bytes: &[u8]) -> Error {
             code: Some(body.code),
             message: body.message,
             current_version: body.current_version,
+            policy: body.policy,
         },
         Err(_) => Error::Api {
             status,
             code: None,
             message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
             current_version: None,
+            policy: None,
         },
     }
 }

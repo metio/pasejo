@@ -12,6 +12,7 @@ pub struct ApiError {
     pub code: ErrorCode,
     pub message: String,
     pub current_version: Option<u64>,
+    pub policy: Option<String>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -22,6 +23,15 @@ impl ApiError {
             code,
             message: message.into(),
             current_version: None,
+            policy: None,
+        }
+    }
+
+    /// A refusal by the organization policy `key`.
+    pub fn policy(key: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            policy: Some(key.into()),
+            ..Self::new(ErrorCode::Policy, message)
         }
     }
 
@@ -52,6 +62,7 @@ impl ApiError {
             code: ErrorCode::Conflict,
             message: "the store moved on".into(),
             current_version: Some(current_version),
+            policy: None,
         }
     }
 }
@@ -72,6 +83,7 @@ impl IntoResponse for ApiError {
                 code: self.code,
                 message: self.message,
                 current_version: self.current_version,
+                policy: self.policy,
             }),
         )
             .into_response();

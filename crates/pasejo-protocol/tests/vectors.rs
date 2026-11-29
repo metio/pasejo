@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::ChainLink;
+use pasejo_protocol::api::ClientKind;
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
 use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
@@ -30,7 +31,9 @@ use pasejo_protocol::log::{
     StoreRoleChange, genesis, next_entry, seal_entry,
 };
 use pasejo_protocol::padding::padme;
-use pasejo_protocol::policy::Scope;
+use pasejo_protocol::policy::{
+    Action, CalVer, ClientFacts, Denial, DenialReason, Policy, Protection, Scope, Source,
+};
 use pasejo_protocol::request::message;
 use pasejo_protocol::store::{
     IndexEntry, IndexPayload, IndexPlain, Pin, StoreSettings, check_chain, open_index, seal_index,
@@ -53,6 +56,7 @@ fn the_committed_vectors_verify() {
     }
     let vectors: Value = serde_json::from_str(&std::fs::read_to_string(PATH).unwrap()).unwrap();
     verify_scenarios(&vectors["scenarios"]);
+    verify_policy_vectors(&vectors["policy"]);
     verify_geneses(&vectors["geneses"]);
     verify_store(&vectors["store"]);
     verify_audit(&vectors["audit"]);
@@ -216,6 +220,256 @@ fn summary(state: &OrgState) -> Value {
     })
 }
 
+fn source_json(source: &Source) -> Value {
+    match source {
+        Source::Organization { seq, time, author } => {
+            json!({"organization": {"seq": seq, "time": time, "author": author.to_string()}})
+        }
+        Source::Device => json!("device"),
+        Source::Operator => json!("operator"),
+    }
+}
+
+fn policy_summary(policy: &Policy) -> Value {
+    json!({
+        "unlock_max_seconds": policy.unlock_max_seconds,
+        "key_protection": policy.key_protection.as_str(),
+        "clipboard_allowed": policy.clipboard_allowed,
+        "clipboard_clear_seconds": policy.clipboard_clear_seconds,
+        "export_allowed": policy.export_allowed,
+        "offline_reads": policy.offline_reads,
+        "device_approval": policy.device_approval.as_str(),
+        "min_client_version": policy.min_client_version.map(|version| version.to_string()),
+        "unsupported": policy.unsupported,
+        "server_only": policy.server_only,
+        "sources": policy
+            .sources
+            .iter()
+            .map(|(key, source)| (key.clone(), source_json(source)))
+            .collect::<BTreeMap<_, _>>(),
+    })
+}
+
+fn action_json(action: Action) -> Value {
+    match action {
+        Action::Reveal => json!({"action": "reveal"}),
+        Action::Copy => json!({"action": "copy"}),
+        Action::Fill => json!({"action": "fill"}),
+        Action::Export => json!({"action": "export"}),
+        Action::OfflineWrite => json!({"action": "offline_write"}),
+        Action::OfflineRead => json!({"action": "offline_read"}),
+        Action::Unlock { seconds } => json!({"action": "unlock", "seconds": seconds}),
+        Action::Approve { compared } => json!({"action": "approve", "compared": compared}),
+        Action::Administer => json!({"action": "administer"}),
+    }
+}
+
+fn client_json(client: &ClientFacts) -> Value {
+    let protection = match client.protection {
+        Protection::File => "file",
+        Protection::Passphrase => "passphrase",
+        Protection::Sealed => "sealed",
+        Protection::Hardware => "hardware",
+        Protection::Browser => "browser",
+    };
+    json!({
+        "kind": client.kind.as_str(),
+        "version": client.version.to_string(),
+        "protection": protection,
+        "machine": client.machine,
+    })
+}
+
+fn verdict_json(verdict: &Result<(), Denial>) -> Value {
+    match verdict {
+        Ok(()) => json!("ok"),
+        Err(denial) => {
+            let reason = match denial.reason {
+                DenialReason::Forbidden => json!("forbidden"),
+                DenialReason::Limit(limit) => json!({"limit": limit}),
+                DenialReason::Unsupported => json!("unsupported"),
+                DenialReason::Outdated(version) => json!({"outdated": version.to_string()}),
+                DenialReason::Protection(level) => json!({"protection": level.as_str()}),
+                DenialReason::NotCompared => json!("not_compared"),
+            };
+            json!({
+                "key": denial.key,
+                "reason": reason,
+                "source": denial.source.as_ref().map(source_json),
+            })
+        }
+    }
+}
+
+type Layer = (Source, Vec<(&'static str, Scope, Value)>);
+
+/// Layer sets with their merged policy and `decide`'s verdicts on it,
+/// which the console's `policy.js` must reproduce.
+fn policy_vectors() -> Value {
+    let org = Source::Organization {
+        seq: 4,
+        time: 1_040,
+        author: Id([1; 16]),
+    };
+    let cases: Vec<(&str, Vec<Layer>)> = vec![
+        ("no layers", vec![]),
+        (
+            "every known key in the organization",
+            vec![(
+                org,
+                vec![
+                    ("unlock_max_seconds", Scope::Client, json!(300)),
+                    ("key_protection", Scope::Client, json!("verified")),
+                    ("clipboard_allowed", Scope::Client, json!(false)),
+                    ("clipboard_clear_seconds", Scope::Client, json!(20.0)),
+                    ("export_allowed", Scope::Client, json!(false)),
+                    ("approval_compare", Scope::Client, json!(true)),
+                    ("min_client_version", Scope::Client, json!("2026.6.1")),
+                ],
+            )],
+        ),
+        (
+            "unknown keys of both scopes and values that do not parse",
+            vec![(
+                org,
+                vec![
+                    ("org_future", Scope::Client, json!({"a": 1})),
+                    ("unlock_max_seconds", Scope::Client, json!(5)),
+                    ("clipboard_allowed", Scope::Server, json!(false)),
+                    ("min_client_version", Scope::Client, json!("1.0.0")),
+                    ("allowed_networks", Scope::Server, json!(["10.0.0.0/8"])),
+                ],
+            )],
+        ),
+        (
+            "a device layer tightens and loses ties to the organization",
+            vec![
+                (
+                    org,
+                    vec![
+                        ("unlock_max_seconds", Scope::Client, json!(300)),
+                        ("export_allowed", Scope::Client, json!(false)),
+                    ],
+                ),
+                (
+                    Source::Device,
+                    vec![
+                        ("unlock_max_seconds", Scope::Client, json!(60)),
+                        ("export_allowed", Scope::Client, json!(false)),
+                        ("offline_reads", Scope::Client, json!(false)),
+                        ("clipboard_clear_seconds", Scope::Client, json!(30)),
+                    ],
+                ),
+            ],
+        ),
+        (
+            "an operator layer raises approval and the minimum version",
+            vec![
+                (
+                    org,
+                    vec![("min_client_version", Scope::Client, json!("2026.6.1"))],
+                ),
+                (
+                    Source::Operator,
+                    vec![
+                        ("device_approval", Scope::Client, json!("manual")),
+                        ("min_client_version", Scope::Client, json!("2026.11.1")),
+                        ("key_protection", Scope::Client, json!("hardware")),
+                    ],
+                ),
+            ],
+        ),
+    ];
+    let clients = [
+        ClientFacts {
+            kind: ClientKind::Cli,
+            version: CalVer(2026, 11, 30),
+            protection: Protection::File,
+            machine: false,
+        },
+        ClientFacts {
+            kind: ClientKind::Mobile,
+            version: CalVer(2026, 7, 1),
+            protection: Protection::Sealed,
+            machine: false,
+        },
+        ClientFacts {
+            kind: ClientKind::Bridge,
+            version: CalVer(1, 0, 0),
+            protection: Protection::File,
+            machine: true,
+        },
+        ClientFacts {
+            kind: ClientKind::BrowserHost,
+            version: CalVer(2026, 11, 30),
+            protection: Protection::Hardware,
+            machine: false,
+        },
+    ];
+    let actions = [
+        Action::Reveal,
+        Action::Copy,
+        Action::Fill,
+        Action::Export,
+        Action::OfflineWrite,
+        Action::OfflineRead,
+        Action::Unlock { seconds: 120 },
+        Action::Approve { compared: false },
+        Action::Approve { compared: true },
+        Action::Administer,
+    ];
+    let cases: Vec<Value> = cases
+        .into_iter()
+        .map(|(name, layers)| {
+            let built: Vec<Policy> = layers
+                .iter()
+                .map(|(source, entries)| {
+                    let map = entries
+                        .iter()
+                        .map(|(key, scope, value)| ((*key).to_owned(), (*scope, value.clone())))
+                        .collect();
+                    Policy::from_entries(&map, *source)
+                })
+                .collect();
+            let merged = Policy::merge(&built);
+            let decisions: Vec<Value> = clients
+                .iter()
+                .flat_map(|client| {
+                    actions.iter().map(|action| {
+                        json!({
+                            "action": action_json(*action),
+                            "client": client_json(client),
+                            "verdict": verdict_json(&merged.decide(*action, client)),
+                        })
+                    })
+                })
+                .collect();
+            json!({
+                "name": name,
+                "layers": layers
+                    .iter()
+                    .zip(&built)
+                    .map(|((source, entries), policy)| json!({
+                        "source": source_json(source),
+                        "entries": entries
+                            .iter()
+                            .map(|(key, scope, value)| ((*key).to_owned(), json!({"scope": scope, "value": value})))
+                            .collect::<BTreeMap<_, _>>(),
+                        "policy": policy_summary(policy),
+                    }))
+                    .collect::<Vec<_>>(),
+                "merged": policy_summary(&merged),
+                "decisions": decisions,
+            })
+        })
+        .collect();
+    json!(cases)
+}
+
+fn verify_policy_vectors(vectors: &Value) {
+    assert_eq!(vectors, &policy_vectors());
+}
+
 // ---------------------------------------------------------------------------
 // Generation
 
@@ -362,6 +616,7 @@ impl Scenario {
             "genesis": self.genesis,
             "steps": self.steps,
             "state": summary(self.log.state()),
+            "policy": policy_summary(&Policy::from_log(&self.log)),
         })
     }
 }
@@ -2012,6 +2267,7 @@ fn generate() -> Value {
             epochs_scenario(),
             policies_scenario(),
         ],
+        "policy": policy_vectors(),
         "geneses": geneses(),
         "store": store(),
         "audit": audit(),
@@ -2053,6 +2309,12 @@ fn verify_scenarios(scenarios: &Value) {
         assert_eq!(
             summary(log.state()),
             scenario["state"],
+            "{}",
+            scenario["name"]
+        );
+        assert_eq!(
+            policy_summary(&Policy::from_log(&log)),
+            scenario["policy"],
             "{}",
             scenario["name"]
         );
