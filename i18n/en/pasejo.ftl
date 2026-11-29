@@ -321,6 +321,7 @@ remote-action-join-member = add { $email } as a member
 remote-action-remove-member = remove { $user } from the organization
 remote-action-revoke-grant = revoke the grant of { $principal } on store { $store }
 remote-action-rotate-epoch = rotate the keys of store { $store }
+remote-action-replace-device = replace device { $device } of { $user }, whose key protection falls short of the key_protection policy
 remote-action-sync-team = update the members of team { $team }
 remote-action-wrap-keys = give { $count } devices the keys of store { $store }
 remote-device-state-active = active

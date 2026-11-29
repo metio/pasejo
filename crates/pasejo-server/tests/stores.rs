@@ -752,6 +752,7 @@ async fn names_only_devices_read_the_index_but_never_secrets() {
             recipient: b64(&public),
             signing_key: Fixed(browser_client.key.verifying_key().to_bytes()),
             label: "browser".into(),
+            protection: None,
         },
         client: browser_client,
         identity: age::x25519::Identity::generate(),

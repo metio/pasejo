@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use crate::Millis;
 use crate::api::ClientKind;
+use crate::device::DeviceRecord;
 use crate::encoding::Id;
-use crate::log::{Approval, Body, Entry, OrgLog};
+use crate::log::{Approval, Body, Entry, OrgLog, OrgState, PolicySetting, Recipients};
 
 /// At most this many keys change in one `org.policy` entry.
 pub const MAX_KEYS: usize = 64;
@@ -96,6 +97,14 @@ impl std::fmt::Display for CalVer {
     }
 }
 
+/// The version a `User-Agent` of the form `pasejo/<version> (<kind>)`
+/// declares, or `None` for any other agent.
+#[must_use]
+pub fn declared_version(user_agent: &str) -> Option<CalVer> {
+    let rest = user_agent.strip_prefix("pasejo/")?;
+    CalVer::parse(rest.split(' ').next()?)
+}
+
 /// How devices join: approved automatically, by an approver, or by an
 /// approver who compared the fingerprint shown on the new device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,26 +127,43 @@ impl ApprovalPolicy {
 }
 
 /// How a device protects its identity, as it declares when it enrolls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Protection {
     File,
     Passphrase,
     Sealed,
     Hardware,
     Browser,
+    /// A device of a machine user, which the server admits only from a
+    /// machine session.
+    Machine,
 }
 
 impl Protection {
     /// Whether this protection meets `required`. Browser devices never
-    /// receive a data key and meet every requirement.
+    /// receive a data key, and machine devices are exempt, so both meet
+    /// every requirement.
     #[must_use]
     pub const fn meets(self, required: KeyProtection) -> bool {
         matches!(
             (self, required),
             (_, KeyProtection::Any)
-                | (Self::Browser | Self::Hardware, _)
+                | (Self::Browser | Self::Hardware | Self::Machine, _)
                 | (Self::Passphrase | Self::Sealed, KeyProtection::Verified)
         )
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Passphrase => "passphrase",
+            Self::Sealed => "sealed",
+            Self::Hardware => "hardware",
+            Self::Browser => "browser",
+            Self::Machine => "machine",
+        }
     }
 }
 
@@ -558,6 +584,55 @@ impl Policy {
             "min_client_version" => format!("{:?}", self.min_client_version),
             _ => String::new(),
         }
+    }
+
+    /// The operator layer a server publishes in its server information.
+    #[must_use]
+    pub fn operator(settings: &BTreeMap<String, PolicySetting>) -> Self {
+        let entries = settings
+            .iter()
+            .map(|(key, setting)| (key.clone(), (setting.scope, setting.value.clone())))
+            .collect();
+        Self::from_entries(&entries, Source::Operator)
+    }
+
+    /// Whether a device recorded as `record` may hold store keys under this
+    /// policy.
+    #[must_use]
+    pub fn admits(&self, record: &DeviceRecord) -> bool {
+        record.protection().meets(self.key_protection)
+    }
+
+    /// The active devices whose declared protection falls short of
+    /// `key_protection`.
+    pub fn short_devices<'a>(
+        &'a self,
+        state: &'a OrgState,
+    ) -> impl Iterator<Item = &'a DeviceRecord> + 'a {
+        state
+            .devices
+            .values()
+            .filter(|device| device.active && !self.admits(&device.record))
+            .map(|device| &device.record)
+    }
+
+    /// The devices that receive `store`'s keys at `now`: the entitled ones
+    /// whose protection meets the policy. Replay allows leaving the others
+    /// out, because an epoch's recipients need only be entitled.
+    #[must_use]
+    pub fn eligible(&self, state: &OrgState, store: Id, now: Millis) -> Recipients {
+        let mut recipients = state.entitled(store, now);
+        for device in self.short_devices(state) {
+            recipients.full.remove(&device.id);
+            recipients.names_only.remove(&device.id);
+        }
+        recipients
+    }
+
+    /// Whether this policy is at least as strict as `other` on `key`.
+    #[must_use]
+    pub fn holds(&self, other: &Self, key: &str) -> bool {
+        Self::merge(&[self.clone(), other.clone()]).value_of(key) == self.value_of(key)
     }
 
     /// The time after which a copied value is cleared: `wanted`, capped by
@@ -1129,5 +1204,79 @@ mod tests {
             ),
             (Some(30), Source::Device)
         );
+    }
+
+    #[test]
+    fn only_a_pasejo_user_agent_declares_a_version() {
+        assert_eq!(
+            declared_version("pasejo/2026.11.30 (cli)"),
+            Some(CalVer(2026, 11, 30))
+        );
+        assert_eq!(declared_version("pasejo/1.0.0"), Some(CalVer(1, 0, 0)));
+        for agent in [
+            "Mozilla/5.0",
+            "pasejo/",
+            "pasejo/x (cli)",
+            "xpasejo/2026.1.1",
+        ] {
+            assert_eq!(declared_version(agent), None, "{agent}");
+        }
+    }
+
+    #[test]
+    fn a_layer_holds_another_only_when_it_is_at_least_as_strict() {
+        let operator = Policy::operator(&BTreeMap::from([(
+            "unlock_max_seconds".to_owned(),
+            PolicySetting {
+                scope: Scope::Client,
+                value: json!(60),
+            },
+        )]));
+        assert_eq!(operator.sources["unlock_max_seconds"], Source::Operator);
+        let strict = layer(
+            &[("unlock_max_seconds", Scope::Client, json!(30))],
+            Source::Device,
+        );
+        let loose = layer(
+            &[("unlock_max_seconds", Scope::Client, json!(90))],
+            Source::Device,
+        );
+        assert!(strict.holds(&operator, "unlock_max_seconds"));
+        assert!(operator.holds(&operator, "unlock_max_seconds"));
+        assert!(!loose.holds(&operator, "unlock_max_seconds"));
+        assert!(!Policy::default().holds(&operator, "unlock_max_seconds"));
+    }
+
+    #[test]
+    fn a_device_that_declared_nothing_counts_by_its_kind() {
+        use crate::device::DeviceKind;
+        let record = |kind, protection| DeviceRecord {
+            id: Id([1; 16]),
+            user: Id([2; 16]),
+            kind,
+            recipient: String::new(),
+            signing_key: crate::encoding::Fixed([0; 32]),
+            label: String::new(),
+            protection,
+        };
+        assert_eq!(record(DeviceKind::Age, None).protection(), Protection::File);
+        assert_eq!(
+            record(DeviceKind::Hpke, None).protection(),
+            Protection::Browser
+        );
+        let hardware = record(DeviceKind::Age, Some(Protection::Hardware));
+        let verified = Policy {
+            key_protection: KeyProtection::Verified,
+            ..Policy::default()
+        };
+        assert!(verified.admits(&hardware));
+        assert!(!verified.admits(&record(DeviceKind::Age, None)));
+        let protection = |record: &DeviceRecord| {
+            serde_json::to_value(record)
+                .ok()
+                .and_then(|json| json.get("protection").cloned())
+        };
+        assert_eq!(protection(&hardware), Some(json!("hardware")));
+        assert_eq!(protection(&record(DeviceKind::Age, None)), None);
     }
 }

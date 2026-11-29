@@ -41,6 +41,10 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub apps: Apps,
+    /// The operator's policy layer: keys and values every organization on
+    /// this server is held to, as `key = value`.
+    #[serde(default)]
+    pub policy: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 fn default_listen() -> SocketAddr {
@@ -291,6 +295,17 @@ impl Config {
         }
         if self.audit.checkpoint_every == 0 {
             bail!("audit.checkpoint_every must be positive");
+        }
+        for (key, value) in &self.policy {
+            if pasejo_protocol::policy::parse_layer(
+                key,
+                pasejo_protocol::policy::Scope::Client,
+                value,
+            )
+            .is_none()
+            {
+                bail!("policy.{key} is unknown, or its value is invalid");
+            }
         }
         Ok(())
     }

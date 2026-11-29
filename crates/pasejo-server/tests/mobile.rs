@@ -63,6 +63,7 @@ async fn laptop(harness: &Harness, subject: &str) -> Laptop {
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
             label: "laptop".into(),
+            protection: None,
         },
         clock(harness),
         Duration::from_secs(20),

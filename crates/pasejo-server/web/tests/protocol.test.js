@@ -10,6 +10,7 @@ import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPa
 import { isOnCurve } from "../js/curve.js";
 import { blank, fingerprintMatches, hasControl, parseRecord, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
+import { entryJson } from "../js/log.js";
 import { Context, addSignature, message, open as openEnvelope, parseEnvelope, seal as sealEnvelope, sign, verify, verifyBy } from "../js/envelope.js";
 import * as hpke from "../js/hpke.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
@@ -110,6 +111,17 @@ describe("device records", () => {
     for (const change of [{ id: "1" }, { user: null }, { kind: "pgp" }, { recipient: 1 }, { label: null }, { signing_key: b64(new Uint8Array(31)) }]) {
       assert.throws(() => parseRecord({ ...record, ...change }), JSON.stringify(change));
     }
+  });
+
+  test("records keep a protection they know and drop one they do not", () => {
+    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: b64(new Uint8Array(32)), label: "l" };
+    assert.equal(parseRecord(record).protection, undefined);
+    assert.equal(parseRecord({ ...record, protection: "hardware" }).protection, "hardware");
+    assert.equal(parseRecord({ ...record, protection: "quantum" }).protection, undefined);
+    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
+    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    assert.equal(signed({ ...record, protection: "sealed" }).protection, "sealed");
+    assert.equal("protection" in signed(record), false);
   });
 
   test("typed fingerprints ignore spacing and case, never match empty", () => {

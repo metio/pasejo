@@ -160,6 +160,12 @@ impl Client {
                 self.grant(log, *store, *principal, StoreRoleChange::None, None)?;
             }
             Action::CosignCheckpoint { seq } => return self.cosign_due(log, *seq, server_key),
+            Action::ReplaceDevice { device, .. } => {
+                return Ok(Some(format!(
+                    "device {device} falls short of the key_protection policy: an admin removes \
+                     it and its owner enrolls one that meets the policy"
+                )));
+            }
         }
         Ok(None)
     }

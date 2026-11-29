@@ -40,6 +40,7 @@ impl Member {
                 recipient: identity.to_public().to_string(),
                 signing_key: Fixed(key.verifying_key().to_bytes()),
                 label: "laptop".into(),
+                protection: None,
             },
             key,
             identity,
@@ -299,6 +300,7 @@ fn browser_devices_read_names_but_never_secrets() {
         recipient: b64(&public),
         signing_key: Fixed(browser_key.verifying_key().to_bytes()),
         label: "browser".into(),
+        protection: None,
     };
     append(
         &mut log,

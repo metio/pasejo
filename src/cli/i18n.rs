@@ -1460,6 +1460,12 @@ fl_string!(
     store
 );
 fl_string!(
+    remote_action_replace_device,
+    "remote-action-replace-device",
+    device,
+    user
+);
+fl_string!(
     remote_action_rotate_epoch,
     "remote-action-rotate-epoch",
     store

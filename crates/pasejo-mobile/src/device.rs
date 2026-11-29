@@ -182,6 +182,7 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         kind: DeviceKind::Age,
         recipient: state.recipient.clone(),
         label: state.label.clone(),
+        protection: None,
     };
     let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots)
         .identify_as(pasejo_protocol::api::ClientKind::Mobile);

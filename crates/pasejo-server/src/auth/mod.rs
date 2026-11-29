@@ -291,14 +291,31 @@ pub struct OrgAccess {
 }
 
 impl OrgAccess {
-    /// Resolves the session's device and role in `org`. A user whom SCIM
-    /// deactivated in the organization holds neither, even before the log
-    /// removes them.
+    /// Resolves the session's device and role in `org`, refusing a client
+    /// below the organization's minimum version.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unknown_org` for an unknown organization and with
+    /// `policy` for an outdated client.
+    pub async fn load(state: &AppState, authed: &Authed, org: Id) -> ApiResult<Self> {
+        let access = Self::load_any_version(state, authed, org).await?;
+        crate::policy::require_version(
+            &crate::policy::effective(state, &access.log),
+            authed.ctx.user_agent.as_deref(),
+        )?;
+        Ok(access)
+    }
+
+    /// Resolves the session's device and role in `org` for clients of any
+    /// version, so an outdated client can still read the log and its
+    /// enrollment and show why it is refused. A user whom SCIM deactivated
+    /// in the organization holds neither, even before the log removes them.
     ///
     /// # Errors
     ///
     /// Fails with `unknown_org` for an unknown organization.
-    pub async fn load(state: &AppState, authed: &Authed, org: Id) -> ApiResult<Self> {
+    pub async fn load_any_version(state: &AppState, authed: &Authed, org: Id) -> ApiResult<Self> {
         let log = state.logs.get(&state.db, org).await?;
         let user = authed.session.user;
         let suspended = match user {

@@ -14,7 +14,7 @@ use pasejo_client::store::{Changes, Kind, Snapshot};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::log::OrgLog;
-use pasejo_protocol::policy::{Action, ClientFacts, Policy};
+use pasejo_protocol::policy::{Action, Policy};
 use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin};
 
 use crate::cli::{atomic_write, i18n};
@@ -78,10 +78,9 @@ pub struct Opened {
     pub log: OrgLog,
     pub ring: KeyRing,
     pub snapshot: Snapshot,
-    /// The organization's policy merged with the device layer.
+    /// The organization's policy merged with the device and operator
+    /// layers.
     pub policy: Policy,
-    /// What the policy needs to know about this client.
-    pub facts: ClientFacts,
     base: PasswordStore,
     known: BTreeSet<(Kind, String)>,
     pin_path: PathBuf,
@@ -129,10 +128,13 @@ pub fn connect(
         location,
         identities,
         ClientKind::Cli,
+        None,
     )
 }
 
-/// [`connect`] with identities the caller has read.
+/// [`connect`] with identities the caller has read, deciding `action`
+/// against the effective policy as soon as the log verifies, before any
+/// request the server would refuse an outdated client.
 ///
 /// # Errors
 ///
@@ -143,10 +145,16 @@ pub fn connect_with(
     location: &RemoteLocation,
     identities: Vec<Box<dyn age::Identity>>,
     kind: ClientKind,
+    action: Option<Action>,
 ) -> Result<Opened> {
     let (server, org, store) = locate(configuration, location)?;
     let remote = Remote::connect_as(server, kind)?;
     let log = remote.log(org)?;
+    let policy = policy::effective(&log, remote.client.operator_policy().localized()?)?;
+    let facts = policy::facts(configuration, registration, server, kind);
+    if let Some(action) = action {
+        policy::allow(&policy, &facts, &org.name, action)?;
+    }
     let ring = remote.client.keys(&log, store, &identities).localized()?;
     fs::create_dir_all(registration.path()).with_context(|| {
         i18n::error_failed_to_create_directory(&registration.path().display().to_string())
@@ -158,8 +166,6 @@ pub fn connect_with(
         .localized()?;
     write_pin(&pin_path, snapshot.pin())?;
     let base = build(&snapshot, &BTreeMap::new())?;
-    let policy = policy::effective(&log)?;
-    let facts = policy::facts(configuration, registration, server, kind);
     Ok(Opened {
         remote,
         org: org.clone(),
@@ -169,7 +175,6 @@ pub fn connect_with(
         ring,
         snapshot,
         policy,
-        facts,
         base,
         known: BTreeSet::new(),
         pin_path,
@@ -215,10 +220,14 @@ pub fn open_with(
     kind: ClientKind,
     action: Option<Action>,
 ) -> Result<(Opened, PasswordStore)> {
-    let mut opened = connect_with(configuration, registration, location, identities, kind)?;
-    if let Some(action) = action {
-        opened.allow(action)?;
-    }
+    let mut opened = connect_with(
+        configuration,
+        registration,
+        location,
+        identities,
+        kind,
+        action,
+    )?;
     if *fetch == Fetch::Lookup {
         let lookup = opened
             .remote
@@ -493,15 +502,6 @@ pub fn check_conflicts(old: &Snapshot, fresh: &Snapshot, changes: &Changes) -> R
 }
 
 impl Opened {
-    /// Refuses `action` when the policy forbids it for this client.
-    ///
-    /// # Errors
-    ///
-    /// Returns the localized denial.
-    pub fn allow(&self, action: Action) -> Result<()> {
-        policy::allow(&self.policy, &self.facts, &self.org.name, action)
-    }
-
     /// Records a newer snapshot this command committed by other means.
     ///
     /// # Errors

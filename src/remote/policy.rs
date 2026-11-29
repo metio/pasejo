@@ -57,15 +57,21 @@ pub fn read_device_layer(path: &Path) -> Result<Policy> {
     Ok(Policy::from_entries(&entries, Source::Device))
 }
 
-/// The effective policy of the organization whose verified log is `log`.
+/// The effective policy of the organization whose verified log is `log`:
+/// its own layer merged with this computer's device layer and the server
+/// operator's layer.
 ///
 /// # Errors
 ///
 /// Fails when the device layer cannot be read.
-pub fn effective(log: &OrgLog) -> Result<Policy> {
+pub fn effective(log: &OrgLog, operator: &Policy) -> Result<Policy> {
     let device = device_layer_path()
         .map_or_else(|| Ok(Policy::default()), |path| read_device_layer(&path))?;
-    Ok(Policy::merge(&[Policy::from_log(log), device]))
+    Ok(Policy::merge(&[
+        Policy::from_log(log),
+        device,
+        operator.clone(),
+    ]))
 }
 
 /// This release's version. A build from source reports `1.0.0` or another
@@ -83,6 +89,19 @@ pub fn protection(configuration: &Configuration, registration: &StoreRegistratio
         .all_identity_files(registration)
         .iter()
         .map(|path| identity_protection(path))
+        .min()
+        .unwrap_or(Protection::File)
+}
+
+/// How this installation's own identities protect the keys wrapped to its
+/// device: the weakest of the global identities, which a device declares
+/// when it enrolls.
+#[must_use]
+pub fn device_protection(configuration: &Configuration) -> Protection {
+    configuration
+        .identities
+        .iter()
+        .map(|identity| identity_protection(&identity.file))
         .min()
         .unwrap_or(Protection::File)
 }

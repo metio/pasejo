@@ -6,9 +6,9 @@
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Action, Actions, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest,
-    EnrollmentStatus, Enrollments, LogPage, OrgSummary, Proposal, Proposals, ScimTokenCreated,
-    ScimTokenInfo, ScimTokens, UserSummary, Users,
+    Action, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
+    Enrollments, LogPage, OrgSummary, Proposal, Proposals, ScimTokenCreated, ScimTokenInfo,
+    ScimTokens, UserSummary, Users,
 };
 use pasejo_protocol::encoding::{Fixed, Hash};
 use pasejo_protocol::envelope::{Context, Signature, try_sign};
@@ -204,6 +204,7 @@ impl Client {
             kind: self.device.kind,
             recipient: self.device.recipient.clone(),
             label: self.device.label.clone(),
+            protection: self.device.protection,
         };
         let _: serde_json::Value =
             self.call("POST", &format!("/v1/orgs/{org}/enrollments"), &request)?;
@@ -244,10 +245,16 @@ impl Client {
     /// # Errors
     ///
     /// Fails when the server refuses.
+    ///
+    /// Actions of kinds this release does not know are left out, so a newer
+    /// server never stops an older client from running the rest.
     pub fn actions(&self, org: Id) -> Result<Vec<Action>> {
-        Ok(self
-            .get::<Actions>(&format!("/v1/orgs/{org}/actions"))?
-            .actions)
+        let listed: ListedActions = self.get(&format!("/v1/orgs/{org}/actions"))?;
+        Ok(listed
+            .actions
+            .into_iter()
+            .filter_map(|action| serde_json::from_value(action).ok())
+            .collect())
     }
 
     /// Creates a SCIM token; the token is returned only now.
@@ -282,4 +289,10 @@ impl Client {
             None,
         )
     }
+}
+
+/// The actions listing, read action by action.
+#[derive(serde::Deserialize)]
+struct ListedActions {
+    actions: Vec<serde_json::Value>,
 }

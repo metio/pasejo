@@ -139,7 +139,10 @@ fn values(policy: &Policy) -> Vec<(&'static str, String)> {
 
 fn show(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     let context = OrgContext::open(configuration, org)?;
-    let policy = effective(&context.log)?;
+    let policy = effective(
+        &context.log,
+        context.remote.client.operator_policy().localized()?,
+    )?;
     for (key, value) in values(&policy) {
         i18n::policy_show_value(key, &value, &short_source(policy.sources.get(key)));
     }

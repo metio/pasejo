@@ -685,7 +685,7 @@ impl Client {
             return Err(Unavailable::CurrentEpochKeys.into());
         }
         let keys = EpochKeys::generate();
-        let entitled = state.entitled(store, self.now());
+        let entitled = self.policy(log)?.eligible(state, store, self.now());
         let body = Body::StoreEpoch {
             store,
             epoch,
@@ -729,7 +729,9 @@ impl Client {
     /// Fails for devices the log does not entitle, or when the server
     /// refuses.
     pub fn wrap(&self, log: &OrgLog, ring: &KeyRing, devices: &[Id]) -> Result<()> {
-        let entitled = log.state().entitled(ring.store, self.now());
+        let entitled = self
+            .policy(log)?
+            .eligible(log.state(), ring.store, self.now());
         let mut wrappings = Vec::new();
         for device in devices {
             let full = entitled.full.contains(device);

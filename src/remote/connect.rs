@@ -146,6 +146,7 @@ impl Remote {
             kind: DeviceKind::Age,
             recipient: server.recipient.clone(),
             label: server.label.clone(),
+            protection: None,
         };
         Ok(Self {
             server: server.clone(),

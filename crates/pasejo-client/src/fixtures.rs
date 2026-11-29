@@ -38,6 +38,7 @@ impl Fixture {
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
             label: "test".into(),
+            protection: None,
         };
         let envelope = genesis(
             Id::random(),
