@@ -237,6 +237,7 @@ pub async fn token(
                     "the device code was used",
                 ));
             }
+            crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
             let (token, expires) = create_session(
                 &state,
                 Some(user),
@@ -723,6 +724,7 @@ pub async fn web(
         return Err(ApiError::unauthorized("the console sign-in expired"));
     }
     let user = db::id(&row, "user_id")?;
+    crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
         Some(user),
@@ -787,6 +789,7 @@ pub async fn app(
         ));
     }
     let user = db::id(&row, "user_id")?;
+    crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
         Some(user),
@@ -873,6 +876,7 @@ pub async fn workload(
     {
         return Err(ApiError::unauthorized("this machine is suspended"));
     }
+    crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
         Some(user),
@@ -941,6 +945,7 @@ pub async fn emergency(
     {
         return Err(ApiError::unauthorized("user suspended"));
     }
+    crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
         Some(user),

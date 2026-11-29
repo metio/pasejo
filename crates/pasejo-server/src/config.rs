@@ -297,13 +297,13 @@ impl Config {
             bail!("audit.checkpoint_every must be positive");
         }
         for (key, value) in &self.policy {
-            if pasejo_protocol::policy::parse_layer(
-                key,
-                pasejo_protocol::policy::Scope::Client,
-                value,
-            )
-            .is_none()
-            {
+            let known = match crate::policy::operator_scope(key) {
+                pasejo_protocol::policy::Scope::Server => crate::policy::parse_server(key, value),
+                scope @ pasejo_protocol::policy::Scope::Client => {
+                    pasejo_protocol::policy::parse_layer(key, scope, value).is_some()
+                }
+            };
+            if !known {
                 bail!("policy.{key} is unknown, or its value is invalid");
             }
         }

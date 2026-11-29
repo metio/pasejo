@@ -265,7 +265,11 @@ async fn append_entry(
     let entry: Entry = envelope.open()?;
     let kind = crate::policy::describe(&entry.body);
     let store = entry.body.store();
-    let result = match crate::policy::admit_machine(state, &entry).await {
+    let admitted = match crate::policy::admit_network(&entry, authed.ctx.ip) {
+        Ok(()) => crate::policy::admit_machine(state, &entry).await,
+        Err(error) => Err(error),
+    };
+    let result = match admitted {
         Ok(()) => {
             state
                 .logs
@@ -348,6 +352,7 @@ pub async fn propose(
         Err(rejection) => return Err(rejection.into()),
     }
     crate::policy::admit(&entry, &access.log, &crate::policy::operator(&state.config))?;
+    crate::policy::admit_network(&entry, authed.ctx.ip)?;
     crate::policy::admit_machine(&state, &entry).await?;
     let proposal = Proposal {
         id: Id::random(),

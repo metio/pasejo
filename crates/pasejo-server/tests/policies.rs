@@ -84,7 +84,7 @@ async fn the_server_refuses_policies_it_does_not_know_or_cannot_parse() {
     let org = harness.org(&alice, Settings::default()).await;
     for (key, scope, value) in [
         ("org_future", Scope::Client, json!(true)),
-        ("allowed_networks", Scope::Server, json!(["10.0.0.0/8"])),
+        ("allowed_networks", Scope::Server, json!(["not a network"])),
         ("clipboard_clear_seconds", Scope::Client, json!(2)),
         ("clipboard_allowed", Scope::Server, json!(false)),
     ] {
@@ -458,5 +458,211 @@ async fn only_machine_sessions_declare_a_machine_protection() {
             )
             .await,
         "key_protection",
+    );
+}
+
+/// `client` behind a trusted proxy that names `address` as the client.
+fn from_address(client: &Client, address: &str) -> Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-forwarded-for", address.parse().unwrap());
+    Client {
+        url: client.url.clone(),
+        http: reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap(),
+        clock: client.clock.clone(),
+        token: client.token.clone(),
+        key: client.key.clone(),
+        user: client.user,
+    }
+}
+
+fn behind_proxy(policy: &str) -> Options {
+    Options {
+        top: "trusted_proxies = [\"127.0.0.1/32\"]\n".to_owned(),
+        extra: if policy.is_empty() {
+            String::new()
+        } else {
+            format!("[policy]\n{policy}")
+        },
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn requests_from_outside_the_allowed_networks_are_refused() {
+    let harness = Harness::start_with(behind_proxy("")).await;
+    let mut alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let inside = from_address(&alice.client, "10.1.2.3");
+    let outside = from_address(&alice.client, "192.0.2.7");
+    alice.client = outside.clone();
+    refused_by(
+        &alice
+            .append(
+                org,
+                patch(
+                    &[("allowed_networks", Scope::Server, json!(["10.0.0.0/8"]))],
+                    &[],
+                ),
+            )
+            .await,
+        "allowed_networks",
+    );
+    alice.client = inside.clone();
+    alice
+        .append(
+            org,
+            patch(
+                &[(
+                    "allowed_networks",
+                    Scope::Server,
+                    json!(["10.0.0.0/8", "2001:db8::/32"]),
+                )],
+                &[],
+            ),
+        )
+        .await
+        .ok::<Appended>();
+    let stores = format!("/v1/orgs/{org}/stores");
+    refused_by(&outside.get(&stores).await, "allowed_networks");
+    refused_by(
+        &outside.get(&format!("/v1/orgs/{org}/log")).await,
+        "allowed_networks",
+    );
+    inside.get(&stores).await.ok::<Value>();
+    from_address(&alice.client, "2001:db8::1")
+        .get(&stores)
+        .await
+        .ok::<Value>();
+    alice
+        .append(org, patch(&[], &["allowed_networks"]))
+        .await
+        .ok::<Appended>();
+    outside.get(&stores).await.ok::<Value>();
+}
+
+#[tokio::test]
+async fn the_operator_restricts_the_networks_of_every_organization() {
+    let harness = Harness::start_with(behind_proxy("allowed_networks = [\"10.0.0.0/8\"]\n")).await;
+    let info: ServerInfo = harness.raw(Method::GET, "/v1/server", None).await.ok();
+    assert_eq!(
+        info.policy.get("allowed_networks").map(|held| held.scope),
+        Some(Scope::Server)
+    );
+    let mut alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let stores = format!("/v1/orgs/{org}/stores");
+    refused_by(
+        &from_address(&alice.client, "192.0.2.7").get(&stores).await,
+        "allowed_networks",
+    );
+    alice.client = from_address(&alice.client, "10.1.2.3");
+    alice.client.get(&stores).await.ok::<Value>();
+    alice
+        .append(
+            org,
+            patch(
+                &[("allowed_networks", Scope::Server, json!(["10.9.0.0/16"]))],
+                &[],
+            ),
+        )
+        .await
+        .expect(StatusCode::FORBIDDEN, "policy");
+}
+
+#[test]
+fn a_server_refuses_an_operator_network_list_it_cannot_parse() {
+    let config = |policy: &str| {
+        format!(
+            "public_url = \"https://pasejo.example\"\ndatabase_url = \"sqlite::memory:\"\nmaster_key_file = \"key\"\n[policy]\n{policy}\n"
+        )
+    };
+    assert!(
+        pasejo_server::config::Config::parse(&config("allowed_networks = [\"10.0.0.0/8\"]"))
+            .is_ok()
+    );
+    for policy in [
+        "allowed_networks = []",
+        "allowed_networks = [\"10.0.0.0/33\"]",
+        "allowed_networks = \"10.0.0.0/8\"",
+    ] {
+        assert!(
+            pasejo_server::config::Config::parse(&config(policy)).is_err(),
+            "{policy}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_is_refused_where_no_organization_of_the_person_allows_it() {
+    let mut harness = Harness::start_with(behind_proxy("")).await;
+    let mut alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    alice.client = from_address(&alice.client, "10.1.2.3");
+    alice
+        .append(
+            org,
+            patch(
+                &[("allowed_networks", Scope::Server, json!(["10.0.0.0/8"]))],
+                &[],
+            ),
+        )
+        .await
+        .ok::<Appended>();
+    let forwarding = |address: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-forwarded-for", address.parse().unwrap());
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers)
+            .build()
+            .unwrap()
+    };
+    harness.http = forwarding("10.1.2.3, 192.0.2.7");
+    let key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let (authorization, approval) = harness.device_grant(&key, "alice").await;
+    harness.approve(&approval, "approve").await;
+    refused_by(
+        &harness.poll(&key, &authorization.device_code).await,
+        "allowed_networks",
+    );
+    harness.http = forwarding("192.0.2.7, 10.1.2.3");
+    harness.sign_in("alice").await;
+    harness.http = forwarding("192.0.2.7");
+    harness.sign_in("bob").await;
+}
+
+#[tokio::test]
+async fn a_refused_request_from_outside_the_allowed_networks_is_audited() {
+    let harness = Harness::start_with(behind_proxy("")).await;
+    let mut alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    alice.client = from_address(&alice.client, "10.1.2.3");
+    alice
+        .append(
+            org,
+            patch(
+                &[("allowed_networks", Scope::Server, json!(["10.0.0.0/8"]))],
+                &[],
+            ),
+        )
+        .await
+        .ok::<Appended>();
+    let stores = format!("/v1/orgs/{org}/stores");
+    refused_by(
+        &from_address(&alice.client, "10.1.2.3, 192.0.2.7")
+            .get(&stores)
+            .await,
+        "allowed_networks",
+    );
+    let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
+        .await
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.action == "request.refused"
+            && event.detail.as_deref() == Some(&format!("GET {stores} 403 policy"))),
+        "{events:?}"
     );
 }
