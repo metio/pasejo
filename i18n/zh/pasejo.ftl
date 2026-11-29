@@ -387,3 +387,38 @@ remote-review-decision-pending = 待定
 remote-no-reviews = 没有访问审查。
 remote-review-decided = 已在审查 { $review } 中为 { $principal } 记录“{ $decision }”。
 remote-review-revokes-pending = 撤销决定在组织或存储的管理员运行 'pasejo org actions --run' 后生效。
+
+error-policy-device-file = 无法读取设备策略 { $path }。
+error-policy-unsupported = { $org } 使用了此 pasejo 不认识的策略 { $policy }。请升级 pasejo 以再次读取 { $org } 的机密。
+error-policy-min-client-version = { $org } 要求 pasejo { $version } 或更高版本，而当前为 pasejo { $current }。请升级 pasejo。
+error-policy-key-protection-hardware = { $org } 要求身份保存在硬件密钥上，而此设备的身份并非如此。
+error-policy-key-protection-verified = { $org } 要求身份受口令或硬件密钥保护，而此设备的身份是未受保护的文件。
+error-policy-unlock-max-seconds = { $org } 最多允许解锁 { $seconds } 秒。
+error-policy-device-approval = { $org } 要求在批准设备前比对其指纹。
+error-policy-clipboard-allowed = { $org } 不允许将机密复制到剪贴板。
+error-policy-export-allowed = { $org } 不允许导出或解密其存储库。
+error-policy-offline-reads = { $org } 不允许机密值的离线副本。
+error-policy-forbidden = { $org } 的策略 { $policy } 禁止此操作。
+policy-source-organization = 管理员于 { $date } 在日志条目 { $seq } 中设置了此项。
+policy-source-device = 此计算机的管理员设置了此项。
+policy-source-operator = 服务器运营方设置了此项。
+error-policy-assignment = { $setting } 不是 KEY=VALUE 格式。
+error-policy-invalid-key = { $policy } 不是策略名称：名称由小写字母、数字和下划线组成，并以字母开头。
+error-policy-invalid-value = { $value } 不是策略 { $policy } 的有效值。
+error-policy-unknown-key = 此 pasejo 不认识策略 { $policy }。对于由服务器执行的策略，请传入 --server。
+error-policy-repeated-key = 策略 { $policy } 被指定了多次。
+policy-source-short-organization = 日志条目 { $seq }，{ $date }
+policy-source-short-device = 此计算机
+policy-source-short-operator = 服务器运营方
+policy-source-short-default = 默认
+policy-value-none = 无
+policy-direction-tightened = 收紧
+policy-direction-loosened = 放宽
+policy-direction-unchanged = 未变
+policy-direction-unknown = 无法比较
+policy-show-value = { $policy } = { $value }（{ $source }）
+policy-show-unsupported = { $policy }：此 pasejo 不认识该策略，因此在升级前拒绝提供机密
+policy-show-server = { $policy } = { $value }（由服务器执行）
+policy-history-change = 日志条目 { $seq }，{ $date }，签名者 { $signers }：
+policy-history-set =   设置 { $policy } = { $value }（{ $direction }）
+policy-history-unset =   取消 { $policy }（{ $direction }）

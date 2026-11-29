@@ -15,6 +15,7 @@ Commands:
   create      Create an organization with this device as its founding device
   devices     List the organization's devices and pending enrollments
   join        Join an organization, or check whether this device was approved
+  policy      Show and change the organization's policies
   proposals   List changes waiting for a second admin
   recover     Decrypt every store with the organization's recovery identity
   recovery    Manage the organization's recovery recipient
@@ -57,6 +58,26 @@ Commands that act on one organization take `--org NAME_OR_ID`, which may be left
 `org settings` changes `--device-approval` (`manual` or `automatic`), `--two-admin`, `--auto-join` and `--offline-reads`. With `--device-approval automatic`, `org actions --run` adds every device a member enrolls without anyone comparing its fingerprint, so a compromised server or identity provider can enroll a device of its own and receive store keys. pasejo warns when the setting turns automatic and after each device it approves that way, and the console shows a warning while the setting is on. With `--two-admin true`, role, setting and recovery changes need a second admin's signature. Turning it on also needs one. Such a change is recorded as a proposal, and pasejo prints its identifier. Another admin lists proposals with `org proposals` and signs one with `org cosign PROPOSAL`.
 
 With `--offline-reads true`, devices may keep an offline copy of secret values. A read from that copy reaches the audit log only when the device reports it after reconnecting, so a lost or compromised device leaves no trace of what it read, and removing a member leaves the copies on their devices. pasejo warns when the setting turns on, the console shows a warning while it is on, and `pasejo audit log` names every period in which offline reads were allowed. The CLI keeps no offline copy itself.
+
+## Policies
+
+Organization policies restrict what devices may do with the secrets of the organization's remote stores. Admins change them with `org policy set KEY=VALUE…` and `org policy unset KEY…`; each change is an `org.policy` entry in the membership log and needs a second admin under `--two-admin true`. A value that is not JSON is taken as a string, so `org policy set min_client_version=2026.12.7` and `org policy set clipboard_allowed=false` both work. pasejo refuses a key it does not know and a value the key does not accept before contacting the server; `--server` sets a policy the server enforces, which this pasejo need not know.
+
+| Policy | Value | Effect in the CLI |
+|---|---|---|
+| `clipboard_allowed` | `true` or `false` | `secret show --clip` and `otp show --clip` are refused when `false`. |
+| `clipboard_clear_seconds` | 5 to 3600 | A copied value is cleared after at most this many seconds, whatever `clipboard_timeout` says. |
+| `export_allowed` | `true` or `false` | `export bitwarden` and `store decrypt` are refused when `false`. |
+| `min_client_version` | a release such as `2026.12.7` | Older releases refuse every action on the organization's stores and every change to the organization, and ask for an upgrade. A build from source reports `1.0.0`. |
+| `key_protection` | `any`, `verified` or `hardware` | Reading a value needs identities protected by a passphrase or a hardware key (`verified`), or kept on a hardware key such as a YubiKey through an age plugin (`hardware`). Machine users are exempt. |
+| `unlock_max_seconds` | 10 to 86400 | Caps how long the mobile app keeps a store unlocked; the CLI unlocks for one command at a time. |
+| `approval_compare` | `true` or `false` | Approving a device needs its fingerprint compared, which `org approve` always does. |
+
+`org policy show` prints the policy in force with the source of every value: the log entry that set it, this computer, or the default. `org policy history` lists every change with its signers and whether it tightened or loosened each policy. File stores have no organization and are never restricted.
+
+A release that does not know a policy the organization uses refuses to read the organization's secrets until it is upgraded, so a new restriction never goes unenforced on an old client.
+
+Device management can tighten the policy of one computer with a TOML file of the same keys, `/etc/pasejo/policy.toml` on Linux, or the file named by `PASEJO_POLICY_FILE`; it also accepts `offline_reads` and `device_approval`. The file never loosens the organization's policy. Keys it does not know and values of the wrong type are ignored, and a file that is not valid TOML stops every command on a remote store until it is fixed.
 
 ## Pending actions
 

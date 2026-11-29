@@ -1,20 +1,18 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-use std::time::Duration;
-
+use pasejo_protocol::policy::Action;
 use pasejo_store::generator::{GeneratorError, PasswordOptions};
 use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
 use crate::commands::environment;
 use crate::commands::store_op::{
-    StoreMutation, with_store, with_store_fetching, with_store_fetching_then,
+    OpenStore, StoreMutation, clipboard_duration, open_store_fetching, with_store,
+    with_store_fetching, with_store_for,
 };
 use crate::models::cli::SecretCommands;
-use crate::models::configuration::{
-    Configuration, DEFAULT_CLIPBOARD_NOTIFY, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS,
-};
+use crate::models::configuration::{Configuration, DEFAULT_CLIPBOARD_NOTIFY};
 use crate::remote::funnel::Fetch;
 use crate::secrets;
 use crate::secrets::selection::Selection;
@@ -308,47 +306,46 @@ fn show(
     clip: bool,
     offline: bool,
 ) -> anyhow::Result<()> {
-    with_store_fetching_then(
+    let OpenStore {
+        lock,
+        store,
+        remote,
+        ..
+    } = open_store_fetching(
         configuration,
         store_name,
         offline,
         &Fetch::secrets([secret_path]),
-        |_, store| {
-            let Some(decrypted_text) = store.secrets.get(secret_path) else {
-                anyhow::bail!(i18n::error_no_secret_found(secret_path))
-            };
-            let text = match (selection.extract(decrypted_text), selection) {
-                (Some(text), _) => text,
-                (None, Selection::Field(key)) => {
-                    anyhow::bail!(i18n::error_no_field_found(secret_path, key))
-                }
-                // A line outside the secret shows as empty, like an empty line.
-                (None, _) => Zeroizing::new(String::new()),
-            };
-            Ok((text, StoreMutation::Unchanged))
-        },
-        |text_to_show: &Zeroizing<String>| {
-            if qrcode {
-                i18n::secret_show_as_qrcode(secret_path);
-                qr2term::print_qr(text_to_show.as_str())?;
-            } else if clip {
-                let duration = Duration::from_secs(
-                    configuration
-                        .clipboard_timeout
-                        .unwrap_or(DEFAULT_CLIPBOARD_TIMEOUT_SECONDS),
-                );
-                let notify = configuration
-                    .clipboard_notify
-                    .unwrap_or(DEFAULT_CLIPBOARD_NOTIFY);
-                i18n::secret_copy_into_clipboard(secret_path, &duration);
-                clipboard::copy_text_to_clipboard(text_to_show.as_str(), duration, notify)?;
-            } else {
-                i18n::secret_show_as_text(secret_path);
-                println!("{}", text_to_show.as_str());
-            }
-            Ok(())
-        },
+        Some(if clip { Action::Copy } else { Action::Reveal }),
     )?;
+    let Some(decrypted_text) = store.secrets.get(secret_path) else {
+        anyhow::bail!(i18n::error_no_secret_found(secret_path))
+    };
+    let text_to_show = match (selection.extract(decrypted_text), selection) {
+        (Some(text), _) => text,
+        (None, Selection::Field(key)) => {
+            anyhow::bail!(i18n::error_no_field_found(secret_path, key))
+        }
+        // A line outside the secret shows as empty, like an empty line.
+        (None, _) => Zeroizing::new(String::new()),
+    };
+    let duration = clipboard_duration(configuration, remote.as_deref());
+    drop(store);
+    drop(remote);
+    drop(lock);
+    if qrcode {
+        i18n::secret_show_as_qrcode(secret_path);
+        qr2term::print_qr(text_to_show.as_str())?;
+    } else if clip {
+        let notify = configuration
+            .clipboard_notify
+            .unwrap_or(DEFAULT_CLIPBOARD_NOTIFY);
+        i18n::secret_copy_into_clipboard(secret_path, &duration);
+        clipboard::copy_text_to_clipboard(text_to_show.as_str(), duration, notify)?;
+    } else {
+        i18n::secret_show_as_text(secret_path);
+        println!("{}", text_to_show.as_str());
+    }
     Ok(())
 }
 
@@ -426,11 +423,12 @@ fn edit(
     secret_path: &str,
     offline: bool,
 ) -> anyhow::Result<()> {
-    with_store_fetching(
+    with_store_for(
         configuration,
         store_name,
         offline,
         &Fetch::secrets([secret_path]),
+        Action::Reveal,
         |_, store| {
             let Some(current_value) = store.secrets.get(secret_path) else {
                 anyhow::bail!(i18n::error_secret_does_not_exist_for_edit(secret_path));

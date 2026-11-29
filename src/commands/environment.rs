@@ -10,11 +10,12 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 
 use anyhow::{Context, Result};
+use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::i18n;
 use crate::cli::redact::{MIN_REDACTED_LEN, Redactor};
-use crate::commands::store_op::{StoreMutation, require_store, with_store_fetching};
+use crate::commands::store_op::{StoreMutation, require_store, with_store_for};
 use crate::models::cli::ExecArgs;
 use crate::models::configuration::Configuration;
 use crate::models::environment::{SecretReference, collect_assignments, parse_references};
@@ -55,11 +56,12 @@ pub fn resolve(
                 .iter()
                 .map(|(_, reference)| reference.secret.as_str()),
         );
-        let resolved = with_store_fetching(
+        let resolved = with_store_for(
             configuration,
             Some(store_name),
             offline,
             &fetch,
+            Action::Reveal,
             |_, store| {
                 let resolved = entries
                     .iter()

@@ -7,10 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use pasejo_protocol::policy::Action;
 
 use crate::cli::i18n;
 use crate::hooks::executor::HookExecutor;
-use crate::models::configuration::{Configuration, StoreRegistration, encrypt_store};
+use crate::models::configuration::{
+    Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, encrypt_store,
+};
 use crate::models::password_store::PasswordStore;
 use crate::remote::funnel::{self, Fetch, Opened};
 
@@ -143,6 +146,23 @@ pub fn persist(
     encrypt_store(registration, store).context(i18n::error_cannot_encrypt_store())
 }
 
+/// How long a copied value stays in the clipboard: the configured time,
+/// capped by a remote store's `clipboard_clear_seconds` policy.
+#[must_use]
+pub fn clipboard_duration(configuration: &Configuration, remote: Option<&Opened>) -> Duration {
+    let wanted = configuration
+        .clipboard_timeout
+        .unwrap_or(DEFAULT_CLIPBOARD_TIMEOUT_SECONDS);
+    let seconds = remote.map_or(wanted, |opened| {
+        u64::from(
+            opened
+                .policy
+                .clipboard_clear(u32::try_from(wanted).unwrap_or(u32::MAX)),
+        )
+    });
+    Duration::from_secs(seconds)
+}
+
 /// Runs the push hooks of a file store.
 pub fn push(hooks: Option<&HookExecutor<'_>>) -> Result<()> {
     hooks.map_or(Ok(()), HookExecutor::execute_push_commands)
@@ -166,17 +186,21 @@ pub fn open_store<'a>(
         offline,
         false,
         &Fetch::Everything,
+        None,
     )
 }
 
-/// [`open_store`] reading only what `fetch` names from a remote store.
+/// [`open_store`] reading only what `fetch` names from a remote store, for
+/// `action`, which the organization's policy must allow before any value
+/// is fetched. File stores have no policy.
 pub fn open_store_fetching<'a>(
     configuration: &'a Configuration,
     store_name: Option<&String>,
     offline: bool,
     fetch: &Fetch,
+    action: Option<Action>,
 ) -> Result<OpenStore<'a>> {
-    open(configuration, store_name, offline, false, fetch)
+    open(configuration, store_name, offline, false, fetch, action)
 }
 
 /// [`open_store`] for the bootstrap path: when the store file does not exist
@@ -188,7 +212,14 @@ pub fn open_or_create_store<'a>(
     store_name: Option<&String>,
     offline: bool,
 ) -> Result<OpenStore<'a>> {
-    open(configuration, store_name, offline, true, &Fetch::Everything)
+    open(
+        configuration,
+        store_name,
+        offline,
+        true,
+        &Fetch::Everything,
+        None,
+    )
 }
 
 /// Refuses commands that act on store files, such as recipients and hooks,
@@ -208,6 +239,7 @@ fn open<'a>(
     offline: bool,
     create: bool,
     fetch: &Fetch,
+    action: Option<Action>,
 ) -> Result<OpenStore<'a>> {
     let registration = require_store(configuration, store_name)?;
     if let Some(location) = &registration.remote {
@@ -215,7 +247,7 @@ fn open<'a>(
             require_file_store(registration)?;
         }
         let lock = acquire_store_lock(registration.path())?;
-        let (opened, store) = funnel::open(configuration, registration, location, fetch)?;
+        let (opened, store) = funnel::open(configuration, registration, location, fetch, action)?;
         return Ok(OpenStore {
             registration,
             hooks: None,
@@ -260,6 +292,7 @@ where
         store_name,
         offline,
         &Fetch::Everything,
+        None,
         f,
         |_| Ok(()),
     )
@@ -276,7 +309,33 @@ pub fn with_store_fetching<F, T>(
 where
     F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
 {
-    with_store_fetching_then(configuration, store_name, offline, fetch, f, |_| Ok(()))
+    with_store_fetching_then(configuration, store_name, offline, fetch, None, f, |_| {
+        Ok(())
+    })
+}
+
+/// [`with_store_fetching`] for `action`, which the organization's policy
+/// of a remote store must allow before any value is fetched.
+pub fn with_store_for<F, T>(
+    configuration: &Configuration,
+    store_name: Option<&String>,
+    offline: bool,
+    fetch: &Fetch,
+    action: Action,
+    f: F,
+) -> Result<T>
+where
+    F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
+{
+    with_store_fetching_then(
+        configuration,
+        store_name,
+        offline,
+        fetch,
+        Some(action),
+        f,
+        |_| Ok(()),
+    )
 }
 
 /// [`with_store_fetching`] with a `then` callback that runs after the store
@@ -287,6 +346,7 @@ pub fn with_store_fetching_then<F, P, T>(
     store_name: Option<&String>,
     offline: bool,
     fetch: &Fetch,
+    action: Option<Action>,
     f: F,
     then: P,
 ) -> Result<T>
@@ -308,7 +368,7 @@ where
         lock,
         mut store,
         mut remote,
-    } = open(configuration, store_name, offline, false, fetch)?;
+    } = open(configuration, store_name, offline, false, fetch, action)?;
     let (value, mutation) = f(registration, &mut store)?;
     if matches!(mutation, StoreMutation::Modified) {
         persist(registration, &mut remote, &store)?;

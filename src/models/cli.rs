@@ -184,6 +184,12 @@ pub enum OrgCommands {
     /// Join an organization, or check whether this device was approved
     Join(OrgJoinArgs),
 
+    /// Show and change the organization's policies
+    Policy {
+        #[command(subcommand)]
+        command: OrgPolicyCommands,
+    },
+
     /// List changes waiting for a second admin
     Proposals(OrgSelectionArgs),
 
@@ -388,6 +394,46 @@ pub struct OrgSettingsArgs {
     /// reads reach the audit log only when the device reports them
     #[arg(long)]
     pub offline_reads: Option<bool>,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
+#[derive(Subcommand)]
+pub enum OrgPolicyCommands {
+    /// Show the policy in force, with the source of each value
+    Show(OrgSelectionArgs),
+
+    /// List every change of the organization's policies
+    History(OrgSelectionArgs),
+
+    /// Set policies, given as KEY=VALUE; a value that is not JSON is a
+    /// string
+    Set(OrgPolicySetArgs),
+
+    /// Unset policies, returning them to their defaults
+    Unset(OrgPolicyUnsetArgs),
+}
+
+#[derive(Args)]
+pub struct OrgPolicySetArgs {
+    /// The policies to set, such as `clipboard_allowed=false`
+    #[arg(required = true, value_name = "KEY=VALUE")]
+    pub settings: Vec<String>,
+
+    /// Set policies the server enforces, which this pasejo need not know
+    #[arg(long)]
+    pub server: bool,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct OrgPolicyUnsetArgs {
+    /// The policies to unset
+    #[arg(required = true, value_name = "KEY")]
+    pub keys: Vec<String>,
 
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,

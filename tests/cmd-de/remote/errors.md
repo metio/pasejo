@@ -33,4 +33,20 @@ $ pasejo server login https://other.example --emergency
 ? 1
 Error: Die Notfall-Anmeldung braucht ein Gerät, das bereits bei https://other.example registriert ist.
 
+$ pasejo org policy set clipboard_allowed
+? 1
+Error: clipboard_allowed hat nicht die Form KEY=VALUE.
+
+$ pasejo org policy set org_future=1
+? 1
+Error: Dieses pasejo kennt die Richtlinie org_future nicht. Gib --server für eine Richtlinie an, die der Server durchsetzt.
+
+$ pasejo org policy set unlock_max_seconds=5
+? 1
+Error: 5 ist kein gültiger Wert für die Richtlinie unlock_max_seconds.
+
+$ pasejo org policy unset Bad_Key
+? 1
+Error: Bad_Key ist kein Richtlinienname: Namen bestehen aus Kleinbuchstaben, Ziffern und Unterstrichen und beginnen mit einem Buchstaben.
+
 ```

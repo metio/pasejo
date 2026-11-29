@@ -387,3 +387,38 @@ remote-review-decision-pending = en attente
 remote-no-reviews = Aucune revue d'accès.
 remote-review-decided = « { $decision } » enregistré pour { $principal } dans la revue { $review }.
 remote-review-revokes-pending = Les décisions de révocation prennent effet lorsqu'un administrateur de l'organisation ou du coffre exécute 'pasejo org actions --run'.
+
+error-policy-device-file = Impossible de lire la politique de l'appareil { $path }.
+error-policy-unsupported = { $org } utilise la politique { $policy }, que ce pasejo ne connaît pas. Mettez pasejo à jour pour lire à nouveau les secrets de { $org }.
+error-policy-min-client-version = { $org } exige pasejo { $version } ou une version ultérieure, et celui-ci est pasejo { $current }. Mettez pasejo à jour.
+error-policy-key-protection-hardware = { $org } exige des identités conservées sur une clé matérielle, ce qui n'est pas le cas de l'identité de cet appareil.
+error-policy-key-protection-verified = { $org } exige des identités protégées par une phrase secrète ou une clé matérielle, et l'identité de cet appareil est un fichier non protégé.
+error-policy-unlock-max-seconds = { $org } autorise le déverrouillage pour { $seconds } secondes au plus.
+error-policy-device-approval = { $org } exige de comparer l'empreinte d'un appareil avant de l'approuver.
+error-policy-clipboard-allowed = { $org } n'autorise pas la copie de secrets dans le presse-papiers.
+error-policy-export-allowed = { $org } n'autorise pas l'exportation ni le déchiffrement de ses magasins.
+error-policy-offline-reads = { $org } n'autorise pas les copies hors ligne des valeurs secrètes.
+error-policy-forbidden = La politique { $policy } de { $org } l'interdit.
+policy-source-organization = Un administrateur l'a défini dans l'entrée { $seq } du journal le { $date }.
+policy-source-device = L'administrateur de cet ordinateur l'a défini.
+policy-source-operator = L'opérateur du serveur l'a défini.
+error-policy-assignment = { $setting } n'a pas la forme KEY=VALUE.
+error-policy-invalid-key = { $policy } n'est pas un nom de politique : les noms sont faits de lettres minuscules, de chiffres et de tirets bas, et commencent par une lettre.
+error-policy-invalid-value = { $value } n'est pas une valeur valide pour la politique { $policy }.
+error-policy-unknown-key = Ce pasejo ne connaît pas la politique { $policy }. Passez --server pour une politique appliquée par le serveur.
+error-policy-repeated-key = La politique { $policy } est nommée plus d'une fois.
+policy-source-short-organization = entrée { $seq } du journal, { $date }
+policy-source-short-device = cet ordinateur
+policy-source-short-operator = opérateur du serveur
+policy-source-short-default = par défaut
+policy-value-none = aucune
+policy-direction-tightened = renforcée
+policy-direction-loosened = assouplie
+policy-direction-unchanged = inchangée
+policy-direction-unknown = non comparable
+policy-show-value = { $policy } = { $value } ({ $source })
+policy-show-unsupported = { $policy } : inconnue de ce pasejo, qui refuse de livrer des secrets jusqu'à sa mise à jour
+policy-show-server = { $policy } = { $value } (appliquée par le serveur)
+policy-history-change = Entrée { $seq } du journal le { $date }, signée par { $signers } :
+policy-history-set =   { $policy } = { $value } définie ({ $direction })
+policy-history-unset =   { $policy } supprimée ({ $direction })

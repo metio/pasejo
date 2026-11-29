@@ -143,6 +143,7 @@ impl Installation {
             .env("LC_ALL", "en")
             .env("EDITOR", "false")
             .env("VISUAL", "")
+            .env("PASEJO_POLICY_FILE", self.path().join("policy.toml"))
             .env_remove("LANGUAGE")
             .env_remove("PASEJO_DEFAULT_STORE")
             .stdin(Stdio::null());
@@ -1520,4 +1521,136 @@ fn exchange(installation: &Installation, message: &Value) -> Value {
     drop(stdin);
     wait(&mut child, Duration::from_secs(20));
     serde_json::from_slice(&reply).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn organization_policies_refuse_copies_and_exports_of_remote_stores_only() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\n");
+    let file = alice.path().join("personal.age");
+    alice.ok(&[
+        "store",
+        "add",
+        "--name",
+        "personal",
+        "--path",
+        file.to_str().unwrap(),
+    ]);
+    alice.ok(&[
+        "recipient",
+        "add",
+        "--store",
+        "personal",
+        "--public-key",
+        &alice.recipient(),
+    ]);
+    alice.ok(&["secret", "add", "--store", "personal", "mail"]);
+
+    alice.ok(&[
+        "org",
+        "policy",
+        "set",
+        "clipboard_allowed=false",
+        "export_allowed=false",
+        "clipboard_clear_seconds=20",
+    ]);
+    let copy = alice.fails(&["secret", "show", "web/github", "--clip"]);
+    assert!(
+        copy.contains(
+            "acme does not allow copying secrets to the clipboard. An admin set this in log entry"
+        ),
+        "{copy}"
+    );
+    let otp = alice.fails(&["otp", "show", "missing", "--clip"]);
+    assert!(otp.contains("clipboard"), "{otp}");
+    for args in [
+        &["export", "bitwarden"][..],
+        &["store", "decrypt", "--yes-i-know"][..],
+    ] {
+        let refused = alice.fails(args);
+        assert!(
+            refused.contains("acme does not allow exporting or decrypting its stores"),
+            "{args:?}: {refused}"
+        );
+    }
+    assert_eq!(
+        alice.ok(&["secret", "show", "web/github"]).stdout,
+        "hunter2\n\n"
+    );
+    let decrypted = alice.ok(&["store", "decrypt", "--yes-i-know", "--store", "personal"]);
+    assert!(decrypted.stdout.contains("mail"), "{}", decrypted.all());
+
+    let shown = alice.ok(&["org", "policy", "show"]).stdout;
+    assert!(
+        shown.contains("clipboard_allowed = false (log entry"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("unlock_max_seconds = none (default)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("offline_reads = false (log entry 0,"),
+        "{shown}"
+    );
+
+    alice.ok(&["org", "policy", "unset", "clipboard_allowed"]);
+    std::fs::write(
+        alice.path().join("policy.toml"),
+        "clipboard_allowed = false\n",
+    )
+    .unwrap();
+    let device = alice.fails(&["secret", "show", "web/github", "--clip"]);
+    assert!(
+        device.contains("This computer's administrator set this."),
+        "{device}"
+    );
+    assert!(
+        alice
+            .ok(&["org", "policy", "show"])
+            .stdout
+            .contains("clipboard_allowed = false (this computer)")
+    );
+    std::fs::write(alice.path().join("policy.toml"), "clipboard_allowed = [").unwrap();
+    let broken = alice.fails(&["secret", "show", "web/github"]);
+    assert!(broken.contains("Cannot read the device policy"), "{broken}");
+    std::fs::remove_file(alice.path().join("policy.toml")).unwrap();
+
+    let history = alice.ok(&["org", "policy", "history"]).stdout;
+    assert!(
+        history.contains("set clipboard_allowed = false (tightened)"),
+        "{history}"
+    );
+    assert!(
+        history.contains("unset clipboard_allowed (loosened)"),
+        "{history}"
+    );
+    assert!(history.contains("signed by alice@example.com"), "{history}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_release_below_the_minimum_version_is_told_to_upgrade() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\n");
+    alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
+    let reveal = alice.fails(&["secret", "show", "web/github"]);
+    assert!(
+        reveal.contains("acme requires pasejo 9999.1.1 or later, and this is pasejo 1.0.0"),
+        "{reveal}"
+    );
+    let change = alice.fails(&["org", "policy", "unset", "min_client_version"]);
+    assert!(change.contains("requires pasejo 9999.1.1"), "{change}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_server_refuses_a_policy_value_the_cli_would_refuse_too() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    let refused = alice.fails(&["org", "policy", "set", "--server", "allowed_networks=[]"]);
+    assert!(
+        refused.contains("membership log refused the change"),
+        "{refused}"
+    );
 }

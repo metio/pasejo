@@ -387,3 +387,38 @@ remote-review-decision-pending = pending
 remote-no-reviews = No access reviews.
 remote-review-decided = Recorded '{ $decision }' for { $principal } in review { $review }.
 remote-review-revokes-pending = Revoke decisions take effect when an organization admin or an admin of the store runs 'pasejo org actions --run'.
+
+error-policy-device-file = Cannot read the device policy { $path }.
+error-policy-unsupported = { $org } uses the policy { $policy }, which this pasejo does not know. Upgrade pasejo to read secrets of { $org } again.
+error-policy-min-client-version = { $org } requires pasejo { $version } or later, and this is pasejo { $current }. Upgrade pasejo.
+error-policy-key-protection-hardware = { $org } requires identities kept on a hardware key, and this device's identity is not.
+error-policy-key-protection-verified = { $org } requires identities protected by a passphrase or a hardware key, and this device's identity is a plain file.
+error-policy-unlock-max-seconds = { $org } allows unlocking for at most { $seconds } seconds.
+error-policy-device-approval = { $org } requires comparing a device's fingerprint before approving it.
+error-policy-clipboard-allowed = { $org } does not allow copying secrets to the clipboard.
+error-policy-export-allowed = { $org } does not allow exporting or decrypting its stores.
+error-policy-offline-reads = { $org } does not allow offline copies of secret values.
+error-policy-forbidden = The policy { $policy } of { $org } forbids this.
+policy-source-organization = An admin set this in log entry { $seq } on { $date }.
+policy-source-device = This computer's administrator set this.
+policy-source-operator = The server's operator set this.
+error-policy-assignment = { $setting } is not KEY=VALUE.
+error-policy-invalid-key = { $policy } is not a policy name: names are lowercase letters, digits and underscores, starting with a letter.
+error-policy-invalid-value = { $value } is not a valid value for the policy { $policy }.
+error-policy-unknown-key = This pasejo does not know the policy { $policy }. Pass --server for a policy the server enforces.
+error-policy-repeated-key = The policy { $policy } is named more than once.
+policy-source-short-organization = log entry { $seq }, { $date }
+policy-source-short-device = this computer
+policy-source-short-operator = server operator
+policy-source-short-default = default
+policy-value-none = none
+policy-direction-tightened = tightened
+policy-direction-loosened = loosened
+policy-direction-unchanged = unchanged
+policy-direction-unknown = not comparable
+policy-show-value = { $policy } = { $value } ({ $source })
+policy-show-unsupported = { $policy }: unknown to this pasejo, so it refuses to release secrets until it is upgraded
+policy-show-server = { $policy } = { $value } (enforced by the server)
+policy-history-change = Log entry { $seq } on { $date }, signed by { $signers }:
+policy-history-set =   set { $policy } = { $value } ({ $direction })
+policy-history-unset =   unset { $policy } ({ $direction })

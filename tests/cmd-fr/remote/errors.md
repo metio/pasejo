@@ -33,4 +33,20 @@ $ pasejo server login https://other.example --emergency
 ? 1
 Error: La connexion d'urgence nécessite un appareil déjà enregistré auprès de https://other.example.
 
+$ pasejo org policy set clipboard_allowed
+? 1
+Error: clipboard_allowed n'a pas la forme KEY=VALUE.
+
+$ pasejo org policy set org_future=1
+? 1
+Error: Ce pasejo ne connaît pas la politique org_future. Passez --server pour une politique appliquée par le serveur.
+
+$ pasejo org policy set unlock_max_seconds=5
+? 1
+Error: 5 n'est pas une valeur valide pour la politique unlock_max_seconds.
+
+$ pasejo org policy unset Bad_Key
+? 1
+Error: Bad_Key n'est pas un nom de politique : les noms sont faits de lettres minuscules, de chiffres et de tirets bas, et commencent par une lettre.
+
 ```

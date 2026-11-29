@@ -11,6 +11,7 @@ Commands:
   create      Create an organization with this device as its founding device
   devices     List the organization's devices and pending enrollments
   join        Join an organization, or check whether this device was approved
+  policy      Show and change the organization's policies
   proposals   List changes waiting for a second admin
   recover     Decrypt every store with the organization's recovery identity
   recovery    Manage the organization's recovery recipient
@@ -43,6 +44,7 @@ Commands:
   create      Create an organization with this device as its founding device
   devices     List the organization's devices and pending enrollments
   join        Join an organization, or check whether this device was approved
+  policy      Show and change the organization's policies
   proposals   List changes waiting for a second admin
   recover     Decrypt every store with the organization's recovery identity
   recovery    Manage the organization's recovery recipient
@@ -75,6 +77,7 @@ Commands:
   create      Create an organization with this device as its founding device
   devices     List the organization's devices and pending enrollments
   join        Join an organization, or check whether this device was approved
+  policy      Show and change the organization's policies
   proposals   List changes waiting for a second admin
   recover     Decrypt every store with the organization's recovery identity
   recovery    Manage the organization's recovery recipient

@@ -387,3 +387,38 @@ remote-review-decision-pending = 대기 중
 remote-no-reviews = 접근 검토가 없습니다.
 remote-review-decided = 검토 { $review }에서 { $principal }에 대해 '{ $decision }'을(를) 기록했습니다.
 remote-review-revokes-pending = 취소 결정은 조직 또는 저장소 관리자가 'pasejo org actions --run'을 실행하면 적용됩니다.
+
+error-policy-device-file = 기기 정책 { $path }을(를) 읽을 수 없습니다.
+error-policy-unsupported = { $org }은(는) 이 pasejo가 알지 못하는 정책 { $policy }을(를) 사용합니다. { $org }의 비밀을 다시 읽으려면 pasejo를 업그레이드하세요.
+error-policy-min-client-version = { $org }은(는) pasejo { $version } 이상이 필요하지만 이것은 pasejo { $current }입니다. pasejo를 업그레이드하세요.
+error-policy-key-protection-hardware = { $org }은(는) 하드웨어 키에 보관된 ID가 필요하지만 이 기기의 ID는 그렇지 않습니다.
+error-policy-key-protection-verified = { $org }은(는) 암호 문구나 하드웨어 키로 보호된 ID가 필요하지만 이 기기의 ID는 보호되지 않은 파일입니다.
+error-policy-unlock-max-seconds = { $org }은(는) 최대 { $seconds }초 동안만 잠금 해제를 허용합니다.
+error-policy-device-approval = { $org }은(는) 기기를 승인하기 전에 지문을 비교해야 합니다.
+error-policy-clipboard-allowed = { $org }은(는) 비밀을 클립보드에 복사하는 것을 허용하지 않습니다.
+error-policy-export-allowed = { $org }은(는) 저장소를 내보내거나 복호화하는 것을 허용하지 않습니다.
+error-policy-offline-reads = { $org }은(는) 비밀 값의 오프라인 사본을 허용하지 않습니다.
+error-policy-forbidden = { $org }의 정책 { $policy }에 의해 금지되어 있습니다.
+policy-source-organization = 관리자가 { $date }에 로그 항목 { $seq }에서 설정했습니다.
+policy-source-device = 이 컴퓨터의 관리자가 설정했습니다.
+policy-source-operator = 서버 운영자가 설정했습니다.
+error-policy-assignment = { $setting }은(는) KEY=VALUE 형식이 아닙니다.
+error-policy-invalid-key = { $policy }은(는) 정책 이름이 아닙니다. 이름은 영문 소문자, 숫자, 밑줄로 이루어지며 문자로 시작합니다.
+error-policy-invalid-value = { $value }은(는) 정책 { $policy }에 유효한 값이 아닙니다.
+error-policy-unknown-key = 이 pasejo는 정책 { $policy }을(를) 알지 못합니다. 서버가 적용하는 정책에는 --server를 지정하세요.
+error-policy-repeated-key = 정책 { $policy }이(가) 두 번 이상 지정되었습니다.
+policy-source-short-organization = 로그 항목 { $seq }, { $date }
+policy-source-short-device = 이 컴퓨터
+policy-source-short-operator = 서버 운영자
+policy-source-short-default = 기본값
+policy-value-none = 없음
+policy-direction-tightened = 강화
+policy-direction-loosened = 완화
+policy-direction-unchanged = 변경 없음
+policy-direction-unknown = 비교 불가
+policy-show-value = { $policy } = { $value } ({ $source })
+policy-show-unsupported = { $policy }: 이 pasejo가 알지 못하므로 업그레이드될 때까지 비밀을 제공하지 않습니다
+policy-show-server = { $policy } = { $value } (서버가 적용)
+policy-history-change = 로그 항목 { $seq } ({ $date }, 서명자 { $signers }):
+policy-history-set =   { $policy } = { $value } 설정 ({ $direction })
+policy-history-unset =   { $policy } 해제 ({ $direction })

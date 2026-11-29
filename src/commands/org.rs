@@ -13,6 +13,7 @@ use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, User
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_protocol::log::{Approval, Body, OrgLog, Principal, RoleChange, Settings};
+use pasejo_protocol::policy::Action as PolicyAction;
 use pasejo_protocol::{Id, Millis};
 
 use crate::cli::{i18n, prompts};
@@ -25,6 +26,7 @@ use crate::models::cli::{
 use crate::models::configuration::{Configuration, OrgRegistration};
 use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
+use crate::remote::policy;
 
 pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<()> {
     match command {
@@ -34,6 +36,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Create(args) => create(configuration, args),
         OrgCommands::Devices(args) => devices(configuration, args.org.as_deref()),
         OrgCommands::Join(args) => join(configuration, args),
+        OrgCommands::Policy { command } => {
+            crate::commands::policies::dispatch(command, configuration)
+        }
         OrgCommands::Proposals(args) => proposals(configuration, args.org.as_deref()),
         OrgCommands::Recover(args) => crate::commands::recovery::recover(configuration, args),
         OrgCommands::Recovery { command } => match command {
@@ -111,6 +116,12 @@ impl OrgContext {
     ///
     /// Fails when the log or the server refuses the change.
     pub fn change(&mut self, body: Body) -> Result<()> {
+        policy::allow(
+            &policy::effective(&self.log)?,
+            &policy::administrator(&self.remote.server),
+            &self.org.name,
+            PolicyAction::Administer,
+        )?;
         let kind = body.kind();
         match self.remote.client.append_fresh(&mut self.log, body.clone()) {
             Ok(_) => {
@@ -234,7 +245,7 @@ fn user_matches(name: &str, email: &str, display: &str, machine: bool) -> bool {
 }
 
 /// A user as the CLI names them: the email address, or `machine:NAME`.
-fn user_display(user: &UserSummary) -> String {
+pub fn user_display(user: &UserSummary) -> String {
     if user.machine {
         format!("{MACHINE_PREFIX}{}", user.name)
     } else {

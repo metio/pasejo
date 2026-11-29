@@ -6,15 +6,17 @@ use std::process::Command;
 use std::{fs, path};
 
 use anyhow::Context;
+use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::{i18n, merger};
 use crate::commands::remote_stores;
 use crate::commands::store_op::{
-    acquire_store_lock, open_store, require_file_store, require_store,
+    acquire_store_lock, open_store_fetching, require_file_store, require_store,
 };
 use crate::models::cli::StoreCommands;
 use crate::models::configuration::{Configuration, encrypt_store_to_path};
+use crate::remote::funnel::Fetch;
 
 pub fn dispatch(
     command: &StoreCommands,
@@ -171,7 +173,14 @@ fn decrypt(
         // registered store, so no registered-store lock applies.
         configuration.decrypt_store_from_path(registration, path)?
     } else {
-        open_store(configuration, store_name, offline)?.store
+        open_store_fetching(
+            configuration,
+            store_name,
+            offline,
+            &Fetch::Everything,
+            Some(Action::Export),
+        )?
+        .store
     };
 
     // The full plaintext store; wrap so the buffer is scrubbed after it is

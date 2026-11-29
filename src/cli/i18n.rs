@@ -1262,6 +1262,127 @@ fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
 fl_string!(error_remote_outdated, "error-remote-outdated");
 fl_string!(error_remote_policy, "error-remote-policy", policy);
+fl_string!(error_policy_device_file, "error-policy-device-file", path);
+fl_string!(
+    error_policy_unsupported,
+    "error-policy-unsupported",
+    org,
+    policy
+);
+fl_string!(
+    error_policy_min_client_version,
+    "error-policy-min-client-version",
+    org,
+    version,
+    current
+);
+fl_string!(
+    error_policy_key_protection_hardware,
+    "error-policy-key-protection-hardware",
+    org
+);
+fl_string!(
+    error_policy_key_protection_verified,
+    "error-policy-key-protection-verified",
+    org
+);
+fl_string!(
+    error_policy_unlock_max_seconds,
+    "error-policy-unlock-max-seconds",
+    org,
+    seconds
+);
+fl_string!(
+    error_policy_device_approval,
+    "error-policy-device-approval",
+    org
+);
+fl_string!(
+    error_policy_clipboard_allowed,
+    "error-policy-clipboard-allowed",
+    org
+);
+fl_string!(
+    error_policy_export_allowed,
+    "error-policy-export-allowed",
+    org
+);
+fl_string!(
+    error_policy_offline_reads,
+    "error-policy-offline-reads",
+    org
+);
+fl_string!(
+    error_policy_forbidden,
+    "error-policy-forbidden",
+    policy,
+    org
+);
+fl_string!(
+    policy_source_organization,
+    "policy-source-organization",
+    seq,
+    date
+);
+fl_string!(policy_source_device, "policy-source-device");
+fl_string!(policy_source_operator, "policy-source-operator");
+fl_string!(error_policy_assignment, "error-policy-assignment", setting);
+fl_string!(error_policy_invalid_key, "error-policy-invalid-key", policy);
+fl_string!(
+    error_policy_invalid_value,
+    "error-policy-invalid-value",
+    value,
+    policy
+);
+fl_string!(error_policy_unknown_key, "error-policy-unknown-key", policy);
+fl_string!(
+    error_policy_repeated_key,
+    "error-policy-repeated-key",
+    policy
+);
+fl_string!(
+    policy_source_short_organization,
+    "policy-source-short-organization",
+    seq,
+    date
+);
+fl_string!(policy_source_short_device, "policy-source-short-device");
+fl_string!(policy_source_short_operator, "policy-source-short-operator");
+fl_string!(policy_source_short_default, "policy-source-short-default");
+fl_string!(policy_value_none, "policy-value-none");
+fl_string!(policy_direction_tightened, "policy-direction-tightened");
+fl_string!(policy_direction_loosened, "policy-direction-loosened");
+fl_string!(policy_direction_unchanged, "policy-direction-unchanged");
+fl_string!(policy_direction_unknown, "policy-direction-unknown");
+fl_println!(
+    policy_show_value,
+    "policy-show-value",
+    policy,
+    value,
+    source
+);
+fl_println!(policy_show_unsupported, "policy-show-unsupported", policy);
+fl_println!(policy_show_server, "policy-show-server", policy, value);
+fl_println!(
+    policy_history_change,
+    "policy-history-change",
+    seq,
+    date,
+    signers
+);
+fl_println!(
+    policy_history_set,
+    "policy-history-set",
+    policy,
+    value,
+    direction
+);
+fl_println!(
+    policy_history_unset,
+    "policy-history-unset",
+    policy,
+    direction
+);
 fl_string!(error_remote_unavailable, "error-remote-unavailable");
 fl_string!(
     error_remote_unknown_device,
@@ -1760,6 +1881,42 @@ mod tests {
             .unwrap();
         let message = super::fl!(loader, "error-remote-outdated");
         assert!(message.contains("neuere Version von pasejo"), "{message}");
+    }
+
+    #[test]
+    fn policy_denials_name_the_organization_and_the_policy_in_german() {
+        use i18n_embed::LanguageLoader;
+
+        let loader: super::FluentLanguageLoader = super::fluent_language_loader!();
+        loader
+            .load_languages(&super::Localizations, &["de".parse().unwrap()])
+            .unwrap();
+        let clipboard = super::fl!(loader, "error-policy-clipboard-allowed", org = "acme");
+        assert!(
+            clipboard.contains("Zwischenablage") && clipboard.contains("acme"),
+            "{clipboard}"
+        );
+        let outdated = super::fl!(
+            loader,
+            "error-policy-min-client-version",
+            org = "acme",
+            version = "2027.1.4",
+            current = "2026.11.30"
+        );
+        assert!(
+            outdated.contains("2027.1.4") && outdated.contains("Aktualisiere"),
+            "{outdated}"
+        );
+        let source = super::fl!(
+            loader,
+            "policy-source-organization",
+            seq = "4",
+            date = "2026-11-29"
+        );
+        assert!(
+            source.contains("Logeintrag") && source.contains("2026-11-29"),
+            "{source}"
+        );
     }
 
     #[test]

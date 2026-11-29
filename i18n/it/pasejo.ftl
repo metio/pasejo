@@ -387,3 +387,38 @@ remote-review-decision-pending = in sospeso
 remote-no-reviews = Nessuna revisione degli accessi.
 remote-review-decided = Registrato '{ $decision }' per { $principal } nella revisione { $review }.
 remote-review-revokes-pending = Le decisioni di revoca hanno effetto quando un amministratore dell'organizzazione o dell'archivio esegue 'pasejo org actions --run'.
+
+error-policy-device-file = Impossibile leggere la policy del dispositivo { $path }.
+error-policy-unsupported = { $org } usa la policy { $policy }, che questo pasejo non conosce. Aggiorna pasejo per leggere di nuovo i segreti di { $org }.
+error-policy-min-client-version = { $org } richiede pasejo { $version } o successivo, e questo è pasejo { $current }. Aggiorna pasejo.
+error-policy-key-protection-hardware = { $org } richiede identità conservate su una chiave hardware, e l'identità di questo dispositivo non lo è.
+error-policy-key-protection-verified = { $org } richiede identità protette da una passphrase o da una chiave hardware, e l'identità di questo dispositivo è un file non protetto.
+error-policy-unlock-max-seconds = { $org } consente lo sblocco per al massimo { $seconds } secondi.
+error-policy-device-approval = { $org } richiede di confrontare l'impronta di un dispositivo prima di approvarlo.
+error-policy-clipboard-allowed = { $org } non consente di copiare segreti negli appunti.
+error-policy-export-allowed = { $org } non consente di esportare o decifrare i suoi archivi.
+error-policy-offline-reads = { $org } non consente copie offline dei valori segreti.
+error-policy-forbidden = La policy { $policy } di { $org } lo vieta.
+policy-source-organization = Un amministratore lo ha impostato nella voce { $seq } del registro il { $date }.
+policy-source-device = Lo ha impostato l'amministratore di questo computer.
+policy-source-operator = Lo ha impostato l'operatore del server.
+error-policy-assignment = { $setting } non ha la forma KEY=VALUE.
+error-policy-invalid-key = { $policy } non è un nome di policy: i nomi sono lettere minuscole, cifre e trattini bassi, e iniziano con una lettera.
+error-policy-invalid-value = { $value } non è un valore valido per la policy { $policy }.
+error-policy-unknown-key = Questo pasejo non conosce la policy { $policy }. Usa --server per una policy applicata dal server.
+error-policy-repeated-key = La policy { $policy } compare più di una volta.
+policy-source-short-organization = voce { $seq } del registro, { $date }
+policy-source-short-device = questo computer
+policy-source-short-operator = operatore del server
+policy-source-short-default = predefinito
+policy-value-none = nessuno
+policy-direction-tightened = più restrittiva
+policy-direction-loosened = più permissiva
+policy-direction-unchanged = invariata
+policy-direction-unknown = non confrontabile
+policy-show-value = { $policy } = { $value } ({ $source })
+policy-show-unsupported = { $policy }: sconosciuta a questo pasejo, che non rilascia segreti finché non viene aggiornato
+policy-show-server = { $policy } = { $value } (applicata dal server)
+policy-history-change = Voce { $seq } del registro il { $date }, firmata da { $signers }:
+policy-history-set =   { $policy } = { $value } impostata ({ $direction })
+policy-history-unset =   { $policy } rimossa ({ $direction })

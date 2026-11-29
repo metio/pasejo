@@ -1,18 +1,16 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-use std::time::Duration;
-
+use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
 use crate::commands::store_op::{
-    OpenStore, StoreMutation, open_store_fetching, persist, push, with_store_fetching,
+    OpenStore, StoreMutation, clipboard_duration, open_store_fetching, persist, push,
+    with_store_fetching,
 };
 use crate::models::cli::{Cli, OtpCommands};
-use crate::models::configuration::{
-    Configuration, DEFAULT_CLIPBOARD_NOTIFY, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS,
-};
+use crate::models::configuration::{Configuration, DEFAULT_CLIPBOARD_NOTIFY};
 use crate::models::password_store::{self, OneTimePassword, OneTimePasswordType, PasswordStore};
 use crate::remote::funnel::Fetch;
 use crate::secrets;
@@ -176,6 +174,7 @@ fn show(
         store_name,
         offline,
         &Fetch::otp([password_path]),
+        Some(if clip { Action::Copy } else { Action::Reveal }),
     )?;
 
     // Generate + (for HOTP) bump the counter, then deliver the code while
@@ -189,11 +188,7 @@ fn show(
         let code = password.generate().map_err(password_store::localize)?;
         let formatted = format_code(code, password.digits);
         let pending_clipboard = if clip {
-            let duration = Duration::from_secs(
-                configuration
-                    .clipboard_timeout
-                    .unwrap_or(DEFAULT_CLIPBOARD_TIMEOUT_SECONDS),
-            );
+            let duration = clipboard_duration(configuration, remote.as_deref());
             let notify = configuration
                 .clipboard_notify
                 .unwrap_or(DEFAULT_CLIPBOARD_NOTIFY);

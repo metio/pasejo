@@ -387,3 +387,38 @@ remote-review-decision-pending = ausstehend
 remote-no-reviews = Keine Zugriffsprüfungen.
 remote-review-decided = '{ $decision }' für { $principal } in der Prüfung { $review } festgehalten.
 remote-review-revokes-pending = Entzugsentscheidungen werden wirksam, sobald ein Admin der Organisation oder des Speichers 'pasejo org actions --run' ausführt.
+
+error-policy-device-file = Die Geräterichtlinie { $path } kann nicht gelesen werden.
+error-policy-unsupported = { $org } verwendet die Richtlinie { $policy }, die dieses pasejo nicht kennt. Aktualisiere pasejo, um wieder Geheimnisse von { $org } zu lesen.
+error-policy-min-client-version = { $org } verlangt pasejo { $version } oder neuer, dies ist pasejo { $current }. Aktualisiere pasejo.
+error-policy-key-protection-hardware = { $org } verlangt Identitäten auf einem Hardwareschlüssel, und die Identität dieses Geräts liegt nicht auf einem.
+error-policy-key-protection-verified = { $org } verlangt Identitäten, die durch eine Passphrase oder einen Hardwareschlüssel geschützt sind, und die Identität dieses Geräts ist eine ungeschützte Datei.
+error-policy-unlock-max-seconds = { $org } erlaubt das Entsperren für höchstens { $seconds } Sekunden.
+error-policy-device-approval = { $org } verlangt, den Fingerabdruck eines Geräts vor der Freigabe zu vergleichen.
+error-policy-clipboard-allowed = { $org } erlaubt nicht, Geheimnisse in die Zwischenablage zu kopieren.
+error-policy-export-allowed = { $org } erlaubt nicht, seine Stores zu exportieren oder zu entschlüsseln.
+error-policy-offline-reads = { $org } erlaubt keine Offline-Kopien von Geheimniswerten.
+error-policy-forbidden = Die Richtlinie { $policy } von { $org } verbietet dies.
+policy-source-organization = Ein Admin hat dies in Logeintrag { $seq } am { $date } festgelegt.
+policy-source-device = Die Administration dieses Computers hat dies festgelegt.
+policy-source-operator = Der Betrieb des Servers hat dies festgelegt.
+error-policy-assignment = { $setting } hat nicht die Form KEY=VALUE.
+error-policy-invalid-key = { $policy } ist kein Richtlinienname: Namen bestehen aus Kleinbuchstaben, Ziffern und Unterstrichen und beginnen mit einem Buchstaben.
+error-policy-invalid-value = { $value } ist kein gültiger Wert für die Richtlinie { $policy }.
+error-policy-unknown-key = Dieses pasejo kennt die Richtlinie { $policy } nicht. Gib --server für eine Richtlinie an, die der Server durchsetzt.
+error-policy-repeated-key = Die Richtlinie { $policy } wird mehr als einmal genannt.
+policy-source-short-organization = Logeintrag { $seq }, { $date }
+policy-source-short-device = dieser Computer
+policy-source-short-operator = Serverbetrieb
+policy-source-short-default = Standard
+policy-value-none = keine
+policy-direction-tightened = verschärft
+policy-direction-loosened = gelockert
+policy-direction-unchanged = unverändert
+policy-direction-unknown = nicht vergleichbar
+policy-show-value = { $policy } = { $value } ({ $source })
+policy-show-unsupported = { $policy }: diesem pasejo unbekannt, daher gibt es bis zu einer Aktualisierung keine Geheimnisse heraus
+policy-show-server = { $policy } = { $value } (vom Server durchgesetzt)
+policy-history-change = Logeintrag { $seq } am { $date }, signiert von { $signers }:
+policy-history-set =   { $policy } = { $value } gesetzt ({ $direction })
+policy-history-unset =   { $policy } entfernt ({ $direction })
