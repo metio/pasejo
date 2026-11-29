@@ -43,6 +43,13 @@ fn entitled(access: &OrgAccess, store: Id, now: Millis) -> ApiResult<Recipients>
     }
 }
 
+/// The devices that may receive `store`'s keys: the entitled ones whose
+/// protection meets the effective policy.
+fn eligible(state: &AppState, access: &OrgAccess, store: Id, now: Millis) -> ApiResult<Recipients> {
+    entitled(access, store, now)?;
+    Ok(crate::policy::effective(state, &access.log).eligible(access.log.state(), store, now))
+}
+
 /// Requires this device to hold `store`'s keys now: full keys, or at least
 /// the names key.
 fn require_keys(access: &OrgAccess, store: Id, now: Millis, full: bool) -> ApiResult<Id> {
@@ -351,7 +358,7 @@ pub async fn upload_epoch(
     let access = OrgAccess::load(&state, &authed, org).await?;
     let device = access.device()?.id;
     let now = state.now();
-    let recipients = entitled(&access, store, now)?;
+    let recipients = eligible(&state, &access, store, now)?;
     if !store_admin(&access, store, now) {
         return Err(ApiError::forbidden("only store admins upload epochs"));
     }
@@ -432,7 +439,7 @@ pub async fn upload_wrappings(
     if current != Some(request.epoch) {
         return Err(ApiError::bad_request("wrappings go to the current epoch"));
     }
-    check_targets(&entitled(&access, store, now)?, &request.wrappings)?;
+    check_targets(&eligible(&state, &access, store, now)?, &request.wrappings)?;
     // Only a device holding the epoch's keys can wrap them; anything else
     // would hand others a wrapping that fails their commitment check.
     let held =

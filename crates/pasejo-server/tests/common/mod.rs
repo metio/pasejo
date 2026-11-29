@@ -767,6 +767,7 @@ impl Member {
             recipient: identity.to_public().to_string(),
             signing_key: Fixed(client.key.verifying_key().to_bytes()),
             label: "laptop".into(),
+            protection: None,
         };
         Self {
             client,
@@ -810,6 +811,7 @@ impl Member {
                     kind: self.record.kind,
                     recipient: self.record.recipient.clone(),
                     label: self.record.label.clone(),
+                    protection: self.record.protection,
                 },
             )
             .await

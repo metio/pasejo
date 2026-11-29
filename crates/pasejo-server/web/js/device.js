@@ -84,8 +84,15 @@ export function parseRecord(value) {
     recipient,
     signingKey: unb64Fixed(signingKey, 32, "signing key"),
     label,
+    protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
   };
 }
+
+/**
+ * The protections a device declares when it enrolls. A record declaring
+ * none, or one this console does not know, counts as the weakest.
+ */
+export const PROTECTIONS = new Set(["file", "passphrase", "sealed", "hardware", "browser", "machine"]);
 
 function groups(hash) {
   const text = hex(hash.subarray(0, 20));

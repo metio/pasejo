@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Error;
 use crate::encoding::{Fixed, Id, unb64};
+use crate::policy::Protection;
 
 /// How a device receives wrapped epoch keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,6 +46,35 @@ pub struct DeviceRecord {
     pub recipient: String,
     pub signing_key: Fixed<32>,
     pub label: String,
+    /// How the device protects its identity, as it declared when it
+    /// enrolled. Records from releases that did not declare it have none,
+    /// and so does a record declaring a protection this release does not
+    /// know, which therefore counts as the weakest.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_protection"
+    )]
+    pub protection: Option<Protection>,
+}
+
+fn known_protection<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Protection>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+impl DeviceRecord {
+    /// The declared protection, or what a device of this kind that declared
+    /// nothing gets: a plain file for age devices, browser for HPKE ones.
+    #[must_use]
+    pub fn protection(&self) -> Protection {
+        self.protection.unwrap_or(match self.kind {
+            DeviceKind::Age => Protection::File,
+            DeviceKind::Hpke => Protection::Browser,
+        })
+    }
 }
 
 /// Longest device label the log accepts.
@@ -181,6 +211,7 @@ mod tests {
             recipient: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into(),
             signing_key: Fixed([1; 32]),
             label: "laptop".into(),
+            protection: None,
         }
     }
 

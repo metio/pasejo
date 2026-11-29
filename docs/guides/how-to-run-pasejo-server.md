@@ -53,6 +53,9 @@ The other tables are optional:
 | `[orgs]` | Who may create organizations: `anyone`, `nobody` or the `listed` `creators` |
 | `[limits]` | Sign-in attempts per minute and request body sizes |
 | `[apps]` | `redirect_uris` the Android and iOS apps may return to after signing in (`wtf.metio.pasejo:/auth` by default) |
+| `[policy]` | Organization policies every organization on this server is held to, such as `key_protection = "verified"` or `device_approval = "manual"` |
+
+The `[policy]` table takes the keys of `pasejo org policy set` plus `offline_reads` and `device_approval`. The server refuses to start with a key or value it does not know, publishes the table in `GET /v1/server` so clients merge it into every organization's policy, and refuses organization changes that would set a looser value. It enforces `key_protection` when devices enroll and `min_client_version` on every request from a pasejo client.
 | `metrics_listen` | A separate address serving Prometheus metrics; the main listener never serves them |
 
 ## Running the container

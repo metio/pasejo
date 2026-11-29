@@ -117,7 +117,7 @@ impl OrgContext {
     /// Fails when the log or the server refuses the change.
     pub fn change(&mut self, body: Body) -> Result<()> {
         policy::allow(
-            &policy::effective(&self.log)?,
+            &policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?,
             &policy::administrator(&self.remote.server),
             &self.org.name,
             PolicyAction::Administer,
@@ -289,7 +289,8 @@ fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
 
 fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
     let server = connect::server(configuration, args.server.as_deref())?;
-    let remote = Remote::connect(server)?;
+    let mut remote = Remote::connect(server)?;
+    remote.client.device.protection = Some(policy::device_protection(configuration));
     let id = Id::random();
     let log = remote
         .client
@@ -321,7 +322,8 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
 fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
     let server = connect::server(configuration, Some(&args.url))?;
     let org = parse_id(&args.org)?;
-    let remote = Remote::connect(server)?;
+    let mut remote = Remote::connect(server)?;
+    remote.client.device.protection = Some(policy::device_protection(configuration));
     let mut configuration = configuration.clone();
     let registered = server
         .orgs
@@ -581,6 +583,10 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
             &store.to_string(),
         ),
         Action::CosignCheckpoint { seq } => i18n::remote_action_cosign_checkpoint(&seq.to_string()),
+        Action::ReplaceDevice {
+            device,
+            user: owner,
+        } => i18n::remote_action_replace_device(&device.to_string(), &user(owner)),
     }
 }
 

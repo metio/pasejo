@@ -321,6 +321,7 @@ remote-action-join-member = { $email } als Mitglied hinzufügen
 remote-action-remove-member = { $user } aus der Organisation entfernen
 remote-action-revoke-grant = Berechtigung von { $principal } für Speicher { $store } entziehen
 remote-action-rotate-epoch = Schlüssel von Speicher { $store } erneuern
+remote-action-replace-device = Gerät { $device } von { $user } ersetzen, dessen Schlüsselschutz die Richtlinie key_protection nicht erfüllt
 remote-action-sync-team = Mitglieder von Team { $team } aktualisieren
 remote-action-wrap-keys = { $count } Geräten die Schlüssel von Speicher { $store } geben
 remote-device-state-active = aktiv

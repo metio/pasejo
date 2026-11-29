@@ -45,6 +45,8 @@ pub struct DeviceIdentity {
     /// The age recipient (or HPKE public key) wrappings go to.
     pub recipient: String,
     pub label: String,
+    /// How the device protects its identity, declared when it enrolls.
+    pub protection: Option<pasejo_protocol::policy::Protection>,
 }
 
 impl DeviceIdentity {
@@ -58,6 +60,7 @@ impl DeviceIdentity {
             recipient: self.recipient.clone(),
             signing_key: Fixed(self.signer.verifying_key()),
             label: self.label.clone(),
+            protection: self.protection,
         }
     }
 
@@ -98,6 +101,7 @@ pub struct Client {
     pub device: DeviceIdentity,
     session: Option<Session>,
     user_agent: String,
+    operator: std::sync::OnceLock<pasejo_protocol::policy::Policy>,
 }
 
 /// The default time limit of one request.
@@ -145,7 +149,39 @@ impl Client {
             device,
             session: None,
             user_agent: user_agent(ClientKind::Cli),
+            operator: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The server operator's policy layer, fetched once per client.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server cannot be reached.
+    pub fn operator_policy(&self) -> Result<&pasejo_protocol::policy::Policy> {
+        if let Some(policy) = self.operator.get() {
+            return Ok(policy);
+        }
+        let info = self.server_info()?;
+        Ok(self
+            .operator
+            .get_or_init(|| pasejo_protocol::policy::Policy::operator(&info.policy)))
+    }
+
+    /// The policy in force in the organization `log` describes: its own
+    /// merged with the server operator's.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server cannot be reached.
+    pub fn policy(
+        &self,
+        log: &pasejo_protocol::log::OrgLog,
+    ) -> Result<pasejo_protocol::policy::Policy> {
+        Ok(pasejo_protocol::policy::Policy::merge(&[
+            pasejo_protocol::policy::Policy::from_log(log),
+            self.operator_policy()?.clone(),
+        ]))
     }
 
     /// Names the program in every request's `User-Agent`; a client
@@ -387,6 +423,7 @@ mod tests {
             kind: DeviceKind::Age,
             recipient: String::new(),
             label: "test".into(),
+            protection: None,
         };
         Client::new(base, device, Arc::new(|| 0), DEFAULT_TIMEOUT)
     }

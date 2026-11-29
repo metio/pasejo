@@ -61,6 +61,7 @@ fn unsigned(harness: &Harness, label: &str) -> Device {
         kind: DeviceKind::Age,
         recipient: identity.to_public().to_string(),
         label: label.into(),
+        protection: None,
     };
     Device {
         client: Client::new(
@@ -1451,4 +1452,85 @@ async fn offline_reads_are_recorded_only_while_the_log_allows_them() {
         offline[0].detail
     );
     assert_eq!(offline[0].actor_device, Some(alice.client.device.id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs() {
+    let harness = Harness::start().await;
+    let mut alice = signed_in(&harness, "alice").await;
+    alice.client.device.protection = Some(pasejo_protocol::policy::Protection::Hardware);
+    let bob = signed_in(&harness, "bob").await;
+    let carol = signed_in(&harness, "carol").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, _) = sync(|| alice.client.create_store(&mut log, "shared")).unwrap();
+    let store = ring.store;
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
+    sync(|| {
+        alice.client.grant(
+            &mut log,
+            store,
+            Principal::User(bob.user()),
+            StoreRoleChange::Reader,
+            None,
+        )
+    })
+    .unwrap();
+    sync(|| {
+        alice
+            .client
+            .run_actions(&mut log, &alice.identities(), &[0; 32])
+    })
+    .unwrap();
+    assert!(sync(|| bob.client.keys(&log, store, &bob.identities())).is_ok());
+
+    sync(|| {
+        alice.client.append_fresh(
+            &mut log,
+            Body::OrgPolicy {
+                set: std::collections::BTreeMap::from([(
+                    "key_protection".to_owned(),
+                    pasejo_protocol::log::PolicySetting {
+                        scope: pasejo_protocol::policy::Scope::Client,
+                        value: serde_json::json!("verified"),
+                    },
+                )]),
+                unset: Vec::new(),
+            },
+        )
+    })
+    .unwrap();
+    match sync(|| carol.client.enroll(org)) {
+        Err(pasejo_client::Error::Api { code, policy, .. }) => {
+            assert_eq!(
+                (code, policy.as_deref()),
+                (Some(ErrorCode::Policy), Some("key_protection"))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let outcomes = sync(|| {
+        alice
+            .client
+            .run_actions(&mut log, &alice.identities(), &[0; 32])
+    })
+    .unwrap();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            Outcome::Skipped(Action::ReplaceDevice { device, .. }, _) if *device == bob.client.device.id
+        )),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Done(Action::RotateEpoch { epoch: 1, .. }))),
+        "{outcomes:?}"
+    );
+    let epoch = log.epoch(store, 1).unwrap();
+    assert!(epoch.full.contains(&alice.client.device.id));
+    assert!(!epoch.full.contains(&bob.client.device.id));
+    assert!(!epoch.names_only.contains(&bob.client.device.id));
 }

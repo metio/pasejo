@@ -45,6 +45,7 @@ impl Dev {
                 recipient,
                 signing_key: Fixed(key.verifying_key().to_bytes()),
                 label: "device".into(),
+                protection: None,
             },
             key,
         }

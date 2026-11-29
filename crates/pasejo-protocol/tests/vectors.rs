@@ -265,13 +265,7 @@ fn action_json(action: Action) -> Value {
 }
 
 fn client_json(client: &ClientFacts) -> Value {
-    let protection = match client.protection {
-        Protection::File => "file",
-        Protection::Passphrase => "passphrase",
-        Protection::Sealed => "sealed",
-        Protection::Hardware => "hardware",
-        Protection::Browser => "browser",
-    };
+    let protection = client.protection.as_str();
     json!({
         "kind": client.kind.as_str(),
         "version": client.version.to_string(),
@@ -494,6 +488,7 @@ impl Dev {
                 recipient,
                 signing_key: Fixed(key.verifying_key().to_bytes()),
                 label: format!("device {seed}"),
+                protection: None,
             },
             key,
         }
@@ -1833,6 +1828,7 @@ fn store() -> Value {
         recipient: b64(&hpke_public),
         signing_key: Fixed(browser_key.verifying_key().to_bytes()),
         label: "Firefox".into(),
+        protection: None,
     };
     s.ok(
         "the admin's browser",

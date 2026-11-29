@@ -15,12 +15,13 @@ use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, verify};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
+use pasejo_protocol::policy::Protection;
 use pasejo_protocol::{Id, Millis};
 use sqlx::Row;
 
 use crate::audit::{self, Event};
 use crate::auth::flows::emergency_until;
-use crate::auth::{Authed, OrgAccess, revoke_sessions_of_key};
+use crate::auth::{Authed, OrgAccess, SessionKind, revoke_sessions_of_key};
 use crate::config::Creation;
 use crate::db::{self, to_i64};
 use crate::error::{ApiError, ApiResult};
@@ -35,6 +36,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         oidc: state.oidc.is_some(),
         break_glass: state.config.break_glass.enabled,
         emergency_until: emergency_until(&state).await?,
+        policy: crate::policy::operator_settings(&state.config),
     }))
 }
 
@@ -122,6 +124,7 @@ pub async fn create(
             "the genesis must name your user and this device",
         ));
     }
+    crate::policy::admit_genesis(&entry, &crate::policy::operator(&state.config))?;
     let log = state
         .logs
         .create(&state.db, request.genesis, state.now())
@@ -159,7 +162,7 @@ pub async fn log(
     authed: Authed,
 ) -> ApiResult<Json<LogPage>> {
     let org = parse_id(&org)?;
-    let access = OrgAccess::load(&state, &authed, org).await?;
+    let access = OrgAccess::load_any_version(&state, &authed, org).await?;
     let allowed = access.device.is_some()
         || access.role.is_some()
         || match access.user {
@@ -262,7 +265,20 @@ async fn append_entry(
     let entry: Entry = envelope.open()?;
     let kind = crate::policy::describe(&entry.body);
     let store = entry.body.store();
-    let result = state.logs.append(&state.db, org, envelope).await;
+    let result = match crate::policy::admit_machine(state, &entry).await {
+        Ok(()) => {
+            state
+                .logs
+                .append(
+                    &state.db,
+                    org,
+                    envelope,
+                    &crate::policy::operator(&state.config),
+                )
+                .await
+        }
+        Err(error) => Err(error),
+    };
     let mut event = match &result {
         Ok(_) => Event::ok("log.append"),
         Err(error) => Event::denied("log.append").detail(error.message.clone()),
@@ -331,7 +347,8 @@ pub async fn propose(
         }
         Err(rejection) => return Err(rejection.into()),
     }
-    crate::policy::admit(&entry)?;
+    crate::policy::admit(&entry, &access.log, &crate::policy::operator(&state.config))?;
+    crate::policy::admit_machine(&state, &entry).await?;
     let proposal = Proposal {
         id: Id::random(),
         entry: request.entry,
@@ -470,7 +487,7 @@ pub async fn cosign(
 /// Fails when the database does.
 pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enrollment>> {
     let log = state.logs.get(&state.db, org).await?;
-    let rows = sqlx::query(state.db.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
+    let rows = sqlx::query(state.db.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
         .bind(org.to_string())
         .fetch_all(state.db.pool())
         .await?;
@@ -496,6 +513,9 @@ pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enr
             recipient: row.try_get("recipient")?,
             signing_key: Fixed(db::bytes32(&row, "signing_key")?),
             label: row.try_get("label")?,
+            protection: row
+                .try_get::<Option<String>, _>("protection")?
+                .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
         };
         enrollments.push(Enrollment {
             fingerprint: record.fingerprint(),
@@ -506,6 +526,23 @@ pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enr
         });
     }
     Ok(enrollments)
+}
+
+/// The protection an enrolling device declares. A machine session's device
+/// is a machine's whatever it declares, and only a machine session may
+/// declare a machine's protection.
+fn declared_protection(
+    authed: &Authed,
+    declared: Option<Protection>,
+) -> ApiResult<Option<Protection>> {
+    match (authed.session.kind == SessionKind::Machine, declared) {
+        (true, _) => Ok(Some(Protection::Machine)),
+        (false, Some(Protection::Machine)) => Err(ApiError::policy(
+            "key_protection",
+            "only devices of machine users declare a machine's protection",
+        )),
+        (false, declared) => Ok(declared),
+    }
 }
 
 /// `POST /v1/orgs/{org}/enrollments`
@@ -533,8 +570,19 @@ pub async fn enroll(
         recipient: request.recipient,
         signing_key: authed.session.signing_key,
         label: request.label,
+        protection: declared_protection(&authed, request.protection)?,
     };
     record.validate()?;
+    let effective = crate::policy::effective(&state, &access.log);
+    if !effective.admits(&record) {
+        return Err(ApiError::policy(
+            "key_protection",
+            format!(
+                "the device's key protection falls short of {}",
+                effective.key_protection.as_str()
+            ),
+        ));
+    }
     if access.log.state().devices.contains_key(&record.id) {
         return Err(ApiError::new(
             ErrorCode::Conflict,
@@ -542,7 +590,7 @@ pub async fn enroll(
         ));
     }
     let now = state.now();
-    let inserted = sqlx::query(state.db.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"))
+    let inserted = sqlx::query(state.db.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"))
         .bind(org.to_string())
         .bind(record.id.to_string())
         .bind(user.to_string())
@@ -551,6 +599,7 @@ pub async fn enroll(
         .bind(record.signing_key.0.to_vec())
         .bind(record.label.clone())
         .bind(to_i64(now))
+        .bind(record.protection.map(|protection| protection.as_str().to_owned()))
         .execute(state.db.pool())
         .await;
     match inserted {
@@ -627,7 +676,7 @@ pub async fn enrollment_status(
     let org = parse_id(&org)?;
     let device = parse_id(&device)?;
     let user = authed.user()?;
-    let access = OrgAccess::load(&state, &authed, org).await?;
+    let access = OrgAccess::load_any_version(&state, &authed, org).await?;
     let active = access
         .log
         .state()

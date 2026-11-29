@@ -106,11 +106,20 @@ pub async fn compute(state: &AppState, org: Id, now: Millis) -> ApiResult<Vec<Ac
         }
     }
 
+    // Devices short of `key_protection` hold no keys of new epochs, so a
+    // device that holds the current one makes it stale.
+    let policy = crate::policy::effective(state, &log);
+    for device in policy.short_devices(org_state) {
+        actions.push(Action::ReplaceDevice {
+            device: device.id,
+            user: device.user,
+        });
+    }
     for (store, store_state) in &org_state.stores {
         if store_state.deleted {
             continue;
         }
-        let entitled = org_state.entitled(*store, now);
+        let entitled = policy.eligible(org_state, *store, now);
         if let Some(epoch) = store_state.current_epoch() {
             let record = &store_state.epochs[usize::try_from(epoch).unwrap_or(usize::MAX)];
             // Devices named in the epoch entry and devices that received a
@@ -252,6 +261,7 @@ fn visible(
         Action::WrapKeys { store, .. } => org_state.store_role(*store, user, now).is_some(),
         Action::RevokeGrant { store, .. } => store_admin(store),
         Action::CosignCheckpoint { .. } => matches!(role, Some(Role::Auditor)),
+        Action::ReplaceDevice { user: owner, .. } => *owner == user,
     }
 }
 

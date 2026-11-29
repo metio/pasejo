@@ -321,6 +321,7 @@ remote-action-join-member = ajouter { $email } comme membre
 remote-action-remove-member = retirer { $user } de l'organisation
 remote-action-revoke-grant = révoquer l'accès de { $principal } au coffre { $store }
 remote-action-rotate-epoch = renouveler les clés du coffre { $store }
+remote-action-replace-device = remplacer l’appareil { $device } de { $user }, dont la protection des clés ne satisfait pas la politique key_protection
 remote-action-sync-team = mettre à jour les membres de l'équipe { $team }
 remote-action-wrap-keys = donner à { $count } appareils les clés du coffre { $store }
 remote-device-state-active = actif

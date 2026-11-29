@@ -69,11 +69,13 @@ Organization policies restrict what devices may do with the secrets of the organ
 | `clipboard_clear_seconds` | 5 to 3600 | A copied value is cleared after at most this many seconds, whatever `clipboard_timeout` says. |
 | `export_allowed` | `true` or `false` | `export bitwarden` and `store decrypt` are refused when `false`. |
 | `min_client_version` | a release such as `2026.12.7` | Older releases refuse every action on the organization's stores and every change to the organization, and ask for an upgrade. A build from source reports `1.0.0`. |
-| `key_protection` | `any`, `verified` or `hardware` | Reading a value needs identities protected by a passphrase or a hardware key (`verified`), or kept on a hardware key such as a YubiKey through an age plugin (`hardware`). Machine users are exempt. |
+| `key_protection` | `any`, `verified` or `hardware` | Reading a value needs identities protected by a passphrase or a hardware key (`verified`), or kept on a hardware key such as a YubiKey through an age plugin (`hardware`). The server refuses to enroll a device that falls short, devices enrolled before the policy tightened receive no keys of new epochs, and `org actions` lists them for replacement. Machine users are exempt. |
 | `unlock_max_seconds` | 10 to 86400 | Caps how long the mobile app keeps a store unlocked; the CLI unlocks for one command at a time. |
 | `approval_compare` | `true` or `false` | Approving a device needs its fingerprint compared, which `org approve` always does. |
 
-`org policy show` prints the policy in force with the source of every value: the log entry that set it, this computer, or the default. `org policy history` lists every change with its signers and whether it tightened or loosened each policy. File stores have no organization and are never restricted.
+A device declares how its identity is protected when `org create` or `org join` enrolls it: `hardware` when every global identity is an age plugin identity, `passphrase` when one is passphrase-protected, `file` otherwise. A device enrolled by an older release counts as `file`. The declaration is a claim the server cannot check.
+
+`org policy show` prints the policy in force with the source of every value: the log entry that set it, this computer, the server's operator, or the default. `org policy history` lists every change with its signers and whether it tightened or loosened each policy. File stores have no organization and are never restricted.
 
 A release that does not know a policy the organization uses refuses to read the organization's secrets until it is upgraded, so a new restriction never goes unenforced on an old client.
 
@@ -81,7 +83,7 @@ Device management can tighten the policy of one computer with a TOML file of the
 
 ## Pending actions
 
-`org actions` lists the work the log asks devices to do: approving devices automatically, adding people who signed in with `auto_join`, wrapping store keys for newly entitled devices, rotating store keys after someone lost access, and co-signing audit checkpoints. `org actions --run` performs every action this device may perform. `store grant` runs the key wrapping and rotation of its store itself.
+`org actions` lists the work the log asks devices to do: approving devices automatically, adding people who signed in with `auto_join`, wrapping store keys for newly entitled devices, rotating store keys after someone lost access or after a device fell short of `key_protection`, replacing such devices, and co-signing audit checkpoints. A device to replace stays listed until an admin removes it with `org revoke DEVICE`; its owner then joins again from a device that meets the policy. `org actions --run` performs every action this device may perform. `store grant` runs the key wrapping and rotation of its store itself.
 
 ## Access reviews
 

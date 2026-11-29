@@ -96,6 +96,23 @@ pub async fn machine(state: &AppState, name: &str) -> ApiResult<Id> {
     insert(state, MACHINE, name, "", name, true).await
 }
 
+/// Whether `user` is a machine user.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn is_machine(state: &AppState, user: Id) -> ApiResult<bool> {
+    let db = &state.db;
+    Ok(
+        sqlx::query(db.sql("SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2"))
+            .bind(user.to_string())
+            .bind(MACHINE)
+            .fetch_optional(db.pool())
+            .await?
+            .is_some(),
+    )
+}
+
 /// Creates an unlinked user for SCIM.
 ///
 /// # Errors

@@ -71,6 +71,7 @@ impl Device {
             kind: DeviceKind::Age,
             recipient: self.recipient(),
             label: label.to_owned(),
+            protection: None,
         }
     }
 

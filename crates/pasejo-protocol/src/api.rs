@@ -3,6 +3,8 @@
 
 //! Request and response bodies of the HTTP API under `/v1`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::Millis;
@@ -119,6 +121,10 @@ pub struct ServerInfo {
     pub oidc: bool,
     pub break_glass: bool,
     pub emergency_until: Option<Millis>,
+    /// The operator's policy layer, which every organization on this
+    /// server is held to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub policy: BTreeMap<String, crate::log::PolicySetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +225,8 @@ pub struct EnrollmentRequest {
     pub kind: DeviceKind,
     pub recipient: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<crate::policy::Protection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +445,13 @@ pub enum Action {
     },
     CosignCheckpoint {
         seq: u64,
+    },
+    /// A device whose protection falls short of `key_protection`: it holds
+    /// no keys of new epochs until an admin revokes it and its owner enrolls
+    /// one that meets the policy.
+    ReplaceDevice {
+        device: Id,
+        user: Id,
     },
 }
 

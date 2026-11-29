@@ -297,13 +297,14 @@ impl LogCache {
         db: &Db,
         org: Id,
         envelope: Envelope,
+        operator: &pasejo_protocol::policy::Policy,
     ) -> ApiResult<(Arc<OrgLog>, u64, Hash)> {
         let lock = self.append_lock(org);
         let _guard = lock.lock().await;
         let current = self.get(db, org).await?;
         let mut log = (*current).clone();
         let entry = log.append(envelope.clone())?;
-        crate::policy::admit(&entry)?;
+        crate::policy::admit(&entry, &current, operator)?;
         let hash = envelope.hash();
         let result = sqlx::query(db.sql(
             "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5)",

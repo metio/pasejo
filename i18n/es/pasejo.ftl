@@ -321,6 +321,7 @@ remote-action-join-member = añadir a { $email } como miembro
 remote-action-remove-member = quitar a { $user } de la organización
 remote-action-revoke-grant = revocar el permiso de { $principal } sobre el almacén { $store }
 remote-action-rotate-epoch = rotar las claves del almacén { $store }
+remote-action-replace-device = reemplazar el dispositivo { $device } de { $user }, cuya protección de claves no cumple la política key_protection
 remote-action-sync-team = actualizar los miembros del equipo { $team }
 remote-action-wrap-keys = dar a { $count } dispositivos las claves del almacén { $store }
 remote-device-state-active = activo
