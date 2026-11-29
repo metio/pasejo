@@ -63,10 +63,11 @@ The web extension cannot fill on Android either: Firefox for Android does not su
 | `pasejo-match` | `crates/pasejo-match` | 0BSD | credential matcher, look-alike detection, fill policies and the field grammar, moved out of the CLI |
 | `pasejo-store` | `crates/pasejo-store` | 0BSD | the file store format: its encryption, recipients, one-time passwords and the three-way merge, moved out of the CLI |
 | `pasejo-mobile` | `crates/pasejo-mobile` | 0BSD | UniFFI interface over `pasejo-client`, `pasejo-match` and `pasejo-store` |
+| `pasejo-git` | `crates/pasejo-git` | 0BSD | UniFFI interface for git sync of store files over SSH, outside the workspace with its own lockfile (see [Git sync](#git-sync)) |
 | pasejo for Android | `metio/pasejo-android` | 0BSD | Kotlin app: user interface, key sealing, autofill and credential provider services |
 | pasejo for iOS | `metio/pasejo-ios` | 0BSD | Swift app: user interface, key sealing, credential provider extension |
 
-`pasejo-match` and `pasejo-mobile` live in this workspace and take the workspace version, so a protocol change and its binding change land in one commit. The apps live in their own repositories because their toolchains (Gradle with the Android SDK and NDK, Xcode) and release channels differ from the workspace's, as the web extension's do. Each app release pins one `pasejo-mobile` version. The apps are 0BSD like the CLI, which places no conditions on distribution through app stores.
+`pasejo-match` and `pasejo-mobile` live in this workspace and take the workspace version, so a protocol change and its binding change land in one commit. The apps live in their own repositories because their toolchains (Gradle with the Android SDK and NDK, Xcode) and release channels differ from the workspace's, as the web extension's do. Each app release pins one `pasejo-mobile` version. `pasejo-git` is in the repository but outside the workspace, and the apps build it as a second library. The apps are 0BSD like the CLI, which places no conditions on distribution through app stores.
 
 ## Rust core
 
@@ -321,14 +322,11 @@ Many CLI stores live in a git repository, pulled and pushed by the store's hooks
 
 The core reads the store file at the remote's head as the current file and hands the bytes a save returns to a commit on top of that head. The base comparison of [Writing](#writing) carries over unchanged: an unchanged file is written without the device key, and a remote that moved is merged three ways by `pasejo-store`, never by git, which cannot merge an encrypted file. A push the remote rejects because another device pushed first is fetched, merged and retried. The app pulls on unlock, on a periodic background job (WorkManager runs periodic work at most every 15 minutes) and before a save; a push that fails for want of a network stays pending and is retried by the next job. HOTP codes are shown only once the push of their advanced counter succeeded.
 
-Transports:
+Git sync is a library of its own, `crates/pasejo-git` (0BSD), next to `pasejo-mobile`. It knows repositories and bytes only, so it depends on neither age nor any pasejo crate. It fetches a branch into an app-private bare repository, returns the store file at the head, and commits and pushes the bytes the app hands it. The bytes come from a foreign `StoreMerge` trait the app implements over `FileStores` (`pending`, `save`, `committed`), so encrypting and merging stay in `pasejo-store` and the core. The split follows from that seam: git moves bytes and merging belongs to the store format. What forced it into its own Cargo workspace is a dependency conflict. russh 0.61 and later require ml-kem 0.3 and thereby kem 0.3.0, while age 0.12 requires ml-kem 0.2, which pins kem 0.3.0-pre.0. Both versions fall in one semver range, which a single lockfile cannot hold twice. `pasejo-git` is therefore excluded from the workspace and keeps its own `Cargo.lock`, builds into its own `libpasejo_git.so`, and binds to Kotlin as `wtf.metio.pasejo.git`.
 
-| Transport | Reaches | Credential on the phone |
-|---|---|---|
-| git over SSH | any git host | an Ed25519 key the app generates and shows for the person to add as a deploy key with write access to one repository |
-| GitHub's contents API over HTTPS | GitHub only | a fine-grained token limited to one repository |
+The transport is git over SSH to any git host. The credential is an Ed25519 key whose seed the app generates and keeps, and whose public half the person adds as a deploy key with write access to one repository. The host key is pinned: the app stores the key the host presented on first use, after the person compared it, or the key the person supplied. A different key fails before anything is sent. libgit2 comes through the `git2` crate without its `https` and `ssh` features, so it builds neither OpenSSL nor libssh2 and needs no Perl. SSH is russh with `ring`, registered as libgit2's `ssh` transport through a smart subtransport and run on a current-thread tokio runtime inside each blocking call. git2's own SSH support would need libssh2 with OpenSSL, whose build runs OpenSSL's Perl configure. gitoxide (`gix`) is pure Rust, but its crate status lists push as not implemented (v0.62.0, November 2026). GitHub's contents API reaches only GitHub; it remains an option for a second transport behind the same repository trait.
 
-The contents API updates one file and requires the blob hash of the version it replaces, so a concurrent push fails instead of being overwritten, which matches the base comparison without any git machinery. Git over SSH needs a git implementation in the core: gitoxide (`gix`) is pure Rust but lists push as not implemented in its crate status (v0.62.0, November 2026), so it would be libgit2 through the `git2` crate with libssh2 and in-memory keys, cross-compiled for Android. Whether that build works for every Android target is unverified.
+A save commits only after `StoreMerge.merge` returned bytes, and calls `StoreMerge.committed` only after the remote accepted the push. `FileStores` releases a HOTP code (`hotp_code`) only once the save of its advanced counter is committed, so a code is never shown before the push succeeded. A merge that writes another device's higher counter drops the held code. A commit that could not be pushed stays on the device's local branch. The next open returns it so the app can restore it as a pending save, and the next save pushes it, also in another process.
 
 A credential stolen from the phone reaches only the age-encrypted file, which is useless without a recipient's key. It can replace the file, though, and a replaced file merged by the next save could add a recipient; git offers no record of who read what and no revocation, so the server stays the answer for teams.
 
@@ -360,7 +358,6 @@ A credential stolen from the phone reaches only the age-encrypted file, which is
 
 ## Open questions
 
-- Which git transport comes first: SSH through libgit2 for any host, or GitHub's contents API.
 - Whether approvers should see a device's key tier, and whether enrollment should carry a key attestation chain that the approver's client verifies.
 - A custom rustls verifier restricted to the organization's certificate authority, supplied through managed configuration, for organizations that do not want user certificates trusted.
 - How long an offline copy may live without reconnecting before the app deletes it on its own.

@@ -94,6 +94,34 @@ jobs:
         run: cargo test --package pasejo-server
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+  # pasejo-git sits outside the workspace with its own Cargo.lock, so the
+  # workspace jobs never build it. Its SSH tests run the runner's git.
+  git:
+    name: Git sync library
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/pasejo-git/target
+          key: git-cargo-${{ hashFiles('crates/pasejo-git/Cargo.lock') }}
+      - uses: metio/ci/breto@4ffe6343c7dad75502de503165b853f1959afc8c # 2026.11.21090200
+        with:
+          registries: github:metio/toolchains
+      - name: Check formatting
+        run: cargo +nightly fmt --manifest-path crates/pasejo-git/Cargo.toml --check
+      - name: Lint
+        run: cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- -D warnings -W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used
+      - name: Test
+        run: cargo test --manifest-path crates/pasejo-git/Cargo.toml --locked
   container:
     name: Container ${{ matrix.image }}
     strategy:
@@ -236,7 +264,7 @@ jobs:
           if-no-files-found: ignore
   verify:
     name: Verify
-    needs: [check, server, container, build, web-extension-e2e]
+    needs: [check, server, git, container, build, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

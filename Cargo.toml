@@ -108,6 +108,8 @@ winreg = { version = "0.55.0" }
 # each other at exactly that version; dev/set-version.sh changes all of them.
 [workspace]
 members = ["crates/*"]
+# pasejo-git keeps its own Cargo.lock; see its Cargo.toml.
+exclude = ["crates/pasejo-git"]
 
 [workspace.package]
 version = "1.0.0"

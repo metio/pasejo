@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+
+# Outside the workspace, with its own Cargo.lock: russh's ml-kem 0.3 needs
+# kem 0.3.0 while age 0.12's ml-kem 0.2 needs kem 0.3.0-pre.0, and one lockfile
+# cannot hold both. The crate knows repositories and bytes only, so it needs
+# neither age nor any pasejo crate.
+[package]
+name = "pasejo-git"
+description = "Git sync over SSH for the pasejo apps' store files, exported to Kotlin and Swift through UniFFI"
+version = "1.0.0"
+authors = ["Sebastian Hoß <seb@xn--ho-hia.de>"]
+license = "0BSD"
+edition = "2024"
+rust-version = "1.100"
+repository = "https://github.com/metio/pasejo"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
+sha2 = { version = "0.10.9" }
+thiserror = { version = "2.0.17" }
+tokio = { version = "1.47.1", default-features = false, features = ["rt", "net", "io-util", "time"] }
+uniffi = { version = "=0.32.2" }
+
+[dev-dependencies]
+tempfile = { version = "3.23.0" }
+tokio = { version = "1.47.1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync"] }
