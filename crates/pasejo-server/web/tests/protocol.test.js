@@ -124,6 +124,18 @@ describe("device records", () => {
     assert.equal("protection" in signed(record), false);
   });
 
+  test("records keep their attestation when signed again and refuse a malformed one", () => {
+    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: b64(new Uint8Array(32)), label: "l" };
+    const attestation = { platform: "android", signing: ["AA==", "AQ=="], agreement: ["Ag=="] };
+    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
+    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    assert.deepEqual(signed({ ...record, attestation }).attestation, attestation);
+    assert.equal("attestation" in signed(record), false);
+    for (const malformed of [{ platform: 1, signing: [], agreement: [] }, { platform: "android", signing: [1], agreement: [] }, "chain"]) {
+      assert.throws(() => parseRecord({ ...record, attestation: malformed }), JSON.stringify(malformed));
+    }
+  });
+
   test("typed fingerprints ignore spacing and case, never match empty", () => {
     assert.equal(fingerprintMatches(" ABCD 1234 ", "abcd1234"), true);
     assert.equal(fingerprintMatches("abcd1235", "abcd1234"), false);
