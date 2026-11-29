@@ -13,18 +13,20 @@ mod device;
 mod error;
 mod files;
 mod fill;
+mod generator;
 mod keys;
 mod links;
 mod offline;
 mod otp;
 
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
-pub use error::{FileRefusal, MobileError};
+pub use error::{FileRefusal, MobileError, PasswordRefusal};
 pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
     package_domains,
 };
+pub use generator::{PasswordOptions, generate_password, password_defaults};
 pub use keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, SignerAdapter, generate_secret, recipient,
     software_agreement, software_signer,
