@@ -33,4 +33,20 @@ $ pasejo server login https://other.example --emergency
 ? 1
 Error: 緊急サインインには https://other.example に登録済みのデバイスが必要です。
 
+$ pasejo org policy set clipboard_allowed
+? 1
+Error: clipboard_allowed は KEY=VALUE の形式ではありません。
+
+$ pasejo org policy set org_future=1
+? 1
+Error: この pasejo はポリシー org_future を認識しません。サーバーが適用するポリシーには --server を指定してください。
+
+$ pasejo org policy set unlock_max_seconds=5
+? 1
+Error: 5 はポリシー unlock_max_seconds の有効な値ではありません。
+
+$ pasejo org policy unset Bad_Key
+? 1
+Error: Bad_Key はポリシー名ではありません。名前は英小文字、数字、アンダースコアからなり、英字で始まります。
+
 ```

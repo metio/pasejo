@@ -33,4 +33,20 @@ $ pasejo server login https://other.example --emergency
 ? 1
 Error: 긴급 로그인에는 https://other.example에 이미 등록된 기기가 필요합니다.
 
+$ pasejo org policy set clipboard_allowed
+? 1
+Error: clipboard_allowed은(는) KEY=VALUE 형식이 아닙니다.
+
+$ pasejo org policy set org_future=1
+? 1
+Error: 이 pasejo는 정책 org_future을(를) 알지 못합니다. 서버가 적용하는 정책에는 --server를 지정하세요.
+
+$ pasejo org policy set unlock_max_seconds=5
+? 1
+Error: 5은(는) 정책 unlock_max_seconds에 유효한 값이 아닙니다.
+
+$ pasejo org policy unset Bad_Key
+? 1
+Error: Bad_Key은(는) 정책 이름이 아닙니다. 이름은 영문 소문자, 숫자, 밑줄로 이루어지며 문자로 시작합니다.
+
 ```

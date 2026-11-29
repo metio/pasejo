@@ -387,3 +387,38 @@ remote-review-decision-pending = 未決定
 remote-no-reviews = アクセスレビューはありません。
 remote-review-decided = レビュー { $review } で { $principal } に「{ $decision }」を記録しました。
 remote-review-revokes-pending = 取り消しの決定は、組織またはストアの管理者が 'pasejo org actions --run' を実行したときに反映されます。
+
+error-policy-device-file = デバイスポリシー { $path } を読み取れません。
+error-policy-unsupported = { $org } はこの pasejo が認識しないポリシー { $policy } を使用しています。{ $org } のシークレットを再び読むには pasejo を更新してください。
+error-policy-min-client-version = { $org } は pasejo { $version } 以降を必要としますが、これは pasejo { $current } です。pasejo を更新してください。
+error-policy-key-protection-hardware = { $org } はハードウェアキーに保管された ID を必要としますが、このデバイスの ID はそうではありません。
+error-policy-key-protection-verified = { $org } はパスフレーズまたはハードウェアキーで保護された ID を必要としますが、このデバイスの ID は保護されていないファイルです。
+error-policy-unlock-max-seconds = { $org } はロック解除を最大 { $seconds } 秒まで許可しています。
+error-policy-device-approval = { $org } はデバイスを承認する前にフィンガープリントの照合を必要とします。
+error-policy-clipboard-allowed = { $org } はシークレットのクリップボードへのコピーを許可していません。
+error-policy-export-allowed = { $org } はストアのエクスポートや復号を許可していません。
+error-policy-offline-reads = { $org } はシークレット値のオフラインコピーを許可していません。
+error-policy-forbidden = { $org } のポリシー { $policy } により禁止されています。
+policy-source-organization = 管理者が { $date } にログエントリ { $seq } で設定しました。
+policy-source-device = このコンピューターの管理者が設定しました。
+policy-source-operator = サーバーの運営者が設定しました。
+error-policy-assignment = { $setting } は KEY=VALUE の形式ではありません。
+error-policy-invalid-key = { $policy } はポリシー名ではありません。名前は英小文字、数字、アンダースコアからなり、英字で始まります。
+error-policy-invalid-value = { $value } はポリシー { $policy } の有効な値ではありません。
+error-policy-unknown-key = この pasejo はポリシー { $policy } を認識しません。サーバーが適用するポリシーには --server を指定してください。
+error-policy-repeated-key = ポリシー { $policy } が複数回指定されています。
+policy-source-short-organization = ログエントリ { $seq }、{ $date }
+policy-source-short-device = このコンピューター
+policy-source-short-operator = サーバー運営者
+policy-source-short-default = 既定
+policy-value-none = なし
+policy-direction-tightened = 強化
+policy-direction-loosened = 緩和
+policy-direction-unchanged = 変更なし
+policy-direction-unknown = 比較不可
+policy-show-value = { $policy } = { $value }（{ $source }）
+policy-show-unsupported = { $policy }：この pasejo が認識しないため、更新されるまでシークレットを開示しません
+policy-show-server = { $policy } = { $value }（サーバーが適用）
+policy-history-change = ログエントリ { $seq }（{ $date }、署名者 { $signers }）:
+policy-history-set =   { $policy } = { $value } を設定（{ $direction }）
+policy-history-unset =   { $policy } を解除（{ $direction }）

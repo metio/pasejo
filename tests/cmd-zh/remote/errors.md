@@ -33,4 +33,20 @@ $ pasejo server login https://other.example --emergency
 ? 1
 Error: 紧急登录需要已在 https://other.example 注册的设备。
 
+$ pasejo org policy set clipboard_allowed
+? 1
+Error: clipboard_allowed 不是 KEY=VALUE 格式。
+
+$ pasejo org policy set org_future=1
+? 1
+Error: 此 pasejo 不认识策略 org_future。对于由服务器执行的策略，请传入 --server。
+
+$ pasejo org policy set unlock_max_seconds=5
+? 1
+Error: 5 不是策略 unlock_max_seconds 的有效值。
+
+$ pasejo org policy unset Bad_Key
+? 1
+Error: Bad_Key 不是策略名称：名称由小写字母、数字和下划线组成，并以字母开头。
+
 ```

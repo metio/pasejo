@@ -14,6 +14,7 @@ use pasejo_client::store::{Changes, Kind, Snapshot};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::policy::{Action, ClientFacts, Policy};
 use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin};
 
 use crate::cli::{atomic_write, i18n};
@@ -25,6 +26,7 @@ use crate::models::password_store::{
 };
 use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
+use crate::remote::policy;
 
 /// What a command reads from a remote store. File stores read everything
 /// regardless.
@@ -76,6 +78,10 @@ pub struct Opened {
     pub log: OrgLog,
     pub ring: KeyRing,
     pub snapshot: Snapshot,
+    /// The organization's policy merged with the device layer.
+    pub policy: Policy,
+    /// What the policy needs to know about this client.
+    pub facts: ClientFacts,
     base: PasswordStore,
     known: BTreeSet<(Kind, String)>,
     pin_path: PathBuf,
@@ -152,6 +158,8 @@ pub fn connect_with(
         .localized()?;
     write_pin(&pin_path, snapshot.pin())?;
     let base = build(&snapshot, &BTreeMap::new())?;
+    let policy = policy::effective(&log)?;
+    let facts = policy::facts(configuration, registration, server, kind);
     Ok(Opened {
         remote,
         org: org.clone(),
@@ -160,6 +168,8 @@ pub fn connect_with(
         log,
         ring,
         snapshot,
+        policy,
+        facts,
         base,
         known: BTreeSet::new(),
         pin_path,
@@ -177,6 +187,7 @@ pub fn open(
     registration: &StoreRegistration,
     location: &RemoteLocation,
     fetch: &Fetch,
+    action: Option<Action>,
 ) -> Result<(Opened, PasswordStore)> {
     let identities = configuration.read_identities(registration)?;
     open_with(
@@ -186,6 +197,7 @@ pub fn open(
         identities,
         fetch,
         ClientKind::Cli,
+        action,
     )
 }
 
@@ -201,8 +213,12 @@ pub fn open_with(
     identities: Vec<Box<dyn age::Identity>>,
     fetch: &Fetch,
     kind: ClientKind,
+    action: Option<Action>,
 ) -> Result<(Opened, PasswordStore)> {
     let mut opened = connect_with(configuration, registration, location, identities, kind)?;
+    if let Some(action) = action {
+        opened.allow(action)?;
+    }
     if *fetch == Fetch::Lookup {
         let lookup = opened
             .remote
@@ -477,6 +493,15 @@ pub fn check_conflicts(old: &Snapshot, fresh: &Snapshot, changes: &Changes) -> R
 }
 
 impl Opened {
+    /// Refuses `action` when the policy forbids it for this client.
+    ///
+    /// # Errors
+    ///
+    /// Returns the localized denial.
+    pub fn allow(&self, action: Action) -> Result<()> {
+        policy::allow(&self.policy, &self.facts, &self.org.name, action)
+    }
+
     /// Records a newer snapshot this command committed by other means.
     ///
     /// # Errors

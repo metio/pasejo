@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, i18n};
-use crate::commands::store_op::open_store;
+use crate::commands::store_op::open_store_fetching;
 use crate::exporters;
 use crate::models::cli::{BitwardenArgs, ExportCommands};
 use crate::models::configuration::Configuration;
+use crate::remote::funnel::Fetch;
 
 pub fn dispatch(
     command: &ExportCommands,
@@ -24,7 +26,14 @@ fn export_as_json(
     args: &BitwardenArgs,
     offline: bool,
 ) -> anyhow::Result<()> {
-    let store = open_store(configuration, args.store_selection.store.as_ref(), offline)?.store;
+    let store = open_store_fetching(
+        configuration,
+        args.store_selection.store.as_ref(),
+        offline,
+        &Fetch::Everything,
+        Some(Action::Export),
+    )?
+    .store;
 
     // The serialized export is the entire vault in cleartext — the largest
     // plaintext expansion in the codebase. Wrap it so the buffer is scrubbed

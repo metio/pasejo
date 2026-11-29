@@ -263,6 +263,7 @@ fn open_store_for_read(
             identities,
             fetch,
             pasejo_protocol::api::ClientKind::BrowserHost,
+            None,
         )
         .map(|(_, store)| store)
         .map_err(|err| {
