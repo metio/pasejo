@@ -35,6 +35,10 @@ The CLI's signing key lives in a file even with a YubiKey identity, so a CLI att
 
 Re-attestation without a new device needs a log entry that replaces a device's attestation, signed by the device itself and checked like enrollment. It is the one part that needs a new entry kind, so it waits until `attestation_max_age_seconds` is scheduled.
 
+## Approvers
+
+Approving clients check a device against the organization's own `attestation_required` and `attestation_boot_keys` with the same code the server runs (`attestation::requirement`), so a server that admits an enrollment it should refuse cannot make an approver sign it. The operator layer is the server's to enforce. The browser console passes attestations through unchanged and leaves the check to the server.
+
 ## Bypass and limits
 
 An attestation proves where a key was generated and what the bootloader reported then. It does not prove what code runs now: a rooted phone with an unlocked bootloader reports `unverified`, but a compromise after boot is invisible. Google can revoke attestation keys; the verifier must check the revocation list it can fetch, and offline approvers fall back to the bundled list. Browser devices stay exempt because they never receive a data key.

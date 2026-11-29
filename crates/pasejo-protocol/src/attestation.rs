@@ -7,6 +7,7 @@
 //! A chain proves where its leaf key was generated and what the bootloader
 //! reported at that moment. It proves nothing about the code running now.
 
+pub mod requirement;
 mod revoked;
 mod roots;
 #[cfg(feature = "testing")]

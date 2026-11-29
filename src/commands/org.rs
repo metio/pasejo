@@ -443,6 +443,24 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
             &enrollment_display(&enrollment)
         ));
     }
+    if let Err(shortfall) = context
+        .remote
+        .client
+        .attestation_shortfall(context.log.state(), &enrollment.device)
+    {
+        use pasejo_protocol::attestation::requirement::Shortfall;
+        let reason = match shortfall {
+            Shortfall::Missing => "missing",
+            Shortfall::Invalid(_) => "invalid",
+            Shortfall::ForeignKeys => "foreign",
+            Shortfall::Software => "software",
+            Shortfall::Boot => "boot",
+        };
+        anyhow::bail!(i18n::error_remote_device_attestation(
+            &enrollment_display(&enrollment),
+            reason
+        ));
+    }
     context.change(Body::DeviceAdd {
         device: enrollment.device,
     })

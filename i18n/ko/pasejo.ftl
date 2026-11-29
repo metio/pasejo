@@ -268,6 +268,13 @@ error-remote-bad-request = 서버가 요청을 받아들이지 않았습니다.
 error-remote-checkpoint-key-changed = { $url }의 체크포인트 키가 첫 로그인 때 고정한 키와 다릅니다. 서버가 교체되었을 수 있으니 다시 로그인하기 전에 운영자에게 확인하세요.
 error-remote-concurrent-change = 다른 사람이 동시에 '{ $name }'을(를) 변경했습니다. 새 버전에 변경을 적용하려면 명령을 다시 실행하세요.
 error-remote-conflict = 서버에 더 새로운 버전이 있습니다. 명령을 다시 실행하세요.
+error-remote-device-attestation = { $device }은(는) 조직이 요구하는 증명을 충족하지 않습니다: { $reason ->
+        [missing] 키에 대한 증명이 없습니다.
+        [invalid] 증명을 검증할 수 없습니다.
+        [foreign] 증명이 기기 자신의 키가 아닌 다른 키를 가리킵니다.
+        [software] 증명상 키가 보안 하드웨어에 있지 않습니다.
+       *[boot] 조직이 허용하는 운영 체제로 부팅하지 않았습니다.
+    }
 error-remote-device-user-not-member = { $email }은(는) 조직의 구성원이 아닙니다. 먼저 'pasejo org role { $email } member'로 추가하세요.
 error-remote-fingerprint-mismatch = 지문이 일치하지 않습니다. 서버가 보고한 값은 { $expected }입니다.
 error-remote-fingerprint-not-confirmed = 지문이 확인되지 않았습니다.

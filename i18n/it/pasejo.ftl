@@ -268,6 +268,13 @@ error-remote-bad-request = Il server non ha accettato la richiesta.
 error-remote-checkpoint-key-changed = La chiave di checkpoint di { $url } è diversa da quella fissata al primo accesso. Il server potrebbe essere stato sostituito; chiedi ai suoi operatori prima di accedere di nuovo.
 error-remote-concurrent-change = Qualcun altro ha modificato '{ $name }' nello stesso momento. Esegui di nuovo il comando per applicare la modifica alla nuova versione.
 error-remote-conflict = Il server ha una versione più recente. Esegui di nuovo il comando.
+error-remote-device-attestation = { $device } non soddisfa l'attestazione richiesta dall'organizzazione: { $reason ->
+        [missing] non presenta alcuna attestazione delle sue chiavi.
+        [invalid] la sua attestazione non è verificabile.
+        [foreign] la sua attestazione indica chiavi diverse dalle sue.
+        [software] la sua attestazione non colloca le chiavi in hardware sicuro.
+       *[boot] non ha avviato un sistema operativo accettato dall'organizzazione.
+    }
 error-remote-device-user-not-member = { $email } non è membro dell'organizzazione. Aggiungilo prima con 'pasejo org role { $email } member'.
 error-remote-fingerprint-mismatch = L'impronta non corrisponde. Il server riporta { $expected }.
 error-remote-fingerprint-not-confirmed = L'impronta non è stata confermata.

@@ -1170,6 +1170,12 @@ fl_string!(
 );
 fl_string!(error_remote_conflict, "error-remote-conflict");
 fl_string!(
+    error_remote_device_attestation,
+    "error-remote-device-attestation",
+    device,
+    reason
+);
+fl_string!(
     error_remote_device_user_not_member,
     "error-remote-device-user-not-member",
     email

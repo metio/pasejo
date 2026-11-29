@@ -268,6 +268,13 @@ error-remote-bad-request = サーバーはリクエストを受け付けませ�
 error-remote-checkpoint-key-changed = { $url } のチェックポイント鍵が初回サインイン時に固定したものと異なります。サーバーが置き換えられた可能性があります。再度サインインする前に運用者に確認してください。
 error-remote-concurrent-change = 他の誰かが同時に '{ $name }' を変更しました。新しいバージョンに変更を適用するにはコマンドを再実行してください。
 error-remote-conflict = サーバーにより新しいバージョンがあります。コマンドを再実行してください。
+error-remote-device-attestation = { $device } は組織が求める構成証明を満たしていません: { $reason ->
+        [missing] 鍵の構成証明がありません。
+        [invalid] 構成証明を検証できません。
+        [foreign] 構成証明がデバイス自身以外の鍵を示しています。
+        [software] 構成証明によると鍵が安全なハードウェアにありません。
+       *[boot] 組織が認めるオペレーティングシステムで起動していません。
+    }
 error-remote-device-user-not-member = { $email } は組織のメンバーではありません。先に 'pasejo org role { $email } member' で追加してください。
 error-remote-fingerprint-mismatch = フィンガープリントが一致しません。サーバーの値は { $expected } です。
 error-remote-fingerprint-not-confirmed = フィンガープリントが確認されませんでした。
