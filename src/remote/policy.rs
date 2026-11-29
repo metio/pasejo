@@ -168,6 +168,65 @@ pub fn allow(policy: &Policy, client: &ClientFacts, org: &str, action: Action) -
     })
 }
 
+/// Refuses creating, opening or writing a file store while this
+/// installation holds a remote store whose organization's policy, merged
+/// with the device layer, forbids file stores.
+///
+/// The check reads each organization's verified log as this installation
+/// last saved it, so it needs no network; an organization whose log was
+/// never fetched contributes only the device layer. File stores are not the
+/// organization's, so this is the only decision that runs for them.
+///
+/// # Errors
+///
+/// Returns the localized denial, or fails when the device layer cannot be
+/// read.
+pub fn allow_file_store(configuration: &Configuration) -> Result<()> {
+    let remote: Vec<_> = configuration
+        .stores
+        .iter()
+        .filter_map(|store| store.remote.as_ref())
+        .collect();
+    if remote.is_empty() {
+        return Ok(());
+    }
+    let device = device_layer_path()
+        .map_or_else(|| Ok(Policy::default()), |path| read_device_layer(&path))?;
+    for location in remote {
+        let Ok((server, org, _)) = crate::remote::funnel::locate(configuration, location) else {
+            continue;
+        };
+        let organization =
+            cached_log(server, org).map_or_else(Policy::default, |log| Policy::from_log(&log));
+        let policy = Policy::merge(&[organization, device.clone()]);
+        allow(
+            &policy,
+            &administrator(server),
+            &org.name,
+            Action::UseFileStore,
+        )?;
+    }
+    Ok(())
+}
+
+/// The verified log of `org` this installation saved last, when it still
+/// replays against the pinned genesis.
+fn cached_log(
+    server: &ServerRegistration,
+    org: &crate::models::configuration::OrgRegistration,
+) -> Option<OrgLog> {
+    let device = crate::remote::connect::parse_id(&server.device).ok()?;
+    let id = crate::remote::connect::parse_id(&org.id).ok()?;
+    let pinned = crate::remote::connect::parse_hash(&org.genesis).ok()?;
+    let entries = crate::remote::device::DeviceFiles::new(device)
+        .ok()?
+        .cached_log(id)
+        .ok()??;
+    OrgLog::replay(entries)
+        .ok()
+        .filter(|log| log.genesis_hash() == pinned)
+}
+
 /// A policy's refusal, worded for the terminal, with the denial kept for
 /// callers that word it themselves, such as the browser host.
 #[derive(Debug)]
@@ -203,6 +262,8 @@ pub fn denial_message(org: &str, denial: &Denial) -> String {
         DenialReason::Forbidden => match denial.key.as_str() {
             "clipboard_allowed" => i18n::error_policy_clipboard_allowed(org),
             "export_allowed" => i18n::error_policy_export_allowed(org),
+            "file_stores_allowed" => i18n::error_policy_file_stores_allowed(org),
+            "stdout_reveal_allowed" => i18n::error_policy_stdout_reveal_allowed(org),
             "offline_reads" => i18n::error_policy_offline_reads(org),
             other => i18n::error_policy_forbidden(other, org),
         },
@@ -299,6 +360,12 @@ mod tests {
         let cases = [
             ("clipboard_allowed", DenialReason::Forbidden, "clipboard"),
             ("export_allowed", DenialReason::Forbidden, "exporting"),
+            (
+                "file_stores_allowed",
+                DenialReason::Forbidden,
+                "file stores",
+            ),
+            ("stdout_reveal_allowed", DenialReason::Forbidden, "--clip"),
             ("offline_reads", DenialReason::Forbidden, "offline"),
             (
                 "future_kind",

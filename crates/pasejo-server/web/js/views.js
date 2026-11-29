@@ -301,6 +301,8 @@ const POLICY_KEYS = [
   "clipboard_allowed",
   "clipboard_clear_seconds",
   "export_allowed",
+  "file_stores_allowed",
+  "stdout_reveal_allowed",
   "offline_reads",
   "device_approval",
   "min_client_version",

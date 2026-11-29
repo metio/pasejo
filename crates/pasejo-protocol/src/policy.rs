@@ -175,6 +175,8 @@ pub enum Known {
     ClipboardAllowed(bool),
     ClipboardClearSeconds(u32),
     ExportAllowed(bool),
+    FileStoresAllowed(bool),
+    StdoutRevealAllowed(bool),
     ApprovalCompare(bool),
     MinClientVersion(CalVer),
     /// Only in device and operator layers; the log keeps it in settings.
@@ -185,12 +187,14 @@ pub enum Known {
 }
 
 /// Every policy key this release knows, as the log names them.
-pub const KEYS: [&str; 7] = [
+pub const KEYS: [&str; 9] = [
     "unlock_max_seconds",
     "key_protection",
     "clipboard_allowed",
     "clipboard_clear_seconds",
     "export_allowed",
+    "file_stores_allowed",
+    "stdout_reveal_allowed",
     "approval_compare",
     "min_client_version",
 ];
@@ -234,6 +238,8 @@ pub fn parse(key: &str, scope: Scope, value: &Value) -> Option<Known> {
         "clipboard_allowed" => value.as_bool().map(Known::ClipboardAllowed),
         "clipboard_clear_seconds" => whole(value, 5..=3600).map(Known::ClipboardClearSeconds),
         "export_allowed" => value.as_bool().map(Known::ExportAllowed),
+        "file_stores_allowed" => value.as_bool().map(Known::FileStoresAllowed),
+        "stdout_reveal_allowed" => value.as_bool().map(Known::StdoutRevealAllowed),
         "approval_compare" => value.as_bool().map(Known::ApprovalCompare),
         "min_client_version" => CalVer::release(value.as_str()?).map(Known::MinClientVersion),
         _ => None,
@@ -266,7 +272,9 @@ pub enum Source {
     Operator,
 }
 
-/// An effective policy: one layer, or the merge of several.
+/// An effective policy: one layer, or the merge of several. The flags
+/// mirror the policy keys of the same names, so they stay separate fields.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     pub unlock_max_seconds: Option<u32>,
@@ -274,6 +282,8 @@ pub struct Policy {
     pub clipboard_allowed: bool,
     pub clipboard_clear_seconds: Option<u32>,
     pub export_allowed: bool,
+    pub file_stores_allowed: bool,
+    pub stdout_reveal_allowed: bool,
     pub offline_reads: bool,
     pub device_approval: ApprovalPolicy,
     pub min_client_version: Option<CalVer>,
@@ -297,6 +307,8 @@ impl Default for Policy {
             clipboard_allowed: true,
             clipboard_clear_seconds: None,
             export_allowed: true,
+            file_stores_allowed: true,
+            stdout_reveal_allowed: true,
             offline_reads: true,
             device_approval: ApprovalPolicy::Automatic,
             min_client_version: None,
@@ -314,6 +326,12 @@ pub enum Action {
     Copy,
     Fill,
     Export,
+    /// Printing a value to a terminal or a pipe.
+    Print,
+    /// Creating, opening or writing a store file, whose recipients the
+    /// organization does not control, on an installation holding one of
+    /// its remote stores.
+    UseFileStore,
     OfflineWrite,
     OfflineRead,
     Unlock {
@@ -337,6 +355,7 @@ impl Action {
                 | Self::Copy
                 | Self::Fill
                 | Self::Export
+                | Self::Print
                 | Self::OfflineWrite
                 | Self::OfflineRead
                 | Self::Unlock { .. }
@@ -479,6 +498,14 @@ impl Policy {
                 self.export_allowed = allowed;
                 "export_allowed"
             }
+            Known::FileStoresAllowed(allowed) => {
+                self.file_stores_allowed = allowed;
+                "file_stores_allowed"
+            }
+            Known::StdoutRevealAllowed(allowed) => {
+                self.stdout_reveal_allowed = allowed;
+                "stdout_reveal_allowed"
+            }
             Known::ApprovalCompare(compare) => {
                 if compare {
                     self.device_approval = self.device_approval.max(ApprovalPolicy::Compared);
@@ -528,6 +555,8 @@ impl Policy {
                 other.clipboard_clear_seconds,
             ),
             export_allowed: self.export_allowed && other.export_allowed,
+            file_stores_allowed: self.file_stores_allowed && other.file_stores_allowed,
+            stdout_reveal_allowed: self.stdout_reveal_allowed && other.stdout_reveal_allowed,
             offline_reads: self.offline_reads && other.offline_reads,
             device_approval: self.device_approval.max(other.device_approval),
             min_client_version: self.min_client_version.max(other.min_client_version),
@@ -579,6 +608,8 @@ impl Policy {
             "clipboard_allowed" => self.clipboard_allowed.to_string(),
             "clipboard_clear_seconds" => format!("{:?}", self.clipboard_clear_seconds),
             "export_allowed" => self.export_allowed.to_string(),
+            "file_stores_allowed" => self.file_stores_allowed.to_string(),
+            "stdout_reveal_allowed" => self.stdout_reveal_allowed.to_string(),
             "offline_reads" => self.offline_reads.to_string(),
             "device_approval" => self.device_approval.as_str().to_owned(),
             "min_client_version" => format!("{:?}", self.min_client_version),
@@ -688,6 +719,12 @@ impl Policy {
             Action::Export if !self.export_allowed => {
                 deny("export_allowed", DenialReason::Forbidden)
             }
+            Action::Print if !client.machine && !self.stdout_reveal_allowed => {
+                deny("stdout_reveal_allowed", DenialReason::Forbidden)
+            }
+            Action::UseFileStore if !self.file_stores_allowed => {
+                deny("file_stores_allowed", DenialReason::Forbidden)
+            }
             Action::OfflineWrite | Action::OfflineRead if !self.offline_reads => {
                 deny("offline_reads", DenialReason::Forbidden)
             }
@@ -782,6 +819,8 @@ mod tests {
             json!(false),
             json!(20),
             json!(true),
+            json!(false),
+            json!(false),
             json!(true),
             json!("2026.11.30"),
         ];
@@ -865,6 +904,8 @@ mod tests {
             Action::Copy,
             Action::Fill,
             Action::Export,
+            Action::Print,
+            Action::UseFileStore,
             Action::OfflineWrite,
             Action::OfflineRead,
             Action::Unlock { seconds: u32::MAX },
@@ -1065,6 +1106,42 @@ mod tests {
     }
 
     #[test]
+    fn export_controls_refuse_printing_for_persons_and_file_stores_for_everyone() {
+        let policy = layer(
+            &[
+                ("stdout_reveal_allowed", Scope::Client, json!(false)),
+                ("file_stores_allowed", Scope::Client, json!(false)),
+            ],
+            Source::Device,
+        );
+        let machine = ClientFacts {
+            machine: true,
+            ..person(Protection::Machine)
+        };
+        assert_eq!(
+            policy.decide(Action::Print, &person(Protection::File)),
+            Err(Denial {
+                key: "stdout_reveal_allowed".into(),
+                reason: DenialReason::Forbidden,
+                source: Some(Source::Device),
+            })
+        );
+        assert_eq!(policy.decide(Action::Print, &machine), Ok(()));
+        assert_eq!(
+            policy.decide(Action::Copy, &person(Protection::File)),
+            Ok(())
+        );
+        for client in [person(Protection::File), machine] {
+            assert_eq!(
+                policy
+                    .decide(Action::UseFileStore, &client)
+                    .map_err(|denial| denial.key),
+                Err("file_stores_allowed".to_owned())
+            );
+        }
+    }
+
+    #[test]
     fn the_clipboard_is_cleared_after_the_shorter_of_the_wish_and_the_cap() {
         let policy = layer(
             &[("clipboard_clear_seconds", Scope::Client, json!(20))],
@@ -1110,6 +1187,8 @@ mod tests {
                     ("clipboard_allowed", vec![json!(true), json!(false)]),
                     ("clipboard_clear_seconds", vec![json!(20), json!(45)]),
                     ("export_allowed", vec![json!(true), json!(false)]),
+                    ("file_stores_allowed", vec![json!(true), json!(false)]),
+                    ("stdout_reveal_allowed", vec![json!(true), json!(false)]),
                     ("offline_reads", vec![json!(true), json!(false)]),
                     (
                         "device_approval",

@@ -1308,6 +1308,16 @@ fl_string!(
     org
 );
 fl_string!(
+    error_policy_file_stores_allowed,
+    "error-policy-file-stores-allowed",
+    org
+);
+fl_string!(
+    error_policy_stdout_reveal_allowed,
+    "error-policy-stdout-reveal-allowed",
+    org
+);
+fl_string!(
     error_policy_offline_reads,
     "error-policy-offline-reads",
     org

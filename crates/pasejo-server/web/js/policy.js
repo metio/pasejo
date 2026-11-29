@@ -62,6 +62,8 @@ export function parse(key, scope, value) {
       return known(key, oneOf(value, PROTECTIONS));
     case "clipboard_allowed":
     case "export_allowed":
+    case "file_stores_allowed":
+    case "stdout_reveal_allowed":
       return known(key, bool(value));
     case "clipboard_clear_seconds":
       return known(key, whole(value, 5, 3600));
@@ -124,6 +126,8 @@ export function defaultPolicy() {
     clipboard_allowed: true,
     clipboard_clear_seconds: null,
     export_allowed: true,
+    file_stores_allowed: true,
+    stdout_reveal_allowed: true,
     offline_reads: true,
     device_approval: "automatic",
     min_client_version: null,
@@ -202,6 +206,8 @@ function mergeTwo(a, b) {
     clipboard_allowed: a.clipboard_allowed && b.clipboard_allowed,
     clipboard_clear_seconds: minOption(a.clipboard_clear_seconds, b.clipboard_clear_seconds),
     export_allowed: a.export_allowed && b.export_allowed,
+    file_stores_allowed: a.file_stores_allowed && b.file_stores_allowed,
+    stdout_reveal_allowed: a.stdout_reveal_allowed && b.stdout_reveal_allowed,
     offline_reads: a.offline_reads && b.offline_reads,
     device_approval: maxOf(APPROVALS)(a.device_approval, b.device_approval),
     min_client_version:
@@ -242,7 +248,7 @@ export function clipboardClear(policy, wanted) {
   return policy.clipboard_clear_seconds === null ? wanted : Math.min(wanted, policy.clipboard_clear_seconds);
 }
 
-const RELEASES = new Set(["reveal", "copy", "fill", "export", "offline_write", "offline_read", "unlock"]);
+const RELEASES = new Set(["reveal", "copy", "fill", "export", "print", "offline_write", "offline_read", "unlock"]);
 
 /** Whether a device protection meets a required level. */
 export function meets(protection, required) {
@@ -274,6 +280,10 @@ export function decide(policy, action, client) {
       return !client.machine && !policy.clipboard_allowed ? deny("clipboard_allowed", "forbidden") : null;
     case "export":
       return policy.export_allowed ? null : deny("export_allowed", "forbidden");
+    case "print":
+      return !client.machine && !policy.stdout_reveal_allowed ? deny("stdout_reveal_allowed", "forbidden") : null;
+    case "use_file_store":
+      return policy.file_stores_allowed ? null : deny("file_stores_allowed", "forbidden");
     case "offline_write":
     case "offline_read":
       return policy.offline_reads ? null : deny("offline_reads", "forbidden");
@@ -297,6 +307,8 @@ export function policySummary(policy) {
     clipboard_allowed: policy.clipboard_allowed,
     clipboard_clear_seconds: policy.clipboard_clear_seconds,
     export_allowed: policy.export_allowed,
+    file_stores_allowed: policy.file_stores_allowed,
+    stdout_reveal_allowed: policy.stdout_reveal_allowed,
     offline_reads: policy.offline_reads,
     device_approval: policy.device_approval,
     min_client_version: policy.min_client_version === null ? null : versionText(policy.min_client_version),

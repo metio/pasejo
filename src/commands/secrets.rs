@@ -316,7 +316,7 @@ fn show(
         store_name,
         offline,
         &Fetch::secrets([secret_path]),
-        Some(if clip { Action::Copy } else { Action::Reveal }),
+        Some(if clip { Action::Copy } else { Action::Print }),
     )?;
     let Some(decrypted_text) = store.secrets.get(secret_path) else {
         anyhow::bail!(i18n::error_no_secret_found(secret_path))

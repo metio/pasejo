@@ -1683,3 +1683,107 @@ async fn the_browser_host_names_the_policy_that_refuses_it() {
     let browser_log = alice.ok(&["browser", "log"]).stdout;
     assert!(!browser_log.contains("web/github"), "{browser_log}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn export_controls_refuse_printing_values_and_file_stores() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\n");
+    let file = alice.path().join("personal.age");
+    alice.ok(&[
+        "store",
+        "add",
+        "--name",
+        "personal",
+        "--path",
+        file.to_str().unwrap(),
+    ]);
+    alice.ok(&[
+        "recipient",
+        "add",
+        "--store",
+        "personal",
+        "--public-key",
+        &alice.recipient(),
+    ]);
+
+    alice.ok(&[
+        "org",
+        "policy",
+        "set",
+        "stdout_reveal_allowed=false",
+        "file_stores_allowed=false",
+    ]);
+    let printed = alice.fails(&["secret", "show", "web/github"]);
+    assert!(
+        printed.contains(
+            "acme does not allow printing secret values; copy them with --clip instead. An admin set this in log entry"
+        ),
+        "{printed}"
+    );
+    let run = alice.ok(&[
+        "exec",
+        "--env",
+        "TOKEN=web/github",
+        "--",
+        "sh",
+        "-c",
+        "printf %s \"$TOKEN\"",
+    ]);
+    assert_eq!(run.stdout, "hunter2");
+    for args in [
+        &["secret", "list", "--store", "personal"][..],
+        &[
+            "store",
+            "add",
+            "--name",
+            "other",
+            "--path",
+            alice.path().join("other.age").to_str().unwrap(),
+        ][..],
+    ] {
+        let refused = alice.fails(args);
+        assert!(
+            refused
+                .contains("acme does not allow file stores on an installation holding its stores"),
+            "{args:?}: {refused}"
+        );
+    }
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["secret", "show", "web/github"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german
+            .all()
+            .contains("acme erlaubt nicht, Geheimniswerte auszugeben"),
+        "{}",
+        german.all()
+    );
+
+    alice.ok(&["org", "policy", "unset", "file_stores_allowed"]);
+    alice.ok(&["secret", "list", "--store", "personal"]);
+    std::fs::write(
+        alice.path().join("policy.toml"),
+        "file_stores_allowed = false\n",
+    )
+    .unwrap();
+    let device = alice.fails(&["secret", "list", "--store", "personal"]);
+    assert!(
+        device.contains("This computer's administrator set this."),
+        "{device}"
+    );
+    std::fs::remove_file(alice.path().join("policy.toml")).unwrap();
+    let shown = alice.ok(&["org", "policy", "show"]).stdout;
+    assert!(
+        shown.contains("stdout_reveal_allowed = false (log entry"),
+        "{shown}"
+    );
+}
