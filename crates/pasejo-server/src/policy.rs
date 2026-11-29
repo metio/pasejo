@@ -11,7 +11,149 @@ use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Scope, Source};
 
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
+use crate::net::Network;
 use crate::state::AppState;
+
+/// The most address ranges one `allowed_networks` value may list.
+const MAX_NETWORKS: usize = 64;
+
+/// The address ranges of an `allowed_networks` value: a list of 1 to 64
+/// CIDR ranges.
+fn networks(value: &serde_json::Value) -> Option<Vec<Network>> {
+    let list = value.as_array()?;
+    if list.is_empty() || list.len() > MAX_NETWORKS {
+        return None;
+    }
+    list.iter()
+        .map(|item| item.as_str()?.parse().ok())
+        .collect()
+}
+
+/// Whether this server knows the server-scoped `key` and accepts `value`.
+/// Clients keep such keys without parsing them; the server enforces them.
+#[must_use]
+pub fn parse_server(key: &str, value: &serde_json::Value) -> bool {
+    match key {
+        "allowed_networks" => networks(value).is_some(),
+        _ => false,
+    }
+}
+
+/// Whether this server accepts `key` set to `value` with `scope`.
+fn known(key: &str, scope: Scope, value: &serde_json::Value) -> bool {
+    match scope {
+        Scope::Server => parse_server(key, value),
+        Scope::Client => policy::parse(key, scope, value).is_some(),
+    }
+}
+
+/// The scope a key of the operator's `[policy]` table takes.
+#[must_use]
+pub fn operator_scope(key: &str) -> Scope {
+    if key == "allowed_networks" {
+        Scope::Server
+    } else {
+        Scope::Client
+    }
+}
+
+/// Every layer's `allowed_networks` in force for the organization `log`
+/// describes: the organization's and the operator's. An address must lie
+/// in a range of each.
+fn network_layers(config: &Config, log: &OrgLog) -> Vec<Vec<Network>> {
+    let organization = log
+        .state()
+        .policy
+        .get("allowed_networks")
+        .filter(|held| held.scope == Scope::Server)
+        .and_then(|held| networks(&held.value));
+    let operator = config.policy.get("allowed_networks").and_then(networks);
+    organization.into_iter().chain(operator).collect()
+}
+
+/// Refuses a request from `address` that the organization's or the
+/// operator's `allowed_networks` leaves out.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `allowed_networks`.
+pub fn require_network(config: &Config, log: &OrgLog, address: std::net::IpAddr) -> ApiResult<()> {
+    if network_layers(config, log)
+        .iter()
+        .all(|ranges| ranges.iter().any(|range| range.contains(address)))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::policy(
+            "allowed_networks",
+            format!("the organization does not allow requests from {address}"),
+        ))
+    }
+}
+
+/// Refuses a sign-in of `user` from `address` that every organization of
+/// `user` leaves out.
+///
+/// A person in no
+/// organization, or in one that admits the address, signs in, and each
+/// request is then checked against its own organization.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `allowed_networks`, and when the database
+/// does.
+pub async fn require_sign_in_network(
+    state: &AppState,
+    user: pasejo_protocol::Id,
+    address: std::net::IpAddr,
+) -> ApiResult<()> {
+    let rows = sqlx::query("SELECT id FROM orgs")
+        .fetch_all(state.db.pool())
+        .await?;
+    let mut member_of_any = false;
+    for row in rows {
+        let org = crate::db::id(&row, "id")?;
+        let log = state.logs.get(&state.db, org).await?;
+        if !log.state().members.contains_key(&user) {
+            continue;
+        }
+        member_of_any = true;
+        if require_network(&state.config, &log, address).is_ok() {
+            return Ok(());
+        }
+    }
+    if member_of_any {
+        Err(ApiError::policy(
+            "allowed_networks",
+            format!("no organization of this user allows sign-ins from {address}"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses an `org.policy` entry whose `allowed_networks` leaves out
+/// `address`, the address appending or proposing it, so an admin cannot
+/// lock themselves out by mistake.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `allowed_networks`.
+pub fn admit_network(entry: &Entry, address: std::net::IpAddr) -> ApiResult<()> {
+    if let Body::OrgPolicy { set, .. } = &entry.body
+        && let Some(ranges) = set
+            .get("allowed_networks")
+            .filter(|setting| setting.scope == Scope::Server)
+            .and_then(|setting| networks(&setting.value))
+        && !ranges.iter().any(|range| range.contains(address))
+    {
+        return Err(ApiError::policy(
+            "allowed_networks",
+            format!("allowed_networks must include {address}, the address this change comes from"),
+        ));
+    }
+    Ok(())
+}
 
 /// The operator layer as the server information publishes it.
 #[must_use]
@@ -23,7 +165,7 @@ pub fn operator_settings(config: &Config) -> BTreeMap<String, PolicySetting> {
             (
                 key.clone(),
                 PolicySetting {
-                    scope: Scope::Client,
+                    scope: operator_scope(key),
                     value: value.clone(),
                 },
             )
@@ -136,7 +278,7 @@ pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
         Body::OrgPolicy { set, .. } => {
             if let Some(key) = set
                 .iter()
-                .find(|(key, setting)| policy::parse(key, setting.scope, &setting.value).is_none())
+                .find(|(key, setting)| !known(key, setting.scope, &setting.value))
                 .map(|(key, _)| key)
             {
                 return Err(ApiError::new(
@@ -145,6 +287,9 @@ pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
                 ));
             }
             for (key, setting) in set {
+                if setting.scope == Scope::Server {
+                    continue;
+                }
                 if key == "approval_compare" {
                     let compare = setting.value.as_bool() == Some(true);
                     let layer = settings_layer(log.state().settings, compare);
@@ -289,5 +434,42 @@ mod tests {
             }),
             "store.delete"
         );
+    }
+
+    #[test]
+    fn a_network_list_holds_one_to_sixty_four_ranges() {
+        assert_eq!(
+            networks(&json!(["10.0.0.0/8", "2001:db8::/32"])).map(|list| list.len()),
+            Some(2)
+        );
+        let many: Vec<String> = (0..=64).map(|n| format!("10.{n}.0.0/16")).collect();
+        for refused in [
+            json!([]),
+            json!(["10.0.0.0/33"]),
+            json!(["host"]),
+            json!("10.0.0.0/8"),
+            json!([8]),
+            json!(many),
+        ] {
+            assert!(networks(&refused).is_none(), "{refused}");
+        }
+        assert!(parse_server("allowed_networks", &json!(["10.0.0.0/8"])));
+        assert!(!parse_server("allowed_countries", &json!(["CH"])));
+    }
+
+    #[test]
+    fn an_entry_excluding_its_own_address_is_refused() {
+        let entry = |ranges: serde_json::Value| Entry {
+            org: pasejo_protocol::Id::random(),
+            seq: 1,
+            prev: None,
+            time: 0,
+            author: pasejo_protocol::Id::random(),
+            body: patch(&[("allowed_networks", Scope::Server, ranges)], &[]),
+        };
+        let address = "10.1.2.3".parse().unwrap();
+        assert!(admit_network(&entry(json!(["10.0.0.0/8"])), address).is_ok());
+        let refused = admit_network(&entry(json!(["192.0.2.0/24"])), address).unwrap_err();
+        assert_eq!(refused.policy.as_deref(), Some("allowed_networks"));
     }
 }

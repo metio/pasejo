@@ -314,9 +314,12 @@ impl OrgAccess {
     ///
     /// # Errors
     ///
-    /// Fails with `unknown_org` for an unknown organization.
+    /// Fails with `unknown_org` for an unknown organization and with
+    /// `policy` for a request from outside the organization's
+    /// `allowed_networks`.
     pub async fn load_any_version(state: &AppState, authed: &Authed, org: Id) -> ApiResult<Self> {
         let log = state.logs.get(&state.db, org).await?;
+        crate::policy::require_network(&state.config, &log, authed.ctx.ip)?;
         let user = authed.session.user;
         let suspended = match user {
             Some(user) => scim_suspended(state, org, user).await?,
