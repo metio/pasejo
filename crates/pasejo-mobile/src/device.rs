@@ -211,6 +211,29 @@ impl Inner {
         }
     }
 
+    /// Enrolls this device in `org` unless the organization already knows
+    /// it, and returns its enrollment.
+    fn enroll_once(&self, org: Id) -> Result<Enrollment, MobileError> {
+        let status = match self.client.enrollment_status(org) {
+            Ok(status) => status,
+            Err(error) if error.is(ErrorCode::NotFound) => EnrollmentStatus {
+                pending: false,
+                active: false,
+            },
+            Err(error) => return Err(error.into()),
+        };
+        let status = if status.active || status.pending {
+            status
+        } else {
+            self.client.enroll(org)?;
+            self.client.enrollment_status(org)?
+        };
+        Ok(Enrollment {
+            pending: status.pending,
+            active: status.active,
+        })
+    }
+
     fn remember_session(&mut self, session: &Session) {
         self.state.session = Some(StoredSession {
             token: session.token.to_string(),
@@ -754,28 +777,13 @@ impl Device {
                 "this device belongs to another organization",
             ));
         }
+        let enrollment = inner.enroll_once(org)?;
+        // The organization is pinned only once the server knows this device,
+        // because the app takes a pinned organization to mean joined and
+        // never joins again; a failed join stays retryable.
         inner.state.org = Some(org);
         inner.state.genesis = Some(genesis);
-        let status = match inner.client.enrollment_status(org) {
-            Ok(status) => status,
-            Err(error) if error.is(ErrorCode::NotFound) => EnrollmentStatus {
-                pending: false,
-                active: false,
-            },
-            Err(error) => return Err(error.into()),
-        };
-        if status.active || status.pending {
-            return Ok(Enrollment {
-                pending: status.pending,
-                active: status.active,
-            });
-        }
-        inner.client.enroll(org)?;
-        let status = inner.client.enrollment_status(org)?;
-        Ok(Enrollment {
-            pending: status.pending,
-            active: status.active,
-        })
+        Ok(enrollment)
     }
 
     /// Whether the organization approved this device yet.
