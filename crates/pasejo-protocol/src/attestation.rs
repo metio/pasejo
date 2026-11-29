@@ -10,8 +10,8 @@
 //! reported at that moment. It proves nothing about the code running now.
 
 pub mod requirement;
-mod revoked;
-mod roots;
+pub mod revoked;
+pub mod roots;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -182,6 +182,26 @@ impl Anchors {
                 .filter_map(|anchor| STANDARD.decode(anchor).ok())
                 .filter_map(|der| Certificate::from_der(&der).ok())
                 .collect(),
+        }
+    }
+
+    /// Anchors trusting the given certificates (DER): `google` as roots of
+    /// Android chains, `yubico` as signers of YubiKey PIV chains, with no
+    /// revocations. Certificates that do not parse are left out.
+    #[must_use]
+    pub fn from_certificates(google: &[Vec<u8>], yubico: &[Vec<u8>]) -> Self {
+        let parse = |list: &[Vec<u8>]| -> Vec<Certificate> {
+            list.iter()
+                .filter_map(|der| Certificate::from_der(der).ok())
+                .collect()
+        };
+        Self {
+            roots: parse(google)
+                .iter()
+                .filter_map(|root| root.tbs_certificate.subject_public_key_info.to_der().ok())
+                .collect(),
+            revoked: BTreeSet::new(),
+            yubico: parse(yubico),
         }
     }
 

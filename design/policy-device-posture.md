@@ -37,7 +37,7 @@ There is no re-attestation of an existing device. Android's attestation extensio
 
 ## Approvers
 
-Approving clients check a device against the organization's own `attestation_required` and `attestation_boot_keys` with the same code the server runs (`attestation::requirement`), so a server that admits an enrollment it should refuse cannot make an approver sign it. The operator layer is the server's to enforce. The browser console passes attestations through unchanged and leaves the check to the server.
+Approving clients check a device against the organization's own `attestation_required` and `attestation_boot_keys` with the same code the server runs (`attestation::requirement`), so a server that admits an enrollment it should refuse cannot make an approver sign it. The operator layer is the server's to enforce. The browser console runs a port of the same check (`web/js/attestation.js`, chains verified through WebCrypto) before it signs a `device.add`; `tests/vectors.test.js` pins it to the Rust check through the `attestation` vectors, and `crates/pasejo-protocol/tests/console_anchors.rs` renders its anchors (`web/js/anchors.js`) from `attestation::roots` and `attestation::revoked` and fails when they differ.
 
 ## Bypass and limits
 

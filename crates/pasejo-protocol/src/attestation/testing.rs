@@ -188,6 +188,12 @@ impl Authority {
         Self { key, root }
     }
 
+    /// The root certificate, DER.
+    #[must_use]
+    pub fn root(&self) -> &[u8] {
+        &self.root
+    }
+
     /// Anchors trusting this authority alone, as a Google root and as a
     /// Yubico anchor.
     #[must_use]

@@ -237,3 +237,20 @@ describe("policies", () => {
     });
   }
 });
+
+describe("attestation vectors", () => {
+  test("every device meets the shortfall the Rust check finds", async () => {
+    const { anchors, requirementOf, shortfall } = await import("../js/attestation.js");
+    const trust = anchors(vectors.attestation.google, vectors.attestation.yubico, []);
+    for (const testCase of vectors.attestation.cases) {
+      const policy = new Map();
+      for (const key of ["attestation_required", "attestation_boot_keys"]) {
+        if (testCase[key] !== null) {
+          policy.set(key, { scope: "server", value: testCase[key] });
+        }
+      }
+      const found = await shortfall(requirementOf({ policy }), trust, parseRecord(testCase.record), vectors.attestation.now);
+      assert.equal(found, testCase.expected, testCase.name);
+    }
+  });
+});
