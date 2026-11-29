@@ -7,6 +7,7 @@ export default {
   "error": "問題が発生しました: {message}",
   "verification-failed": "検証に失敗したため、何も表示しません: {message}",
   "outdated": "この組織は、このコンソールのコピーより新しい pasejo を使用しています。ページを再読み込みして最新のコンソールを読み込んでください。",
+  "policy-forbidden": "組織のポリシー {policy} により禁止されています。",
   "retry": "再試行",
   "storage-unavailable": "IndexedDB を利用できないため、このブラウザーではコンソールが鍵を保持できません。このサーバーのサイトデータを許可して再読み込みしてください。",
   "device-label": "{browser} コンソール",

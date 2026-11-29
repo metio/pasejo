@@ -7,6 +7,7 @@ export default {
   "error": "Etwas ist schiefgegangen: {message}",
   "verification-failed": "Die Prüfung ist fehlgeschlagen, daher wird nichts angezeigt: {message}",
   "outdated": "Diese Organisation verwendet eine neuere Version von pasejo als diese Kopie der Konsole. Lade die Seite neu, um die aktuelle Konsole zu laden.",
+  "policy-forbidden": "Die Richtlinie {policy} der Organisation verbietet dies.",
   "retry": "Erneut versuchen",
   "storage-unavailable": "Dieser Browser erlaubt der Konsole nicht, ihre Schlüssel aufzubewahren, weil IndexedDB nicht verfügbar ist. Erlaube Websitedaten für diesen Server und lade neu.",
   "device-label": "{browser}-Konsole",

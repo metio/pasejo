@@ -142,6 +142,8 @@ pub struct PolicyChange {
     pub signers: Vec<Id>,
     pub set: BTreeMap<String, PolicySetting>,
     pub unset: Vec<String>,
+    /// For every key the entry sets or unsets, how the change moved it.
+    pub directions: BTreeMap<String, crate::policy::Direction>,
 }
 
 /// The kind-specific part of an entry.
@@ -699,6 +701,7 @@ impl OrgLog {
     /// Every `org.policy` entry in log order.
     #[must_use]
     pub fn policy_history(&self) -> Vec<PolicyChange> {
+        let mut held: BTreeMap<String, PolicySetting> = BTreeMap::new();
         self.entries
             .iter()
             .filter_map(|envelope| {
@@ -706,12 +709,28 @@ impl OrgLog {
                 let Body::OrgPolicy { set, unset } = entry.body else {
                     return None;
                 };
+                let mut directions = BTreeMap::new();
+                for key in &unset {
+                    let before = held.remove(key);
+                    directions.insert(
+                        key.clone(),
+                        crate::policy::direction(key, before.as_ref(), None),
+                    );
+                }
+                for (key, setting) in &set {
+                    let before = held.insert(key.clone(), setting.clone());
+                    directions.insert(
+                        key.clone(),
+                        crate::policy::direction(key, before.as_ref(), Some(setting)),
+                    );
+                }
                 Some(PolicyChange {
                     seq: entry.seq,
                     time: entry.time,
                     signers: envelope.signers().collect(),
                     set,
                     unset,
+                    directions,
                 })
             })
             .collect()

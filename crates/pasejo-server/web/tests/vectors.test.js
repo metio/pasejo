@@ -19,6 +19,7 @@ import { eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../
 import { proofMessage } from "../js/request.js";
 import { vectors, publicKey, signingKey } from "./helpers.js";
 import { claim } from "../js/devicekeys.js";
+import { decide, fromEntries, fromLog, merge, parseVersion, policySummary } from "../js/policy.js";
 
 const sorted = (set) => [...set].sort();
 
@@ -91,6 +92,7 @@ describe("membership log scenarios", () => {
     test(`${scenario.name}: every verdict and the final state match`, async () => {
       const log = await replay(scenario);
       assert.deepEqual(summary(log.state), scenario.state);
+      assert.deepEqual(policySummary(fromLog(log)), scenario.policy);
     });
 
     test(`${scenario.name}: entries re-serialize to the signed bytes`, () => {
@@ -217,4 +219,21 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
+});
+
+describe("policies", () => {
+  for (const policyCase of vectors.policy) {
+    test(`${policyCase.name}: layers, merge and decisions match`, () => {
+      const layers = policyCase.layers.map((layer) => fromEntries(layer.entries, layer.source));
+      layers.forEach((layer, index) => assert.deepEqual(policySummary(layer), policyCase.layers[index].policy));
+      const merged = merge(layers);
+      assert.deepEqual(policySummary(merged), policyCase.merged);
+      assert.deepEqual(policySummary(merge([...layers].reverse())), policyCase.merged);
+      for (const decision of policyCase.decisions) {
+        const client = { ...decision.client, version: parseVersion(decision.client.version) };
+        const denial = decide(merged, decision.action, client);
+        assert.deepEqual(denial ?? "ok", decision.verdict, JSON.stringify(decision));
+      }
+    });
+  }
 });

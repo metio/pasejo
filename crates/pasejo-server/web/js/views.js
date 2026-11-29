@@ -128,6 +128,9 @@ export function errorText(t, error) {
   if (error.localized) {
     return error.message;
   }
+  if (error.code === "policy" && error.policy) {
+    return t("policy-forbidden", { policy: error.policy });
+  }
   if (error.status === 403) {
     return t("forbidden");
   }

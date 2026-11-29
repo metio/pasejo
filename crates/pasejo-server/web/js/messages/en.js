@@ -7,6 +7,7 @@ export default {
   "error": "Something went wrong: {message}",
   "verification-failed": "Verification failed, so nothing is shown: {message}",
   "outdated": "This organization uses a newer pasejo than this copy of the console. Reload the page to load the current console.",
+  "policy-forbidden": "The organization's policy {policy} forbids this.",
   "retry": "Try again",
   "storage-unavailable": "This browser does not let the console keep its keys, because IndexedDB is unavailable. Allow site data for this server and reload.",
   "device-label": "{browser} console",

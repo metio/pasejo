@@ -285,6 +285,7 @@ error-remote-no-server = 등록된 서버가 없습니다. 'pasejo server login 
 error-remote-no-session = 이 기기는 로그인되어 있지 않습니다.
 error-remote-not-found = 서버가 요청한 대상을 알지 못합니다.
 error-remote-outdated = 이 조직은 이것보다 새로운 pasejo를 사용합니다. 이 조직에서 작업하려면 pasejo를 업데이트하세요.
+error-remote-policy = 조직의 정책 { $policy }에 의해 금지되어 있습니다.
 error-remote-not-logged-in = 이 기기는 { $url }에 로그인되어 있지 않습니다. 'pasejo server login { $url }'을 실행하세요.
 error-remote-org-ambiguous = '{ $org }'과(와) 일치하는 조직이 여러 개입니다. 조직 식별자를 전달하세요.
 error-remote-org-required = 여러 조직이 등록되어 있습니다. --org로 하나를 선택하세요.

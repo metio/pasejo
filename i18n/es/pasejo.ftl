@@ -285,6 +285,7 @@ error-remote-no-server = No hay ningún servidor registrado. Ejecute 'pasejo ser
 error-remote-no-session = Este dispositivo no ha iniciado sesión.
 error-remote-not-found = El servidor no conoce lo que se solicitó.
 error-remote-outdated = Esta organización usa una versión de pasejo más reciente que esta. Actualice pasejo para trabajar con ella.
+error-remote-policy = La política { $policy } de la organización lo prohíbe.
 error-remote-not-logged-in = Este dispositivo no ha iniciado sesión en { $url }. Ejecute 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Varias organizaciones coinciden con '{ $org }'. Pase el identificador de la organización.
 error-remote-org-required = Hay varias organizaciones registradas. Elija una con --org.

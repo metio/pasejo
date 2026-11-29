@@ -449,6 +449,7 @@ impl Client {
                 code: Some(ErrorCode::Conflict),
                 message: "the store moved on".into(),
                 current_version: Some(response.version),
+                policy: None,
             });
         }
         match (response.lookup, snapshot.lookup_hash) {

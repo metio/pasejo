@@ -285,6 +285,7 @@ error-remote-no-server = サーバーが登録されていません。'pasejo se
 error-remote-no-session = このデバイスはサインインしていません。
 error-remote-not-found = サーバーは要求されたものを認識していません。
 error-remote-outdated = この組織はこれより新しい pasejo を使用しています。この組織で作業するには pasejo を更新してください。
+error-remote-policy = 組織のポリシー { $policy } により禁止されています。
 error-remote-not-logged-in = このデバイスは { $url } にサインインしていません。'pasejo server login { $url }' を実行してください。
 error-remote-org-ambiguous = '{ $org }' に一致する組織が複数あります。組織の識別子を指定してください。
 error-remote-org-required = 複数の組織が登録されています。--org で 1 つを選んでください。
