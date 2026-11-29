@@ -268,6 +268,11 @@ error-remote-bad-request = Der Server hat die Anfrage nicht angenommen.
 error-remote-checkpoint-key-changed = Der Checkpoint-Schlüssel von { $url } unterscheidet sich von dem bei der ersten Anmeldung gespeicherten. Der Server wurde möglicherweise ersetzt; fragen Sie seine Betreiber, bevor Sie sich erneut anmelden.
 error-remote-concurrent-change = Jemand anderes hat '{ $name }' gleichzeitig geändert. Führen Sie den Befehl erneut aus, um Ihre Änderung auf die neue Version anzuwenden.
 error-remote-conflict = Der Server hat eine neuere Version. Führen Sie den Befehl erneut aus.
+error-remote-attestation-file = { $reason ->
+        [unreadable] { $file } enthält keine PEM-Zertifikate.
+        [foreign] Die Attestierung in { $file } gilt einem anderen Schlüssel als dem Empfänger { $recipient }.
+       *[invalid] Die Attestierung in { $file } lässt sich nicht gegen Yubicos PIV-Anker verifizieren.
+    }
 error-remote-device-attestation = { $device } erfüllt die von der Organisation verlangte Attestierung nicht: { $reason ->
         [missing] Das Gerät legt keine Attestierung seiner Schlüssel vor.
         [invalid] Die Attestierung lässt sich nicht verifizieren.

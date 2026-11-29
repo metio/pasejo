@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! The YubiKey PIV attestation of a device's age-plugin-yubikey recipient,
+//! read from a PEM file at `server login` and carried into every
+//! enrollment of the device.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result};
+use pasejo_protocol::attestation::requirement::attests_recipient;
+use pasejo_protocol::attestation::{Anchors, AttestationError, DeviceAttestation, verify_piv};
+use pasejo_protocol::device::DeviceKind;
+
+use crate::cli::i18n;
+
+/// Why an attestation file cannot attest a recipient.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The file holds no PEM certificate.
+    Unreadable,
+    Invalid(AttestationError),
+    /// The chain attests a key other than the recipient's.
+    Foreign,
+}
+
+impl Problem {
+    const fn reason(&self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Invalid(_) => "invalid",
+            Self::Foreign => "foreign",
+        }
+    }
+}
+
+/// The base64 DER of every `CERTIFICATE` block in `text`, in order.
+fn certificates(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut block: Option<String> = None;
+    for line in text.lines().map(str::trim) {
+        match (&mut block, line) {
+            (None, "-----BEGIN CERTIFICATE-----") => block = Some(String::new()),
+            (Some(body), "-----END CERTIFICATE-----") => {
+                found.push(std::mem::take(body));
+                block = None;
+            }
+            (Some(body), line) => body.push_str(line),
+            (None, _) => {}
+        }
+    }
+    found
+}
+
+/// The attestation of `recipient` that the PEM `text` holds: the slot's
+/// attestation certificate, then the YubiKey's `f9` certificate, as
+/// `ykman piv keys attest` and `ykman piv certificates export f9` write
+/// them. It must verify against `anchors` at `now` and attest the
+/// recipient's key.
+///
+/// # Errors
+///
+/// Fails with the [`Problem`] found.
+pub fn from_pem(
+    text: &str,
+    recipient: &str,
+    anchors: &Anchors,
+    now: u64,
+) -> std::result::Result<DeviceAttestation, Problem> {
+    let chain = certificates(text);
+    if chain.is_empty() {
+        return Err(Problem::Unreadable);
+    }
+    let attested = verify_piv(&chain, anchors, now).map_err(Problem::Invalid)?;
+    if !attests_recipient(&attested, DeviceKind::Age, recipient) {
+        return Err(Problem::Foreign);
+    }
+    Ok(DeviceAttestation {
+        platform: "yubikey-piv".to_owned(),
+        signing: Vec::new(),
+        agreement: chain,
+    })
+}
+
+/// Reads the attestation file at `path` for `recipient` and checks it
+/// against the bundled anchors now.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or its attestation does not attest
+/// the recipient.
+pub fn read(path: &Path, recipient: &str) -> Result<DeviceAttestation> {
+    let file = path.display().to_string();
+    let text = std::fs::read_to_string(path).with_context(|| {
+        i18n::error_remote_attestation_file(&file, Problem::Unreadable.reason(), recipient)
+    })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    from_pem(&text, recipient, &Anchors::bundled(), now).map_err(|problem| {
+        let message = i18n::error_remote_attestation_file(&file, problem.reason(), recipient);
+        match problem {
+            Problem::Invalid(error) => anyhow::Error::new(error).context(message),
+            Problem::Unreadable | Problem::Foreign => anyhow::anyhow!(message),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use pasejo_protocol::attestation::testing::Authority;
+
+    use super::*;
+
+    const NOW: u64 = 1_795_910_400;
+
+    fn pem(chain: &[String]) -> String {
+        chain
+            .iter()
+            .map(|der| format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n"))
+            .collect()
+    }
+
+    fn yubikey() -> (String, p256::PublicKey) {
+        let key = p256::PublicKey::from(
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key(),
+        );
+        let recipient = bech32::encode::<bech32::Bech32>(
+            bech32::Hrp::parse("age1yubikey").unwrap_or_else(|_| unreachable!()),
+            key.to_encoded_point(true).as_bytes(),
+        )
+        .unwrap_or_else(|_| unreachable!());
+        (recipient, key)
+    }
+
+    #[test]
+    fn a_file_attesting_the_recipient_becomes_a_piv_attestation() {
+        let authority = Authority::new();
+        let (recipient, key) = yubikey();
+        let chain = authority.piv_chain(&key, NOW - 60, NOW + 60);
+        let attestation = from_pem(&pem(&chain), &recipient, &authority.anchors(), NOW);
+        assert_eq!(
+            attestation,
+            Ok(DeviceAttestation {
+                platform: "yubikey-piv".into(),
+                signing: Vec::new(),
+                agreement: chain,
+            })
+        );
+    }
+
+    #[test]
+    fn a_file_names_why_it_cannot_attest_the_recipient() {
+        let authority = Authority::new();
+        let (recipient, key) = yubikey();
+        let chain = authority.piv_chain(&key, NOW - 60, NOW + 60);
+        assert_eq!(
+            from_pem("no certificates", &recipient, &authority.anchors(), NOW),
+            Err(Problem::Unreadable)
+        );
+        assert_eq!(
+            from_pem(&pem(&chain), &recipient, &Anchors::bundled(), NOW),
+            Err(Problem::Invalid(AttestationError::UnknownRoot))
+        );
+        assert_eq!(
+            from_pem(&pem(&chain), &yubikey().0, &authority.anchors(), NOW),
+            Err(Problem::Foreign)
+        );
+        assert_eq!(
+            from_pem(
+                &pem(&chain),
+                "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+                &authority.anchors(),
+                NOW
+            ),
+            Err(Problem::Foreign)
+        );
+    }
+}

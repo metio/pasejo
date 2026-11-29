@@ -160,6 +160,20 @@ pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
+#[must_use]
+/// The P-256 key of an age-plugin-yubikey recipient, which carries the
+/// compressed point under the human-readable part `age1yubikey`.
+pub fn yubikey_agreement_key(kind: DeviceKind, recipient: &str) -> Option<p256::PublicKey> {
+    if kind != DeviceKind::Age {
+        return None;
+    }
+    let (hrp, data) = bech32::decode(recipient).ok()?;
+    if !hrp.as_str().eq_ignore_ascii_case("age1yubikey") {
+        return None;
+    }
+    p256::PublicKey::from_sec1_bytes(&data).ok()
+}
+
 /// See [`DeviceRecord::fingerprint`].
 #[must_use]
 pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &[u8; 32]) -> String {
@@ -309,6 +323,20 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<DeviceKind>("\"age\"").unwrap(),
             DeviceKind::Age
+        );
+    }
+
+    #[test]
+    fn a_yubikey_recipient_names_its_point() {
+        let recipient = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
+        assert!(yubikey_agreement_key(DeviceKind::Age, recipient).is_some());
+        assert!(yubikey_agreement_key(DeviceKind::Hpke, recipient).is_none());
+        assert!(
+            yubikey_agreement_key(
+                DeviceKind::Age,
+                "age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq"
+            )
+            .is_none()
         );
     }
 }

@@ -5,6 +5,7 @@
 //! server, its session, the organization logs it verified, and the funnel
 //! that turns a command's changes to a `PasswordStore` into commits.
 
+pub mod attestation;
 pub mod connect;
 pub mod device;
 pub mod errors;

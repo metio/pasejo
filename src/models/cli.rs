@@ -140,9 +140,15 @@ pub struct ServerLoginArgs {
     #[arg(long, value_hint = FilePath)]
     pub workload_token: Option<PathBuf>,
 
+    /// A PEM file attesting an age-plugin-yubikey recipient: the slot's
+    /// attestation certificate, then the YubiKey's f9 certificate.
+    /// Organizations that require hardware attestation need it
+    #[arg(long, value_hint = FilePath)]
+    pub attestation: Option<PathBuf>,
+
     /// Sign in with this device's key while the server's emergency window
     /// is open, without the identity provider
-    #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token"])]
+    #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token", "attestation"])]
     pub emergency: bool,
 }
 

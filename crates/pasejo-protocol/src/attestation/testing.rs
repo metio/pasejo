@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! A test authority issuing Android-shaped attestation chains for keys a
-//! test holds, so consumers can test enrollments without a phone.
+//! A test authority issuing Android-shaped and YubiKey-shaped attestation
+//! chains for keys a test holds, so consumers can test enrollments without
+//! a phone or a YubiKey.
 
 #![allow(clippy::missing_panics_doc, clippy::unwrap_used, clippy::expect_used)]
 
@@ -187,11 +188,13 @@ impl Authority {
         Self { key, root }
     }
 
-    /// Anchors trusting this authority alone.
+    /// Anchors trusting this authority alone, as a Google root and as a
+    /// Yubico anchor.
     #[must_use]
     pub fn anchors(&self) -> Anchors {
         let root = x509_cert::Certificate::from_der(&self.root).unwrap();
         Anchors {
+            yubico: vec![root.clone()],
             roots: vec![
                 root.tbs_certificate
                     .subject_public_key_info
@@ -244,5 +247,73 @@ impl Authority {
         builder.add_extension(&KeyDescription(description)).unwrap();
         let leaf = builder.build::<DerSignature>().unwrap().to_der().unwrap();
         vec![STANDARD.encode(leaf), STANDARD.encode(&self.root)]
+    }
+
+    /// A YubiKey-shaped chain (slot attestation, the YubiKey's `f9`
+    /// certificate) attesting the P-256 key `key`, valid from `from` to
+    /// `until`. The root is left out, as a YubiKey leaves Yubico's anchor
+    /// out.
+    #[must_use]
+    pub fn piv_chain(&self, key: &p256::PublicKey, from: u64, until: u64) -> Vec<String> {
+        let device = SigningKey::random(&mut rand_core::OsRng);
+        let root = x509_cert::Certificate::from_der(&self.root).unwrap();
+        let f9 = CertificateBuilder::new(
+            Profile::SubCA {
+                issuer: root.tbs_certificate.subject,
+                path_len_constraint: None,
+            },
+            SerialNumber::from(2u32),
+            validity(from, until),
+            Name::from_str("CN=Yubico PIV Attestation").unwrap(),
+            SubjectPublicKeyInfoOwned::from_key(*device.verifying_key()).unwrap(),
+            &self.key,
+        )
+        .unwrap()
+        .build::<DerSignature>()
+        .unwrap();
+        let mut builder = CertificateBuilder::new(
+            Profile::Leaf {
+                issuer: f9.tbs_certificate.subject.clone(),
+                enable_key_agreement: true,
+                enable_key_encipherment: false,
+            },
+            SerialNumber::from(3u32),
+            validity(from, until),
+            Name::from_str("CN=YubiKey PIV Attestation 82").unwrap(),
+            SubjectPublicKeyInfoOwned::from_key(*key).unwrap(),
+            &device,
+        )
+        .unwrap();
+        builder.add_extension(&PivPolicy).unwrap();
+        let leaf = builder.build::<DerSignature>().unwrap();
+        vec![
+            STANDARD.encode(leaf.to_der().unwrap()),
+            STANDARD.encode(f9.to_der().unwrap()),
+        ]
+    }
+}
+
+/// The PIN and touch policy extension of a slot attestation: PIN never,
+/// touch never. A YubiKey writes the two bytes as the extension's value
+/// itself, without a DER wrapping of their own.
+struct PivPolicy;
+
+impl x509_cert::der::Encode for PivPolicy {
+    fn encoded_len(&self) -> x509_cert::der::Result<x509_cert::der::Length> {
+        Ok(x509_cert::der::Length::new(2))
+    }
+
+    fn encode(&self, writer: &mut impl x509_cert::der::Writer) -> x509_cert::der::Result<()> {
+        writer.write(&[1, 1])
+    }
+}
+
+impl x509_cert::der::oid::AssociatedOid for PivPolicy {
+    const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap(super::PIV_POLICY);
+}
+
+impl AsExtension for PivPolicy {
+    fn critical(&self, _subject: &Name, _extensions: &[Extension]) -> bool {
+        false
     }
 }

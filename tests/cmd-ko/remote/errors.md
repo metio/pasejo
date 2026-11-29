@@ -49,4 +49,8 @@ $ pasejo org policy unset Bad_Key
 ? 1
 Error: Bad_Key은(는) 정책 이름이 아닙니다. 이름은 영문 소문자, 숫자, 밑줄로 이루어지며 문자로 시작합니다.
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem에 PEM 인증서가 없습니다.
+
 ```
