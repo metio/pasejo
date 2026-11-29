@@ -309,21 +309,26 @@ Each phase ships on its own and is tested before the next starts.
 4. **Workers backend.** `pasejo-server-workers` with the front Worker, account and organization objects and the directory, run locally under `wrangler dev`. Tests: the client-against-server suites (`crates/pasejo-server/tests/client.rs`, `cli.rs`, `mobile.rs`) parameterized by base URL and run against the local Worker; concurrent appends and commits to one organization answering exactly one success and `conflict` for the rest; latency of the two-object hop measured on a staging deployment.
 5. **Export and import.** The export endpoint and `pasejo-server import`. Tests: a round trip from the self-hosted server and from the local Worker into SQLite, after which a client with the old pins reads every store and verifies the audit chain.
 6. **Operations.** Alarms, the cron watchdog, R2 snapshots, Analytics Engine, Turnstile and rate limits, a staging deployment, and a restore drill from PITR and from a snapshot. Tests: alarm tasks against a test clock in the core crate; a staging restore exercise written down as a runbook.
-7. **Billing and private beta.** The chosen payment provider's checkout, portal and webhooks, sign-up open to invited testers. Tests: webhook signature verification and state transitions against the provider's recorded fixtures; an end-to-end sign-up on staging.
+7. **Billing and private beta.** Paddle's checkout, customer portal and webhooks, sign-up open to invited testers. Tests: webhook signature verification and state transitions against the provider's recorded fixtures; an end-to-end sign-up on staging.
 8. **Later.** Machine users and the bridge on the hosted service, per-organization OIDC and SCIM, and the move into metio.cloud, where the self-hosted server with passkeys and plans runs on PostgreSQL and organizations move over through export and import.
+
+## Decisions
+
+Taken by the maintainer on 2026-11-29.
+
+- **Cloudflare first.** The hosted service starts on Workers, which is the cheaper and quicker start. metio.cloud is where people are pointed when they want to run their own server, and the hosted service moves onto metio.cloud later so that everything runs in one place.
+- **Own domain as the relying party.** The service runs on a pasejo domain metio owns (pasejo.app or pasejo.org, not chosen yet), and that bare domain is the relying party identifier from the first passkey on. Moving the service into metio.cloud then changes where the domain points and nothing else, so passkeys keep working. Session cookies stay on the same domain for sign-ins to carry over too.
+- **Paddle as merchant of record.** Paddle sells the subscription, so VAT and sales tax worldwide, invoices, refunds and cancellations are its responsibility. The same choice covers metio.cloud and klimpi. The server keeps only the plan record above and reconciles it against Paddle's subscription state through webhooks and the daily trigger. Paddle's acceptable use policy (read 2026-11-29 at https://paddle.com/support/aup/, updated 2026-04-13) names neither password managers nor hosting; its item on software that improves a device's security is a restricted category, so Paddle's onboarding review has to confirm the hosted service.
 
 ## Open questions
 
-1. **Payment provider.** A merchant of record (Paddle, Lemon Squeezy) takes EU VAT off metio's hands; Stripe or Mollie leave it with metio and cost less.
-2. **Domain and relying party.** Passkeys are bound to the relying party identifier. Choosing a metio.cloud domain from the first day lets passkeys survive the move from Cloudflare into metio.cloud; a Cloudflare-specific domain would force every person to register new passkeys then.
-3. **Free tier or trial only**, and the trial's limits and length.
-4. **Lapsed rules.** Whether the frozen state above is right, how long the grace period runs, and when a cancelled organization's data is deleted.
-5. **Sole-admin loss.** Whether losing every device without a recovery recipient or paper device is acceptable data loss, or whether the log should gain a recovery authority that can add a device, which is a protocol change.
-6. **Automatic approval.** Whether the hosted service refuses `org.settings` with `device_approval: automatic`.
-7. **Server audit chain.** Whether per-account chains plus a sampled operator chain may replace the single server chain on the hosted service, and how `pasejo audit verify` and the break-glass page treat that.
-8. **Email.** Whether to collect email at all, given that invitations work as links, the payment provider keeps billing contacts, and sign-in notifications are the remaining use.
-9. **Machines and the bridge.** Hosted organizations will want CI and Kubernetes access. That needs workload issuers per organization and JWT verification without ring, or a machine credential of its own.
-10. **Per-organization OIDC and SCIM** for business plans.
-11. **The Cloudflare step.** Whether running on Workers first pays for the second backend, or the service starts inside metio.cloud with the self-hosted server after phase 3.
-12. **Jurisdiction.** Whether every object goes into the `eu` jurisdiction, and whether non-EU customers get a choice.
-13. **Commit size.** Whether the hosted 16 MiB commit limit is acceptable, or clients learn to split commits.
+1. **Free tier or trial only**, and the trial's limits and length.
+2. **Lapsed rules.** Whether the frozen state above is right, how long the grace period runs, and when a cancelled organization's data is deleted.
+3. **Sole-admin loss.** Whether losing every device without a recovery recipient or paper device is acceptable data loss, or whether the log should gain a recovery authority that can add a device, which is a protocol change.
+4. **Automatic approval.** Whether the hosted service refuses `org.settings` with `device_approval: automatic`.
+5. **Server audit chain.** Whether per-account chains plus a sampled operator chain may replace the single server chain on the hosted service, and how `pasejo audit verify` and the break-glass page treat that.
+6. **Email.** Whether to collect email at all, given that invitations work as links, the payment provider keeps billing contacts, and sign-in notifications are the remaining use.
+7. **Machines and the bridge.** Hosted organizations will want CI and Kubernetes access. That needs workload issuers per organization and JWT verification without ring, or a machine credential of its own.
+8. **Per-organization OIDC and SCIM** for business plans.
+9. **Jurisdiction.** Whether every object goes into the `eu` jurisdiction, and whether non-EU customers get a choice.
+10. **Commit size.** Whether the hosted 16 MiB commit limit is acceptable, or clients learn to split commits.
