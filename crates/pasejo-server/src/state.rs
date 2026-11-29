@@ -303,6 +303,7 @@ impl LogCache {
         let current = self.get(db, org).await?;
         let mut log = (*current).clone();
         let entry = log.append(envelope.clone())?;
+        crate::policy::admit(&entry)?;
         let hash = envelope.hash();
         let result = sqlx::query(db.sql(
             "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5)",

@@ -112,6 +112,7 @@ export default {
   "proposals-title": "Changes awaiting a second admin",
   "proposal-cosign": "Co-sign",
   "entry-org-settings": "Change the organization's settings",
+  "entry-org-policy": "Change the organization's policies: {keys}",
   "entry-member-role": "Make {user} {role}",
   "entry-member-remove": "Remove {user}",
   "entry-device-add": "Add the device {label} of {user}",

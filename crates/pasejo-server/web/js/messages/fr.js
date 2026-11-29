@@ -112,6 +112,7 @@ export default {
   "proposals-title": "Modifications en attente d'un second administrateur",
   "proposal-cosign": "Cosigner",
   "entry-org-settings": "Modifier les paramètres de l'organisation",
+  "entry-org-policy": "Modifier les politiques de l'organisation : {keys}",
   "entry-member-role": "Attribuer le rôle {role} à {user}",
   "entry-member-remove": "Retirer {user}",
   "entry-device-add": "Ajouter l'appareil {label} de {user}",

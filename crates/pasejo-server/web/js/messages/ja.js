@@ -112,6 +112,7 @@ export default {
   "proposals-title": "2 人目の管理者を待っている変更",
   "proposal-cosign": "連署",
   "entry-org-settings": "組織の設定を変更",
+  "entry-org-policy": "組織のポリシーを変更: {keys}",
   "entry-member-role": "{user} のロールを {role} にする",
   "entry-member-remove": "{user} を削除",
   "entry-device-add": "{user} のデバイス {label} を追加",

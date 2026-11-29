@@ -115,6 +115,8 @@ export function describeEntry(entry, state, names, labels) {
   switch (entry.kind) {
     case "org.settings":
       return { key: "entry-org-settings", args: {} };
+    case "org.policy":
+      return { key: "entry-org-policy", args: { keys: [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].join(", ") } };
     case "member.role":
       return body.role === "none"
         ? { key: "entry-member-remove", args: { user: user(body.user) } }

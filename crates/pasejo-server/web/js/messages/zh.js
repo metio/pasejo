@@ -112,6 +112,7 @@ export default {
   "proposals-title": "等待第二位管理员的更改",
   "proposal-cosign": "共同签名",
   "entry-org-settings": "更改组织设置",
+  "entry-org-policy": "更改组织的策略：{keys}",
   "entry-member-role": "将 {user} 的角色设为 {role}",
   "entry-member-remove": "移除 {user}",
   "entry-device-add": "添加 {user} 的设备 {label}",
