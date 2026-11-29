@@ -160,10 +160,29 @@ pub fn administrator(server: &ServerRegistration) -> ClientFacts {
 ///
 /// Returns the localized denial.
 pub fn allow(policy: &Policy, client: &ClientFacts, org: &str, action: Action) -> Result<()> {
-    policy
-        .decide(action, client)
-        .map_err(|denial| anyhow::anyhow!(denial_message(org, &denial)))
+    policy.decide(action, client).map_err(|denial| {
+        anyhow::Error::new(Refused {
+            message: denial_message(org, &denial),
+            denial,
+        })
+    })
 }
+
+/// A policy's refusal, worded for the terminal, with the denial kept for
+/// callers that word it themselves, such as the browser host.
+#[derive(Debug)]
+pub struct Refused {
+    pub denial: Denial,
+    message: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// The localized text of a denial: what the policy forbids, then who set it.
 #[must_use]

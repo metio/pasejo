@@ -305,3 +305,8 @@ export function policySummary(policy) {
     sources: sortedObject(policy.sources),
   };
 }
+
+/** The policy the console holds the organization to: its log's, merged with the server operator's layer. */
+export function effective(log, operator = {}) {
+  return merge([fromLog(log), fromEntries(operator ?? {}, "operator")]);
+}

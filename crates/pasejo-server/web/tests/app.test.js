@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
+import { appendFresh } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { orgFingerprint, recordFingerprint } from "../js/device.js";
 import { deviceFingerprint } from "../js/devicekeys.js";
@@ -16,7 +17,7 @@ import { alerts, buttons, click, submit, text } from "./tree.js";
 
 const t = translator("en");
 
-async function setup(options = {}, { kv = memoryStore(), device } = {}) {
+async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}) {
   const server = await fakeServer(options);
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: own.signingKey, fetch: server.fetch, now: () => NOW });
@@ -28,6 +29,7 @@ async function setup(options = {}, { kv = memoryStore(), device } = {}) {
     kv,
     device: own,
     now: () => NOW,
+    ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
       shown.push(next);
@@ -442,5 +444,52 @@ describe("rendering", () => {
     await click(view(), "Pending actions");
     assert.ok(text(view()).includes("<img src=x onerror=alert(1)>"));
     assert.equal(findAll(view(), (node) => node.tag === "img").length, 0);
+  });
+});
+
+describe("policies", () => {
+  test("shows each policy in force with who set it, and the changes", async () => {
+    const { app, api, device, view } = await opened({ operatorPolicy: { clipboard_clear_seconds: { scope: "client", value: 30 } } });
+    await appendFresh(api, app.model.log, device, "org.policy", {
+      set: new Map([
+        ["clipboard_allowed", { scope: "client", value: false }],
+        ["min_client_version", { scope: "client", value: "2026.12.7" }],
+      ]),
+      unset: [],
+    });
+    await click(view(), "← Organizations");
+    await click(view(), "Open");
+    await click(view(), "Policies");
+    const shown = text(view());
+    assert.match(shown, /clipboard_allowed\s*no\s*entry 11 by [0-9a-f]{32}, /);
+    assert.match(shown, /clipboard_clear_seconds\s*30\s*the server's operator/);
+    assert.match(shown, /min_client_version\s*2026\.12\.7/);
+    assert.match(shown, /unlock_max_seconds\s*not set\s*default/);
+    assert.match(shown, /clipboard_allowed set to no; min_client_version set to 2026\.12\.7/);
+  });
+
+  test("hides the store names once the unlock period ends and unwraps them again on request", async () => {
+    const timers = [];
+    const { app, view } = await opened(
+      { operatorPolicy: { unlock_max_seconds: { scope: "client", value: 60 } } },
+      { schedule: (step, ms) => timers.push({ step, ms }) },
+    );
+    assert.deepEqual(timers.map((timer) => timer.ms), [60_000]);
+    await click(view(), "Stores");
+    assert.match(text(view()), new RegExp(LABEL));
+    timers.shift().step();
+    assert.equal(app.model.namesLocked, true);
+    assert.doesNotMatch(text(view()), new RegExp(LABEL));
+    assert.match(text(view()), /unlock period ended/);
+    await click(view(), "Show store names");
+    assert.equal(app.model.namesLocked, false);
+    assert.match(text(view()), new RegExp(LABEL));
+    assert.deepEqual(timers.map((timer) => timer.ms), [60_000]);
+  });
+
+  test("keeps the store names without an unlock period", async () => {
+    const timers = [];
+    await opened({}, { schedule: (step, ms) => timers.push({ step, ms }) });
+    assert.deepEqual(timers, []);
   });
 });

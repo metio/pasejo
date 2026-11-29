@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::browser::matcher::reveal;
 use crate::browser::protocol::{
-    ErrorKind, ErrorResponse, ListStoresResponse, PROTOCOL_VERSION, QueryResponse, Request,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, RevealResponse, StoreEntry,
+    ErrorKind, ErrorResponse, ListStoresResponse, PROTOCOL_VERSION, PolicyRefusal, QueryResponse,
+    Request, RequestEnvelope, ResponseEnvelope, ResponsePayload, RevealResponse, StoreEntry,
 };
 use crate::browser::release_log::{Release, ReleaseLog};
 use crate::cli::i18n;
@@ -102,6 +102,7 @@ impl HostContext {
             error: ErrorKind::CallerNotAllowed,
             store: None,
             hint: Some(hint),
+            policy: None,
         })
     }
 }
@@ -207,6 +208,7 @@ fn handle_reveal(
                 error: ErrorKind::NotMatched,
                 store: Some(registration.name.clone()),
                 hint: None,
+                policy: None,
             })
         },
         |credential| {
@@ -223,6 +225,7 @@ fn handle_reveal(
                         error: ErrorKind::ReleaseLogFailed,
                         store: Some(registration.name.clone()),
                         hint: Some(i18n::error_browser_release_log_failed()),
+                        policy: None,
                     });
                 }
             }
@@ -263,7 +266,7 @@ fn open_store_for_read(
             identities,
             fetch,
             pasejo_protocol::api::ClientKind::BrowserHost,
-            None,
+            Some(pasejo_protocol::policy::Action::Fill),
         )
         .map(|(_, store)| store)
         .map_err(|err| {
@@ -347,11 +350,30 @@ fn host_identities(
 /// device's wrapping of the store's keys; every other failure (the server,
 /// the network, a missing grant, verification) leaves the store unreachable.
 fn remote_error_kind(err: &anyhow::Error) -> ErrorKind {
+    if policy_refusal(err).is_some() {
+        return ErrorKind::PolicyForbidden;
+    }
     match err.downcast_ref::<pasejo_client::Error>() {
         Some(pasejo_client::Error::Protocol(pasejo_protocol::Error::Age(_))) => {
             ErrorKind::IdentityLocked
         }
         _ => ErrorKind::StoreUnreachable,
+    }
+}
+
+/// The policy behind `err`, when an organization policy refused the
+/// request: decided here, or answered by the server.
+fn policy_refusal(err: &anyhow::Error) -> Option<PolicyRefusal> {
+    if let Some(refused) = err.downcast_ref::<crate::remote::policy::Refused>() {
+        return Some(PolicyRefusal::from_denial(&refused.denial));
+    }
+    match err.downcast_ref::<pasejo_client::Error>() {
+        Some(pasejo_client::Error::Api {
+            code: Some(pasejo_protocol::api::ErrorCode::Policy),
+            policy,
+            ..
+        }) => Some(PolicyRefusal::server(policy.clone().unwrap_or_default())),
+        _ => None,
     }
 }
 
@@ -413,6 +435,9 @@ fn error_response(
         error: kind,
         store: Some(registration.name.clone()),
         hint: Some(hint),
+        policy: (kind == ErrorKind::PolicyForbidden)
+            .then(|| policy_refusal(err).map(Box::new))
+            .flatten(),
     })
 }
 
@@ -460,6 +485,7 @@ fn unknown_store_error(name: &str) -> ErrorResponse {
         error: ErrorKind::UnknownStore,
         store: Some(name.to_owned()),
         hint: None,
+        policy: None,
     }
 }
 
@@ -468,6 +494,7 @@ const fn no_store_configured_error() -> ErrorResponse {
         error: ErrorKind::NoStoreConfigured,
         store: None,
         hint: None,
+        policy: None,
     }
 }
 
@@ -662,6 +689,7 @@ fn serialize_capped(request_id: Option<u64>, payload: &ResponsePayload) -> Optio
             &response_bytes.len().to_string(),
             &MAX_MESSAGE_LEN.to_string(),
         )),
+        policy: None,
     });
     let fallback = ResponseEnvelope {
         request_id,
@@ -699,6 +727,7 @@ fn process_message(
                 error: ErrorKind::DecodeError,
                 store: None,
                 hint: Some(err.to_string()),
+                policy: None,
             }),
         ),
     }
@@ -1209,7 +1238,7 @@ mod tests {
         let cfg = configuration_with(&["personal"], None);
         let response = list_stores_response(&cfg);
         assert_eq!(response.protocol_version, PROTOCOL_VERSION);
-        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(PROTOCOL_VERSION, 3);
     }
 
     // --- serialize_capped (review8 item D) --------------------------------
@@ -1220,6 +1249,7 @@ mod tests {
             error: ErrorKind::UnknownStore,
             store: Some("personal".into()),
             hint: None,
+            policy: None,
         });
         let bytes = serialize_capped(Some(7), &payload).expect("must serialize");
         let text = String::from_utf8(bytes).expect("valid utf8");
@@ -1238,6 +1268,7 @@ mod tests {
             error: ErrorKind::HookFailed,
             store: Some("personal".into()),
             hint: Some("x".repeat(MAX_MESSAGE_LEN + 1)),
+            policy: None,
         });
         let bytes = serialize_capped(Some(42), &payload).expect("fallback must serialize");
         assert!(

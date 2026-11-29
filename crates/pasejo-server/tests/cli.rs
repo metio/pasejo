@@ -1654,3 +1654,32 @@ async fn the_server_refuses_a_policy_value_the_cli_would_refuse_too() {
         "{refused}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_browser_host_names_the_policy_that_refuses_it() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\nurl: https://github.com\n");
+    alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
+    for message in [
+        json!({"request_id": 1, "action": "query", "domain": "github.com"}),
+        json!({"request_id": 2, "action": "reveal", "store": "team", "name": "web/github", "domain": "github.com"}),
+    ] {
+        let reply = sync(|| exchange(&alice, &message));
+        assert_eq!(reply["error"], "policy_forbidden", "{reply}");
+        assert_eq!(
+            reply["policy"],
+            json!({
+                "key": "min_client_version",
+                "reason": "outdated",
+                "source": "organization",
+                "minimum": "9999.1.1",
+            }),
+            "{reply}"
+        );
+        assert_eq!(reply["store"], "team");
+        assert!(!reply.to_string().contains("hunter2"));
+    }
+    let browser_log = alice.ok(&["browser", "log"]).stdout;
+    assert!(!browser_log.contains("web/github"), "{browser_log}");
+}
