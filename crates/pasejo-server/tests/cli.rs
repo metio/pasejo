@@ -505,7 +505,7 @@ async fn the_store_names_never_reach_the_server_in_clear() {
     let (alice, _, _) = founder(&harness).await;
     alice.add_secret(
         "bank/very-unique-secret-name",
-        "pw\nurl: https://very-unique-host.example\n",
+        "very-unique-password\nurl: https://very-unique-host.example\n",
     );
     alice.ok(&[
         "otp",
@@ -536,7 +536,7 @@ async fn the_store_names_never_reach_the_server_in_clear() {
         "very-unique-host",
         "very-unique-otp-name",
         "team",
-        "pw\n",
+        "very-unique-password",
     ] {
         assert!(!text.contains(name), "{name} is in the database");
     }
