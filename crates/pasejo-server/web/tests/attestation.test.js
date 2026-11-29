@@ -61,21 +61,31 @@ describe("attestation chains recorded on a phone", () => {
   });
 });
 
-describe("an attestation chain recorded on a YubiKey", () => {
-  const pem = readFileSync(
-    new URL("../../../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem", import.meta.url),
-    "utf8",
-  );
-  const chain = [...pem.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((match) =>
-    match[1].replace(/\s+/g, ""),
-  );
+describe("attestation chains recorded on a YubiKey", () => {
+  const recipients = {
+    82: "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+    83: "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp",
+    84: "age1yubikey1q2t4zsl7xu2tvdqgwmt7zmtzlytf3ppyagq6y3aqw49v8fe5stncvaj0xzn",
+  };
+  const chain = (slot) => {
+    const pem = readFileSync(
+      new URL(`../../../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-${slot}.pem`, import.meta.url),
+      "utf8",
+    );
+    return [...pem.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((match) =>
+      match[1].replace(/\s+/g, ""),
+    );
+  };
 
-  test("verifies under the bundled anchors and attests the recipient of its slot alone", async () => {
+  test("each slot verifies under the bundled anchors and attests its own recipient alone", async () => {
     const { attestsRecipient } = await import("../js/attestation.js");
-    const attested = await verifyPiv(chain, bundled(), NOW);
-    assert.equal(attested.algorithm, "p256");
-    assert.equal(attested.security, "strong_box");
-    assert.ok(attestsRecipient(attested, "age", "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu"));
-    assert.ok(!attestsRecipient(attested, "age", "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp"));
+    for (const slot of Object.keys(recipients)) {
+      const attested = await verifyPiv(chain(slot), bundled(), NOW);
+      assert.equal(attested.algorithm, "p256");
+      assert.equal(attested.security, "strong_box");
+      for (const [other, recipient] of Object.entries(recipients)) {
+        assert.equal(attestsRecipient(attested, "age", recipient), other === slot, `slot ${slot} for ${other}`);
+      }
+    }
   });
 });
