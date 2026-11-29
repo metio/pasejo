@@ -112,6 +112,7 @@ export default {
   "proposals-title": "두 번째 관리자를 기다리는 변경",
   "proposal-cosign": "공동 서명",
   "entry-org-settings": "조직 설정 변경",
+  "entry-org-policy": "조직의 정책 변경: {keys}",
   "entry-member-role": "{user}의 역할을 {role}(으)로 지정",
   "entry-member-remove": "{user} 제거",
   "entry-device-add": "{user}의 기기 {label} 추가",

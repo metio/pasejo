@@ -260,7 +260,7 @@ async fn append_entry(
     envelope: Envelope,
 ) -> ApiResult<Appended> {
     let entry: Entry = envelope.open()?;
-    let kind = entry.body.kind();
+    let kind = crate::policy::describe(&entry.body);
     let store = entry.body.store();
     let result = state.logs.append(&state.db, org, envelope).await;
     let mut event = match &result {
@@ -271,7 +271,7 @@ async fn append_entry(
     event.detail = Some(
         event
             .detail
-            .map_or_else(|| kind.to_owned(), |detail| format!("{kind}: {detail}")),
+            .map_or_else(|| kind.clone(), |detail| format!("{kind}: {detail}")),
     );
     if let Some(store) = store {
         event = event.store(store);
@@ -331,6 +331,7 @@ pub async fn propose(
         }
         Err(rejection) => return Err(rejection.into()),
     }
+    crate::policy::admit(&entry)?;
     let proposal = Proposal {
         id: Id::random(),
         entry: request.entry,
@@ -350,7 +351,9 @@ pub async fn propose(
     audit::record(
         &state,
         Some(&authed.ctx),
-        Event::ok("log.propose").org(org).detail(entry.body.kind()),
+        Event::ok("log.propose")
+            .org(org)
+            .detail(crate::policy::describe(&entry.body)),
     )
     .await?;
     Ok((StatusCode::CREATED, Json(proposal)))

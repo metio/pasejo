@@ -26,10 +26,11 @@ use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint, recover
 use pasejo_protocol::encoding::{Fixed, Hash, Id, b64, unb64};
 use pasejo_protocol::envelope::{Context, Envelope, Signature, TokenClaim, sign};
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, OrgState, Principal, Rejection, RoleChange, Settings, StoreRoleChange,
-    genesis, next_entry, seal_entry,
+    Approval, Body, OrgLog, OrgState, PolicySetting, Principal, Rejection, RoleChange, Settings,
+    StoreRoleChange, genesis, next_entry, seal_entry,
 };
 use pasejo_protocol::padding::padme;
+use pasejo_protocol::policy::Scope;
 use pasejo_protocol::request::message;
 use pasejo_protocol::store::{
     IndexEntry, IndexPayload, IndexPlain, Pin, StoreSettings, check_chain, open_index, seal_index,
@@ -193,6 +194,22 @@ fn summary(state: &OrgState) -> Value {
         "recovery": state.recovery,
         "teams": teams,
         "stores": stores,
+        "policy": state
+            .policy
+            .iter()
+            .map(|(key, held)| {
+                (
+                    key.clone(),
+                    json!({
+                        "scope": held.scope,
+                        "value": held.value,
+                        "seq": held.seq,
+                        "time": held.time,
+                        "author": held.author.to_string(),
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
         "next_seq": state.next_seq,
         "head": state.head,
         "last_time": state.last_time,
@@ -776,6 +793,139 @@ fn signatures_scenario() -> Value {
             store: Id([0x53; 16]),
         },
     );
+    s.finish()
+}
+
+fn policy_body(set: &[(&str, Scope, Value)], unset: &[&str]) -> Body {
+    Body::OrgPolicy {
+        set: set
+            .iter()
+            .map(|(key, scope, value)| {
+                (
+                    (*key).to_owned(),
+                    PolicySetting {
+                        scope: *scope,
+                        value: value.clone(),
+                    },
+                )
+            })
+            .collect(),
+        unset: unset.iter().map(|key| (*key).to_owned()).collect(),
+    }
+}
+
+fn policies_scenario() -> Value {
+    let admin = founder();
+    let mut s = Scenario::new("policies", &admin, Settings::default());
+    let second = s.member(&admin, 2, RoleChange::Admin);
+    let member = s.member(&admin, 3, RoleChange::Member);
+    s.ok(
+        "an admin sets keys of both scopes, unknown keys and a value of the wrong type",
+        &admin,
+        policy_body(
+            &[
+                ("clipboard_allowed", Scope::Client, json!(false)),
+                ("clipboard_clear_seconds", Scope::Client, json!("twenty")),
+                ("export_allowed", Scope::Client, json!(false)),
+                ("allowed_networks", Scope::Server, json!(["10.0.0.0/8"])),
+                ("org_future", Scope::Client, json!({"nested": [1, 2]})),
+            ],
+            &[],
+        ),
+    );
+    s.ok(
+        "an admin unsets a key and one that was never set",
+        &admin,
+        policy_body(&[], &["org_future", "never_set"]),
+    );
+    s.refused(
+        "a member may not change policies",
+        &member,
+        policy_body(&[("export_allowed", Scope::Client, json!(true))], &[]),
+    );
+    for (note, body) in [
+        ("an empty patch", policy_body(&[], &[])),
+        (
+            "a key in both set and unset",
+            policy_body(
+                &[("export_allowed", Scope::Client, json!(true))],
+                &["export_allowed"],
+            ),
+        ),
+        ("a key unset twice", policy_body(&[], &["a", "a"])),
+        ("a key breaking the grammar", policy_body(&[], &["Export"])),
+        (
+            "too many keys",
+            Body::OrgPolicy {
+                set: BTreeMap::new(),
+                unset: (0..65).map(|index| format!("key_{index}")).collect(),
+            },
+        ),
+        (
+            "a payload over the limit",
+            policy_body(&[("big", Scope::Client, json!("x".repeat(16 * 1024)))], &[]),
+        ),
+    ] {
+        s.refused(note, &admin, body);
+    }
+
+    let mut raw = |note: &str, body: Value| {
+        let entry = next_entry(
+            &s.log,
+            admin.id(),
+            s.time + 10,
+            Body::StoreDelete { store: Id([0; 16]) },
+        );
+        let mut value = serde_json::to_value(&entry).unwrap();
+        value["kind"] = json!("org.policy");
+        value["body"] = body;
+        let mut envelope = Envelope {
+            payload: Bytes(serde_json::to_vec(&value).unwrap()),
+            signatures: Vec::new(),
+        };
+        envelope.add_signature(Context::LogEntry, admin.id(), &admin.key);
+        s.time += 10;
+        s.record(note, &envelope, false)
+    };
+    assert!(raw(
+        "a value without a scope is a client key",
+        json!({"set": {"approval_compare": {"value": true}}})
+    ));
+    assert!(!raw(
+        "a setting without a value",
+        json!({"set": {"approval_compare": {"scope": "client"}}})
+    ));
+    assert!(!raw(
+        "an unknown scope",
+        json!({"set": {"approval_compare": {"scope": "device", "value": true}}})
+    ));
+    assert!(!raw(
+        "unset that is not a list",
+        json!({"unset": "approval_compare"})
+    ));
+
+    assert!(s.cosigned(
+        "two admins turn two-admin on",
+        &admin,
+        &[&second],
+        Body::OrgSettings {
+            settings: Settings {
+                two_admin: true,
+                ..Settings::default()
+            },
+        },
+    ));
+    s.refused(
+        "under two-admin one admin may not change a policy",
+        &admin,
+        policy_body(&[], &["export_allowed"]),
+    );
+    assert!(s.cosigned(
+        "under two-admin two admins change a policy",
+        &admin,
+        &[&second],
+        policy_body(&[], &["export_allowed"]),
+    ));
     s.finish()
 }
 
@@ -1860,6 +2010,7 @@ fn generate() -> Value {
             teams_scenario(),
             stores_scenario(),
             epochs_scenario(),
+            policies_scenario(),
         ],
         "geneses": geneses(),
         "store": store(),
@@ -1896,7 +2047,7 @@ fn replay(scenario: &Value) -> OrgLog {
 
 fn verify_scenarios(scenarios: &Value) {
     let scenarios = scenarios.as_array().unwrap();
-    assert_eq!(scenarios.len(), 8);
+    assert_eq!(scenarios.len(), 9);
     for scenario in scenarios {
         let log = replay(scenario);
         assert_eq!(

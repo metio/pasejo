@@ -4,18 +4,22 @@
 //! Scenario tests of the membership log: every entry kind, every rule and
 //! every rejection.
 
+use std::collections::BTreeMap;
+
 use ed25519_dalek::SigningKey;
 use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, recovery_id};
 use pasejo_protocol::encoding::{Fixed, Hash, Id, b64};
 use pasejo_protocol::envelope::{Context, Envelope};
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, Principal, Rejection, RoleChange, Settings, StoreRole, StoreRoleChange,
-    genesis, next_entry, seal_entry,
+    Approval, Body, OrgLog, PolicySetting, Principal, Rejection, RoleChange, Settings, StoreRole,
+    StoreRoleChange, genesis, next_entry, seal_entry,
 };
+use pasejo_protocol::policy::Scope;
 use pasejo_protocol::store::{IndexPayload, sign_index};
 use pasejo_protocol::{Bytes, Error};
 use rand_core::OsRng;
+use serde_json::json;
 
 const AGE: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
 
@@ -1880,4 +1884,180 @@ fn a_log_that_never_allowed_offline_reads_has_no_periods() {
     org.store(&founder);
     assert_eq!(org.log.offline_read_periods(), []);
     assert!(!org.log.offline_reads_allowed_at(1_010));
+}
+
+fn policy(set: &[(&str, Scope, serde_json::Value)], unset: &[&str]) -> Body {
+    Body::OrgPolicy {
+        set: set
+            .iter()
+            .map(|(key, scope, value)| {
+                (
+                    (*key).to_owned(),
+                    PolicySetting {
+                        scope: *scope,
+                        value: value.clone(),
+                    },
+                )
+            })
+            .collect(),
+        unset: unset.iter().map(|key| (*key).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn admins_set_and_unset_policy_keys_and_replay_keeps_the_values_unparsed() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    org.append(
+        &founder,
+        policy(
+            &[
+                ("clipboard_allowed", Scope::Client, json!(false)),
+                (
+                    "clipboard_clear_seconds",
+                    Scope::Client,
+                    json!("not a number"),
+                ),
+                ("allowed_networks", Scope::Server, json!(["10.0.0.0/8"])),
+                ("org_future", Scope::Client, json!({"any": "shape"})),
+            ],
+            &[],
+        ),
+    );
+    let seq = org.log.state().next_seq - 1;
+    org.append(&founder, policy(&[], &["org_future", "never_set"]));
+    let state = org.log.state();
+    assert_eq!(
+        state.policy.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "allowed_networks",
+            "clipboard_allowed",
+            "clipboard_clear_seconds"
+        ]
+    );
+    let held = &state.policy["clipboard_clear_seconds"];
+    assert_eq!(held.value, json!("not a number"));
+    assert_eq!(
+        (held.seq, held.author, held.scope),
+        (seq, founder.id(), Scope::Client)
+    );
+    assert_eq!(state.policy["allowed_networks"].scope, Scope::Server);
+
+    let history = org.log.policy_history();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].seq, seq);
+    assert_eq!(history[0].signers, [founder.id()]);
+    assert_eq!(history[1].unset, ["org_future", "never_set"]);
+}
+
+#[test]
+fn only_admins_change_policies() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    for role in [
+        RoleChange::Member,
+        RoleChange::Approver,
+        RoleChange::Auditor,
+    ] {
+        let other = org.member(&founder, role);
+        assert_eq!(
+            org.try_append(
+                &other,
+                policy(&[("export_allowed", Scope::Client, json!(false))], &[])
+            ),
+            Err(Rejection::Unauthorized("change policies"))
+        );
+    }
+}
+
+#[test]
+fn under_two_admin_every_policy_change_needs_a_second_admin() {
+    let (mut org, founder, second) = two_admin_org();
+    for body in [
+        policy(&[("export_allowed", Scope::Client, json!(false))], &[]),
+        policy(&[], &["export_allowed"]),
+    ] {
+        assert_eq!(
+            org.try_append(&founder, body.clone()),
+            Err(Rejection::SecondAdminRequired)
+        );
+        org.try_append_cosigned(&founder, &[&second], body).unwrap();
+    }
+}
+
+#[test]
+fn policy_patches_of_the_wrong_structure_are_malformed() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    let value = || json!(true);
+    let many: Vec<String> = (0..65).map(|index| format!("key_{index}")).collect();
+    let too_many = Body::OrgPolicy {
+        set: BTreeMap::new(),
+        unset: many,
+    };
+    let large = policy(&[("big", Scope::Client, json!("x".repeat(16 * 1024)))], &[]);
+    for (note, body) in [
+        ("empty", policy(&[], &[])),
+        (
+            "set and unset",
+            policy(&[("a", Scope::Client, value())], &["a"]),
+        ),
+        ("unset twice", policy(&[], &["a", "a"])),
+        (
+            "upper case",
+            policy(&[("Clipboard", Scope::Client, value())], &[]),
+        ),
+        ("leading digit", policy(&[], &["1a"])),
+        ("too many keys", too_many),
+        ("too large", large),
+    ] {
+        assert_eq!(
+            org.try_append(&founder, body),
+            Err(Rejection::Malformed),
+            "{note}"
+        );
+    }
+    let sixty_four = Body::OrgPolicy {
+        set: BTreeMap::new(),
+        unset: (0..64).map(|index| format!("key_{index}")).collect(),
+    };
+    org.append(&founder, sixty_four);
+}
+
+#[test]
+fn a_policy_value_without_a_scope_is_a_client_key_and_one_without_a_value_is_malformed() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    let raw = |org: &mut Org, body: serde_json::Value| {
+        org.time += 10;
+        let state = org.log.state();
+        let payload = json!({
+            "org": state.org, "seq": state.next_seq, "prev": state.head, "time": org.time,
+            "author": founder.id(), "kind": "org.policy", "body": body,
+        });
+        let envelope =
+            Envelope::seal(Context::LogEntry, &payload, founder.id(), &founder.key).unwrap();
+        org.log.append(envelope).map(|_| ())
+    };
+    raw(
+        &mut org,
+        json!({"set": {"export_allowed": {"value": false}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        org.log.state().policy["export_allowed"].scope,
+        Scope::Client
+    );
+    for body in [
+        json!({"set": {"export_allowed": {"scope": "client"}}}),
+        json!({"set": {"export_allowed": {"scope": "device", "value": false}}}),
+        json!({"set": ["export_allowed"]}),
+        json!({"unset": "export_allowed"}),
+    ] {
+        assert_eq!(
+            raw(&mut org, body.clone()),
+            Err(Rejection::Malformed),
+            "{body}"
+        );
+    }
 }

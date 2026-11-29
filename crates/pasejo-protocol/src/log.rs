@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::device::{DeviceKind, DeviceRecord, recovery_id, validate_recipient};
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope, verify};
+use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
 use crate::store::IndexPayload;
 use crate::{Error, Millis};
 
@@ -113,6 +114,36 @@ pub enum Principal {
     Team(Id),
 }
 
+/// A policy key's scope and value as an `org.policy` entry sets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicySetting {
+    #[serde(default)]
+    pub scope: Scope,
+    pub value: serde_json::Value,
+}
+
+/// A policy key the log holds, with the entry that set it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyState {
+    pub scope: Scope,
+    pub value: serde_json::Value,
+    pub seq: u64,
+    pub time: Millis,
+    /// The device that authored the entry.
+    pub author: Id,
+}
+
+/// One `org.policy` entry, for the history of the organization's policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyChange {
+    pub seq: u64,
+    pub time: Millis,
+    /// The authoring device and the co-signing devices, in signing order.
+    pub signers: Vec<Id>,
+    pub set: BTreeMap<String, PolicySetting>,
+    pub unset: Vec<String>,
+}
+
 /// The kind-specific part of an entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body")]
@@ -126,6 +157,15 @@ pub enum Body {
     },
     #[serde(rename = "org.settings")]
     OrgSettings { settings: Settings },
+    /// Sets and unsets policy keys. Replay checks the patch's structure and
+    /// its signers, never a value (see [`crate::policy`]).
+    #[serde(rename = "org.policy")]
+    OrgPolicy {
+        #[serde(default)]
+        set: BTreeMap<String, PolicySetting>,
+        #[serde(default)]
+        unset: Vec<String>,
+    },
     #[serde(rename = "member.role")]
     MemberRole { user: Id, role: RoleChange },
     #[serde(rename = "device.add")]
@@ -165,9 +205,10 @@ pub enum Body {
 
 impl Body {
     /// Every kind [`Self::kind`] names, as it appears on the wire.
-    pub const KINDS: [&'static str; 13] = [
+    pub const KINDS: [&'static str; 14] = [
         "org.genesis",
         "org.settings",
+        "org.policy",
         "member.role",
         "device.add",
         "device.revoke",
@@ -187,6 +228,7 @@ impl Body {
         match self {
             Self::Genesis { .. } => "org.genesis",
             Self::OrgSettings { .. } => "org.settings",
+            Self::OrgPolicy { .. } => "org.policy",
             Self::MemberRole { .. } => "member.role",
             Self::DeviceAdd { .. } => "device.add",
             Self::DeviceRevoke { .. } => "device.revoke",
@@ -377,6 +419,8 @@ pub struct OrgState {
     pub recovery: Option<String>,
     pub teams: BTreeMap<Id, Team>,
     pub stores: BTreeMap<Id, StoreState>,
+    /// The policy keys the organization holds; values stay unparsed.
+    pub policy: BTreeMap<String, PolicyState>,
     /// Identifiers ever used for devices, teams or stores; never reused.
     used: BTreeSet<Id>,
     pub next_seq: u64,
@@ -569,6 +613,7 @@ impl OrgLog {
             recovery: None,
             teams: BTreeMap::new(),
             stores: BTreeMap::new(),
+            policy: BTreeMap::new(),
             used: BTreeSet::from([device.id]),
             next_seq: 1,
             head: hash,
@@ -651,6 +696,27 @@ impl OrgLog {
         periods
     }
 
+    /// Every `org.policy` entry in log order.
+    #[must_use]
+    pub fn policy_history(&self) -> Vec<PolicyChange> {
+        self.entries
+            .iter()
+            .filter_map(|envelope| {
+                let entry = envelope.open::<Entry>().ok()?;
+                let Body::OrgPolicy { set, unset } = entry.body else {
+                    return None;
+                };
+                Some(PolicyChange {
+                    seq: entry.seq,
+                    time: entry.time,
+                    signers: envelope.signers().collect(),
+                    set,
+                    unset,
+                })
+            })
+            .collect()
+    }
+
     /// Whether the organization allowed offline reads at `time`.
     #[must_use]
     pub fn offline_reads_allowed_at(&self, time: Millis) -> bool {
@@ -702,6 +768,9 @@ impl OrgLog {
             return Err(Rejection::TimeWentBackwards);
         }
         let signers = check_signatures(state, &envelope, entry.author)?;
+        if let Body::OrgPolicy { set, unset } = &entry.body {
+            check_policy_patch(set, unset, envelope.payload.0.len())?;
+        }
         let mut next = state.clone();
         apply(&mut next, &entry, &signers)?;
         let hash = envelope.hash();
@@ -833,6 +902,28 @@ fn live_store(state: &OrgState, store: Id) -> Result<&StoreState, Rejection> {
         .ok_or(Rejection::UnknownStore)
 }
 
+/// Checks the structure of an `org.policy` patch: at least one and at most
+/// [`MAX_KEYS`] keys, each well formed and named once, in a payload below
+/// [`MAX_PAYLOAD`] bytes. Values are never looked at.
+fn check_policy_patch(
+    set: &BTreeMap<String, PolicySetting>,
+    unset: &[String],
+    payload_len: usize,
+) -> Result<(), Rejection> {
+    let count = set.len() + unset.len();
+    let mut seen = BTreeSet::new();
+    let unique = unset.iter().all(|key| seen.insert(key)) && set.keys().all(|key| seen.insert(key));
+    if count == 0
+        || count > MAX_KEYS
+        || payload_len >= MAX_PAYLOAD
+        || !unique
+        || !seen.iter().all(|key| valid_key(key))
+    {
+        return Err(Rejection::Malformed);
+    }
+    Ok(())
+}
+
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
 }
@@ -851,6 +942,29 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 })?;
             }
             state.settings = *settings;
+        }
+        Body::OrgPolicy { set, unset } => {
+            require_admin(state, author, "change policies")?;
+            if state.settings.two_admin {
+                require_two(signers, |user| {
+                    state.members.get(&user) == Some(&Role::Admin)
+                })?;
+            }
+            for key in unset {
+                state.policy.remove(key);
+            }
+            for (key, setting) in set {
+                state.policy.insert(
+                    key.clone(),
+                    PolicyState {
+                        scope: setting.scope,
+                        value: setting.value.clone(),
+                        seq: entry.seq,
+                        time: entry.time,
+                        author: entry.author,
+                    },
+                );
+            }
         }
         Body::MemberRole { user, role } => {
             require_admin(state, author, "change roles")?;

@@ -143,6 +143,49 @@ function record(value) {
   }
 }
 
+/** Mirrors `crate::policy::{MAX_KEYS, MAX_PAYLOAD}` and `valid_key`. */
+export const POLICY_MAX_KEYS = 64;
+export const POLICY_MAX_PAYLOAD = 16 * 1024;
+const POLICY_KEY = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * The body of an `org.policy` entry. Values stay as they came: replay never
+ * looks at them. `set` is a Map, so a key such as `__proto__` stays data.
+ */
+function policyPatch(body) {
+  const set = new Map();
+  for (const [key, setting] of Object.entries(body.set === undefined ? {} : object(body.set))) {
+    const settingObject = object(setting);
+    if (!Object.hasOwn(settingObject, "value")) {
+      throw malformed();
+    }
+    set.set(key, {
+      scope: settingObject.scope === undefined ? "client" : oneOf(settingObject.scope, ["client", "server"]),
+      value: settingObject.value,
+    });
+  }
+  const unset = body.unset === undefined ? [] : body.unset;
+  if (!Array.isArray(unset)) {
+    throw malformed();
+  }
+  return { set, unset: unset.map(string) };
+}
+
+/** The structure checks of `check_policy_patch` in log.rs. */
+function checkPolicyPatch(body, payloadLength) {
+  const keys = [...body.unset, ...body.set.keys()];
+  const unique = new Set(keys).size === keys.length;
+  if (
+    keys.length === 0 ||
+    keys.length > POLICY_MAX_KEYS ||
+    payloadLength >= POLICY_MAX_PAYLOAD ||
+    !unique ||
+    !keys.every((key) => POLICY_KEY.test(key))
+  ) {
+    throw malformed();
+  }
+}
+
 const BODIES = {
   "org.genesis": (body) => ({
     name: string(body.name),
@@ -151,6 +194,7 @@ const BODIES = {
     settings: settings(body.settings),
   }),
   "org.settings": (body) => ({ settings: settings(body.settings) }),
+  "org.policy": policyPatch,
   "member.role": (body) => ({
     user: id(body.user),
     role: oneOf(body.role, [...ROLES, "none"]),
@@ -241,6 +285,11 @@ function bodyJson(kind, body) {
       return { name: body.name, founder: body.founder, device: recordJson(body.device), settings: settingsJson(body.settings) };
     case "org.settings":
       return { settings: settingsJson(body.settings) };
+    case "org.policy":
+      return {
+        set: Object.fromEntries([...body.set].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+        unset: body.unset,
+      };
     case "device.add":
       return { device: recordJson(body.device) };
     case "store.grant": {
@@ -410,6 +459,18 @@ function apply(state, entry, signers, recovery) {
         requireTwo(signers, isAdmin);
       }
       state.settings = { ...body.settings };
+      break;
+    case "org.policy":
+      requireAdmin(state, author, "change policies");
+      if (state.settings.two_admin) {
+        requireTwo(signers, isAdmin);
+      }
+      for (const key of body.unset) {
+        state.policy.delete(key);
+      }
+      for (const [key, setting] of body.set) {
+        state.policy.set(key, { scope: setting.scope, value: setting.value, seq: entry.seq, time: entry.time, author: entry.author });
+      }
       break;
     case "member.role": {
       requireAdmin(state, author, "change roles");
@@ -640,6 +701,7 @@ function genesisState(entry, hash) {
     recoveryDevice: null,
     teams: new Map(),
     stores: new Map(),
+    policy: new Map(),
     used: new Set([device.id]),
     nextSeq: 1,
     head: hash,
@@ -822,6 +884,9 @@ export class OrgLog {
       throw new Rejection("TimeWentBackwards");
     }
     const signers = await checkSignatures(state, envelope, entry.author);
+    if (entry.kind === "org.policy") {
+      checkPolicyPatch(entry.body, envelope.payload.length);
+    }
     const recovery =
       entry.kind === "recovery.set" && entry.body.recipient !== null
         ? await recoveryId(entry.body.recipient)

@@ -22,6 +22,7 @@ pub mod html;
 pub mod jwt;
 pub mod net;
 pub mod oidc;
+pub mod policy;
 pub mod scim;
 pub mod state;
 pub mod time;

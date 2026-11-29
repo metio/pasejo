@@ -60,6 +60,9 @@ function summary(state) {
         ];
       }),
     ),
+    policy: sortedObject(
+      [...state.policy].map(([key, held]) => [key, { scope: held.scope, value: held.value, seq: held.seq, time: held.time, author: held.author }]),
+    ),
     next_seq: state.nextSeq,
     head: state.head,
     last_time: state.lastTime,
