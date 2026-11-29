@@ -62,6 +62,7 @@ fn unsigned(harness: &Harness, label: &str) -> Device {
         recipient: identity.to_public().to_string(),
         label: label.into(),
         protection: None,
+        attestation: None,
     };
     Device {
         client: Client::new(

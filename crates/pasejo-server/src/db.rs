@@ -19,12 +19,20 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         2,
         include_str!("../migrations/sqlite/0002_enrollment_protection.sql"),
     ),
+    (
+        3,
+        include_str!("../migrations/sqlite/0003_enrollment_attestation.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
     (
         2,
         include_str!("../migrations/postgres/0002_enrollment_protection.sql"),
+    ),
+    (
+        3,
+        include_str!("../migrations/postgres/0003_enrollment_attestation.sql"),
     ),
 ];
 

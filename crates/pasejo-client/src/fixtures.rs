@@ -39,6 +39,7 @@ impl Fixture {
             recipient: identity.to_public().to_string(),
             label: "test".into(),
             protection: None,
+            attestation: None,
         };
         let envelope = genesis(
             Id::random(),

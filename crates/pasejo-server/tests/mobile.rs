@@ -65,6 +65,7 @@ async fn laptop(harness: &Harness, subject: &str) -> Laptop {
             recipient: identity.to_public().to_string(),
             label: "laptop".into(),
             protection: None,
+            attestation: None,
         },
         clock(harness),
         Duration::from_secs(20),
@@ -1185,4 +1186,82 @@ async fn the_phone_declares_its_tier_when_it_enrolls() {
     )
     .unwrap();
     assert_eq!(restored.fingerprint(), hardware.device.fingerprint());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
+    use base64::Engine as _;
+    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+
+    let authority = Authority::new();
+    let harness = Harness::start_with(common::Options {
+        attestation: Some(authority.anchors()),
+        ..common::Options::default()
+    })
+    .await;
+    let alice = laptop(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    sync(|| {
+        alice.client.append_fresh(
+            &mut log,
+            Body::OrgPolicy {
+                set: std::collections::BTreeMap::from([(
+                    "attestation_required".to_owned(),
+                    pasejo_protocol::log::PolicySetting {
+                        scope: pasejo_protocol::policy::Scope::Server,
+                        value: serde_json::json!("hardware"),
+                    },
+                )]),
+                unset: Vec::new(),
+            },
+        )
+    })
+    .unwrap();
+    let genesis = log.genesis_hash().to_string();
+
+    let attested = phone(&harness);
+    sync(|| attested.device.connect(None)).unwrap();
+    sign_in(&harness, &attested, "alice").await;
+    let refused = denied(sync(|| {
+        attested.device.join(org.to_string(), genesis.clone())
+    }));
+    assert_eq!(
+        (refused.key.as_str(), refused.reason),
+        ("attestation_required", PolicyReason::Server)
+    );
+
+    let now = harness.now() / 1000;
+    let der = |key| {
+        authority
+            .chain(key, &Description::verified(), now - 60, now + 86_400)
+            .iter()
+            .map(|text| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let signing: [u8; 32] = attested.signer.public_key().try_into().unwrap();
+    let agreement: [u8; 32] = attested.agreement.public_key().try_into().unwrap();
+    attested.device.attest(
+        der(LeafKey::Ed25519(signing)),
+        der(LeafKey::X25519(agreement)),
+    );
+    sync(|| attested.device.join(org.to_string(), genesis)).unwrap();
+    approve(&alice, &mut log, &attested);
+    assert!(
+        log.state().devices[&attested.device.device_id().parse::<Id>().unwrap()]
+            .record
+            .attestation
+            .is_some()
+    );
+    let restored = Device::restore(
+        attested.device.state(),
+        Arc::clone(&attested.signer),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(restored.state(), attested.device.state());
 }

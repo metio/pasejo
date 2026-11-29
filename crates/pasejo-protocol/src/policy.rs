@@ -1337,6 +1337,7 @@ mod tests {
             signing_key: crate::encoding::Fixed([0; 32]),
             label: String::new(),
             protection,
+            attestation: None,
         };
         assert_eq!(record(DeviceKind::Age, None).protection(), Protection::File);
         assert_eq!(

@@ -65,6 +65,7 @@ async fn admin(harness: &Harness) -> Admin {
         recipient: identity.to_public().to_string(),
         label: "laptop".into(),
         protection: None,
+        attestation: None,
     };
     let mut client = Client::new(
         &harness.url,

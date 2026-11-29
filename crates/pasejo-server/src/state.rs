@@ -384,6 +384,8 @@ pub struct Inner {
     pub oidc: Option<crate::oidc::Oidc>,
     pub workload: Vec<(crate::config::WorkloadIssuer, JwksCache)>,
     pub webhook_wake: Notify,
+    /// The roots and revocations device attestations are checked against.
+    pub attestation: pasejo_protocol::attestation::Anchors,
 }
 
 #[derive(Clone)]
@@ -446,7 +448,21 @@ impl AppState {
             oidc,
             workload,
             webhook_wake: Notify::new(),
+            attestation: pasejo_protocol::attestation::Anchors::bundled(),
         })))
+    }
+
+    /// This state checking device attestations against `anchors`, such as a
+    /// test authority's. Only a state nothing else holds yet changes.
+    #[must_use]
+    pub fn with_attestation_anchors(
+        mut self,
+        anchors: pasejo_protocol::attestation::Anchors,
+    ) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.0) {
+            inner.attestation = anchors;
+        }
+        self
     }
 
     #[must_use]

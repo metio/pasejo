@@ -72,6 +72,7 @@ impl Device {
             recipient: self.recipient(),
             label: label.to_owned(),
             protection: None,
+            attestation: None,
         }
     }
 

@@ -497,6 +497,7 @@ impl Dev {
                 signing_key: Fixed(key.verifying_key().to_bytes()),
                 label: format!("device {seed}"),
                 protection: None,
+                attestation: None,
             },
             key,
         }
@@ -1837,6 +1838,7 @@ fn store() -> Value {
         signing_key: Fixed(browser_key.verifying_key().to_bytes()),
         label: "Firefox".into(),
         protection: None,
+        attestation: None,
     };
     s.ok(
         "the admin's browser",

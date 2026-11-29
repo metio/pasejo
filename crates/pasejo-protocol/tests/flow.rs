@@ -41,6 +41,7 @@ impl Member {
                 signing_key: Fixed(key.verifying_key().to_bytes()),
                 label: "laptop".into(),
                 protection: None,
+                attestation: None,
             },
             key,
             identity,
@@ -301,6 +302,7 @@ fn browser_devices_read_names_but_never_secrets() {
         signing_key: Fixed(browser_key.verifying_key().to_bytes()),
         label: "browser".into(),
         protection: None,
+        attestation: None,
     };
     append(
         &mut log,

@@ -71,6 +71,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
         signing_key: Fixed(browser_key.verifying_key().to_bytes()),
         label: "Firefox console".into(),
         protection: None,
+        attestation: None,
     };
     alice
         .append(

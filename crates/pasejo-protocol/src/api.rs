@@ -227,6 +227,8 @@ pub struct EnrollmentRequest {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection: Option<crate::policy::Protection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<crate::attestation::DeviceAttestation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -147,6 +147,7 @@ impl Remote {
             recipient: server.recipient.clone(),
             label: server.label.clone(),
             protection: None,
+            attestation: None,
         };
         Ok(Self {
             server: server.clone(),
