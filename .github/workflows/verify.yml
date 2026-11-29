@@ -117,7 +117,9 @@ jobs:
         with:
           registries: github:metio/toolchains
       - name: Check formatting
-        run: cargo +nightly fmt --manifest-path crates/pasejo-git/Cargo.toml --check
+        run: |
+          rustup toolchain install nightly --profile minimal --component rustfmt
+          cargo +nightly fmt --manifest-path crates/pasejo-git/Cargo.toml --check
       - name: Lint
         run: cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- -D warnings -W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used
       - name: Test
