@@ -179,32 +179,43 @@ mod tests {
         );
     }
 
-    /// Slot 82 of a YubiKey 5 (firmware 5.4.3) holding an age-plugin-yubikey
-    /// identity, attested with `ykman piv keys attest 82` and followed by
-    /// `ykman piv certificates export f9`.
-    const RECORDED: &str =
-        include_str!("../../crates/pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem");
+    /// Slots 82, 83 and 84 of a YubiKey 5 (firmware 5.4.3), each holding an
+    /// age-plugin-yubikey identity, attested with `ykman piv keys attest`
+    /// and followed by `ykman piv certificates export f9`, with the
+    /// recipient of each slot.
+    const RECORDED: [(&str, &str); 3] = [
+        (
+            include_str!(
+                "../../crates/pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem"
+            ),
+            "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+        ),
+        (
+            include_str!(
+                "../../crates/pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-83.pem"
+            ),
+            "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp",
+        ),
+        (
+            include_str!(
+                "../../crates/pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-84.pem"
+            ),
+            "age1yubikey1q2t4zsl7xu2tvdqgwmt7zmtzlytf3ppyagq6y3aqw49v8fe5stncvaj0xzn",
+        ),
+    ];
 
     #[test]
-    fn a_recorded_yubikey_attests_its_own_recipient_under_the_bundled_anchors() {
+    fn a_recorded_yubikey_slot_attests_its_own_recipient_under_the_bundled_anchors() {
         let anchors = Anchors::bundled();
-        let attestation = from_pem(
-            RECORDED,
-            "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
-            &anchors,
-            NOW,
-        )
-        .unwrap();
-        assert_eq!(attestation.platform, "yubikey-piv");
-        assert_eq!(attestation.agreement.len(), 2);
-        assert_eq!(
-            from_pem(
-                RECORDED,
-                "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp",
-                &anchors,
-                NOW,
-            ),
-            Err(Problem::Foreign)
-        );
+        for (index, (pem, recipient)) in RECORDED.iter().enumerate() {
+            let attestation = from_pem(pem, recipient, &anchors, NOW).unwrap();
+            assert_eq!(attestation.platform, "yubikey-piv");
+            assert_eq!(attestation.agreement.len(), 2);
+            for (other, (_, foreign)) in RECORDED.iter().enumerate() {
+                if other != index {
+                    assert_eq!(from_pem(pem, foreign, &anchors, NOW), Err(Problem::Foreign));
+                }
+            }
+        }
     }
 }
