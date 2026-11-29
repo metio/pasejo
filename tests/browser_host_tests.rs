@@ -142,7 +142,7 @@ fn host_lists_stores_with_default_marker() {
     );
     assert!(response.contains(r#""default":true"#));
     assert!(
-        response.contains(r#""protocol_version":2"#),
+        response.contains(r#""protocol_version":3"#),
         "list_stores must include protocol_version so the extension can refuse a mismatched host; response was: {response}"
     );
 
@@ -1139,7 +1139,7 @@ fn host_answers_callers_among_its_allowed_callers() {
         let response = read_response(&mut stdout);
         assert_eq!(
             response,
-            r#"{"request_id":1,"protocol_version":2,"stores":[{"name":"test","default":true}]}"#,
+            r#"{"request_id":1,"protocol_version":3,"stores":[{"name":"test","default":true}]}"#,
             "{browser_args:?}"
         );
         drop(stdin);
@@ -1269,7 +1269,7 @@ fn installed_wrapper_admits_only_the_extension_its_manifest_lists() {
 
     let allowed_origin = format!("chrome-extension://{extension_id}/");
     for (origin, expected) in [
-        (allowed_origin.as_str(), r#""protocol_version":2"#),
+        (allowed_origin.as_str(), r#""protocol_version":3"#),
         (
             "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/",
             r#""error":"caller_not_allowed""#,

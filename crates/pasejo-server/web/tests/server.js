@@ -75,7 +75,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
- * `checkpoints`, `serverCheckpoints`, `serverKey`, `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `index`, `forbid` (a set of "METHOD /path"
  * answered with 403) and `conflictOnce` (the next append answers conflict).
  */
 export async function fakeServer(options = {}) {
@@ -97,6 +97,7 @@ export async function fakeServer(options = {}) {
     sessionKey: null,
     token: null,
     emergencyUntil: null,
+    operatorPolicy: {},
     users: structuredClone(USERS),
     ...options,
   };
@@ -140,7 +141,14 @@ export async function fakeServer(options = {}) {
 
   route(
     "GET /v1/server",
-    () => ({ version: "test", checkpoint_key: state.serverKey, oidc: true, break_glass: true, emergency_until: state.emergencyUntil }),
+    () => ({
+      version: "test",
+      checkpoint_key: state.serverKey,
+      oidc: true,
+      break_glass: true,
+      emergency_until: state.emergencyUntil,
+      policy: state.operatorPolicy,
+    }),
     { anonymous: true },
   );
   route(

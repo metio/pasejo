@@ -5,6 +5,7 @@
 // data it shows and the handlers it calls; none of them reaches into
 // another or into the transport.
 
+import { effective, versionText } from "./policy.js";
 import { fieldValue, h } from "./view.js";
 import { auditRows, describeAction, describeEntry, deviceRows, directory, memberRows, storeRows, teamRows } from "./orgview.js";
 
@@ -106,7 +107,7 @@ export function pending(t, org, device, fingerprint, onCheck) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "actions", "reviews", "audit"];
+export const TABS = ["members", "teams", "devices", "stores", "policies", "actions", "reviews", "audit"];
 
 function tabs(t, current, onSelect) {
   return h(
@@ -240,12 +241,22 @@ function rotationPanel(t, model, store, handlers) {
   );
 }
 
+function namesLocked(t, model, handlers) {
+  return model.namesLocked
+    ? h("p", { class: "notice" }, t("names-locked"), " ", button(t("names-unlock"), handlers.unlockNames))
+    : null;
+}
+
 function storesTab(t, model, handlers) {
   const rows = storeRows(model.log.state, model.users, model.labels, model.now);
   if (rows.length === 0) {
     return h("p", {}, t("no-stores"));
   }
   return h(
+    "div",
+    {},
+    namesLocked(t, model, handlers),
+    h(
     "div",
     { class: "cards" },
     rows.map((row) => {
@@ -279,6 +290,87 @@ function storesTab(t, model, handlers) {
         row.deleted ? null : rotationPanel(t, model, row.id, handlers),
       );
     }),
+    ),
+  );
+}
+
+/** The policy keys the console shows, in the order the CLI prints them. */
+const POLICY_KEYS = [
+  "unlock_max_seconds",
+  "key_protection",
+  "clipboard_allowed",
+  "clipboard_clear_seconds",
+  "export_allowed",
+  "offline_reads",
+  "device_approval",
+  "min_client_version",
+];
+
+function policyValue(t, value) {
+  if (value === null || value === undefined) {
+    return t("policy-none");
+  }
+  if (typeof value === "boolean") {
+    return t(value ? "policy-yes" : "policy-no");
+  }
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+function policySource(t, source, names) {
+  if (!source) {
+    return t("policy-source-default");
+  }
+  if (source.organization) {
+    const { seq, time, author } = source.organization;
+    return t("policy-source-entry", { seq, date: t.date(time), user: names.get(author) ?? author });
+  }
+  return t(source === "operator" ? "policy-source-operator" : "policy-source-device");
+}
+
+function policiesTab(t, model, handlers) {
+  const policy = effective(model.log, model.operator);
+  const names = directory(model.users);
+  const history = model.log.parsed.filter((entry) => entry.kind === "org.policy").reverse();
+  return h(
+    "div",
+    {},
+    policy.unsupported.size > 0
+      ? h("p", { class: "notice error", role: "alert" }, t("policy-unsupported", { keys: [...policy.unsupported].sort().join(", ") }))
+      : null,
+    h("h3", {}, t("policy-current")),
+    table(
+      [t("col-policy"), t("col-value"), t("col-source")],
+      [
+        ...POLICY_KEYS.map((key) =>
+          h("tr", {}, h("td", {}, code(key)), h("td", {}, policyValue(t, key === "min_client_version" && policy[key] !== null ? versionText(policy[key]) : policy[key])), h("td", {}, policySource(t, policy.sources.get(key), names))),
+        ),
+        ...[...policy.server_only].map(([key, value]) =>
+          h("tr", {}, h("td", {}, code(key)), h("td", {}, policyValue(t, value)), h("td", {}, t("policy-server-only"))),
+        ),
+      ],
+    ),
+    h("h3", {}, t("policy-history")),
+    history.length === 0
+      ? h("p", { class: "muted" }, t("policy-history-empty"))
+      : table(
+          [t("col-time"), t("col-actor"), t("col-detail")],
+          history.map((entry) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, t.date(entry.time)),
+              h("td", {}, names.get(entry.author) ?? entry.author),
+              h(
+                "td",
+                {},
+                [
+                  ...[...entry.body.set].map(([key, setting]) => t("policy-history-set", { key, value: policyValue(t, setting.value) })),
+                  ...entry.body.unset.map((key) => t("policy-history-unset", { key })),
+                ].join("; "),
+              ),
+            ),
+          ),
+        ),
   );
 }
 
@@ -457,6 +549,7 @@ const TAB_VIEWS = {
   teams: teamsTab,
   devices: devicesTab,
   stores: storesTab,
+  policies: policiesTab,
   actions: actionsTab,
   reviews: reviewsTab,
   audit: auditTab,

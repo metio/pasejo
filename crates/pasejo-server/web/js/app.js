@@ -13,6 +13,7 @@ import { deviceFingerprint } from "./devicekeys.js";
 import { unb64 } from "./encoding.js";
 import { activeDevice } from "./log.js";
 import { readableStores, userDisplay } from "./orgview.js";
+import { effective } from "./policy.js";
 import { objectNames } from "./store.js";
 import {
   appendFresh,
@@ -35,13 +36,26 @@ const SESSION_MARGIN = 60_000;
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
 
 export class Console {
-  constructor({ t, api, kv, device, show, now = () => Date.now() }) {
+  constructor({
+    t,
+    api,
+    kv,
+    device,
+    show,
+    now = () => Date.now(),
+    schedule = (step, ms) => setTimeout(step, ms),
+    cancel = (handle) => clearTimeout(handle),
+  }) {
     this.t = t;
     this.api = api;
     this.kv = kv;
     this.device = device;
     this.show = show;
     this.now = now;
+    this.schedule = schedule;
+    this.cancel = cancel;
+    this.lockTimer = null;
+    this.operator = {};
     this.model = { screen: "loading" };
     this.handlers = {
       signOut: () => this.signOut(),
@@ -52,6 +66,7 @@ export class Console {
       decide: (review, principal, decision) => this.decide(review, principal, decision),
       showRotation: (store, user) => this.showRotation(store, user),
       loadAudit: () => this.loadAudit(),
+      unlockNames: () => this.unlockNames(),
     };
   }
 
@@ -122,7 +137,9 @@ export class Console {
   start() {
     this.set({ screen: "loading" });
     return this.guard(async () => {
-      this.serverKey = (await serverKey(this.api, this.kv)).key;
+      const pinned = await serverKey(this.api, this.kv);
+      this.serverKey = pinned.key;
+      this.operator = pinned.info.policy ?? {};
       await this.session();
       await this.organizations();
     });
@@ -199,8 +216,43 @@ export class Console {
       this.stores(org.id, log),
       this.fingerprints(log),
     ]);
-    this.model = { ...base, ...directory, ...stores, fingerprints };
+    this.model = { ...base, ...directory, ...stores, fingerprints, operator: this.operator, namesLocked: false };
+    this.armLock();
     this.set({});
+  }
+
+  /**
+   * Drops the store names once they have been shown for longer than the
+   * policy's `unlock_max_seconds`; opening them again unwraps the names
+   * keys with the browser key anew.
+   */
+  armLock() {
+    if (this.lockTimer !== null) {
+      this.cancel(this.lockTimer);
+      this.lockTimer = null;
+    }
+    const seconds = effective(this.model.log, this.operator).unlock_max_seconds;
+    if (seconds === null) {
+      return;
+    }
+    const model = this.model;
+    this.lockTimer = this.schedule(() => {
+      this.lockTimer = null;
+      if (this.model !== model) {
+        return;
+      }
+      this.set({ labels: new Map(), indexes: new Map(), objects: new Map(), namesLocked: true, rotation: null });
+    }, seconds * 1000);
+  }
+
+  unlockNames() {
+    const { org, log } = this.model;
+    return this.guard(async () => {
+      const stores = await this.stores(org.id, log);
+      Object.assign(this.model, stores, { namesLocked: false });
+      this.armLock();
+      this.set({});
+    });
   }
 
   async users(org) {

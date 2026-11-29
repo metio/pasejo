@@ -12,7 +12,9 @@ use crate::models::password_store::PasswordStore;
 /// single mechanism we have for signalling a breaking change to the
 /// request or response shapes. Version 2 is the two-phase shape: `query`
 /// answers with metadata only and `reveal` releases one credential.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version 3 adds the `policy_forbidden` error, which an extension of
+/// version 2 would not know.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -131,6 +133,67 @@ pub struct ErrorResponse {
     pub store: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// The policy behind a `policy_forbidden` error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Box<PolicyRefusal>>,
+}
+
+/// Which organization policy refused a request, why, and who set it, so
+/// the extension can word the refusal in its own language.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct PolicyRefusal {
+    /// The policy's key, such as `min_client_version`.
+    pub key: String,
+    /// `forbidden`, `limit`, `unsupported`, `outdated`, `protection`,
+    /// `not_compared`, or `server` when the server refused the request.
+    pub reason: &'static str,
+    /// `organization`, `device` or `operator`; absent when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+    /// The release an `outdated` refusal requires.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<String>,
+    /// The level a `protection` refusal requires: `verified` or `hardware`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<&'static str>,
+}
+
+impl PolicyRefusal {
+    #[must_use]
+    pub fn from_denial(denial: &pasejo_protocol::policy::Denial) -> Self {
+        use pasejo_protocol::policy::{DenialReason, Source};
+        let (reason, minimum, required) = match denial.reason {
+            DenialReason::Forbidden => ("forbidden", None, None),
+            DenialReason::Limit(_) => ("limit", None, None),
+            DenialReason::Unsupported => ("unsupported", None, None),
+            DenialReason::Outdated(minimum) => ("outdated", Some(minimum.to_string()), None),
+            DenialReason::Protection(level) => ("protection", None, Some(level.as_str())),
+            DenialReason::NotCompared => ("not_compared", None, None),
+        };
+        Self {
+            key: denial.key.clone(),
+            reason,
+            source: denial.source.map(|source| match source {
+                Source::Organization { .. } => "organization",
+                Source::Device => "device",
+                Source::Operator => "operator",
+            }),
+            minimum,
+            required,
+        }
+    }
+
+    /// A refusal the server answered under `key`.
+    #[must_use]
+    pub const fn server(key: String) -> Self {
+        Self {
+            key,
+            reason: "server",
+            source: None,
+            minimum: None,
+            required: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +241,8 @@ pub enum ErrorKind {
     /// this kind and nothing else, so an unknown extension learns neither
     /// store names nor credentials.
     CallerNotAllowed,
+    /// An organization policy refused the request; `policy` names it.
+    PolicyForbidden,
 }
 
 #[cfg(test)]
@@ -207,6 +272,7 @@ mod tests {
             error: ErrorKind::CallerNotAllowed,
             store: None,
             hint: Some("refused".into()),
+            policy: None,
         };
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
@@ -444,6 +510,7 @@ mod tests {
             error: ErrorKind::UnknownStore,
             store: Some("wrok".into()),
             hint: None,
+            policy: None,
         };
         let json = serde_json::to_string(&response).unwrap();
         let parsed: Value = serde_json::from_str(&json).unwrap();
@@ -483,5 +550,33 @@ mod tests {
         let raw = r#"{"action": "list_stores"}"#;
         let request: Request = serde_json::from_str(raw).unwrap();
         assert!(matches!(request, Request::ListStores));
+    }
+
+    #[test]
+    fn a_policy_refusal_names_the_policy_and_who_set_it() {
+        use pasejo_protocol::policy::{CalVer, Denial, DenialReason, KeyProtection, Source};
+        let outdated = PolicyRefusal::from_denial(&Denial {
+            key: "min_client_version".into(),
+            reason: DenialReason::Outdated(CalVer(2026, 12, 7)),
+            source: Some(Source::Operator),
+        });
+        assert_eq!(
+            serde_json::to_value(&outdated).unwrap(),
+            serde_json::json!({
+                "key": "min_client_version",
+                "reason": "outdated",
+                "source": "operator",
+                "minimum": "2026.12.7",
+            })
+        );
+        let short = PolicyRefusal::from_denial(&Denial {
+            key: "key_protection".into(),
+            reason: DenialReason::Protection(KeyProtection::Hardware),
+            source: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&short).unwrap(),
+            serde_json::json!({"key": "key_protection", "reason": "protection", "required": "hardware"})
+        );
     }
 }
