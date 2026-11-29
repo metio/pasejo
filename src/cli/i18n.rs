@@ -1260,6 +1260,7 @@ fl_string!(
 );
 fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
+fl_string!(error_remote_outdated, "error-remote-outdated");
 fl_string!(error_remote_unavailable, "error-remote-unavailable");
 fl_string!(
     error_remote_unknown_device,
@@ -1746,6 +1747,18 @@ mod tests {
                 "`{lang}` key set diverges from English — missing: {missing:?}, orphan: {orphan:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_outdated_release_is_told_to_upgrade_in_german() {
+        use i18n_embed::LanguageLoader;
+
+        let loader: super::FluentLanguageLoader = super::fluent_language_loader!();
+        loader
+            .load_languages(&super::Localizations, &["de".parse().unwrap()])
+            .unwrap();
+        let message = super::fl!(loader, "error-remote-outdated");
+        assert!(message.contains("neuere Version von pasejo"), "{message}");
     }
 
     #[test]

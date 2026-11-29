@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use pasejo_protocol::api::ErrorBody;
+use pasejo_protocol::api::{ClientKind, ErrorBody, user_agent};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::Fixed;
 use pasejo_protocol::envelope::Signer;
@@ -97,6 +97,7 @@ pub struct Client {
     clock: Clock,
     pub device: DeviceIdentity,
     session: Option<Session>,
+    user_agent: String,
 }
 
 /// The default time limit of one request.
@@ -143,7 +144,16 @@ impl Client {
             clock,
             device,
             session: None,
+            user_agent: user_agent(ClientKind::Cli),
         }
+    }
+
+    /// Names the program in every request's `User-Agent`; a client
+    /// otherwise identifies as the CLI.
+    #[must_use]
+    pub fn identify_as(mut self, kind: ClientKind) -> Self {
+        self.user_agent = user_agent(kind);
+        self
     }
 
     #[must_use]
@@ -187,7 +197,7 @@ impl Client {
         authenticated: bool,
     ) -> Result<(u16, Vec<u8>)> {
         let url = format!("{}{path}", self.base);
-        let mut headers: Vec<(&str, String)> = Vec::new();
+        let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
         if authenticated {
             let session = self.session.as_ref().ok_or(Error::NoSession)?;
             let proof = try_prove(
@@ -330,5 +340,69 @@ fn api_error(status: u16, bytes: &[u8]) -> Error {
             message: String::from_utf8_lossy(bytes).chars().take(200).collect(),
             current_version: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use rand_core::OsRng;
+
+    use super::*;
+
+    /// The request headers one call sends, read by a loopback server that
+    /// answers `204` without a body.
+    fn headers_of(call: impl FnOnce(&str)) -> Vec<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                lines.push(line.trim().to_lowercase());
+            }
+            (&stream)
+                .write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+            lines
+        });
+        call(&base);
+        server.join().unwrap()
+    }
+
+    fn client(base: &str) -> Client {
+        let device = DeviceIdentity {
+            id: Id::random(),
+            signer: Arc::new(ed25519_dalek::SigningKey::generate(&mut OsRng)),
+            kind: DeviceKind::Age,
+            recipient: String::new(),
+            label: "test".into(),
+        };
+        Client::new(base, device, Arc::new(|| 0), DEFAULT_TIMEOUT)
+    }
+
+    #[test]
+    fn requests_name_the_program_and_the_protocol_version() {
+        let cli = headers_of(|base| drop(client(base).server_info()));
+        let expected = format!("user-agent: pasejo/{} (cli)", pasejo_protocol::api::VERSION);
+        assert!(cli.contains(&expected), "{cli:?}");
+
+        let mobile = headers_of(|base| {
+            drop(client(base).identify_as(ClientKind::Mobile).server_info());
+        });
+        assert!(
+            mobile
+                .iter()
+                .any(|line| line.ends_with(" (mobile)") && line.starts_with("user-agent: pasejo/")),
+            "{mobile:?}"
+        );
     }
 }

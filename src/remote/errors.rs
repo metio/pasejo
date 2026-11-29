@@ -38,6 +38,7 @@ pub fn message(error: &Error) -> String {
         Error::Verification(_) | Error::Protocol(_) => i18n::error_remote_verification_failed(),
         Error::NoSession => i18n::error_remote_no_session(),
         Error::Unavailable(_) => i18n::error_remote_unavailable(),
+        Error::Outdated(_) => i18n::error_remote_outdated(),
         Error::NeedsSecondAdmin => i18n::error_remote_needs_second_admin(),
         Error::Refused(_) => i18n::error_remote_rejected(),
     }
@@ -83,6 +84,7 @@ mod tests {
             Error::NoSession,
             Error::Unavailable(pasejo_client::Unavailable::StoreWithoutKeys),
             Error::NeedsSecondAdmin,
+            Error::Outdated("org.future".into()),
             Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
         ];
         for error in errors {

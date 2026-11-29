@@ -72,8 +72,11 @@ impl Client {
                 }
                 log
             }
-            None => OrgLog::replay(page.entries).map_err(|(seq, rejection)| {
-                Error::verification(format!("membership log entry {seq}: {rejection}"))
+            None => OrgLog::replay(page.entries).map_err(|(seq, rejection)| match rejection {
+                pasejo_protocol::Rejection::UnknownKind(kind) => Error::Outdated(kind),
+                rejection => {
+                    Error::verification(format!("membership log entry {seq}: {rejection}"))
+                }
             })?,
         };
         if log.state().org != org {

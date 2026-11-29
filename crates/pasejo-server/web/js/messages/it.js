@@ -6,6 +6,7 @@ export default {
   "loading": "Caricamento…",
   "error": "Qualcosa è andato storto: {message}",
   "verification-failed": "La verifica non è riuscita, quindi non viene mostrato nulla: {message}",
+  "outdated": "Questa organizzazione usa una versione di pasejo più recente di questa copia della console. Ricarica la pagina per caricare la console attuale.",
   "retry": "Riprova",
   "storage-unavailable": "Questo browser non consente alla console di conservare le sue chiavi perché IndexedDB non è disponibile. Consenti i dati del sito per questo server e ricarica.",
   "device-label": "Console {browser}",

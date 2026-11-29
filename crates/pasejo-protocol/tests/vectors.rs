@@ -722,6 +722,11 @@ fn signatures_scenario() -> Value {
             value["kind"] = json!("store.paint");
             serde_json::to_vec(&value).unwrap()
         }),
+        ("a kind that is not a string", {
+            let mut value = serde_json::to_value(&entry).unwrap();
+            value["kind"] = json!(7);
+            serde_json::to_vec(&value).unwrap()
+        }),
         ("a missing field", {
             let mut value = serde_json::to_value(&entry).unwrap();
             value["body"].as_object_mut().unwrap().remove("store");

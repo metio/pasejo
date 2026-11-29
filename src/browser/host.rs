@@ -256,19 +256,26 @@ fn open_store_for_read(
 ) -> std::result::Result<PasswordStore, (ErrorKind, anyhow::Error)> {
     if let Some(location) = &registration.remote {
         let (identities, protected) = host_identities(configuration, registration)?;
-        return funnel::open_with(configuration, registration, location, identities, fetch)
-            .map(|(_, store)| store)
-            .map_err(|err| {
-                let kind = remote_error_kind(&err);
-                if kind == ErrorKind::IdentityLocked && protected {
-                    (
-                        kind,
-                        err.context(i18n::error_browser_identity_passphrase_protected()),
-                    )
-                } else {
-                    (kind, err)
-                }
-            });
+        return funnel::open_with(
+            configuration,
+            registration,
+            location,
+            identities,
+            fetch,
+            pasejo_protocol::api::ClientKind::BrowserHost,
+        )
+        .map(|(_, store)| store)
+        .map_err(|err| {
+            let kind = remote_error_kind(&err);
+            if kind == ErrorKind::IdentityLocked && protected {
+                (
+                    kind,
+                    err.context(i18n::error_browser_identity_passphrase_protected()),
+                )
+            } else {
+                (kind, err)
+            }
+        });
     }
     let lock = try_acquire_store_lock(registration.path(), STORE_LOCK_WAIT)
         .map_err(|err| (ErrorKind::StoreUnreachable, err))?;

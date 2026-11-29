@@ -28,6 +28,10 @@ pub enum MobileError {
     Password { refusal: PasswordRefusal },
     #[error("the device key failed: {reason}")]
     Key { reason: String },
+    /// The organization's log holds entries of a kind this release does
+    /// not know; the app asks the person to upgrade.
+    #[error("the organization uses a newer pasejo")]
+    Outdated,
     /// A request the core refused before doing anything; the app words the
     /// reason.
     #[error("refused: {reason:?}")]
@@ -179,6 +183,7 @@ impl From<pasejo_client::Error> for MobileError {
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
             Error::Verification(_) | Error::Protocol(_) => Self::verification(error.to_string()),
             Error::Unavailable(missing) => missing.into(),
+            Error::Outdated(_) => Self::Outdated,
         }
     }
 }
@@ -226,6 +231,15 @@ mod tests {
     use pasejo_protocol::Id;
 
     use super::{InvalidReason, MobileError};
+
+    #[test]
+    fn a_log_of_a_newer_release_asks_the_app_for_an_upgrade() {
+        let error: MobileError = pasejo_client::Error::from(
+            pasejo_protocol::Rejection::UnknownKind("org.future".into()),
+        )
+        .into();
+        assert_eq!(error, MobileError::Outdated);
+    }
 
     #[test]
     fn what_a_store_lacks_reaches_the_app_as_a_reason_it_words() {

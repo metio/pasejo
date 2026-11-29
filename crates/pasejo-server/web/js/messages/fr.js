@@ -6,6 +6,7 @@ export default {
   "loading": "Chargement…",
   "error": "Une erreur s'est produite : {message}",
   "verification-failed": "La vérification a échoué, rien n'est donc affiché : {message}",
+  "outdated": "Cette organisation utilise une version de pasejo plus récente que cette copie de la console. Rechargez la page pour charger la console actuelle.",
   "retry": "Réessayer",
   "storage-unavailable": "Ce navigateur ne permet pas à la console de conserver ses clés, car IndexedDB n'est pas disponible. Autorisez les données de site pour ce serveur et rechargez la page.",
   "device-label": "Console {browser}",

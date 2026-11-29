@@ -131,6 +131,9 @@ export function errorText(t, error) {
   if (error.status === 403) {
     return t("forbidden");
   }
+  if (error.name === "Rejection" && error.code === "UnknownKind") {
+    return t("outdated");
+  }
   if (VERIFICATION_ERRORS.has(error.name)) {
     return t("verification-failed", { message: error.message });
   }

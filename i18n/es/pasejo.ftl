@@ -284,6 +284,7 @@ error-remote-no-recovery-recipient = La organización { $org } no tiene destinat
 error-remote-no-server = No hay ningún servidor registrado. Ejecute 'pasejo server login URL'.
 error-remote-no-session = Este dispositivo no ha iniciado sesión.
 error-remote-not-found = El servidor no conoce lo que se solicitó.
+error-remote-outdated = Esta organización usa una versión de pasejo más reciente que esta. Actualice pasejo para trabajar con ella.
 error-remote-not-logged-in = Este dispositivo no ha iniciado sesión en { $url }. Ejecute 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Varias organizaciones coinciden con '{ $org }'. Pase el identificador de la organización.
 error-remote-org-required = Hay varias organizaciones registradas. Elija una con --org.

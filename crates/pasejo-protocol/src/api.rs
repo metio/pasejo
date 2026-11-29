@@ -13,6 +13,41 @@ use crate::envelope::Envelope;
 use crate::log::{Principal, StoreRole};
 use crate::store::SealedObject;
 
+/// The release of this protocol code. `dev/set-version.sh` sets it to the
+/// release's calendar version, so every program built from one release
+/// reports the same version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The kind of program that talks to a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientKind {
+    Cli,
+    BrowserHost,
+    Mobile,
+    Bridge,
+}
+
+impl ClientKind {
+    /// The kind as it appears in [`user_agent`].
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cli => "cli",
+            Self::BrowserHost => "browser-host",
+            Self::Mobile => "mobile",
+            Self::Bridge => "bridge",
+        }
+    }
+}
+
+/// The `User-Agent` a program of `kind` sends: `pasejo/<version> (<kind>)`.
+/// It is unsigned, since a client that lies about its version could sign
+/// the lie as well.
+#[must_use]
+pub fn user_agent(kind: ClientKind) -> String {
+    format!("pasejo/{VERSION} ({})", kind.as_str())
+}
+
 /// Stable error codes. Clients translate them; the message is English
 /// diagnostics for logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

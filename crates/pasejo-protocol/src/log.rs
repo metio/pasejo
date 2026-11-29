@@ -164,6 +164,23 @@ pub enum Body {
 }
 
 impl Body {
+    /// Every kind [`Self::kind`] names, as it appears on the wire.
+    pub const KINDS: [&'static str; 13] = [
+        "org.genesis",
+        "org.settings",
+        "member.role",
+        "device.add",
+        "device.revoke",
+        "recovery.set",
+        "team.create",
+        "team.member",
+        "team.delete",
+        "store.create",
+        "store.grant",
+        "store.epoch",
+        "store.delete",
+    ];
+
     /// The kind as it appears on the wire.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -209,11 +226,33 @@ pub struct Entry {
     pub body: Body,
 }
 
+/// Opens the entry an envelope signs. An entry whose kind is a string no
+/// variant of [`Body`] names is [`Rejection::UnknownKind`], so a release
+/// can tell an organization that uses a newer pasejo from a broken entry.
+fn open_entry(envelope: &Envelope) -> Result<Entry, Rejection> {
+    envelope.open().map_err(|_| {
+        #[derive(Deserialize)]
+        struct Tagged {
+            kind: String,
+        }
+        match envelope.open::<Tagged>() {
+            Ok(Tagged { kind }) if !Body::KINDS.contains(&kind.as_str()) => {
+                Rejection::UnknownKind(kind)
+            }
+            _ => Rejection::Malformed,
+        }
+    })
+}
+
 /// Why the log refused an entry.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Rejection {
     #[error("the entry is not valid JSON of a known kind")]
     Malformed,
+    /// An entry of a kind this release does not know, written by a newer
+    /// one; the organization needs this release upgraded.
+    #[error("the entry's kind {0} is unknown to this release")]
+    UnknownKind(String),
     #[error("the entry belongs to another organization")]
     WrongOrganization,
     #[error("the entry's sequence number is not the next one")]
@@ -480,7 +519,7 @@ impl OrgLog {
     ///
     /// Fails when the genesis entry is malformed or badly signed.
     pub fn genesis(envelope: Envelope) -> Result<Self, Rejection> {
-        let entry: Entry = envelope.open().map_err(|_| Rejection::Malformed)?;
+        let entry = open_entry(&envelope)?;
         let Body::Genesis {
             name,
             founder,
@@ -645,7 +684,7 @@ impl OrgLog {
     ///
     /// Returns the reason the entry was refused.
     pub fn append(&mut self, envelope: Envelope) -> Result<Entry, Rejection> {
-        let entry: Entry = envelope.open().map_err(|_| Rejection::Malformed)?;
+        let entry = open_entry(&envelope)?;
         let state = &self.state;
         if entry.org != state.org {
             return Err(Rejection::WrongOrganization);

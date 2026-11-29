@@ -12,6 +12,7 @@ use pasejo_client::session::session_valid;
 use pasejo_client::transport::{DEFAULT_TIMEOUT, system_clock};
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_protocol::Id;
+use pasejo_protocol::api::ClientKind;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, unb64};
 use pasejo_protocol::log::OrgLog;
@@ -128,6 +129,15 @@ impl Remote {
     ///
     /// Fails when the device's signing key cannot be read.
     pub fn offline(server: &ServerRegistration) -> Result<Self> {
+        Self::offline_as(server, ClientKind::Cli)
+    }
+
+    /// [`Self::offline`] for a program of `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::offline`].
+    pub fn offline_as(server: &ServerRegistration, kind: ClientKind) -> Result<Self> {
         let id = parse_id(&server.device)?;
         let files = DeviceFiles::new(id)?;
         let device = DeviceIdentity {
@@ -139,7 +149,8 @@ impl Remote {
         };
         Ok(Self {
             server: server.clone(),
-            client: Client::new(&server.url, device, system_clock(), DEFAULT_TIMEOUT),
+            client: Client::new(&server.url, device, system_clock(), DEFAULT_TIMEOUT)
+                .identify_as(kind),
             files,
         })
     }
@@ -151,7 +162,16 @@ impl Remote {
     ///
     /// Fails when no valid session exists and none can be renewed.
     pub fn connect(server: &ServerRegistration) -> Result<Self> {
-        let mut remote = Self::offline(server)?;
+        Self::connect_as(server, ClientKind::Cli)
+    }
+
+    /// [`Self::connect`] for a program of `kind`.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::connect`].
+    pub fn connect_as(server: &ServerRegistration, kind: ClientKind) -> Result<Self> {
+        let mut remote = Self::offline_as(server, kind)?;
         let now = remote.client.now();
         match remote.files.session()? {
             Some(session) if session_valid(&session, now) => {

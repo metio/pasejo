@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use pasejo_client::keys::KeyRing;
 use pasejo_client::store::{Changes, Kind, Snapshot};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin};
 
@@ -117,7 +117,13 @@ pub fn connect(
     location: &RemoteLocation,
 ) -> Result<Opened> {
     let identities = configuration.read_identities(registration)?;
-    connect_with(configuration, registration, location, identities)
+    connect_with(
+        configuration,
+        registration,
+        location,
+        identities,
+        ClientKind::Cli,
+    )
 }
 
 /// [`connect`] with identities the caller has read.
@@ -130,9 +136,10 @@ pub fn connect_with(
     registration: &StoreRegistration,
     location: &RemoteLocation,
     identities: Vec<Box<dyn age::Identity>>,
+    kind: ClientKind,
 ) -> Result<Opened> {
     let (server, org, store) = locate(configuration, location)?;
-    let remote = Remote::connect(server)?;
+    let remote = Remote::connect_as(server, kind)?;
     let log = remote.log(org)?;
     let ring = remote.client.keys(&log, store, &identities).localized()?;
     fs::create_dir_all(registration.path()).with_context(|| {
@@ -172,7 +179,14 @@ pub fn open(
     fetch: &Fetch,
 ) -> Result<(Opened, PasswordStore)> {
     let identities = configuration.read_identities(registration)?;
-    open_with(configuration, registration, location, identities, fetch)
+    open_with(
+        configuration,
+        registration,
+        location,
+        identities,
+        fetch,
+        ClientKind::Cli,
+    )
 }
 
 /// [`open`] with identities the caller has read.
@@ -186,8 +200,9 @@ pub fn open_with(
     location: &RemoteLocation,
     identities: Vec<Box<dyn age::Identity>>,
     fetch: &Fetch,
+    kind: ClientKind,
 ) -> Result<(Opened, PasswordStore)> {
-    let mut opened = connect_with(configuration, registration, location, identities)?;
+    let mut opened = connect_with(configuration, registration, location, identities, kind)?;
     if *fetch == Fetch::Lookup {
         let lookup = opened
             .remote

@@ -30,6 +30,10 @@ pub enum Error {
     /// The call needs something this device does not hold.
     #[error(transparent)]
     Unavailable(#[from] Unavailable),
+    /// The membership log holds an entry of a kind this release does not
+    /// know, so the organization uses a newer pasejo.
+    #[error("the organization uses a newer pasejo: this release does not know {0} entries")]
+    Outdated(String),
     /// The change needs a second admin's signature; propose it instead.
     #[error("this change needs a second admin's signature")]
     NeedsSecondAdmin,
@@ -72,7 +76,10 @@ impl Error {
 /// A rejection while replaying what the server returned.
 impl From<pasejo_protocol::Rejection> for Error {
     fn from(rejection: pasejo_protocol::Rejection) -> Self {
-        Self::Verification(format!("the membership log is invalid: {rejection}"))
+        match rejection {
+            pasejo_protocol::Rejection::UnknownKind(kind) => Self::Outdated(kind),
+            rejection => Self::Verification(format!("the membership log is invalid: {rejection}")),
+        }
     }
 }
 

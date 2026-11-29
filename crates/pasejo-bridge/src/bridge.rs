@@ -90,7 +90,8 @@ impl Bridge {
             device.identity(&settings.config.label),
             system_clock(),
             Duration::from_secs(settings.config.timeout_seconds),
-        );
+        )
+        .identify_as(pasejo_protocol::api::ClientKind::Bridge);
         Self {
             client,
             device,

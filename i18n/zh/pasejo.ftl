@@ -284,6 +284,7 @@ error-remote-no-recovery-recipient = 组织 { $org } 没有恢复接收者。
 error-remote-no-server = 尚未注册任何服务器。请运行 'pasejo server login URL'。
 error-remote-no-session = 此设备未登录。
 error-remote-not-found = 服务器不认识所请求的内容。
+error-remote-outdated = 该组织使用的 pasejo 比此版本更新。请升级 pasejo 以使用该组织。
 error-remote-not-logged-in = 此设备未登录 { $url }。请运行 'pasejo server login { $url }'。
 error-remote-org-ambiguous = 有多个组织与 '{ $org }' 匹配。请传入组织的标识符。
 error-remote-org-required = 已注册多个组织。请使用 --org 选择一个。
