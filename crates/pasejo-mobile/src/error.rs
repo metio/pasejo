@@ -43,6 +43,13 @@ pub enum FileRefusal {
     NameTaken,
     /// The one-time password is not a HOTP entry.
     NotHotp,
+    /// The save of the HOTP counter's advance is not written, so its code
+    /// stays held back.
+    HotpNotWritten,
+    /// The HOTP entry was not advanced since the store was opened, or a
+    /// merge wrote a higher counter another device advanced to, whose code
+    /// this device must not show.
+    HotpNotAdvanced,
     /// The one-time password's secret or parameters do not produce a code.
     OneTimePasswordInvalid,
     /// The text is not a public key.

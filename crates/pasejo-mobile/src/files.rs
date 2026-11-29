@@ -68,6 +68,11 @@ struct OpenFile {
     edited: bool,
     /// The bytes and store of a save the app has not reported as written.
     pending: Option<(Vec<u8>, PasswordStore)>,
+    /// The HOTP codes of counters advanced in the edits, by entry name,
+    /// held back until a save of the advanced counters is written.
+    held: BTreeMap<String, Zeroizing<String>>,
+    /// The HOTP codes whose advanced counters are written.
+    released: BTreeMap<String, Zeroizing<String>>,
     /// This device's own recipient, which stays in the store so the device
     /// can read what it writes.
     device: String,
@@ -133,6 +138,8 @@ impl FileStores {
             store,
             edited: false,
             pending: None,
+            held: BTreeMap::new(),
+            released: BTreeMap::new(),
             device,
         };
         let view = opened.view(&id);
@@ -414,6 +421,82 @@ impl FileStores {
         Ok(file(&mut files, &id)?.edited)
     }
 
+    /// The bytes of store `id`'s last [`SaveOutcome::Write`] that are not
+    /// reported as written. A git-backed store compares them with a commit
+    /// that waits for a push.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn pending(&self, id: String) -> Result<Option<Vec<u8>>, MobileError> {
+        let mut files = self.lock_files();
+        Ok(file(&mut files, &id)?
+            .pending
+            .as_ref()
+            .map(|(bytes, _)| bytes.clone()))
+    }
+
+    /// Opens store `id` with a save that was encrypted but not reported as
+    /// written, such as a commit that waits for a push: `base` is the file
+    /// the save started from and `written` the save's bytes, which stay
+    /// pending until [`Self::committed`]. A later save against a file that
+    /// moved on merges `written` as this device's edits.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::open`], for either file.
+    pub fn restore(
+        &self,
+        id: String,
+        label: String,
+        base: Vec<u8>,
+        written: Vec<u8>,
+        identity: Arc<dyn KeyAgreement>,
+    ) -> Result<StoreView, MobileError> {
+        let device = recipient(identity.public_key())?;
+        let base_store = decrypt(&base, Arc::clone(&identity))?;
+        let store = decrypt(&written, identity)?;
+        let opened = OpenFile {
+            label,
+            base_bytes: base,
+            base: base_store,
+            store: store.clone(),
+            edited: true,
+            pending: Some((written, store)),
+            held: BTreeMap::new(),
+            released: BTreeMap::new(),
+            device,
+        };
+        let view = opened.view(&id);
+        self.lock_files().insert(id, opened);
+        Ok(view)
+    }
+
+    /// Reads `current` as store `id`'s file when the store holds no edits
+    /// and no pending save; otherwise the edits stay and the next save
+    /// merges `current`.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, and with the errors of
+    /// [`Self::open`] for a changed file.
+    pub fn refresh(
+        &self,
+        id: String,
+        current: Vec<u8>,
+        identity: Arc<dyn KeyAgreement>,
+    ) -> Result<StoreView, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if !opened.edited && opened.pending.is_none() && opened.base_bytes != current {
+            let store = decrypt(&current, identity)?;
+            opened.base_bytes = current;
+            opened.base = store.clone();
+            opened.store = store;
+        }
+        Ok(opened.view(&id))
+    }
+
     /// # Errors
     ///
     /// Fails while locked and for unknown names.
@@ -431,7 +514,8 @@ impl FileStores {
     }
 
     /// Whether one-time password `name` is a HOTP entry, whose code
-    /// [`Self::hotp`] emits, rather than a TOTP entry for [`Self::totp`].
+    /// [`Self::advance_hotp`] advances, rather than a TOTP entry for
+    /// [`Self::totp`].
     ///
     /// # Errors
     ///
@@ -441,15 +525,16 @@ impl FileStores {
         Ok(file(&mut files, &id)?.otp(&name)?.otp_type == OneTimePasswordType::Hotp)
     }
 
-    /// The HOTP code at the entry's counter, and the counter advanced.
-    /// Show the code only once a save of the advanced counter is written,
-    /// or the same code could be handed out twice.
+    /// Advances HOTP entry `name`'s counter in the edits and holds back the
+    /// code at the counter it leaves. [`Self::hotp_code`] releases the code
+    /// once a save of the advanced counter is written, so the same code is
+    /// never handed out twice.
     ///
     /// # Errors
     ///
     /// Fails while locked, for unknown names, for TOTP entries, for a
     /// counter at its maximum and while a save is not written.
-    pub fn hotp(&self, id: String, name: String) -> Result<String, MobileError> {
+    pub fn advance_hotp(&self, id: String, name: String) -> Result<(), MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         let current = opened.otp(&name)?;
@@ -461,8 +546,33 @@ impl FileStores {
             .generate()
             .map_err(|_| MobileError::from(FileRefusal::OneTimePasswordInvalid))?;
         let digits = usize::from(next.digits);
-        opened.edit()?.otp.insert(name, next);
-        Ok(format!("{code:0digits$}"))
+        opened.edit()?.otp.insert(name.clone(), next);
+        opened.released.remove(&name);
+        opened
+            .held
+            .insert(name, Zeroizing::new(format!("{code:0digits$}")));
+        Ok(())
+    }
+
+    /// The code of HOTP entry `name`'s last advance, once its save is
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, with `HotpNotWritten` while the save of the
+    /// advance is not written, and with `HotpNotAdvanced` when the entry
+    /// was not advanced since the store was opened or a merge overtook the
+    /// advance with another device's higher counter.
+    pub fn hotp_code(&self, id: String, name: String) -> Result<String, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if let Some(code) = opened.released.get(&name) {
+            return Ok(code.to_string());
+        }
+        if opened.held.contains_key(&name) {
+            return Err(FileRefusal::HotpNotWritten.into());
+        }
+        Err(FileRefusal::HotpNotAdvanced.into())
     }
 
     /// Adds or replaces a secret.
@@ -576,6 +686,15 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         match opened.pending.take() {
             Some((written, store)) if written == bytes => {
+                // A merge with a file that advanced the same counter further
+                // writes the higher counter, whose code another device may
+                // have shown; the held code of the lower counter is dropped.
+                let held = std::mem::take(&mut opened.held);
+                let edits = &opened.store.otp;
+                opened.released.extend(held.into_iter().filter(|(name, _)| {
+                    edits.get(name).map(|otp| otp.counter)
+                        == store.otp.get(name).map(|otp| otp.counter)
+                }));
                 opened.base_bytes = written;
                 opened.base = store.clone();
                 opened.store = store;
@@ -927,11 +1046,37 @@ mod tests {
             Err(MobileError::NotFound)
         );
         assert!(files.totp("f".into(), "bank".into()).is_err());
-        assert_eq!(files.hotp("f".into(), "bank".into()).unwrap(), "755224");
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotAdvanced.into())
+        );
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
         let next = written(files.save("f".into(), bytes, None).unwrap());
         assert_eq!(decrypted(&phone, &next).otp["bank"].counter, 1);
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+        files.committed("f".into(), next.clone()).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()).unwrap(),
+            "755224"
+        );
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+        let next = written(files.save("f".into(), next, None).unwrap());
         files.committed("f".into(), next).unwrap();
-        assert_eq!(files.hotp("f".into(), "bank".into()).unwrap(), "287082");
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()).unwrap(),
+            "287082"
+        );
     }
 
     #[test]
@@ -1105,6 +1250,175 @@ mod tests {
         );
         let (files, _) = opened(&phone, &file);
         assert!(!files.is_hotp("f".into(), "mail".into()).unwrap());
-        assert!(files.hotp("f".into(), "mail".into()).is_err());
+        assert_eq!(
+            files.advance_hotp("f".into(), "mail".into()),
+            Err(FileRefusal::NotHotp.into())
+        );
+    }
+
+    fn hotp_store(phone: &Phone) -> PasswordStore {
+        let mut file = store(&[&phone.recipient], &[("mail", "x")]);
+        file.otp.insert(
+            "bank".into(),
+            OneTimePassword {
+                secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+                otp_type: OneTimePasswordType::Hotp,
+                algorithm: OneTimePasswordAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+                counter: 0,
+                skew: 0,
+            },
+        );
+        file
+    }
+
+    #[test]
+    fn a_hotp_code_stays_held_when_its_save_conflicts() {
+        let phone = phone();
+        let file = hotp_store(&phone);
+        let (files, _) = opened(&phone, &file);
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        let mut theirs = file;
+        theirs.otp.get_mut("bank").unwrap().digits = 8;
+        let outcome = files
+            .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+            .unwrap();
+        assert!(
+            matches!(outcome, SaveOutcome::Conflicts { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+    }
+
+    #[test]
+    fn a_hotp_code_another_device_overtook_is_never_released() {
+        let phone = phone();
+        let file = hotp_store(&phone);
+        let (files, _) = opened(&phone, &file);
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        let mut theirs = file;
+        theirs.otp.get_mut("bank").unwrap().counter = 5;
+        let next = written(
+            files
+                .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+                .unwrap(),
+        );
+        assert_eq!(decrypted(&phone, &next).otp["bank"].counter, 5);
+        files.committed("f".into(), next).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotAdvanced.into())
+        );
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+    }
+
+    #[test]
+    fn pending_names_the_save_that_is_not_written() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[]));
+        assert_eq!(files.pending("f".into()).unwrap(), None);
+        files
+            .set_secret("f".into(), "a".into(), "1".into())
+            .unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(files.pending("f".into()).unwrap(), Some(next.clone()));
+        files.committed("f".into(), next).unwrap();
+        assert_eq!(files.pending("f".into()).unwrap(), None);
+        assert_eq!(files.pending("g".into()), Err(MobileError::NotFound));
+    }
+
+    #[test]
+    fn a_restored_save_stays_pending_until_committed() {
+        let phone = phone();
+        let base = store(&[&phone.recipient], &[("mail", "x")]);
+        let base_bytes = encrypt(&base);
+        let mut edited = base;
+        edited.secrets.insert("mail".into(), "new".into());
+        let written_bytes = encrypt(&edited);
+        let files = FileStores::new();
+        let view = files
+            .restore(
+                "f".into(),
+                "team".into(),
+                base_bytes,
+                written_bytes.clone(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        assert_eq!(view.secrets, vec!["mail"]);
+        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), "new");
+        assert!(files.edited("f".into()).unwrap());
+        assert_eq!(
+            files.pending("f".into()).unwrap(),
+            Some(written_bytes.clone())
+        );
+        assert!(
+            files
+                .set_secret("f".into(), "b".into(), "2".into())
+                .is_err()
+        );
+        files.committed("f".into(), written_bytes).unwrap();
+        assert!(!files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_restored_save_merges_with_a_file_that_moved_on() {
+        let phone = phone();
+        let base = store(&[&phone.recipient], &[("mail", "x")]);
+        let mut edited = base.clone();
+        edited.secrets.insert("shop".into(), "phone".into());
+        let files = FileStores::new();
+        files
+            .restore(
+                "f".into(),
+                "team".into(),
+                encrypt(&base),
+                encrypt(&edited),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let mut theirs = base;
+        theirs.secrets.insert("bank".into(), "laptop".into());
+        let next = written(
+            files
+                .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+                .unwrap(),
+        );
+        assert_eq!(
+            decrypted(&phone, &next).secrets.keys().collect::<Vec<_>>(),
+            vec!["bank", "mail", "shop"]
+        );
+    }
+
+    #[test]
+    fn refresh_reads_a_moved_file_unless_the_store_holds_edits() {
+        let phone = phone();
+        let base = store(&[&phone.recipient], &[("mail", "x")]);
+        let (files, _) = opened(&phone, &base);
+        let mut theirs = base.clone();
+        theirs.secrets.insert("bank".into(), "laptop".into());
+        let view = files
+            .refresh("f".into(), encrypt(&theirs), Arc::clone(&phone.key))
+            .unwrap();
+        assert_eq!(view.secrets, vec!["bank", "mail"]);
+        files
+            .set_secret("f".into(), "shop".into(), "phone".into())
+            .unwrap();
+        let view = files
+            .refresh("f".into(), encrypt(&base), Arc::clone(&phone.key))
+            .unwrap();
+        assert_eq!(view.secrets, vec!["bank", "mail", "shop"]);
+        assert_eq!(
+            files.refresh("g".into(), encrypt(&base), Arc::clone(&phone.key)),
+            Err(MobileError::NotFound)
+        );
     }
 }
