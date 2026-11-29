@@ -1,0 +1,15 @@
+{
+  "name": "pasejo-mobile-model",
+  "private": true,
+  "description": "The Quint model of the mobile core's file stores",
+  "license": "0BSD",
+  "scripts": {
+    "typecheck": "quint typecheck files.qnt && quint typecheck files_test.qnt",
+    "test": "quint test files_test.qnt --main files_test",
+    "simulate": "quint run files.qnt --main files --max-samples 20000 --max-steps 30 --invariant allInvariants --verbosity 1 --witnesses releasedCode mergedSave overtakenCode conflicted neededIdentity rejectedWrite staleReport heldBack refreshed",
+    "traces": "./traces.sh"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.33.1"
+  }
+}
