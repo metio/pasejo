@@ -30,7 +30,7 @@ use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
@@ -152,7 +152,8 @@ pub struct Device {
 /// tests reach through a forwarded port.
 fn check_server_url(url: &str) -> Result<String, MobileError> {
     let url = url.trim().trim_end_matches('/');
-    let parsed = ureq::http::Uri::try_from(url).map_err(|_| MobileError::invalid("not a URL"))?;
+    let parsed =
+        ureq::http::Uri::try_from(url).map_err(|_| MobileError::invalid(InvalidReason::NotAUrl))?;
     let loopback = matches!(parsed.host(), Some("localhost" | "127.0.0.1" | "[::1]"));
     let allowed = match parsed.scheme_str() {
         Some("https") => true,
@@ -160,10 +161,10 @@ fn check_server_url(url: &str) -> Result<String, MobileError> {
         _ => false,
     };
     if !allowed || parsed.host().is_none_or(str::is_empty) {
-        return Err(MobileError::invalid("the server URL must use https"));
+        return Err(MobileError::invalid(InvalidReason::ServerNotHttps));
     }
     if parsed.query().is_some() || parsed.path() != "/" && !parsed.path().is_empty() {
-        return Err(MobileError::invalid("the server URL must not carry a path"));
+        return Err(MobileError::invalid(InvalidReason::ServerWithPath));
     }
     Ok(url.to_owned())
 }
@@ -171,7 +172,7 @@ fn check_server_url(url: &str) -> Result<String, MobileError> {
 fn parse_id(text: &str) -> Result<Id, MobileError> {
     text.trim()
         .parse()
-        .map_err(|_| MobileError::invalid("not an identifier"))
+        .map_err(|_| MobileError::invalid(InvalidReason::NotAnIdentifier))
 }
 
 fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Client {
@@ -202,12 +203,10 @@ impl Device {
 }
 
 impl Inner {
-    fn org(&self) -> Result<(Id, Hash), MobileError> {
+    const fn org(&self) -> Result<(Id, Hash), MobileError> {
         match (self.state.org, self.state.genesis) {
             (Some(org), Some(genesis)) => Ok((org, genesis)),
-            _ => Err(MobileError::invalid(
-                "the device has not joined an organization",
-            )),
+            _ => Err(MobileError::invalid(InvalidReason::NotJoined)),
         }
     }
 
@@ -595,9 +594,9 @@ impl Device {
         trust_anchors: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>, MobileError> {
         let state: State = serde_json::from_str(&state)
-            .map_err(|_| MobileError::invalid("malformed device state"))?;
+            .map_err(|_| MobileError::invalid(InvalidReason::MalformedState))?;
         if state.version != STATE_VERSION {
-            return Err(MobileError::invalid("unsupported device state"));
+            return Err(MobileError::invalid(InvalidReason::UnsupportedState));
         }
         check_server_url(&state.server)?;
         let signer = SignerAdapter::new(signer)?;
@@ -705,7 +704,7 @@ impl Device {
                 .state
                 .login
                 .as_ref()
-                .ok_or_else(|| MobileError::invalid("no sign-in is in progress"))?;
+                .ok_or_else(|| MobileError::invalid(InvalidReason::NoSignIn))?;
             AppLogin {
                 url: String::new(),
                 verifier: Zeroizing::new(pending.verifier.clone()),
@@ -768,14 +767,12 @@ impl Device {
         let genesis: Hash = genesis
             .trim()
             .parse()
-            .map_err(|_| MobileError::invalid("not an organization fingerprint"))?;
+            .map_err(|_| MobileError::invalid(InvalidReason::NotAFingerprint))?;
         let mut inner = self.lock_inner();
         if inner.state.org.is_some_and(|joined| joined != org)
             || inner.state.genesis.is_some_and(|pinned| pinned != genesis)
         {
-            return Err(MobileError::invalid(
-                "this device belongs to another organization",
-            ));
+            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
         }
         let enrollment = inner.enroll_once(org)?;
         // The organization is pinned only once the server knows this device,
@@ -848,9 +845,7 @@ impl Device {
         };
         inner.report_journal(&log);
         if log.state().active_device(inner.state.device).is_none() {
-            return Err(MobileError::invalid(
-                "the organization has not approved this device",
-            ));
+            return Err(MobileError::invalid(InvalidReason::NotApproved));
         }
         // A hardware-backed identity accepts agreements only for a short
         // window after the person authenticated, so every wrapping is
@@ -1124,26 +1119,30 @@ mod tests {
     #[test]
     fn joining_needs_well_formed_input() {
         let created = device("https://pasejo.example.com").unwrap();
-        assert!(matches!(
-            created.join("short".into(), b64(&[0; 32])),
-            Err(MobileError::Invalid { .. })
-        ));
-        assert!(matches!(
-            created.join(Id::random().to_string(), "not a hash".into()),
-            Err(MobileError::Invalid { .. })
-        ));
-        assert!(matches!(
-            created.refresh(),
-            Err(MobileError::Invalid { .. })
-        ));
+        assert_eq!(
+            created.join("short".into(), b64(&[0; 32])).err(),
+            Some(MobileError::invalid(InvalidReason::NotAnIdentifier))
+        );
+        assert_eq!(
+            created
+                .join(Id::random().to_string(), "not a hash".into())
+                .err(),
+            Some(MobileError::invalid(InvalidReason::NotAFingerprint))
+        );
+        assert_eq!(
+            created.refresh().err(),
+            Some(MobileError::invalid(InvalidReason::NotJoined))
+        );
     }
 
     #[test]
     fn finishing_a_sign_in_that_never_started_is_refused() {
         let created = device("https://pasejo.example.com").unwrap();
-        assert!(matches!(
-            created.finish_sign_in("wtf.metio.pasejo:/auth?code=x&state=y".into()),
-            Err(MobileError::Invalid { .. })
-        ));
+        assert_eq!(
+            created
+                .finish_sign_in("wtf.metio.pasejo:/auth?code=x&state=y".into())
+                .err(),
+            Some(MobileError::invalid(InvalidReason::NoSignIn))
+        );
     }
 }

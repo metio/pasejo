@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 
 const RELATIONS: [&str; 2] = [
     "delegate_permission/common.get_login_creds",
@@ -76,7 +76,7 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<Statement>, MobileError> 
                 .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
         });
     if !json {
-        return Err(MobileError::invalid("the statement file is not JSON"));
+        return Err(MobileError::invalid(InvalidReason::AppLinks));
     }
     let mut body = Vec::new();
     response
@@ -86,9 +86,9 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<Statement>, MobileError> 
         .read_to_end(&mut body)
         .map_err(|error| network(error.to_string()))?;
     if body.len() as u64 > MAX_BYTES {
-        return Err(MobileError::invalid("the statement file is too large"));
+        return Err(MobileError::invalid(InvalidReason::AppLinks));
     }
-    serde_json::from_slice(&body).map_err(|_| MobileError::invalid("malformed statement file"))
+    serde_json::from_slice(&body).map_err(|_| MobileError::invalid(InvalidReason::AppLinks))
 }
 
 /// Whether the statement file at `url` lets an app receive credentials.
@@ -120,21 +120,19 @@ pub fn verify_statements_at(
     let scheme = url
         .split_once("://")
         .map(|(scheme, _)| format!("{scheme}://"))
-        .ok_or_else(|| MobileError::invalid("the statement URL has no scheme"))?;
+        .ok_or_else(|| MobileError::invalid(InvalidReason::AppLinks))?;
     let agent = agent();
     let mut pending = vec![url];
     let mut fetched = 0;
     while let Some(next) = pending.pop() {
         if fetched > MAX_INCLUDES {
-            return Err(MobileError::invalid("too many included statement files"));
+            return Err(MobileError::invalid(InvalidReason::AppLinks));
         }
         fetched += 1;
         for statement in fetch(&agent, &next)? {
             if let Some(include) = statement.include {
                 if !include.starts_with(&scheme) {
-                    return Err(MobileError::invalid(
-                        "an included statement file uses another scheme",
-                    ));
+                    return Err(MobileError::invalid(InvalidReason::AppLinks));
                 }
                 pending.push(include);
                 continue;
@@ -181,7 +179,7 @@ pub fn verify_app_domain(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     if !plain {
-        return Err(MobileError::invalid("not a host name"));
+        return Err(MobileError::invalid(InvalidReason::NotAHostName));
     }
     verify_statements_at(
         format!(

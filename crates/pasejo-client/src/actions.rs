@@ -6,7 +6,7 @@
 use pasejo_protocol::api::Action;
 use pasejo_protocol::log::{Approval, Body, OrgLog, RoleChange, StoreRoleChange};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unavailable};
 use crate::store::Changes;
 use crate::transport::Client;
 
@@ -194,7 +194,7 @@ impl Client {
             .checkpoints(org, seq.saturating_sub(1))?
             .into_iter()
             .find(|entry| entry.seq == seq)
-            .ok_or_else(|| Error::Unavailable(format!("checkpoint {seq} is gone")))?;
+            .ok_or_else(|| Error::from(Unavailable::CheckpointGone(seq)))?;
         let payload = entry
             .checkpoint
             .verify_server(server_key)

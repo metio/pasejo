@@ -28,8 +28,8 @@ pub enum Error {
     #[error("not signed in")]
     NoSession,
     /// The call needs something this device does not hold.
-    #[error("{0}")]
-    Unavailable(String),
+    #[error(transparent)]
+    Unavailable(#[from] Unavailable),
     /// The change needs a second admin's signature; propose it instead.
     #[error("this change needs a second admin's signature")]
     NeedsSecondAdmin,
@@ -77,3 +77,53 @@ impl From<pasejo_protocol::Rejection> for Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// What a call needed that this device, the store or the log does not hold.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unavailable {
+    /// An age plugin recipient failed to load.
+    #[error("age plugin: {0}")]
+    AgePlugin(String),
+    /// A recipient that is neither an age, an SSH nor a plugin recipient.
+    #[error("unsupported recipient {0}")]
+    UnsupportedRecipient(String),
+    /// The key ring holds no keys of this epoch.
+    #[error("no keys for epoch {0}")]
+    EpochKeys(u64),
+    /// The store has no epoch yet.
+    #[error("the store has no keys yet")]
+    StoreWithoutKeys,
+    /// No wrapping of the store's keys names this device.
+    #[error("this device holds no wrapping of the store's keys")]
+    NoWrapping,
+    /// Only age devices unwrap keys through this client.
+    #[error("only age devices open keys here")]
+    OnlyAgeDevices,
+    /// The checkpoint to co-sign is no longer on the server.
+    #[error("checkpoint {0} is gone")]
+    CheckpointGone(u64),
+    /// A rewrite needs a value that was not fetched.
+    #[error("no value of {0} to rewrite")]
+    ValueToRewrite(String),
+    /// A rename's target is taken.
+    #[error("{0} already exists")]
+    NameTaken(String),
+    /// The named entry does not exist.
+    #[error("{0} does not exist")]
+    NoSuchEntry(String),
+    /// The device is not active in the log.
+    #[error("device {0} is not active")]
+    DeviceNotActive(pasejo_protocol::Id),
+    /// A rotation needs the current epoch's keys.
+    #[error("the current epoch's keys are needed")]
+    CurrentEpochKeys,
+    /// The log entitles the device to no keys of the store.
+    #[error("device {0} is not entitled")]
+    DeviceNotEntitled(pasejo_protocol::Id),
+    /// Full keys cannot be wrapped from names-only keys.
+    #[error("this device holds names-only keys")]
+    NamesOnlyKeys,
+    /// The organization has set no recovery recipient.
+    #[error("the organization has no recovery recipient")]
+    NoRecoveryRecipient,
+}

@@ -14,7 +14,7 @@ use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::wrapping::unwrap_age;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unavailable};
 use crate::transport::Client;
 
 /// Every epoch key of one store that this device can reach.
@@ -34,7 +34,7 @@ impl KeyRing {
     pub fn epoch(&self, epoch: u64) -> Result<&EpochKeys> {
         self.epochs
             .get(&epoch)
-            .ok_or_else(|| Error::Unavailable(format!("no keys for epoch {epoch}")))
+            .ok_or_else(|| Error::from(Unavailable::EpochKeys(epoch)))
     }
 
     /// The current epoch's keys.
@@ -81,14 +81,12 @@ impl KeyRing {
             .stores
             .get(&store)
             .and_then(pasejo_protocol::log::StoreState::current_epoch)
-            .ok_or_else(|| Error::Unavailable("the store has no keys yet".into()))?;
+            .ok_or_else(|| Error::from(Unavailable::StoreWithoutKeys))?;
         let wrapping = keys
             .wrappings
             .iter()
             .find(|wrapping| wrapping.epoch == current && wrapping.device == device)
-            .ok_or_else(|| {
-                Error::Unavailable("this device holds no wrapping of the store's keys".into())
-            })?;
+            .ok_or_else(|| Error::from(Unavailable::NoWrapping))?;
         let opened = unwrap_age(store, current, &wrapping.ciphertext.0, identities)?;
         check(log, store, current, &opened)?;
         let mut epochs = BTreeMap::new();
@@ -161,7 +159,7 @@ impl Client {
     /// refuses.
     pub fn wrapped_keys(&self, log: &OrgLog, store: Id) -> Result<Keys> {
         if self.device.kind != DeviceKind::Age {
-            return Err(Error::Unavailable("only age devices open keys here".into()));
+            return Err(Unavailable::OnlyAgeDevices.into());
         }
         let org = log.state().org;
         self.get(&format!("/v1/orgs/{org}/stores/{store}/keys"))

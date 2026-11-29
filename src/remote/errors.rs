@@ -81,7 +81,7 @@ mod tests {
             Error::Transport("down".into()),
             Error::Verification("bad".into()),
             Error::NoSession,
-            Error::Unavailable("x".into()),
+            Error::Unavailable(pasejo_client::Unavailable::StoreWithoutKeys),
             Error::NeedsSecondAdmin,
             Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
         ];

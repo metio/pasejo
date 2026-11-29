@@ -28,8 +28,55 @@ pub enum MobileError {
     Password { refusal: PasswordRefusal },
     #[error("the device key failed: {reason}")]
     Key { reason: String },
-    #[error("{reason}")]
-    Invalid { reason: String },
+    /// A request the core refused before doing anything; the app words the
+    /// reason.
+    #[error("refused: {reason:?}")]
+    Invalid { reason: InvalidReason },
+}
+
+/// Why the core refused a request before doing anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum InvalidReason {
+    /// The server address is not a URL.
+    NotAUrl,
+    /// The server address does not use https.
+    ServerNotHttps,
+    /// The server address carries a path.
+    ServerWithPath,
+    /// The organization is not an identifier.
+    NotAnIdentifier,
+    /// The organization fingerprint is malformed.
+    NotAFingerprint,
+    /// The device joined another organization.
+    OtherOrganization,
+    /// The device has not joined an organization.
+    NotJoined,
+    /// The organization has not approved this device.
+    NotApproved,
+    /// No sign-in waits for its redirect.
+    NoSignIn,
+    /// The saved device state does not parse.
+    MalformedState,
+    /// The saved device state has a version this core does not read.
+    UnsupportedState,
+    /// Only TOTP codes are shown on this device.
+    OnlyTotp,
+    /// The one-time password's algorithm, secret or parameters do not produce a
+    /// code.
+    InvalidOneTimePassword,
+    /// The store has no keys yet.
+    StoreWithoutKeys,
+    /// The store's keys are not wrapped to this device.
+    NotShared,
+    /// This device holds no keys of an epoch the store needs.
+    EpochKeys,
+    /// An app's Digital Asset Links statements cannot be read.
+    AppLinks,
+    /// The text is not a host name.
+    NotAHostName,
+    /// A request this core never makes, such as a server action for another
+    /// kind of device.
+    Unsupported,
 }
 
 /// Why a store file refused a read or an edit.
@@ -94,10 +141,8 @@ impl From<FileRefusal> for MobileError {
 }
 
 impl MobileError {
-    pub(crate) fn invalid(reason: impl Into<String>) -> Self {
-        Self::Invalid {
-            reason: reason.into(),
-        }
+    pub(crate) const fn invalid(reason: InvalidReason) -> Self {
+        Self::Invalid { reason }
     }
 
     pub(crate) fn verification(reason: impl Into<String>) -> Self {
@@ -133,7 +178,30 @@ impl From<pasejo_client::Error> for MobileError {
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
             Error::Verification(_) | Error::Protocol(_) => Self::verification(error.to_string()),
-            Error::Unavailable(reason) => Self::Invalid { reason },
+            Error::Unavailable(missing) => missing.into(),
+        }
+    }
+}
+
+impl From<pasejo_client::Unavailable> for MobileError {
+    fn from(missing: pasejo_client::Unavailable) -> Self {
+        use pasejo_client::Unavailable;
+        match missing {
+            Unavailable::StoreWithoutKeys => Self::invalid(InvalidReason::StoreWithoutKeys),
+            Unavailable::NoWrapping => Self::invalid(InvalidReason::NotShared),
+            Unavailable::EpochKeys(_) => Self::invalid(InvalidReason::EpochKeys),
+            Unavailable::DeviceNotActive(_) => Self::invalid(InvalidReason::NotApproved),
+            Unavailable::NoSuchEntry(_) => Self::NotFound,
+            Unavailable::AgePlugin(_)
+            | Unavailable::UnsupportedRecipient(_)
+            | Unavailable::OnlyAgeDevices
+            | Unavailable::CheckpointGone(_)
+            | Unavailable::ValueToRewrite(_)
+            | Unavailable::NameTaken(_)
+            | Unavailable::CurrentEpochKeys
+            | Unavailable::DeviceNotEntitled(_)
+            | Unavailable::NamesOnlyKeys
+            | Unavailable::NoRecoveryRecipient => Self::invalid(InvalidReason::Unsupported),
         }
     }
 }
@@ -149,5 +217,49 @@ impl From<pasejo_protocol::Error> for MobileError {
 impl From<uniffi::UnexpectedUniFFICallbackError> for MobileError {
     fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
         Self::key(error.reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pasejo_client::Unavailable;
+    use pasejo_protocol::Id;
+
+    use super::{InvalidReason, MobileError};
+
+    #[test]
+    fn what_a_store_lacks_reaches_the_app_as_a_reason_it_words() {
+        let cases = [
+            (
+                Unavailable::StoreWithoutKeys,
+                MobileError::invalid(InvalidReason::StoreWithoutKeys),
+            ),
+            (
+                Unavailable::NoWrapping,
+                MobileError::invalid(InvalidReason::NotShared),
+            ),
+            (
+                Unavailable::EpochKeys(3),
+                MobileError::invalid(InvalidReason::EpochKeys),
+            ),
+            (
+                Unavailable::DeviceNotActive(Id::random()),
+                MobileError::invalid(InvalidReason::NotApproved),
+            ),
+            (
+                Unavailable::NoSuchEntry("mail".into()),
+                MobileError::NotFound,
+            ),
+            (
+                Unavailable::OnlyAgeDevices,
+                MobileError::invalid(InvalidReason::Unsupported),
+            ),
+        ];
+        for (missing, expected) in cases {
+            assert_eq!(
+                MobileError::from(pasejo_client::Error::Unavailable(missing)),
+                expected
+            );
+        }
     }
 }

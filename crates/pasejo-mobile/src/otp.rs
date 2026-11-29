@@ -5,7 +5,7 @@ use otp_std::{Algorithm, Base, Digits, Period, Secret, Skew, Totp};
 use pasejo_protocol::store::OtpParams;
 use zeroize::Zeroizing;
 
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 
 /// Seconds since the Unix epoch, 0 on a clock set before it.
 pub fn now_seconds() -> u64 {
@@ -27,17 +27,15 @@ pub struct TotpCode {
 /// counter would hand out the same code twice, which RFC 4226 forbids.
 pub fn totp_at(params: &OtpParams, time: u64) -> Result<TotpCode, MobileError> {
     if params.otp_type != "totp" {
-        return Err(MobileError::invalid(
-            "only TOTP codes can be shown on this device",
-        ));
+        return Err(MobileError::invalid(InvalidReason::OnlyTotp));
     }
     let algorithm = match params.algorithm.as_str() {
         "sha1" => Algorithm::Sha1,
         "sha256" => Algorithm::Sha256,
         "sha512" => Algorithm::Sha512,
-        _ => return Err(MobileError::invalid("unknown one-time password algorithm")),
+        _ => return Err(MobileError::invalid(InvalidReason::InvalidOneTimePassword)),
     };
-    let invalid = || MobileError::invalid("invalid one-time password");
+    let invalid = || MobileError::invalid(InvalidReason::InvalidOneTimePassword);
     // otp-std's decode error embeds the secret, so it is replaced.
     let secret = Secret::decode(&params.secret).map_err(|_| invalid())?;
     let base = Base::builder()

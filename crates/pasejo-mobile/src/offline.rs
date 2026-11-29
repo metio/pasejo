@@ -24,7 +24,7 @@ use pasejo_protocol::store::{ObjectPlain, StoreSettings};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 
 /// One sealed value, stored in the device state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +125,7 @@ pub fn seal(
     let recipient = age::x25519::Recipient::from_str(recipient)
         .map_err(|error| MobileError::key(error.to_string()))?;
     let json = Zeroizing::new(
-        serde_json::to_vec(plain).map_err(|error| MobileError::invalid(error.to_string()))?,
+        serde_json::to_vec(plain).map_err(|_| MobileError::invalid(InvalidReason::Unsupported))?,
     );
     let encryptor =
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
