@@ -85,7 +85,24 @@ export function parseRecord(value) {
     signingKey: unb64Fixed(signingKey, 32, "signing key"),
     label,
     protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
+    attestation: attestation(value.attestation),
   };
+}
+
+/**
+ * The hardware attestation a record carries, as `pasejo_protocol::attestation::DeviceAttestation`
+ * reads it. The console keeps it so a record it signs again still carries
+ * it; the server checks the chains.
+ */
+function attestation(value) {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const strings = (list) => Array.isArray(list) && list.every((item) => typeof item === "string");
+  if (typeof value !== "object" || typeof value.platform !== "string" || !strings(value.signing) || !strings(value.agreement)) {
+    throw new EncodingError("device attestation");
+  }
+  return { platform: value.platform, signing: [...value.signing], agreement: [...value.agreement] };
 }
 
 /**

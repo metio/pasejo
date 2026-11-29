@@ -265,6 +265,7 @@ function recordJson(device) {
     signing_key: b64(device.signingKey),
     label: device.label,
     ...(device.protection === undefined ? {} : { protection: device.protection }),
+    ...(device.attestation === undefined ? {} : { attestation: device.attestation }),
   };
 }
 
