@@ -5,12 +5,15 @@
 //! store's recipients, secrets and one-time passwords, encrypted to every
 //! recipient. The CLI and the apps read and write it through this crate, so
 //! both produce the same bytes and merge concurrent edits the same way.
+//! The password generator that fills a secret's first line lives here for
+//! the same reason: both generate under the same rules and defaults.
 //!
 //! The crate carries no user-facing text. Errors and merge conflicts are
 //! data, which callers turn into localized messages.
 
 mod crypto;
 mod error;
+pub mod generator;
 pub mod merge;
 mod model;
 pub mod recipient;
