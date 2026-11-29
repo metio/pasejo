@@ -61,8 +61,10 @@ fn the_console_carries_the_bundled_anchors() {
     if std::env::var_os("PASEJO_WRITE_VECTORS").is_some() {
         std::fs::write(PATH, render()).unwrap();
     }
+    // Git checks the file out with CRLF line endings on Windows, because
+    // .gitattributes marks JavaScript as text.
     assert!(
-        std::fs::read_to_string(PATH).unwrap() == render(),
+        std::fs::read_to_string(PATH).unwrap().replace("\r\n", "\n") == render(),
         "{PATH} differs from the bundled anchors; rerun with PASEJO_WRITE_VECTORS=1"
     );
 }
