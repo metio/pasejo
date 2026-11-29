@@ -30,3 +30,7 @@ regexes = ['''"password": ?"hunter2"''']
 description = "RFC 6238's published SHA-1 test secret, used by the one-time password tests"
 regexTarget = "line"
 regexes = ['''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
+
+[[allowlists]]
+description = "Console test vectors, generated from fixed seeds by crates/pasejo-protocol/tests/vectors.rs; their base64 payloads protect no real data"
+paths = ['''^crates/pasejo-protocol/vectors/console\.json$''']
