@@ -49,7 +49,7 @@ The host decrypts the store on every query and every reveal and cannot ask for a
 
 Every credential the host releases is recorded first in a local release log, and `browser log` prints it. Each entry names the time (UTC), the domain the credential was released for, the store, the secret's name and the calling extension: the `chrome-extension://…` origin for chromium-family browsers, or the add-on id for Firefox, and `-` when the browser's arguments did not reach the host. Passwords, one-time codes and other field values are never written to the log. When an entry cannot be written, the host withholds the credential and answers `release_log_failed`, so no release goes unrecorded. Queries and refused reveals are not logged.
 
-For a store on a pasejo server, the host applies the organization's policies (see `pasejo org policy show`) before it reads anything. A query or reveal a policy refuses, such as one from a release older than the organization's `min_client_version`, is answered with `policy_forbidden`, naming the policy, the reason and who set it, and the extension shows that refusal in its own language. Since this error kind, the host reports protocol version 3, and the extension refuses a host of any other version.
+For a store on a pasejo server, the host applies the organization's policies (see `pasejo org policy show`) before it reads anything. A query or reveal a policy refuses, such as one from a release older than the organization's `min_client_version`, is answered with `policy_forbidden`, naming the policy, the reason and who set it, and the extension shows that refusal in its own language. Since this error kind, the host reports protocol version 3; the extension accepts hosts of versions 2 and 3.
 
 ```console
 $ pasejo browser log
