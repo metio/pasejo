@@ -7,10 +7,10 @@ use crate::browser::matcher::{Credential, Match, find_lookalikes, find_matches};
 use crate::models::password_store::PasswordStore;
 
 /// Wire-format version emitted in `ListStoresResponse::protocol_version`.
-/// The extension refuses to operate against any host that doesn't
-/// report the exact same value, so bumping this number is the
-/// single mechanism we have for signalling a breaking change to the
-/// request or response shapes. Version 2 is the two-phase shape: `query`
+/// The extension refuses to operate against any host whose value it
+/// does not list as supported, so raising this number is the single
+/// mechanism we have for signalling a change to the request or response
+/// shapes. Version 2 is the two-phase shape: `query`
 /// answers with metadata only and `reveal` releases one credential.
 /// Version 3 adds the `policy_forbidden` error, which an extension of
 /// version 2 would not know.
