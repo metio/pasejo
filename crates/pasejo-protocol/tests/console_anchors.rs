@@ -28,12 +28,15 @@ fn list(name: &str, doc: &str, items: &[&str]) -> String {
 
 fn render() -> String {
     [
+        // The rendered file's own license header, kept out of this file's.
+        // REUSE-IgnoreStart
         "// SPDX-FileCopyrightText: The pasejo Authors\n\
          // SPDX-License-Identifier: AGPL-3.0-or-later\n\n\
          // Rendered from crates/pasejo-protocol/src/attestation/roots.rs and\n\
          // revoked.rs by crates/pasejo-protocol/tests/console_anchors.rs, which\n\
          // fails when this file differs; PASEJO_WRITE_VECTORS=1 rewrites it.\n"
             .to_owned(),
+        // REUSE-IgnoreEnd
         list(
             "GOOGLE",
             "The roots of Android Key Attestation, base64 DER.",
