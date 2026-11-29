@@ -36,7 +36,8 @@ jobs:
           echo "count=$(git rev-list --count "$range" -- $PATHS)" >> "$GITHUB_OUTPUT"
         env:
           LAST_RELEASE: ${{ steps.last_release.outputs.tag }}
-          PATHS: src crates Cargo.toml Cargo.lock
+          # pasejo-git is outside the workspace and none of its artifacts.
+          PATHS: src crates Cargo.toml Cargo.lock :(exclude)crates/pasejo-git
       - id: release
         name: Create Release Version
         if: steps.commits.outputs.count > 0
