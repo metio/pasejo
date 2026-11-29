@@ -78,6 +78,7 @@ fn add(
         anyhow::bail!(i18n::error_store_name_already_exists());
     }
 
+    crate::remote::policy::allow_file_store(configuration)?;
     let absolute_path = path::absolute(store_path)?;
 
     if absolute_path.is_dir() {

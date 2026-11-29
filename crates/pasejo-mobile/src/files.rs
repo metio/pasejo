@@ -120,6 +120,9 @@ pub struct FileRecipient {
 #[derive(uniffi::Object)]
 pub struct FileStores {
     files: Mutex<BTreeMap<String, OpenFile>>,
+    /// Whether the policy of the organization this device is signed in to
+    /// allows file stores; `true` while it is signed in to none.
+    allowed: Mutex<bool>,
 }
 
 impl FileStores {
@@ -145,6 +148,25 @@ impl FileStores {
         let view = opened.view(&id);
         self.lock_files().insert(id, opened);
         view
+    }
+
+    /// Refuses while the organization's policy forbids file stores.
+    fn require_allowed(&self) -> Result<(), MobileError> {
+        if *self
+            .allowed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Ok(())
+        } else {
+            Err(MobileError::Policy {
+                denial: crate::policy::PolicyDenial {
+                    key: "file_stores_allowed".into(),
+                    reason: crate::policy::PolicyReason::Forbidden,
+                    source: None,
+                },
+            })
+        }
     }
 
     fn lock_files(&self) -> MutexGuard<'_, BTreeMap<String, OpenFile>> {
@@ -228,7 +250,23 @@ impl FileStores {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             files: Mutex::new(BTreeMap::new()),
+            allowed: Mutex::new(true),
         })
+    }
+
+    /// Follows the effective policy of the organization this device is
+    /// signed in to, as [`crate::Device::policy`] returns it, or none. While
+    /// it forbids file stores, `open`, `create` and `save` are refused and
+    /// the stores already open are locked.
+    pub fn set_policy(&self, organization: Option<crate::policy::PolicyView>) {
+        let allowed = organization.is_none_or(|policy| policy.file_stores_allowed);
+        *self
+            .allowed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = allowed;
+        if !allowed {
+            self.lock();
+        }
     }
 
     /// Decrypts the file's `bytes` with the device's key and keeps the store
@@ -246,6 +284,7 @@ impl FileStores {
         bytes: Vec<u8>,
         identity: Arc<dyn KeyAgreement>,
     ) -> Result<StoreView, MobileError> {
+        self.require_allowed()?;
         let device = recipient(identity.public_key())?;
         let store = decrypt(&bytes, identity)?;
         Ok(self.keep(id, label, bytes, store, device))
@@ -266,6 +305,7 @@ impl FileStores {
         device_name: String,
         identity: Arc<dyn KeyAgreement>,
     ) -> Result<Vec<u8>, MobileError> {
+        self.require_allowed()?;
         let device = recipient(identity.public_key())?;
         let mut store = PasswordStore::default();
         store.recipients.push(pasejo_store::Recipient {
@@ -633,6 +673,7 @@ impl FileStores {
         current: Vec<u8>,
         identity: Option<Arc<dyn KeyAgreement>>,
     ) -> Result<SaveOutcome, MobileError> {
+        self.require_allowed()?;
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         opened.pending = None;
@@ -1420,5 +1461,62 @@ mod tests {
             files.refresh("g".into(), encrypt(&base), Arc::clone(&phone.key)),
             Err(MobileError::NotFound)
         );
+    }
+
+    fn forbidding() -> crate::policy::PolicyView {
+        crate::policy::view(&pasejo_protocol::policy::Policy {
+            file_stores_allowed: false,
+            ..pasejo_protocol::policy::Policy::default()
+        })
+    }
+
+    fn refused_by_policy(result: Result<impl std::fmt::Debug, MobileError>) {
+        match result {
+            Err(MobileError::Policy { denial }) => {
+                assert_eq!(denial.key, "file_stores_allowed");
+                assert_eq!(denial.reason, crate::policy::PolicyReason::Forbidden);
+            }
+            other => panic!("expected a policy refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_organization_forbidding_file_stores_refuses_open_create_and_save() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[("a", "1")]));
+        files
+            .set_secret("f".into(), "b".into(), "2".into())
+            .unwrap();
+        files.set_policy(Some(forbidding()));
+        assert!(!files.unlocked());
+        refused_by_policy(files.save("f".into(), bytes.clone(), Some(Arc::clone(&phone.key))));
+        refused_by_policy(files.open(
+            "f".into(),
+            "personal".into(),
+            bytes.clone(),
+            Arc::clone(&phone.key),
+        ));
+        refused_by_policy(files.create(
+            "g".into(),
+            "new".into(),
+            "phone".into(),
+            Arc::clone(&phone.key),
+        ));
+        files.set_policy(Some(crate::policy::view(
+            &pasejo_protocol::policy::Policy::default(),
+        )));
+        files
+            .open(
+                "f".into(),
+                "personal".into(),
+                bytes.clone(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        files.set_policy(Some(forbidding()));
+        files.set_policy(None);
+        files
+            .open("f".into(), "personal".into(), bytes, Arc::clone(&phone.key))
+            .unwrap();
     }
 }

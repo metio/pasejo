@@ -96,6 +96,7 @@ pub struct PolicyView {
     /// The longest a copied value stays on the clipboard, in seconds.
     pub clipboard_clear_seconds: Option<u32>,
     pub export_allowed: bool,
+    pub file_stores_allowed: bool,
     pub offline_reads: bool,
     /// `any`, `verified` or `hardware`.
     pub key_protection: String,
@@ -161,6 +162,7 @@ pub fn view(policy: &Policy) -> PolicyView {
         clipboard_allowed: policy.clipboard_allowed,
         clipboard_clear_seconds: policy.clipboard_clear_seconds,
         export_allowed: policy.export_allowed,
+        file_stores_allowed: policy.file_stores_allowed,
         offline_reads: policy.offline_reads,
         key_protection: policy.key_protection.as_str().to_owned(),
         min_client_version: policy.min_client_version.map(|version| version.to_string()),

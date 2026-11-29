@@ -123,6 +123,14 @@ fn values(policy: &Policy) -> Vec<(&'static str, String)> {
             optional(policy.clipboard_clear_seconds),
         ),
         ("export_allowed", policy.export_allowed.to_string()),
+        (
+            "file_stores_allowed",
+            policy.file_stores_allowed.to_string(),
+        ),
+        (
+            "stdout_reveal_allowed",
+            policy.stdout_reveal_allowed.to_string(),
+        ),
         ("offline_reads", policy.offline_reads.to_string()),
         (
             "device_approval",

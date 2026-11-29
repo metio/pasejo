@@ -256,6 +256,7 @@ fn open<'a>(
             remote: Some(Box::new(opened)),
         });
     }
+    crate::remote::policy::allow_file_store(configuration)?;
     let lock = acquire_store_lock(registration.path())?;
     let hooks = HookExecutor::new(configuration, registration, offline);
     let store = if create && !registration.path().exists() {

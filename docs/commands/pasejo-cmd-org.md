@@ -68,10 +68,14 @@ Organization policies restrict what devices may do with the secrets of the organ
 | `clipboard_allowed` | `true` or `false` | `secret show --clip` and `otp show --clip` are refused when `false`. |
 | `clipboard_clear_seconds` | 5 to 3600 | A copied value is cleared after at most this many seconds, whatever `clipboard_timeout` says. |
 | `export_allowed` | `true` or `false` | `export bitwarden` and `store decrypt` are refused when `false`. |
+| `file_stores_allowed` | `true` or `false` | When `false`, an installation holding one of the organization's stores refuses to add, open or write file stores, and the Android app locks and refuses its store files. The CLI judges from the organization's log as it last fetched it, so it works offline. |
+| `stdout_reveal_allowed` | `true` or `false` | When `false`, `secret show` refuses to print a value and asks for `--clip`; `exec`, `secret resolve` and machine users are not affected. |
 | `min_client_version` | a release such as `2026.12.7` | Older releases refuse every action on the organization's stores and every change to the organization, and ask for an upgrade. A build from source reports `1.0.0`. |
 | `key_protection` | `any`, `verified` or `hardware` | Reading a value needs identities protected by a passphrase or a hardware key (`verified`), or kept on a hardware key such as a YubiKey through an age plugin (`hardware`). The server refuses to enroll a device that falls short, devices enrolled before the policy tightened receive no keys of new epochs, and `org actions` lists them for replacement. Machine users are exempt. |
 | `unlock_max_seconds` | 10 to 86400 | Caps how long the mobile app keeps a store unlocked; the CLI unlocks for one command at a time. |
 | `approval_compare` | `true` or `false` | Approving a device needs its fingerprint compared, which `org approve` always does. |
+
+The server enforces `allowed_networks`, a list of CIDR ranges set with `--server`: `org policy set --server 'allowed_networks=["10.0.0.0/8", "2001:db8::/32"]'`. Requests concerning the organization from other addresses are refused, a sign-in is refused when every organization of the person excludes its address, and the server refuses ranges that exclude the address the change comes from. Behind a reverse proxy, the server needs the proxy in `trusted_proxies` to see client addresses.
 
 A device declares how its identity is protected when `org create` or `org join` enrolls it: `hardware` when every global identity is an age plugin identity, `passphrase` when one is passphrase-protected, `file` otherwise. A device enrolled by an older release counts as `file`. The declaration is a claim the server cannot check.
 
