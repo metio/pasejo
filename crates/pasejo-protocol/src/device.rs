@@ -56,6 +56,10 @@ pub struct DeviceRecord {
         deserialize_with = "known_protection"
     )]
     pub protection: Option<Protection>,
+    /// The hardware attestation of the device's keys, which every approver
+    /// can re-check against the bundled roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<crate::attestation::DeviceAttestation>,
 }
 
 fn known_protection<'de, D: serde::Deserializer<'de>>(
@@ -139,6 +143,23 @@ pub fn validate_recipient(kind: DeviceKind, recipient: &str) -> Result<(), Error
     }
 }
 
+/// The X25519 public key behind `recipient`: an HPKE device's key, or the
+/// key of an `age1` recipient. SSH and plugin recipients have none.
+#[must_use]
+pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
+    let bytes = match kind {
+        DeviceKind::Hpke => unb64(recipient).ok()?,
+        DeviceKind::Age => {
+            let (hrp, data) = bech32::decode(recipient).ok()?;
+            if !hrp.as_str().eq_ignore_ascii_case("age") {
+                return None;
+            }
+            data
+        }
+    };
+    bytes.try_into().ok()
+}
+
 /// See [`DeviceRecord::fingerprint`].
 #[must_use]
 pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &[u8; 32]) -> String {
@@ -212,6 +233,7 @@ mod tests {
             signing_key: Fixed([1; 32]),
             label: "laptop".into(),
             protection: None,
+            attestation: None,
         }
     }
 

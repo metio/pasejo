@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! A test authority issuing Android-shaped attestation chains for keys a
+//! test holds, so consumers can test enrollments without a phone.
+
+#![allow(clippy::missing_panics_doc, clippy::unwrap_used, clippy::expect_used)]
+
+use std::str::FromStr;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use p256::ecdsa::{DerSignature, SigningKey};
+use x509_cert::builder::{Builder, CertificateBuilder, Profile};
+use x509_cert::der::asn1::{Any, BitString, ObjectIdentifier, UtcTime};
+use x509_cert::der::{Decode, Encode};
+use x509_cert::ext::{AsExtension, Extension};
+use x509_cert::name::{Name, RdnSequence};
+use x509_cert::serial_number::SerialNumber;
+use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
+use x509_cert::time::{Time, Validity};
+
+use super::{Anchors, BootState, SecurityLevel};
+
+/// The key a leaf certificate attests.
+#[derive(Debug, Clone, Copy)]
+pub enum LeafKey {
+    Ed25519([u8; 32]),
+    X25519([u8; 32]),
+}
+
+/// What the leaf's key description reports.
+#[derive(Debug, Clone)]
+pub struct Description {
+    pub security: SecurityLevel,
+    /// 0 for a key generated in the key store, 2 for an imported one.
+    pub origin: u64,
+    /// The verified boot key, whether the bootloader is locked, and the
+    /// boot state.
+    pub boot: Option<(Vec<u8>, bool, BootState)>,
+}
+
+impl Description {
+    /// A key generated in a trusted environment of a phone that booted the
+    /// manufacturer's system.
+    #[must_use]
+    pub fn verified() -> Self {
+        Self {
+            security: SecurityLevel::TrustedEnvironment,
+            origin: 0,
+            boot: Some((vec![7; 32], true, BootState::Verified)),
+        }
+    }
+}
+
+/// A root that signs leaves directly.
+pub struct Authority {
+    key: SigningKey,
+    root: Vec<u8>,
+}
+
+impl Default for Authority {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct KeyDescription(Any);
+
+impl x509_cert::der::FixedTag for KeyDescription {
+    const TAG: x509_cert::der::Tag = x509_cert::der::Tag::Sequence;
+}
+
+impl x509_cert::der::EncodeValue for KeyDescription {
+    fn value_len(&self) -> x509_cert::der::Result<x509_cert::der::Length> {
+        self.0.value_len()
+    }
+
+    fn encode_value(&self, writer: &mut impl x509_cert::der::Writer) -> x509_cert::der::Result<()> {
+        self.0.encode_value(writer)
+    }
+}
+
+impl x509_cert::der::oid::AssociatedOid for KeyDescription {
+    const OID: ObjectIdentifier = ObjectIdentifier::new_unwrap(super::KEY_DESCRIPTION);
+}
+
+impl AsExtension for KeyDescription {
+    fn critical(&self, _subject: &Name, _extensions: &[Extension]) -> bool {
+        false
+    }
+}
+
+fn length(len: usize) -> Vec<u8> {
+    if len < 0x80 {
+        vec![u8::try_from(len).unwrap()]
+    } else {
+        let bytes: Vec<u8> = len
+            .to_be_bytes()
+            .into_iter()
+            .skip_while(|byte| *byte == 0)
+            .collect();
+        let mut out = vec![0x80 | u8::try_from(bytes.len()).unwrap()];
+        out.extend(bytes);
+        out
+    }
+}
+
+fn tlv(tag: &[u8], content: &[u8]) -> Vec<u8> {
+    let mut out = tag.to_vec();
+    out.extend(length(content.len()));
+    out.extend_from_slice(content);
+    out
+}
+
+fn integer(tag: u8, value: u64) -> Vec<u8> {
+    let mut bytes: Vec<u8> = value
+        .to_be_bytes()
+        .into_iter()
+        .skip_while(|byte| *byte == 0)
+        .collect();
+    if bytes.first().is_none_or(|byte| byte & 0x80 != 0) {
+        bytes.insert(0, 0);
+    }
+    tlv(&[tag], &bytes)
+}
+
+const fn level(security: SecurityLevel) -> u64 {
+    match security {
+        SecurityLevel::Software => 0,
+        SecurityLevel::TrustedEnvironment => 1,
+        SecurityLevel::StrongBox => 2,
+    }
+}
+
+/// The DER of a `KeyDescription` reporting `description`.
+fn key_description(description: &Description, challenge: &[u8]) -> Vec<u8> {
+    let mut hardware = tlv(&[0xbf, 0x85, 0x3e], &integer(0x02, description.origin));
+    if let Some((key, locked, state)) = &description.boot {
+        let state = match state {
+            BootState::Verified => 0,
+            BootState::SelfSigned => 1,
+            BootState::Unverified => 2,
+            BootState::Failed => 3,
+        };
+        let mut root = tlv(&[0x04], key);
+        root.extend(tlv(&[0x01], &[if *locked { 0xff } else { 0x00 }]));
+        root.extend(integer(0x0a, state));
+        root.extend(tlv(&[0x04], &[0; 32]));
+        hardware.extend(tlv(&[0xbf, 0x85, 0x40], &tlv(&[0x30], &root)));
+    }
+    let mut fields = integer(0x02, 300);
+    fields.extend(integer(0x0a, level(description.security)));
+    fields.extend(integer(0x02, 300));
+    fields.extend(integer(0x0a, level(description.security)));
+    fields.extend(tlv(&[0x04], challenge));
+    fields.extend(tlv(&[0x04], &[]));
+    fields.extend(tlv(&[0x30], &[]));
+    fields.extend(tlv(&[0x30], &hardware));
+    tlv(&[0x30], &fields)
+}
+
+fn validity(from: u64, until: u64) -> Validity {
+    Validity {
+        not_before: Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(from)).unwrap()),
+        not_after: Time::UtcTime(UtcTime::from_unix_duration(Duration::from_secs(until)).unwrap()),
+    }
+}
+
+impl Authority {
+    /// A fresh root key.
+    #[must_use]
+    pub fn new() -> Self {
+        let key = SigningKey::random(&mut rand_core::OsRng);
+        let spki = SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).unwrap();
+        let builder = CertificateBuilder::new(
+            Profile::Root,
+            SerialNumber::from(1u32),
+            validity(0, 2_493_072_000),
+            Name::from_str("CN=pasejo test attestation root").unwrap(),
+            spki,
+            &key,
+        )
+        .unwrap();
+        let root = builder.build::<DerSignature>().unwrap().to_der().unwrap();
+        Self { key, root }
+    }
+
+    /// Anchors trusting this authority alone.
+    #[must_use]
+    pub fn anchors(&self) -> Anchors {
+        let root = x509_cert::Certificate::from_der(&self.root).unwrap();
+        Anchors {
+            roots: vec![
+                root.tbs_certificate
+                    .subject_public_key_info
+                    .to_der()
+                    .unwrap(),
+            ],
+            revoked: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// A chain (leaf, root) attesting `key` as `description` says, valid
+    /// from `from` to `until` (seconds since the Unix epoch).
+    #[must_use]
+    pub fn chain(
+        &self,
+        key: LeafKey,
+        description: &Description,
+        from: u64,
+        until: u64,
+    ) -> Vec<String> {
+        let (oid, raw) = match key {
+            LeafKey::Ed25519(raw) => (super::ED25519, raw),
+            LeafKey::X25519(raw) => (super::X25519, raw),
+        };
+        let spki = SubjectPublicKeyInfoOwned {
+            algorithm: AlgorithmIdentifierOwned {
+                oid: ObjectIdentifier::new_unwrap(oid),
+                parameters: None,
+            },
+            subject_public_key: BitString::from_bytes(&raw).unwrap(),
+        };
+        let issuer = x509_cert::Certificate::from_der(&self.root)
+            .unwrap()
+            .tbs_certificate
+            .subject;
+        let mut builder = CertificateBuilder::new(
+            Profile::Leaf {
+                issuer,
+                enable_key_agreement: matches!(key, LeafKey::X25519(_)),
+                enable_key_encipherment: false,
+            },
+            SerialNumber::from(1u32),
+            validity(from, until),
+            Name::from(RdnSequence::from_str("CN=Android Keystore Key").unwrap()),
+            spki,
+            &self.key,
+        )
+        .unwrap();
+        let description = Any::from_der(&key_description(description, b"pasejo")).unwrap();
+        builder.add_extension(&KeyDescription(description)).unwrap();
+        let leaf = builder.build::<DerSignature>().unwrap().to_der().unwrap();
+        vec![STANDARD.encode(leaf), STANDARD.encode(&self.root)]
+    }
+}

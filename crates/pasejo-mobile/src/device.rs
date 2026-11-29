@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use pasejo_client::keys::KeyRing;
 use pasejo_client::session::AppLogin;
 use pasejo_client::store::{Kind, Snapshot};
@@ -113,6 +115,10 @@ struct State {
     /// enrolls.
     #[serde(default)]
     protection: Option<Protection>,
+    /// The hardware attestation of the device keys, which goes into the
+    /// enrollment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
     /// The server operator's policy layer, as the server last published it,
     /// so it also holds while the server cannot be reached.
     #[serde(default)]
@@ -198,6 +204,7 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         recipient: state.recipient.clone(),
         label: state.label.clone(),
         protection: state.protection,
+        attestation: state.attestation.clone(),
     };
     let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots)
         .identify_as(pasejo_protocol::api::ClientKind::Mobile);
@@ -664,6 +671,7 @@ impl Device {
             journal: BTreeMap::new(),
             login: None,
             protection: None,
+            attestation: None,
             operator: BTreeMap::new(),
         };
         Ok(Arc::new(Self {
@@ -1018,6 +1026,22 @@ impl Device {
         let mut inner = self.lock_inner();
         inner.state.protection = Some(tier.protection());
         inner.client.device.protection = Some(tier.protection());
+    }
+
+    /// Attaches the Android Key Attestation chains of the device keys, each
+    /// leaf first, as the key store returns them. They go into the
+    /// enrollment, so call it before [`Device::join`]; an organization
+    /// requiring an attestation refuses a device without one.
+    pub fn attest(&self, signing_chain: Vec<Vec<u8>>, agreement_chain: Vec<Vec<u8>>) {
+        let encode = |chain: Vec<Vec<u8>>| chain.iter().map(|der| STANDARD.encode(der)).collect();
+        let attestation = pasejo_protocol::attestation::DeviceAttestation {
+            platform: "android".to_owned(),
+            signing: encode(signing_chain),
+            agreement: encode(agreement_chain),
+        };
+        let mut inner = self.lock_inner();
+        inner.state.attestation = Some(attestation.clone());
+        inner.client.device.attestation = Some(attestation);
     }
 
     /// Sets the policy layer of the phone's managed configuration, which

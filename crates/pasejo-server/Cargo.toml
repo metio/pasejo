@@ -45,6 +45,6 @@ ed25519-dalek = { version = "2.2.0", features = ["rand_core", "pkcs8"] }
 pasejo-bridge = { path = "../pasejo-bridge" }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-mobile = { path = "../pasejo-mobile" }
-pasejo-protocol = { path = "../pasejo-protocol" }
+pasejo-protocol = { path = "../pasejo-protocol", features = ["testing"] }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 tempfile = { version = "3.23.0" }

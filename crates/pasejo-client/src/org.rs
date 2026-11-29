@@ -205,6 +205,7 @@ impl Client {
             recipient: self.device.recipient.clone(),
             label: self.device.label.clone(),
             protection: self.device.protection,
+            attestation: self.device.attestation.clone(),
         };
         let _: serde_json::Value =
             self.call("POST", &format!("/v1/orgs/{org}/enrollments"), &request)?;

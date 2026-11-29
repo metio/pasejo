@@ -9,6 +9,7 @@
 //! over them; they keep the [`Device`] state encrypted at rest and contain no
 //! protocol logic.
 
+mod attestation;
 mod device;
 mod error;
 mod files;
@@ -20,6 +21,7 @@ mod offline;
 mod otp;
 mod policy;
 
+pub use attestation::{AttestationReport, attestation_report};
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
 pub use error::{FileRefusal, InvalidReason, MobileError, PasswordRefusal};
 pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};

@@ -47,6 +47,8 @@ pub struct DeviceIdentity {
     pub label: String,
     /// How the device protects its identity, declared when it enrolls.
     pub protection: Option<pasejo_protocol::policy::Protection>,
+    /// The hardware attestation of the device's keys, if it has one.
+    pub attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
 }
 
 impl DeviceIdentity {
@@ -61,6 +63,7 @@ impl DeviceIdentity {
             signing_key: Fixed(self.signer.verifying_key()),
             label: self.label.clone(),
             protection: self.protection,
+            attestation: self.attestation.clone(),
         }
     }
 
@@ -424,6 +427,7 @@ mod tests {
             recipient: String::new(),
             label: "test".into(),
             protection: None,
+            attestation: None,
         };
         Client::new(base, device, Arc::new(|| 0), DEFAULT_TIMEOUT)
     }

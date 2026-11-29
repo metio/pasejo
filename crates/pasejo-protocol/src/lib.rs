@@ -8,6 +8,7 @@
 //! every format implemented here.
 
 pub mod api;
+pub mod attestation;
 pub mod checkpoint;
 pub mod crypto;
 pub mod device;

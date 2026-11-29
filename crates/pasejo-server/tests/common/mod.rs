@@ -247,6 +247,9 @@ pub struct Options {
     pub extra: String,
     /// Top-level TOML keys, placed before any table.
     pub top: String,
+    /// The anchors device attestations are checked against, in place of
+    /// Google's.
+    pub attestation: Option<pasejo_protocol::attestation::Anchors>,
 }
 
 impl Default for Options {
@@ -256,6 +259,7 @@ impl Default for Options {
             break_glass: true,
             extra: String::new(),
             top: String::new(),
+            attestation: None,
         }
     }
 }
@@ -340,13 +344,16 @@ impl Harness {
         let config = Config::parse(&text).unwrap();
         let db = Db::connect(&config.database_url).await.unwrap();
         db.migrate().await.unwrap();
-        let state = AppState::new(
+        let mut state = AppState::new(
             config,
             db,
             ServerKeys::derive(&MASTER_KEY),
             Arc::new(Clock::default()),
         )
         .unwrap();
+        if let Some(anchors) = options.attestation.clone() {
+            state = state.with_attestation_anchors(anchors);
+        }
         let router = pasejo_server::app::router(state.clone())
             .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move {
@@ -768,6 +775,7 @@ impl Member {
             signing_key: Fixed(client.key.verifying_key().to_bytes()),
             label: "laptop".into(),
             protection: None,
+            attestation: None,
         };
         Self {
             client,
@@ -812,6 +820,7 @@ impl Member {
                     recipient: self.record.recipient.clone(),
                     label: self.record.label.clone(),
                     protection: self.record.protection,
+                    attestation: self.record.attestation.clone(),
                 },
             )
             .await

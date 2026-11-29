@@ -269,6 +269,15 @@ async fn append_entry(
         Ok(()) => crate::policy::admit_machine(state, &entry).await,
         Err(error) => Err(error),
     };
+    let admitted = match admitted {
+        Ok(()) if matches!(entry.body, Body::DeviceAdd { .. }) => {
+            match state.logs.get(&state.db, org).await {
+                Ok(log) => crate::policy::admit_attestation(state, &log, &entry),
+                Err(error) => Err(error),
+            }
+        }
+        other => other,
+    };
     let result = match admitted {
         Ok(()) => {
             state
@@ -354,6 +363,7 @@ pub async fn propose(
     crate::policy::admit(&entry, &access.log, &crate::policy::operator(&state.config))?;
     crate::policy::admit_network(&entry, authed.ctx.ip)?;
     crate::policy::admit_machine(&state, &entry).await?;
+    crate::policy::admit_attestation(&state, &access.log, &entry)?;
     let proposal = Proposal {
         id: Id::random(),
         entry: request.entry,
@@ -492,7 +502,7 @@ pub async fn cosign(
 /// Fails when the database does.
 pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enrollment>> {
     let log = state.logs.get(&state.db, org).await?;
-    let rows = sqlx::query(state.db.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
+    let rows = sqlx::query(state.db.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
         .bind(org.to_string())
         .fetch_all(state.db.pool())
         .await?;
@@ -521,6 +531,9 @@ pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enr
             protection: row
                 .try_get::<Option<String>, _>("protection")?
                 .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
+            attestation: row
+                .try_get::<Option<String>, _>("attestation")?
+                .and_then(|text| serde_json::from_str(&text).ok()),
         };
         enrollments.push(Enrollment {
             fingerprint: record.fingerprint(),
@@ -550,6 +563,45 @@ fn declared_protection(
     }
 }
 
+/// The record an enrollment request describes, once it passes the
+/// organization's `key_protection` and `attestation_required`.
+fn enrollment_record(
+    state: &AppState,
+    authed: &Authed,
+    access: &OrgAccess,
+    user: Id,
+) -> ApiResult<DeviceRecord> {
+    let request: EnrollmentRequest = authed.json()?;
+    let record = DeviceRecord {
+        id: request.id,
+        user,
+        kind: request.kind,
+        recipient: request.recipient,
+        signing_key: authed.session.signing_key,
+        label: request.label,
+        protection: declared_protection(authed, request.protection)?,
+        attestation: request.attestation,
+    };
+    record.validate()?;
+    let effective = crate::policy::effective(state, &access.log);
+    if !effective.admits(&record) {
+        return Err(ApiError::policy(
+            "key_protection",
+            format!(
+                "the device's key protection falls short of {}",
+                effective.key_protection.as_str()
+            ),
+        ));
+    }
+    crate::policy::require_attestation(
+        &crate::policy::attestation_policy(&state.config, &access.log),
+        &state.attestation,
+        &record,
+        state.now() / 1000,
+    )?;
+    Ok(record)
+}
+
 /// `POST /v1/orgs/{org}/enrollments`
 pub async fn enroll(
     State(state): State<AppState>,
@@ -567,27 +619,7 @@ pub async fn enroll(
             "your account is deactivated in this organization",
         ));
     }
-    let request: EnrollmentRequest = authed.json()?;
-    let record = DeviceRecord {
-        id: request.id,
-        user,
-        kind: request.kind,
-        recipient: request.recipient,
-        signing_key: authed.session.signing_key,
-        label: request.label,
-        protection: declared_protection(&authed, request.protection)?,
-    };
-    record.validate()?;
-    let effective = crate::policy::effective(&state, &access.log);
-    if !effective.admits(&record) {
-        return Err(ApiError::policy(
-            "key_protection",
-            format!(
-                "the device's key protection falls short of {}",
-                effective.key_protection.as_str()
-            ),
-        ));
-    }
+    let record = enrollment_record(&state, &authed, &access, user)?;
     if access.log.state().devices.contains_key(&record.id) {
         return Err(ApiError::new(
             ErrorCode::Conflict,
@@ -595,7 +627,7 @@ pub async fn enroll(
         ));
     }
     let now = state.now();
-    let inserted = sqlx::query(state.db.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"))
+    let inserted = sqlx::query(state.db.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"))
         .bind(org.to_string())
         .bind(record.id.to_string())
         .bind(user.to_string())
@@ -605,6 +637,14 @@ pub async fn enroll(
         .bind(record.label.clone())
         .bind(to_i64(now))
         .bind(record.protection.map(|protection| protection.as_str().to_owned()))
+        .bind(
+            record
+                .attestation
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| ApiError::bad_request("the attestation cannot be stored"))?,
+        )
         .execute(state.db.pool())
         .await;
     match inserted {

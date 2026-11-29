@@ -21,7 +21,7 @@ The CLI's signing key lives in a file even with a YubiKey identity, so a CLI att
 ## Protocol
 
 - `DeviceRecord` gains an optional `attestation`: per key, the chain as DER certificates in base64 and the platform (`android`, `yubikey-piv`). The enrollment request carries it, and `device.add` signs it with the record, so the log holds the evidence and every approver can re-check it.
-- A pure verifier in `pasejo-protocol` checks a chain against bundled roots and answers an `Attested { protection, verified_boot: Option<BootState> }`. It needs a time, which the caller passes, because attestation certificates expire. Bundled roots age with the binary, as the public suffix list does.
+- A pure verifier in `pasejo-protocol` (`attestation`) checks a chain against bundled roots and Google's revocation list and answers an `Attested` with the security level, the leaf key and the root of trust. It needs a time, which the caller passes, because attestation certificates expire. The bundled roots and revocation list age with the binary, as the public suffix list does. The `testing` feature adds a test authority that issues chains for keys a test holds; chains recorded on a Pixel 9a running GrapheneOS pin the parser to what hardware emits.
 - `Attested::protection` replaces the declared protection wherever both exist; a declaration the chain contradicts is refused.
 
 ## Keys
@@ -31,7 +31,7 @@ The CLI's signing key lives in a file even with a YubiKey identity, so a CLI att
 | `attestation_required` | `none`, `hardware`, `verified_boot` | `none` | `server` | the server refuses enrollments and `device.add` appends of persons' devices without a chain that proves the level; approving clients verify the chain before signing |
 | `attestation_max_age_seconds` | 3600 to 31536000 | none | `server` | the server lists devices whose last attestation is older under the pending action `replace-device`, as it lists devices short of `key_protection` |
 
-`verified_boot` needs `hardware` plus a verified boot state of `verified`, or of `self-signed` with a boot key the organization accepts. The accepted keys are an open question: GrapheneOS's published keys could be bundled, or the organization could list keys in a further policy value.
+`verified_boot` needs `hardware` plus a locked bootloader and a verified boot state of `verified`, or of `self-signed` with a boot key the organization accepts. The maintainer decided on 2026-11-29 that the default is the strictest reading, which accepts only the manufacturer's verified boot, and that organizations adjust it: `attestation_boot_keys` (server scope, 1 to 32 SHA-256 digests in lowercase hexadecimal) lists the self-signed boot keys an organization accepts, such as GrapheneOS's for the phones it uses. The operator may set both keys; the stricter level and the union of the boot keys apply.
 
 Re-attestation without a new device needs a log entry that replaces a device's attestation, signed by the device itself and checked like enrollment. It is the one part that needs a new entry kind, so it waits until `attestation_max_age_seconds` is scheduled.
 

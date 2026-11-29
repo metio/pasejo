@@ -85,6 +85,9 @@ async fn the_server_refuses_policies_it_does_not_know_or_cannot_parse() {
     for (key, scope, value) in [
         ("org_future", Scope::Client, json!(true)),
         ("allowed_networks", Scope::Server, json!(["not a network"])),
+        ("attestation_required", Scope::Server, json!("always")),
+        ("attestation_boot_keys", Scope::Server, json!([])),
+        ("attestation_boot_keys", Scope::Server, json!(["ABCD"])),
         ("clipboard_clear_seconds", Scope::Client, json!(2)),
         ("clipboard_allowed", Scope::Server, json!(false)),
     ] {
@@ -106,7 +109,7 @@ async fn the_server_refuses_policies_it_does_not_know_or_cannot_parse() {
         .filter(|event| event.action == "log.append" && event.outcome == "denied")
         .filter_map(|event| event.detail.as_deref())
         .collect();
-    assert_eq!(refused.len(), 4, "{refused:?}");
+    assert_eq!(refused.len(), 7, "{refused:?}");
     assert!(
         refused[0].starts_with("org.policy: set org_future: ")
             && refused[0].contains("the policy org_future is unknown"),
@@ -665,4 +668,184 @@ async fn a_refused_request_from_outside_the_allowed_networks_is_audited() {
             && event.detail.as_deref() == Some(&format!("GET {stores} 403 policy"))),
         "{events:?}"
     );
+}
+
+mod attestation {
+    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::{BootState, DeviceAttestation};
+    use pasejo_protocol::device::agreement_key;
+
+    use super::*;
+
+    const DAY: u64 = 86_400;
+
+    /// An attestation of `member`'s device keys, as `description` says.
+    fn attest(
+        authority: &Authority,
+        harness: &Harness,
+        member: &common::Member,
+        description: &Description,
+    ) -> DeviceAttestation {
+        let now = harness.now() / 1000;
+        let agreement = agreement_key(member.record.kind, &member.record.recipient).unwrap();
+        DeviceAttestation {
+            platform: "android".into(),
+            signing: authority.chain(
+                LeafKey::Ed25519(member.record.signing_key.0),
+                description,
+                now - DAY,
+                now + DAY,
+            ),
+            agreement: authority.chain(
+                LeafKey::X25519(agreement),
+                description,
+                now - DAY,
+                now + DAY,
+            ),
+        }
+    }
+
+    async fn harness(authority: &Authority) -> Harness {
+        Harness::start_with(Options {
+            attestation: Some(authority.anchors()),
+            ..Options::default()
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_enrollment_without_the_required_attestation_is_refused() {
+        let authority = Authority::new();
+        let harness = harness(&authority).await;
+        let alice = harness.member("alice").await;
+        let org = harness.org(&alice, Settings::default()).await;
+        alice
+            .append(
+                org,
+                patch(
+                    &[("attestation_required", Scope::Server, json!("hardware"))],
+                    &[],
+                ),
+            )
+            .await
+            .ok::<Appended>();
+
+        let mut bob = harness.member("bob").await;
+        refused_by(&bob.enroll(org).await, "attestation_required");
+
+        let carol = harness.member("carol").await;
+        bob.record.attestation = Some(attest(
+            &authority,
+            &harness,
+            &carol,
+            &Description::verified(),
+        ));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+
+        let software = Description {
+            security: pasejo_protocol::attestation::SecurityLevel::Software,
+            origin: 0,
+            boot: None,
+        };
+        bob.record.attestation = Some(attest(&authority, &harness, &bob, &software));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+
+        bob.record.attestation = Some(attest(&authority, &harness, &bob, &Description::verified()));
+        bob.enroll(org).await.ok::<Value>();
+        alice
+            .append(
+                org,
+                Body::MemberRole {
+                    user: bob.user(),
+                    role: RoleChange::Member,
+                },
+            )
+            .await
+            .ok::<Appended>();
+        let mut stripped = bob.record.clone();
+        stripped.attestation = None;
+        refused_by(
+            &alice
+                .append(org, Body::DeviceAdd { device: stripped })
+                .await,
+            "attestation_required",
+        );
+        alice
+            .append(
+                org,
+                Body::DeviceAdd {
+                    device: bob.record.clone(),
+                },
+            )
+            .await
+            .ok::<Appended>();
+        assert!(
+            alice.log(org).await.state().devices[&bob.record.id]
+                .record
+                .attestation
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_self_signed_boot_counts_only_with_a_boot_key_the_organization_accepts() {
+        let authority = Authority::new();
+        let harness = harness(&authority).await;
+        let alice = harness.member("alice").await;
+        let org = harness.org(&alice, Settings::default()).await;
+        alice
+            .append(
+                org,
+                patch(
+                    &[(
+                        "attestation_required",
+                        Scope::Server,
+                        json!("verified_boot"),
+                    )],
+                    &[],
+                ),
+            )
+            .await
+            .ok::<Appended>();
+        let grapheneos = [9u8; 32];
+        let self_signed = Description {
+            boot: Some((grapheneos.to_vec(), true, BootState::SelfSigned)),
+            ..Description::verified()
+        };
+        let unlocked = Description {
+            boot: Some((vec![7; 32], false, BootState::Unverified)),
+            ..Description::verified()
+        };
+
+        let mut bob = harness.member("bob").await;
+        bob.record.attestation = Some(attest(&authority, &harness, &bob, &unlocked));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+        bob.record.attestation = Some(attest(&authority, &harness, &bob, &self_signed));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+
+        alice
+            .append(
+                org,
+                patch(
+                    &[(
+                        "attestation_boot_keys",
+                        Scope::Server,
+                        json!([pasejo_protocol::attestation::hex(&grapheneos)]),
+                    )],
+                    &[],
+                ),
+            )
+            .await
+            .ok::<Appended>();
+        bob.enroll(org).await.ok::<Value>();
+
+        let mut carol = harness.member("carol").await;
+        carol.record.attestation = Some(attest(
+            &authority,
+            &harness,
+            &carol,
+            &Description::verified(),
+        ));
+        carol.enroll(org).await.ok::<Value>();
+    }
 }
