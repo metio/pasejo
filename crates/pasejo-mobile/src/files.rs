@@ -688,7 +688,20 @@ impl FileStores {
             };
             let theirs = decrypt(&current, identity)?;
             match merge_stores(&opened.base, &opened.store, &theirs) {
-                Ok(merged) => merged,
+                Ok(merged) => {
+                    // A held code belongs to the counter below the edits'.
+                    // A file whose counter reached the edits' was written by
+                    // a device that showed every code below its counter,
+                    // that one included, so the code is never released.
+                    let edits = &opened.store.otp;
+                    opened
+                        .held
+                        .retain(|name, _| match (theirs.otp.get(name), edits.get(name)) {
+                            (Some(theirs), Some(ours)) => theirs.counter < ours.counter,
+                            _ => true,
+                        });
+                    merged
+                }
                 Err(conflicts) => {
                     return Ok(SaveOutcome::Conflicts {
                         conflicts: conflicts.into_iter().map(conflict).collect(),
@@ -727,15 +740,7 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         match opened.pending.take() {
             Some((written, store)) if written == bytes => {
-                // A merge with a file that advanced the same counter further
-                // writes the higher counter, whose code another device may
-                // have shown; the held code of the lower counter is dropped.
-                let held = std::mem::take(&mut opened.held);
-                let edits = &opened.store.otp;
-                opened.released.extend(held.into_iter().filter(|(name, _)| {
-                    edits.get(name).map(|otp| otp.counter)
-                        == store.otp.get(name).map(|otp| otp.counter)
-                }));
+                opened.released.append(&mut opened.held);
                 opened.base_bytes = written;
                 opened.base = store.clone();
                 opened.store = store;
@@ -1358,6 +1363,29 @@ mod tests {
         assert_eq!(
             files.hotp_code("f".into(), "bank".into()),
             Err(FileRefusal::HotpNotWritten.into())
+        );
+    }
+
+    #[test]
+    fn a_hotp_code_another_device_showed_from_the_same_counter_is_never_released() {
+        let phone = phone();
+        let file = hotp_store(&phone);
+        let (files, _) = opened(&phone, &file);
+        files.advance_hotp("f".into(), "bank".into()).unwrap();
+        // The other device showed the code at counter 0 and wrote counter 1,
+        // the counter this device's advance leaves too.
+        let mut theirs = file;
+        theirs.otp.get_mut("bank").unwrap().counter = 1;
+        let next = written(
+            files
+                .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+                .unwrap(),
+        );
+        assert_eq!(decrypted(&phone, &next).otp["bank"].counter, 1);
+        files.committed("f".into(), next).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotAdvanced.into())
         );
     }
 
