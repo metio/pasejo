@@ -18,6 +18,7 @@ mod keys;
 mod links;
 mod offline;
 mod otp;
+mod policy;
 
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
 pub use error::{FileRefusal, InvalidReason, MobileError, PasswordRefusal};
@@ -33,5 +34,8 @@ pub use keys::{
 };
 pub use links::{verify_app_domain, verify_statements_at};
 pub use otp::TotpCode;
+pub use policy::{
+    DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
+};
 
 uniffi::setup_scaffolding!();
