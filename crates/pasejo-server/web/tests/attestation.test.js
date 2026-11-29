@@ -60,3 +60,22 @@ describe("attestation chains recorded on a phone", () => {
     );
   });
 });
+
+describe("an attestation chain recorded on a YubiKey", () => {
+  const pem = readFileSync(
+    new URL("../../../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem", import.meta.url),
+    "utf8",
+  );
+  const chain = [...pem.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END CERTIFICATE-----/g)].map((match) =>
+    match[1].replace(/\s+/g, ""),
+  );
+
+  test("verifies under the bundled anchors and attests the recipient of its slot alone", async () => {
+    const { attestsRecipient } = await import("../js/attestation.js");
+    const attested = await verifyPiv(chain, bundled(), NOW);
+    assert.equal(attested.algorithm, "p256");
+    assert.equal(attested.security, "strong_box");
+    assert.ok(attestsRecipient(attested, "age", "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu"));
+    assert.ok(!attestsRecipient(attested, "age", "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp"));
+  });
+});
