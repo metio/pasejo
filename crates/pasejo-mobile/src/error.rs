@@ -23,6 +23,9 @@ pub enum MobileError {
     /// A store file refused a read or an edit; the app words the reason.
     #[error("the store file refused: {refusal:?}")]
     File { refusal: FileRefusal },
+    /// The password options produce no password; the app words the reason.
+    #[error("the password options refused: {refusal:?}")]
+    Password { refusal: PasswordRefusal },
     #[error("the device key failed: {reason}")]
     Key { reason: String },
     #[error("{reason}")]
@@ -56,6 +59,25 @@ pub enum FileRefusal {
     NotAStoreFile,
     /// Encrypting the store failed.
     EncryptionFailed,
+}
+
+/// Why the password options produce no password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PasswordRefusal {
+    /// The length is 0.
+    LengthZero,
+    /// Strict options require more kinds of character than the length holds.
+    LengthTooShort,
+    /// No kind of character is enabled.
+    NoCharacterKinds,
+    /// The generator refused the options for another reason.
+    Refused,
+}
+
+impl From<PasswordRefusal> for MobileError {
+    fn from(refusal: PasswordRefusal) -> Self {
+        Self::Password { refusal }
+    }
 }
 
 impl From<FileRefusal> for MobileError {
