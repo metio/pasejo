@@ -16,6 +16,8 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::ChainLink;
 use pasejo_protocol::api::ClientKind;
@@ -66,6 +68,7 @@ fn the_committed_vectors_verify() {
     verify_derive(&vectors["derive"]);
     verify_hpke(&vectors["hpke"]);
     verify_fingerprints(&vectors["fingerprints"]);
+    verify_attestation(&vectors["attestation"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2283,6 +2286,240 @@ fn generate() -> Value {
         "derive": derive_vectors(),
         "hpke": hpke_vectors(),
         "fingerprints": fingerprints(),
+        "attestation": attestation_vectors(),
+    })
+}
+
+/// Seconds since the Unix epoch at which the attestation vectors are
+/// checked: 2026-11-29.
+const ATTESTATION_NOW: u64 = 1_795_910_400;
+
+/// Devices against attestation requirements, with the shortfall each
+/// meets: Android chains of the right and of other keys, software keys,
+/// boots, YubiKey PIV chains, a machine and an expired chain.
+fn attestation_vectors() -> Value {
+    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::{BootState, DeviceAttestation, SecurityLevel, hex};
+
+    const DAY: u64 = 86_400;
+    let now = ATTESTATION_NOW;
+    let authority = Authority::new();
+    let mut seed = 40u8;
+    let mut person = |protection: Option<Protection>| {
+        seed += 1;
+        let signing = SigningKey::from_bytes(&[seed; 32]);
+        let agreement = [seed.wrapping_add(100); 32];
+        DeviceRecord {
+            id: Id([seed; 16]),
+            user: Id([1; 16]),
+            kind: DeviceKind::Age,
+            recipient: bech32::encode::<bech32::Bech32>(
+                bech32::Hrp::parse("age").unwrap(),
+                &agreement,
+            )
+            .unwrap(),
+            signing_key: Fixed(signing.verifying_key().to_bytes()),
+            label: format!("device {seed}"),
+            protection,
+            attestation: None,
+        }
+    };
+    let android = |record: &DeviceRecord, description: &Description, from: u64, until: u64| {
+        let agreement =
+            pasejo_protocol::device::agreement_key(record.kind, &record.recipient).unwrap();
+        DeviceAttestation {
+            platform: "android".into(),
+            signing: authority.chain(
+                LeafKey::Ed25519(record.signing_key.0),
+                description,
+                from,
+                until,
+            ),
+            agreement: authority.chain(LeafKey::X25519(agreement), description, from, until),
+        }
+    };
+    let grapheneos = vec![9u8; 32];
+    let self_signed = Description {
+        boot: Some((grapheneos.clone(), true, BootState::SelfSigned)),
+        ..Description::verified()
+    };
+    let software = Description {
+        security: SecurityLevel::Software,
+        origin: 0,
+        boot: None,
+    };
+    let mut cases = Vec::new();
+    let mut case =
+        |name: &str, record: &DeviceRecord, required: &str, boot_keys: Value, expected: Value| {
+            cases.push(json!({
+                "name": name,
+                "record": record,
+                "attestation_required": required,
+                "attestation_boot_keys": boot_keys,
+                "expected": expected,
+            }));
+        };
+
+    let mut phone = person(Some(Protection::Hardware));
+    phone.attestation = Some(android(
+        &phone,
+        &Description::verified(),
+        now - DAY,
+        now + DAY,
+    ));
+    case(
+        "a verified phone under none",
+        &phone,
+        "none",
+        Value::Null,
+        Value::Null,
+    );
+    case(
+        "a verified phone under hardware",
+        &phone,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+    case(
+        "a verified phone under verified_boot",
+        &phone,
+        "verified_boot",
+        Value::Null,
+        Value::Null,
+    );
+
+    let mut graphene = person(Some(Protection::Hardware));
+    graphene.attestation = Some(android(&graphene, &self_signed, now - DAY, now + DAY));
+    case(
+        "a self-signed boot without its key",
+        &graphene,
+        "verified_boot",
+        json!(["0".repeat(64)]),
+        json!("boot"),
+    );
+    case(
+        "a self-signed boot with its key",
+        &graphene,
+        "verified_boot",
+        json!([hex(&grapheneos)]),
+        Value::Null,
+    );
+    case(
+        "a self-signed boot under hardware",
+        &graphene,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+
+    let mut soft = person(Some(Protection::Hardware));
+    soft.attestation = Some(android(&soft, &software, now - DAY, now + DAY));
+    case(
+        "software keys",
+        &soft,
+        "hardware",
+        Value::Null,
+        json!("software"),
+    );
+
+    let other = person(None);
+    let mut foreign = person(Some(Protection::Hardware));
+    foreign.attestation = Some(android(
+        &other,
+        &Description::verified(),
+        now - DAY,
+        now + DAY,
+    ));
+    case(
+        "another device's chains",
+        &foreign,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+
+    let bare = person(Some(Protection::Hardware));
+    case(
+        "no attestation",
+        &bare,
+        "hardware",
+        Value::Null,
+        json!("missing"),
+    );
+    let machine = person(Some(Protection::Machine));
+    case(
+        "a machine without attestation",
+        &machine,
+        "verified_boot",
+        Value::Null,
+        Value::Null,
+    );
+
+    let mut expired = person(Some(Protection::Hardware));
+    expired.attestation = Some(android(
+        &expired,
+        &Description::verified(),
+        now - 3 * DAY,
+        now - DAY,
+    ));
+    case(
+        "an expired chain",
+        &expired,
+        "hardware",
+        Value::Null,
+        json!("invalid"),
+    );
+
+    let yubikey_key = |seed: u8| {
+        p256::PublicKey::from(
+            p256::ecdsa::SigningKey::from_slice(&[seed; 32])
+                .unwrap()
+                .verifying_key(),
+        )
+    };
+    let mut cli = person(None);
+    let key = yubikey_key(7);
+    cli.recipient = bech32::encode::<bech32::Bech32>(
+        bech32::Hrp::parse("age1yubikey").unwrap(),
+        key.to_encoded_point(true).as_bytes(),
+    )
+    .unwrap();
+    let piv = |key: &p256::PublicKey| DeviceAttestation {
+        platform: "yubikey-piv".into(),
+        signing: Vec::new(),
+        agreement: authority.piv_chain(key, now - DAY, now + DAY),
+    };
+    cli.attestation = Some(piv(&key));
+    case(
+        "a YubiKey under hardware",
+        &cli,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+    case(
+        "a YubiKey under verified_boot",
+        &cli,
+        "verified_boot",
+        Value::Null,
+        json!("boot"),
+    );
+    cli.attestation = Some(piv(&yubikey_key(8)));
+    case(
+        "another YubiKey's key",
+        &cli,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+
+    json!({
+        "now": now,
+        "google": [STANDARD.encode(authority.root())],
+        "yubico": [STANDARD.encode(authority.root())],
+        "cases": cases,
     })
 }
 
@@ -2517,4 +2754,37 @@ fn verify_fingerprints(vectors: &Value) {
         recovery_id(vectors["recovery"].as_str().unwrap()).to_string(),
         vectors["recovery_id"].as_str().unwrap()
     );
+}
+
+fn verify_attestation(vectors: &Value) {
+    use pasejo_protocol::attestation::Anchors;
+    use pasejo_protocol::attestation::requirement::{Requirement, Shortfall, check};
+
+    let certificates = |name: &str| -> Vec<Vec<u8>> {
+        vectors[name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| STANDARD.decode(text.as_str().unwrap()).unwrap())
+            .collect()
+    };
+    let anchors = Anchors::from_certificates(&certificates("google"), &certificates("yubico"));
+    let now = vectors["now"].as_u64().unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let record: DeviceRecord = serde_json::from_value(case["record"].clone()).unwrap();
+        let requirement = Requirement::from_layers(
+            [&case["attestation_required"]],
+            [&case["attestation_boot_keys"]],
+        );
+        let found = check(&requirement, &anchors, &record, now)
+            .err()
+            .map(|shortfall| match shortfall {
+                Shortfall::Missing => "missing",
+                Shortfall::Invalid(_) => "invalid",
+                Shortfall::ForeignKeys => "foreign",
+                Shortfall::Software => "software",
+                Shortfall::Boot => "boot",
+            });
+        assert_eq!(found, case["expected"].as_str(), "{}", case["name"]);
+    }
 }

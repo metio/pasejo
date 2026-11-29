@@ -8,7 +8,8 @@
 
 import { ApiError } from "./api.js";
 import { plan } from "./actions.js";
-import { fingerprintMatches, orgFingerprint, recordFingerprint } from "./device.js";
+import { bundled as bundledAnchors, requirementOf, shortfall } from "./attestation.js";
+import { fingerprintMatches, orgFingerprint, parseRecord, recordFingerprint } from "./device.js";
 import { deviceFingerprint } from "./devicekeys.js";
 import { unb64 } from "./encoding.js";
 import { activeDevice } from "./log.js";
@@ -370,6 +371,9 @@ export class Console {
     return this.attempt(async () => {
       let log = await this.refreshLog();
       const planned = plan(item.action, log.state);
+      if (item.action.action === "approve-device" && planned.type !== "skip") {
+        await this.requireAttestation(log.state, parseRecord(item.action.enrollment.device));
+      }
       let proposed = false;
       if (planned.type === "approve") {
         if (!fingerprintMatches(typed ?? "", await recordFingerprint(planned.device))) {
@@ -393,6 +397,18 @@ export class Console {
       await this.loadActions();
       return this.t(proposed ? "action-proposed" : "action-done");
     });
+  }
+
+  /**
+   * Refuses to sign a `device.add` for a device short of the attestation
+   * the organization requires, as the server and the CLI refuse it.
+   */
+  async requireAttestation(state, record) {
+    this.attestationAnchors ??= bundledAnchors();
+    const reason = await shortfall(requirementOf(state), this.attestationAnchors, record, Math.floor(this.now() / 1000));
+    if (reason !== null) {
+      throw Object.assign(new Error(this.t(`approve-attestation-${reason}`)), { localized: true });
+    }
   }
 
   cosign(id) {

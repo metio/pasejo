@@ -328,6 +328,21 @@ describe("pending actions", () => {
     assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
   });
 
+  test("refuses to approve a device short of the attestation the organization requires", async () => {
+    const { record } = await strangerDevice(41, WRITER);
+    const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+    const { app, api, device, server, view } = await opened({ actions: [{ action: "approve-device", enrollment }] });
+    await appendFresh(api, app.model.log, device, "org.policy", {
+      set: new Map([["attestation_required", { scope: "server", value: "hardware" }]]),
+      unset: [],
+    });
+    await click(view(), "Pending actions");
+    const fingerprint = await recordFingerprint({ ...record, signingKey: unb64(record.signing_key) });
+    await submit(view(), { fingerprint });
+    assert.match(alerts(view()).join(), /carries no attestation of its keys/);
+    assert.equal(server.state.log.state.devices.has(record.id), false);
+  });
+
   test("leaves key actions to a device with full keys", async () => {
     const actions = [{ action: "rotate-epoch", store: STORE, epoch: 2 }];
     const { view } = await opened({ actions });
