@@ -3,7 +3,7 @@
 
 //! Turning a device's recipient string into an age recipient.
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unavailable};
 
 /// Answers no plugin prompt: wrapping keys never needs one, and a client
 /// running unattended must not wait for input.
@@ -45,10 +45,10 @@ pub fn parse(text: &str) -> Result<Box<dyn age::Recipient>> {
             &[],
             Silent,
         )
-        .map_err(|error| Error::Unavailable(format!("age plugin: {error}")))?;
+        .map_err(|error| Error::from(Unavailable::AgePlugin(error.to_string())))?;
         return Ok(Box::new(plugin));
     }
-    Err(Error::Unavailable(format!("unsupported recipient {text}")))
+    Err(Unavailable::UnsupportedRecipient(text.to_owned()).into())
 }
 
 #[cfg(test)]

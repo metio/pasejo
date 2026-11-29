@@ -22,5 +22,5 @@ pub mod session;
 pub mod store;
 pub mod transport;
 
-pub use crate::error::{Error, Result};
+pub use crate::error::{Error, Result, Unavailable};
 pub use crate::transport::{Client, Clock, DeviceIdentity, Session};

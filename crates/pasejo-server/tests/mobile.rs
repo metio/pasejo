@@ -19,8 +19,8 @@ use pasejo_client::store::Changes;
 use pasejo_client::transport::Clock;
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_mobile::{
-    AppRequest, Device, DeviceSigner, DomainVerifier, FillRequest, KeyAgreement, MobileError,
-    generate_secret, software_agreement, software_signer,
+    AppRequest, Device, DeviceSigner, DomainVerifier, FillRequest, InvalidReason, KeyAgreement,
+    MobileError, generate_secret, software_agreement, software_signer,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::device::DeviceKind;
@@ -539,7 +539,9 @@ async fn a_pending_device_cannot_unlock() {
     assert!(!sync(|| phone.device.refresh()).unwrap().active);
     assert!(matches!(
         sync(|| phone.device.unlock(Arc::clone(&phone.agreement))),
-        Err(MobileError::Invalid { .. })
+        Err(MobileError::Invalid {
+            reason: InvalidReason::NotApproved
+        })
     ));
 }
 
@@ -557,7 +559,9 @@ async fn another_organizations_genesis_is_refused() {
     // The device stays pinned to what it joined.
     assert!(matches!(
         sync(|| phone.device.join(Id::random().to_string(), b64(&[7; 32]))),
-        Err(MobileError::Invalid { .. })
+        Err(MobileError::Invalid {
+            reason: InvalidReason::OtherOrganization
+        })
     ));
 }
 

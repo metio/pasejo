@@ -23,7 +23,7 @@ use pasejo_protocol::store::{
 use pasejo_protocol::wrapping::{wrap_age, wrap_hpke};
 use pasejo_protocol::{Id, Millis};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::transport::Client;
 
@@ -225,7 +225,7 @@ pub fn draft(
         }
         let value = values
             .get(&(*kind, name.clone()))
-            .ok_or_else(|| Error::Unavailable(format!("no value of {name} to rewrite")))?;
+            .ok_or_else(|| Error::from(Unavailable::ValueToRewrite(name.clone())))?;
         sealer.seal(&mut plain, *kind, name, value)?;
         // New lookup keys change every secret's lookup text, so callers
         // changing settings rewrite every secret.
@@ -269,11 +269,11 @@ fn apply_renames(
     for (kind, from, to) in renames {
         let map = entries_mut(plain, *kind);
         if map.contains_key(to) {
-            return Err(Error::Unavailable(format!("{to} already exists")));
+            return Err(Unavailable::NameTaken(to.clone()).into());
         }
         let entry = map
             .remove(from)
-            .ok_or_else(|| Error::Unavailable(format!("{from} does not exist")))?;
+            .ok_or_else(|| Error::from(Unavailable::NoSuchEntry(from.clone())))?;
         map.insert(to.clone(), entry);
         if *kind == Kind::Secret
             && let Some(text) = lookup.secrets.remove(from)
@@ -356,7 +356,7 @@ pub fn wrapping_for(
     }
     let record = state
         .active_device(device)
-        .ok_or_else(|| Error::Unavailable(format!("device {device} is not active")))?;
+        .ok_or_else(|| Error::from(Unavailable::DeviceNotActive(device)))?;
     let ciphertext = match record.kind {
         DeviceKind::Age => {
             let parsed = crate::recipient::parse(&record.recipient)?;
@@ -528,7 +528,7 @@ impl Client {
         for (kind, name) in names {
             let entry = entries(&snapshot.plain, *kind)
                 .get(name)
-                .ok_or_else(|| Error::Unavailable(format!("{name} does not exist")))?;
+                .ok_or_else(|| Error::from(Unavailable::NoSuchEntry(name.clone())))?;
             wanted.insert(
                 (entry.id, entry.version),
                 ((*kind, name.clone()), entry.hash),
@@ -681,9 +681,7 @@ impl Client {
             .and_then(pasejo_protocol::log::StoreState::current_epoch);
         let epoch = current.map_or(0, |epoch| epoch + 1);
         if current.is_some() && previous.is_none_or(|ring| ring.current != current.unwrap_or(0)) {
-            return Err(Error::Unavailable(
-                "the current epoch's keys are needed".into(),
-            ));
+            return Err(Unavailable::CurrentEpochKeys.into());
         }
         let keys = EpochKeys::generate();
         let entitled = state.entitled(store, self.now());
@@ -735,14 +733,10 @@ impl Client {
         for device in devices {
             let full = entitled.full.contains(device);
             if !full && !entitled.names_only.contains(device) {
-                return Err(Error::Unavailable(format!(
-                    "device {device} is not entitled"
-                )));
+                return Err(Unavailable::DeviceNotEntitled(*device).into());
             }
             if full && !ring.full() {
-                return Err(Error::Unavailable(
-                    "this device holds names-only keys".into(),
-                ));
+                return Err(Unavailable::NamesOnlyKeys.into());
             }
             wrappings.push(wrapping_for(
                 log.state(),
@@ -823,10 +817,11 @@ pub fn recover(
     export: &pasejo_protocol::api::RecoveryStore,
     identities: &[Box<dyn age::Identity>],
 ) -> Result<Recovered> {
-    let recipient =
-        log.state().recovery.as_deref().ok_or_else(|| {
-            Error::Unavailable("the organization has no recovery recipient".into())
-        })?;
+    let recipient = log
+        .state()
+        .recovery
+        .as_deref()
+        .ok_or_else(|| Error::from(Unavailable::NoRecoveryRecipient))?;
     let ring = KeyRing::open(
         log,
         export.id,

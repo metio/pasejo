@@ -20,7 +20,7 @@ mod offline;
 mod otp;
 
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
-pub use error::{FileRefusal, MobileError, PasswordRefusal};
+pub use error::{FileRefusal, InvalidReason, MobileError, PasswordRefusal};
 pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
