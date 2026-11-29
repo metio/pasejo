@@ -1,0 +1,46 @@
+<!--
+SPDX-FileCopyrightText: The pasejo Authors
+SPDX-License-Identifier: 0BSD
+-->
+
+# Device posture
+
+Device posture turns the protection a device declares when it enrolls (see [Key protection](policies.md#key-protection)) into a fact the approver can check. A device proves through a hardware attestation that its signing and agreement keys live in secure hardware and, where the platform says so, that it runs a verified operating system. An organization may require it; a device may attest without being asked. The maintainer decided on 2026-11-28 that attestation is optional per device and enforceable per organization.
+
+## Attestations
+
+| Platform | Attestation | What it proves |
+|---|---|---|
+| Android | the Android Key Attestation certificate chain of each device key, rooted in Google's attestation roots | the key's security level (TEE or StrongBox), that it cannot be exported, the verified boot state and the verified boot key |
+| GrapheneOS | the same chain, with the verified boot key checked against the key GrapheneOS publishes | that the phone runs a GrapheneOS build signed by GrapheneOS |
+| CLI with age-plugin-yubikey | the YubiKey PIV attestation of the slot holding the age identity, chained to Yubico's PIV root | that the agreement key was generated on a YubiKey and its PIN and touch policies |
+| browser, file identities | none | nothing; they cannot attest |
+
+The CLI's signing key lives in a file even with a YubiKey identity, so a CLI attestation covers the agreement key only. That is the key that opens store keys, which is what `key_protection` protects.
+
+## Protocol
+
+- `DeviceRecord` gains an optional `attestation`: per key, the chain as DER certificates in base64 and the platform (`android`, `yubikey-piv`). The enrollment request carries it, and `device.add` signs it with the record, so the log holds the evidence and every approver can re-check it.
+- A pure verifier in `pasejo-protocol` checks a chain against bundled roots and answers an `Attested { protection, verified_boot: Option<BootState> }`. It needs a time, which the caller passes, because attestation certificates expire. Bundled roots age with the binary, as the public suffix list does.
+- `Attested::protection` replaces the declared protection wherever both exist; a declaration the chain contradicts is refused.
+
+## Keys
+
+| Key | Values | Default | Scope | Enforced by |
+|---|---|---|---|---|
+| `attestation_required` | `none`, `hardware`, `verified_boot` | `none` | `server` | the server refuses enrollments and `device.add` appends of persons' devices without a chain that proves the level; approving clients verify the chain before signing |
+| `attestation_max_age_seconds` | 3600 to 31536000 | none | `server` | the server lists devices whose last attestation is older under the pending action `replace-device`, as it lists devices short of `key_protection` |
+
+`verified_boot` needs `hardware` plus a verified boot state of `verified`, or of `self-signed` with a boot key the organization accepts. The accepted keys are an open question: GrapheneOS's published keys could be bundled, or the organization could list keys in a further policy value.
+
+Re-attestation without a new device needs a log entry that replaces a device's attestation, signed by the device itself and checked like enrollment. It is the one part that needs a new entry kind, so it waits until `attestation_max_age_seconds` is scheduled.
+
+## Bypass and limits
+
+An attestation proves where a key was generated and what the bootloader reported then. It does not prove what code runs now: a rooted phone with an unlocked bootloader reports `unverified`, but a compromise after boot is invisible. Google can revoke attestation keys; the verifier must check the revocation list it can fetch, and offline approvers fall back to the bundled list. Browser devices stay exempt because they never receive a data key.
+
+## Tests
+
+- Protocol unit tests over recorded chains: a StrongBox key, a TEE key, a software key, an unverified boot state, an expired chain and a chain whose leaf names another key.
+- Server integration tests: enrollment refused without a chain under `hardware`, accepted with one, and `replace-device` for an expired attestation.
+- An instrumented Android test producing a real chain on the test phone and verifying it with the core.

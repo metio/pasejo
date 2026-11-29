@@ -188,7 +188,7 @@ Absent keys take the default in the table. "Machines" are devices of machine use
 | `verified` | `passphrase`, `sealed`, `hardware`: opening the identity needs the person each time an unlock starts (biometric or device credential, a passphrase, a hardware key's PIN or touch) |
 | `hardware` | `hardware`: the identity cannot leave secure hardware and needs the person per unlock (the Android app's hardware tier, age-plugin-yubikey with a PIN or touch policy) |
 
-A device declares its protection when it enrolls, as a new `protection` field of `DeviceRecord` (`file`, `passphrase`, `sealed`, `hardware`, `browser`) that `device.add` carries in its signed body. The CLI derives it from the identity matching its recipient: a plugin recipient of a hardware plugin declares `hardware`, a passphrase-protected identity file `passphrase`, any other file `file`. The Android app declares its tier. Browser devices declare `browser` and are exempt, because they never receive a data key. Older releases ignore the field, as they ignore any unknown field of a device record, and records without it count as `file`.
+A device declares its protection when it enrolls, as a new `protection` field of `DeviceRecord` (`file`, `passphrase`, `sealed`, `hardware`, `browser`, `machine`) that `device.add` carries in its signed body. The CLI derives it from the identity matching its recipient: a plugin recipient of a hardware plugin declares `hardware`, a passphrase-protected identity file `passphrase`, any other file `file`. The Android app declares its tier. Browser devices declare `browser` and are exempt, because they never receive a data key. Devices of machine users declare `machine`; the server sets it for machine sessions and refuses it from persons. Older releases ignore the field, as they ignore any unknown field of a device record, and records without it count as `file`. A value a release does not know reads as absent, the weakest protection.
 
 **Enforcement.**
 
@@ -299,9 +299,9 @@ Each later feature is one more key in `policy.rs`, a row in the merge table, a `
 
 | Feature | Key | Scope | Enforcement |
 |---|---|---|---|
-| export controls | `external_recipients_allowed` (bool), `external_grants_allowed` (bool) | `client` | the CLI refuses `store migrate` to and `recipient add` on stores of the organization with recipients outside it; the server refuses `store.grant` to principals outside the organization at admission |
-| device posture | `attestation_required` (`none`, `hardware`, `verified_boot`) and `attestation_max_age_seconds` | `server` | the server refuses enrollments without a valid attestation chain, and approving clients verify the chain; the declared `protection` becomes the attested one |
-| network restrictions | `allowed_networks` (list of CIDR ranges), later per role | `server` | the server refuses sign-ins and authenticated requests from other addresses and audits the refusal, behind its trusted-proxy configuration; clients only display the ranges |
+| export controls | `file_stores_allowed` (bool), `stdout_reveal_allowed` (bool) | `client` | the CLI and the Android app; see [Export controls](policy-export-controls.md) |
+| device posture | `attestation_required` (`none`, `hardware`, `verified_boot`) and `attestation_max_age_seconds` | `server` | the server refuses enrollments without a valid attestation chain, and approving clients verify the chain; the declared `protection` becomes the attested one; see [Device posture](policy-device-posture.md) |
+| network restrictions | `allowed_networks` (list of CIDR ranges), later per role | `server` | the server refuses sign-ins and authenticated requests from other addresses and audits the refusal, behind its trusted-proxy configuration; clients only display the ranges; see [Network restrictions](policy-network-restrictions.md) |
 | offline copy age | `offline_max_age_seconds` | `client` | `pasejo-mobile` deletes an offline copy that has not reconnected within the age (open question of [the mobile design](mobile.md#open-questions)) |
 
 Server-scoped keys show why the scope exists: a phone that predates `allowed_networks` loses nothing by not knowing it, because the server enforces it, and the server refuses to accept it unless it knows it.
