@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use pasejo_store::generator::{GeneratorError, PasswordOptions};
 use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
@@ -87,14 +88,7 @@ pub fn dispatch(
             &args.secret_path,
             args.force,
             args.inplace,
-            args.length,
-            args.include_numbers(),
-            args.include_lowercase_letters(),
-            args.include_uppercase_letters(),
-            args.symbols,
-            args.spaces,
-            args.excludes_similar_characters(),
-            args.is_strict(),
+            &args.password_options(),
             offline,
         ),
         SecretCommands::Edit(args) => edit(
@@ -358,22 +352,13 @@ fn show(
     Ok(())
 }
 
-#[allow(clippy::fn_params_excessive_bools)]
-#[allow(clippy::too_many_arguments)]
 fn generate(
     configuration: &Configuration,
     store_name: Option<&String>,
     secret_path: &str,
     force: bool,
     inplace: bool,
-    length: usize,
-    numbers: bool,
-    lowercase_letters: bool,
-    uppercase_letters: bool,
-    symbols: bool,
-    spaces: bool,
-    exclude_similar_characters: bool,
-    strict: bool,
+    options: &PasswordOptions,
     offline: bool,
 ) -> anyhow::Result<()> {
     with_store_fetching(
@@ -392,23 +377,12 @@ fn generate(
                 ));
             }
 
-            let generator = passwords::PasswordGenerator {
-                length,
-                numbers,
-                lowercase_letters,
-                uppercase_letters,
-                symbols,
-                spaces,
-                exclude_similar_characters,
-                strict,
-            };
-            let secret = generator
-                .generate_one()
-                .map_err(|reason| anyhow::anyhow!(localize_generator_error(reason)))?;
+            let secret = options
+                .generate()
+                .map_err(|error| anyhow::anyhow!(localize_generator_error(error)))?;
 
             if inplace {
                 if let Some(current_value) = store.secrets.get(secret_path) {
-                    let secret = Zeroizing::new(secret);
                     let mut remainder = current_value.lines().skip(1).collect::<Vec<&str>>();
                     remainder.splice(..0, vec![secret.as_str()]);
                     scrub_displaced(
@@ -417,10 +391,18 @@ fn generate(
                             .insert(secret_path.to_owned(), remainder.join("\n")),
                     );
                 } else {
-                    scrub_displaced(store.secrets.insert(secret_path.to_owned(), secret));
+                    scrub_displaced(
+                        store
+                            .secrets
+                            .insert(secret_path.to_owned(), secret.to_string()),
+                    );
                 }
             } else {
-                scrub_displaced(store.secrets.insert(secret_path.to_owned(), secret));
+                scrub_displaced(
+                    store
+                        .secrets
+                        .insert(secret_path.to_owned(), secret.to_string()),
+                );
             }
 
             i18n::secret_generated(secret_path);
@@ -429,15 +411,12 @@ fn generate(
     )
 }
 
-/// Translates the fixed English error strings of the `passwords` generator.
-fn localize_generator_error(reason: &str) -> String {
-    match reason {
-        "The length of passwords cannot be 0." => i18n::error_password_length_zero(),
-        "The length of passwords is too short." => i18n::error_password_length_too_short(),
-        "You need to enable at least one kind of characters." => {
-            i18n::error_password_no_character_kinds()
-        }
-        _ => i18n::error_password_generation_failed(reason),
+fn localize_generator_error(error: GeneratorError) -> String {
+    match error {
+        GeneratorError::LengthZero => i18n::error_password_length_zero(),
+        GeneratorError::LengthTooShort => i18n::error_password_length_too_short(),
+        GeneratorError::NoCharacterKinds => i18n::error_password_no_character_kinds(),
+        GeneratorError::Refused(reason) => i18n::error_password_generation_failed(reason),
     }
 }
 
@@ -511,31 +490,45 @@ fn grep(
 
 #[cfg(test)]
 mod tests {
+    use pasejo_store::generator::PasswordOptions;
+
     use super::{Pattern, audit_score, localize_generator_error};
+    use crate::cli::i18n;
 
     #[test]
-    fn localize_generator_error_covers_every_generator_error() {
+    fn localize_generator_error_translates_every_refusal() {
         crate::cli::i18n::init_for_tests();
-        for options in [
-            passwords::PasswordGenerator::new().length(0),
-            passwords::PasswordGenerator::new()
-                .length(2)
-                .numbers(true)
-                .lowercase_letters(true)
-                .uppercase_letters(true)
-                .strict(true),
-            passwords::PasswordGenerator::new()
-                .numbers(false)
-                .lowercase_letters(false)
-                .uppercase_letters(false)
-                .symbols(false)
-                .spaces(false),
+        for (options, expected) in [
+            (
+                PasswordOptions {
+                    length: 0,
+                    ..PasswordOptions::DEFAULT
+                },
+                i18n::error_password_length_zero(),
+            ),
+            (
+                PasswordOptions {
+                    length: 2,
+                    ..PasswordOptions::DEFAULT
+                },
+                i18n::error_password_length_too_short(),
+            ),
+            (
+                PasswordOptions {
+                    numbers: false,
+                    lowercase_letters: false,
+                    uppercase_letters: false,
+                    symbols: false,
+                    spaces: false,
+                    ..PasswordOptions::DEFAULT
+                },
+                i18n::error_password_no_character_kinds(),
+            ),
         ] {
-            let reason = options.generate_one().unwrap_err();
-            assert!(
-                !localize_generator_error(reason).contains(reason),
-                "untranslated generator error: {reason}"
-            );
+            let Err(error) = options.generate() else {
+                panic!("generated a password from {options:?}");
+            };
+            assert_eq!(localize_generator_error(error), expected);
         }
     }
 

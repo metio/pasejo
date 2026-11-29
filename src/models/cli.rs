@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use clap::ValueHint::{DirPath, FilePath};
 use clap::{Args, Parser, Subcommand};
 use clap_verbosity_flag::InfoLevel;
+use pasejo_store::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::completer;
@@ -1208,12 +1209,12 @@ pub struct SecretGenerateArgs {
     pub secret_path: String,
 
     /// The length of the generated passwords.
-    #[arg(short, long, default_value_t = 25)]
+    #[arg(short, long, default_value_t = PasswordOptions::DEFAULT.length)]
     pub length: usize,
 
     /// Passwords are allowed to, or must if the strict is true, contain a
     /// number.
-    #[arg(short, long, default_value_t = true, overrides_with = "no_numbers")]
+    #[arg(short, long, default_value_t = PasswordOptions::DEFAULT.numbers, overrides_with = "no_numbers")]
     pub numbers: bool,
 
     /// Passwords must not contain a number.
@@ -1225,7 +1226,7 @@ pub struct SecretGenerateArgs {
     #[arg(
         short = 'j',
         long,
-        default_value_t = true,
+        default_value_t = PasswordOptions::DEFAULT.lowercase_letters,
         overrides_with = "no_lowercase_letters"
     )]
     pub lowercase_letters: bool,
@@ -1239,7 +1240,7 @@ pub struct SecretGenerateArgs {
     #[arg(
         short,
         long,
-        default_value_t = true,
+        default_value_t = PasswordOptions::DEFAULT.uppercase_letters,
         overrides_with = "no_uppercase_letters"
     )]
     pub uppercase_letters: bool,
@@ -1250,19 +1251,19 @@ pub struct SecretGenerateArgs {
 
     /// Passwords are allowed to, or must if the strict is true, contain a
     /// symbol.
-    #[arg(short = 'y', long, default_value_t = false)]
+    #[arg(short = 'y', long, default_value_t = PasswordOptions::DEFAULT.symbols)]
     pub symbols: bool,
 
     /// Passwords are allowed to, or must if the strict is true, contain a
     /// space.
-    #[arg(short = 'w', long, default_value_t = false)]
+    #[arg(short = 'w', long, default_value_t = PasswordOptions::DEFAULT.spaces)]
     pub spaces: bool,
 
     /// Whether to exclude similar characters, iI1loO0"'`|`
     #[arg(
         short,
         long,
-        default_value_t = true,
+        default_value_t = PasswordOptions::DEFAULT.exclude_similar_characters,
         overrides_with = "no_exclude_similar_characters"
     )]
     pub exclude_similar_characters: bool,
@@ -1275,7 +1276,7 @@ pub struct SecretGenerateArgs {
     #[arg(
         short = 't',
         long,
-        default_value_t = true,
+        default_value_t = PasswordOptions::DEFAULT.strict,
         overrides_with = "no_strict"
     )]
     pub strict: bool,
@@ -1286,29 +1287,23 @@ pub struct SecretGenerateArgs {
     pub no_strict: bool,
 }
 
-/// Each positive flag defaults to `true` and its `--no-*` counterpart
-/// overrides it, so the last of the two on the command line wins: an
-/// override resets the losing flag to its default, which leaves the
-/// `--no-*` flag as the deciding value.
+/// A positive flag and its `--no-*` counterpart override each other, so
+/// the last of the two on the command line wins: an override resets the
+/// losing flag to its default, which leaves the `--no-*` flag as the
+/// deciding value.
 impl SecretGenerateArgs {
-    pub const fn include_numbers(&self) -> bool {
-        self.numbers && !self.no_numbers
-    }
-
-    pub const fn include_lowercase_letters(&self) -> bool {
-        self.lowercase_letters && !self.no_lowercase_letters
-    }
-
-    pub const fn include_uppercase_letters(&self) -> bool {
-        self.uppercase_letters && !self.no_uppercase_letters
-    }
-
-    pub const fn excludes_similar_characters(&self) -> bool {
-        self.exclude_similar_characters && !self.no_exclude_similar_characters
-    }
-
-    pub const fn is_strict(&self) -> bool {
-        self.strict && !self.no_strict
+    pub const fn password_options(&self) -> PasswordOptions {
+        PasswordOptions {
+            length: self.length,
+            numbers: self.numbers && !self.no_numbers,
+            lowercase_letters: self.lowercase_letters && !self.no_lowercase_letters,
+            uppercase_letters: self.uppercase_letters && !self.no_uppercase_letters,
+            symbols: self.symbols,
+            spaces: self.spaces,
+            exclude_similar_characters: self.exclude_similar_characters
+                && !self.no_exclude_similar_characters,
+            strict: self.strict && !self.no_strict,
+        }
     }
 }
 
@@ -1634,39 +1629,49 @@ mod tests {
     }
 
     #[test]
-    fn generate_character_kinds_default_to_enabled() {
-        let args = parse_generate(&[]);
-        assert!(args.include_numbers());
-        assert!(args.include_lowercase_letters());
-        assert!(args.include_uppercase_letters());
-        assert!(args.excludes_similar_characters());
-        assert!(args.is_strict());
+    fn generate_without_flags_uses_the_shared_defaults() {
+        assert_eq!(
+            parse_generate(&[]).password_options(),
+            PasswordOptions::DEFAULT
+        );
     }
 
     #[test]
     fn generate_negation_flags_disable_their_option() {
-        let args = parse_generate(&[
+        let options = parse_generate(&[
             "--no-numbers",
             "--no-lowercase-letters",
             "--no-uppercase-letters",
             "--no-exclude-similar-characters",
             "--no-strict",
-        ]);
-        assert!(!args.include_numbers());
-        assert!(!args.include_lowercase_letters());
-        assert!(!args.include_uppercase_letters());
-        assert!(!args.excludes_similar_characters());
-        assert!(!args.is_strict());
+        ])
+        .password_options();
+        assert!(!options.numbers);
+        assert!(!options.lowercase_letters);
+        assert!(!options.uppercase_letters);
+        assert!(!options.exclude_similar_characters);
+        assert!(!options.strict);
     }
 
     #[test]
     fn generate_last_of_positive_and_negation_flag_wins() {
-        let args = parse_generate(&["--no-numbers", "--numbers", "--strict", "--no-strict"]);
-        assert!(args.include_numbers());
-        assert!(!args.is_strict());
+        let options = parse_generate(&["--no-numbers", "--numbers", "--strict", "--no-strict"])
+            .password_options();
+        assert!(options.numbers);
+        assert!(!options.strict);
 
-        let args = parse_generate(&["-n", "--no-numbers", "--no-strict", "-t"]);
-        assert!(!args.include_numbers());
-        assert!(args.is_strict());
+        let options =
+            parse_generate(&["-n", "--no-numbers", "--no-strict", "-t"]).password_options();
+        assert!(!options.numbers);
+        assert!(options.strict);
+    }
+
+    #[test]
+    fn generate_flags_set_length_symbols_and_spaces() {
+        let options =
+            parse_generate(&["--length", "12", "--symbols", "--spaces"]).password_options();
+        assert_eq!(options.length, 12);
+        assert!(options.symbols);
+        assert!(options.spaces);
     }
 }

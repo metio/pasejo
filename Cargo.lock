@@ -3905,6 +3905,7 @@ dependencies = [
  "clap",
  "otp-std",
  "p256",
+ "passwords",
  "serde",
  "sha2 0.10.9",
  "ssh-key",
