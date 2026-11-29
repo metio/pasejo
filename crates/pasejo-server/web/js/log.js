@@ -192,10 +192,15 @@ export function parseEntry(payload) {
     throw malformed();
   }
   const entry = object(value);
-  const parse = Object.hasOwn(BODIES, entry.kind) ? BODIES[entry.kind] : undefined;
-  if (parse === undefined) {
+  if (typeof entry.kind !== "string") {
     throw malformed();
   }
+  if (!Object.hasOwn(BODIES, entry.kind)) {
+    // A kind a newer release writes: the organization needs this console
+    // upgraded, which a broken entry would not tell.
+    throw new Rejection("UnknownKind", entry.kind);
+  }
+  const parse = BODIES[entry.kind];
   return {
     org: id(entry.org),
     seq: uint(entry.seq),

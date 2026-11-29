@@ -6,6 +6,7 @@ export default {
   "loading": "불러오는 중…",
   "error": "문제가 발생했습니다: {message}",
   "verification-failed": "검증에 실패하여 아무것도 표시하지 않습니다: {message}",
+  "outdated": "이 조직은 이 콘솔 사본보다 새로운 pasejo를 사용합니다. 페이지를 새로 고쳐 최신 콘솔을 불러오세요.",
   "retry": "다시 시도",
   "storage-unavailable": "IndexedDB를 사용할 수 없어 이 브라우저에서는 콘솔이 키를 보관할 수 없습니다. 이 서버의 사이트 데이터를 허용하고 다시 불러오세요.",
   "device-label": "{browser} 콘솔",

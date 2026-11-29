@@ -284,6 +284,7 @@ error-remote-no-recovery-recipient = L'organisation { $org } n'a pas de destinat
 error-remote-no-server = Aucun serveur n'est enregistré. Lancez 'pasejo server login URL'.
 error-remote-no-session = Cet appareil n'est pas connecté.
 error-remote-not-found = Le serveur ne connaît pas ce qui a été demandé.
+error-remote-outdated = Cette organisation utilise une version de pasejo plus récente que celle-ci. Mettez pasejo à jour pour travailler avec elle.
 error-remote-not-logged-in = Cet appareil n'est pas connecté à { $url }. Lancez 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Plusieurs organisations correspondent à '{ $org }'. Passez l'identifiant de l'organisation.
 error-remote-org-required = Plusieurs organisations sont enregistrées. Choisissez-en une avec --org.

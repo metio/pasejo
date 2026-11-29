@@ -6,6 +6,7 @@ export default {
   "loading": "正在加载…",
   "error": "出错了：{message}",
   "verification-failed": "验证失败，因此不显示任何内容：{message}",
+  "outdated": "该组织使用的 pasejo 比此控制台副本更新。请重新加载页面以加载最新的控制台。",
   "retry": "重试",
   "storage-unavailable": "IndexedDB 不可用，因此此浏览器不允许控制台保存其密钥。请允许此服务器的网站数据并重新加载。",
   "device-label": "{browser} 控制台",

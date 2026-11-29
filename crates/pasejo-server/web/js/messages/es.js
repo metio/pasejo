@@ -6,6 +6,7 @@ export default {
   "loading": "Cargando…",
   "error": "Algo salió mal: {message}",
   "verification-failed": "La verificación falló, así que no se muestra nada: {message}",
+  "outdated": "Esta organización usa una versión de pasejo más reciente que esta copia de la consola. Recarga la página para cargar la consola actual.",
   "retry": "Reintentar",
   "storage-unavailable": "Este navegador no permite que la consola guarde sus claves porque IndexedDB no está disponible. Permite los datos del sitio para este servidor y vuelve a cargar.",
   "device-label": "Consola de {browser}",

@@ -462,14 +462,51 @@ fn unknown_signers_bad_signatures_and_duplicates_are_rejected() {
 fn malformed_payloads_are_rejected() {
     let founder = founder();
     let mut org = Org::new(&founder);
+    for payload in [
+        serde_json::json!({"body": {}}),
+        serde_json::json!({"kind": 7}),
+        serde_json::json!({"kind": "device.revoke", "body": {"device": "not an id"}}),
+    ] {
+        let envelope =
+            Envelope::seal(Context::LogEntry, &payload, founder.id(), &founder.key).unwrap();
+        assert_eq!(
+            org.log.append(envelope),
+            Err(Rejection::Malformed),
+            "{payload}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_of_a_kind_this_release_does_not_know_names_the_kind() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
     let envelope = Envelope::seal(
         Context::LogEntry,
-        &serde_json::json!({"kind": "nonsense"}),
+        &serde_json::json!({"kind": "org.future", "body": {}}),
         founder.id(),
         &founder.key,
     )
     .unwrap();
-    assert_eq!(org.log.append(envelope), Err(Rejection::Malformed));
+    assert_eq!(
+        org.log.append(envelope),
+        Err(Rejection::UnknownKind("org.future".into()))
+    );
+}
+
+#[test]
+fn every_listed_kind_is_a_kind_of_body() {
+    for kind in Body::KINDS {
+        let error = serde_json::from_value::<Body>(serde_json::json!({"kind": kind, "body": null}))
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("unknown variant"), "{kind}: {error}");
+    }
+    let error =
+        serde_json::from_value::<Body>(serde_json::json!({"kind": "org.future", "body": null}))
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("unknown variant"), "{error}");
 }
 
 #[test]

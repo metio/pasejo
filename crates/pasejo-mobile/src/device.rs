@@ -183,7 +183,8 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         recipient: state.recipient.clone(),
         label: state.label.clone(),
     };
-    let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots);
+    let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots)
+        .identify_as(pasejo_protocol::api::ClientKind::Mobile);
     if let Some(session) = &state.session {
         client.set_session(Some(Session {
             token: zeroize::Zeroizing::new(session.token.clone()),
