@@ -23,11 +23,12 @@ Options:
 
 `server login URL` creates the device on first use: a random device identifier, an Ed25519 signing key kept mode `0600` in the data directory, and the age recipient the server encrypts store keys to. The recipient is `--recipient`, or else the recipient of the first global identity pasejo can derive one from (an X25519 identity, or an SSH key with a `.pub` file beside it); X25519, SSH and plugin recipients are accepted. `--label` names the device for approvers and defaults to the host name.
 
-`--attestation FILE` attests an age-plugin-yubikey recipient for organizations that set `attestation_required=hardware`. The file holds two PEM certificates: the attestation certificate of the slot that holds the identity, then the YubiKey's own attestation certificate from slot `f9`. With [ykman](https://developers.yubico.com/yubikey-manager/), for the identity in retired slot 1 (`82`, the slot `age-plugin-yubikey --list` calls `Slot: 1`):
+`--attestation FILE` attests an age-plugin-yubikey recipient for organizations that set `attestation_required=hardware`. The file holds two PEM certificates: the attestation certificate of the slot that holds the identity, then the YubiKey's own attestation certificate from slot `f9`. With [ykman](https://developers.yubico.com/yubikey-manager/), for the identity in retired slot 1 (`82`, the slot `age-plugin-yubikey --list` calls `Slot: 1`; `ykman piv info` lists the slots with the names age-plugin-yubikey gave them):
 
 ```shell
-ykman piv keys attest 82 - > attestation.pem
-ykman piv certificates export f9 - >> attestation.pem
+ykman piv keys attest 82 slot.pem
+ykman piv certificates export f9 f9.pem
+cat slot.pem f9.pem > attestation.pem
 pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation attestation.pem
 ```
 

@@ -178,4 +178,33 @@ mod tests {
             Err(Problem::Foreign)
         );
     }
+
+    /// Slot 82 of a YubiKey 5 (firmware 5.4.3) holding an age-plugin-yubikey
+    /// identity, attested with `ykman piv keys attest 82` and followed by
+    /// `ykman piv certificates export f9`.
+    const RECORDED: &str =
+        include_str!("../../crates/pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem");
+
+    #[test]
+    fn a_recorded_yubikey_attests_its_own_recipient_under_the_bundled_anchors() {
+        let anchors = Anchors::bundled();
+        let attestation = from_pem(
+            RECORDED,
+            "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+            &anchors,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(attestation.platform, "yubikey-piv");
+        assert_eq!(attestation.agreement.len(), 2);
+        assert_eq!(
+            from_pem(
+                RECORDED,
+                "age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp",
+                &anchors,
+                NOW,
+            ),
+            Err(Problem::Foreign)
+        );
+    }
 }

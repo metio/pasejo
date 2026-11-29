@@ -34,7 +34,7 @@ SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
 
 [[annotations]]
-path = "crates/pasejo-protocol/tests/attestation/*.json"
+path = ["crates/pasejo-protocol/tests/attestation/*.json", "crates/pasejo-protocol/tests/attestation/*.pem"]
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
