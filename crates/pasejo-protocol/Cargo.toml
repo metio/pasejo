@@ -19,7 +19,7 @@ default = ["age"]
 # Wrapping epoch keys to age recipients. Off for consumers that only verify.
 age = ["dep:age"]
 # Issuing attestation chains under a test authority, for tests of consumers.
-testing = ["x509-cert/builder", "p256/pem"]
+testing = ["x509-cert/builder", "x509-cert/hazmat", "p256/pem"]
 
 [dependencies]
 aes-gcm = { version = "0.10.3" }

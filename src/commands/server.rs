@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use pasejo_client::session::{Poll, session_valid};
 use pasejo_protocol::Id;
+use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::encoding::b64;
 
@@ -79,6 +80,18 @@ fn recipient_of(path: &Path) -> Option<String> {
         .map(|_| recipient)
 }
 
+/// The attestation `args` ask for, of the device's `recipient`: recorded
+/// from a YubiKey, read from a file, or none.
+fn attestation(args: &ServerLoginArgs, recipient: &str) -> Result<Option<DeviceAttestation>> {
+    if args.attestation_from_yubikey {
+        return crate::remote::yubikey::record(recipient).map(Some);
+    }
+    args.attestation
+        .as_deref()
+        .map(|path| crate::remote::attestation::read(path, recipient))
+        .transpose()
+}
+
 fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     if args.emergency {
         return emergency_login(configuration, &args.url);
@@ -100,9 +113,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
                 .workload_token
                 .clone_from(&workload_token);
         }
-        if let Some(path) = &args.attestation {
-            let attestation =
-                crate::remote::attestation::read(path, &configuration.servers[index].recipient)?;
+        if let Some(attestation) = attestation(args, &configuration.servers[index].recipient)? {
             configuration.servers[index].attestation = Some(attestation);
         }
         index
@@ -112,11 +123,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             None => derive_recipient(&configuration)?,
         };
         crate::remote::funnel::validate_recipient(&recipient)?;
-        let attestation = args
-            .attestation
-            .as_deref()
-            .map(|path| crate::remote::attestation::read(path, &recipient))
-            .transpose()?;
+        let attestation = attestation(args, &recipient)?;
         let device = Id::random();
         DeviceFiles::new(device)?.create_signing_key()?;
         configuration.servers.push(ServerRegistration {

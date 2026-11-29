@@ -1177,6 +1177,12 @@ fl_string!(
     recipient
 );
 fl_string!(
+    error_remote_attestation_yubikey,
+    "error-remote-attestation-yubikey",
+    reason,
+    recipient
+);
+fl_string!(
     error_remote_device_attestation,
     "error-remote-device-attestation",
     device,

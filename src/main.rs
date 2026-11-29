@@ -38,8 +38,13 @@ fn main() -> Result<()> {
     CompleteEnv::with_factory(Cli::command).complete();
 
     let cli = Cli::parse();
-    env_logger::builder()
-        .filter_level(cli.verbose.log_level_filter())
+    let mut logger = env_logger::builder();
+    logger.filter_level(cli.verbose.log_level_filter());
+    // The yubikey crate logs its PC/SC steps in English at info level,
+    // between the localized lines this logger prints.
+    #[cfg(feature = "yubikey")]
+    logger.filter_module("yubikey", log::LevelFilter::Warn);
+    logger
         .format_timestamp(None)
         .format_level(false)
         .format_module_path(false)

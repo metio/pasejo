@@ -26,7 +26,7 @@ pub enum Problem {
 }
 
 impl Problem {
-    const fn reason(&self) -> &'static str {
+    pub const fn reason(&self) -> &'static str {
         match self {
             Self::Unreadable => "unreadable",
             Self::Invalid(_) => "invalid",
@@ -72,6 +72,22 @@ pub fn from_pem(
     if chain.is_empty() {
         return Err(Problem::Unreadable);
     }
+    from_chain(chain, recipient, anchors, now)
+}
+
+/// The attestation of `recipient` that `chain` (base64 DER, the slot's
+/// attestation certificate first) holds, verified against `anchors` at
+/// `now`.
+///
+/// # Errors
+///
+/// Fails with [`Problem::Invalid`] or [`Problem::Foreign`].
+pub fn from_chain(
+    chain: Vec<String>,
+    recipient: &str,
+    anchors: &Anchors,
+    now: u64,
+) -> std::result::Result<DeviceAttestation, Problem> {
     let attested = verify_piv(&chain, anchors, now).map_err(Problem::Invalid)?;
     if !attests_recipient(&attested, DeviceKind::Age, recipient) {
         return Err(Problem::Foreign);
@@ -81,6 +97,13 @@ pub fn from_pem(
         signing: Vec::new(),
         agreement: chain,
     })
+}
+
+/// Seconds since the Unix epoch.
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// Reads the attestation file at `path` for `recipient` and checks it
@@ -95,10 +118,7 @@ pub fn read(path: &Path, recipient: &str) -> Result<DeviceAttestation> {
     let text = std::fs::read_to_string(path).with_context(|| {
         i18n::error_remote_attestation_file(&file, Problem::Unreadable.reason(), recipient)
     })?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    from_pem(&text, recipient, &Anchors::bundled(), now).map_err(|problem| {
+    from_pem(&text, recipient, &Anchors::bundled(), now()).map_err(|problem| {
         let message = i18n::error_remote_attestation_file(&file, problem.reason(), recipient);
         match problem {
             Problem::Invalid(error) => anyhow::Error::new(error).context(message),

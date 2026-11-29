@@ -53,4 +53,12 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem enthält keine PEM-Zertifikate.
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation-from-yubikey
+? 1
+Error: Dieses pasejo wurde ohne YubiKey-Unterstützung gebaut. Erstelle die Attestierung mit ykman und übergib sie mit --attestation.
+
+$ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p --attestation-from-yubikey
+? 1
+Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p ist kein Empfänger von age-plugin-yubikey, daher kann ihn kein YubiKey attestieren.
+
 ```

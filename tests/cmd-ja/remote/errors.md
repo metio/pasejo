@@ -53,4 +53,12 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem に PEM 証明書がありません。
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation-from-yubikey
+? 1
+Error: この pasejo は YubiKey 対応なしでビルドされています。ykman で構成証明を記録し、--attestation で渡してください。
+
+$ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p --attestation-from-yubikey
+? 1
+Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p は age-plugin-yubikey の受信者ではないため、YubiKey で構成証明できません。
+
 ```

@@ -273,6 +273,15 @@ error-remote-attestation-file = { $reason ->
         [foreign] Die Attestierung in { $file } gilt einem anderen Schlüssel als dem Empfänger { $recipient }.
        *[invalid] Die Attestierung in { $file } lässt sich nicht gegen Yubicos PIV-Anker verifizieren.
     }
+error-remote-attestation-yubikey = { $reason ->
+        [not-yubikey] { $recipient } ist kein Empfänger von age-plugin-yubikey, daher kann ihn kein YubiKey attestieren.
+        [unsupported] Dieses pasejo wurde ohne YubiKey-Unterstützung gebaut. Erstelle die Attestierung mit ykman und übergib sie mit --attestation.
+        [no-yubikey] Über PC/SC war kein YubiKey erreichbar, um { $recipient } zu attestieren.
+        [no-slot] Kein angeschlossener YubiKey hält den Schlüssel von { $recipient }.
+        [refused] Der YubiKey mit { $recipient } hat seinen Slot nicht attestiert.
+        [foreign] Der YubiKey hat einen anderen Schlüssel als den des Empfängers { $recipient } attestiert.
+       *[invalid] Die Attestierung von { $recipient } durch den YubiKey lässt sich nicht gegen die PIV-Anker von Yubico verifizieren.
+    }
 error-remote-device-attestation = { $device } erfüllt die von der Organisation verlangte Attestierung nicht: { $reason ->
         [missing] Das Gerät legt keine Attestierung seiner Schlüssel vor.
         [invalid] Die Attestierung lässt sich nicht verifizieren.
