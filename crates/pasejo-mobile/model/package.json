@@ -5,7 +5,7 @@
   "license": "0BSD",
   "scripts": {
     "typecheck": "quint typecheck files.qnt && quint typecheck files_test.qnt",
-    "test": "quint test files_test.qnt --main files_test",
+    "test": "./test.sh",
     "simulate": "quint run files.qnt --main files --max-samples 20000 --max-steps 30 --invariant allInvariants --verbosity 1 --witnesses releasedCode mergedSave overtakenCode conflicted neededIdentity rejectedWrite staleReport heldBack refreshed",
     "traces": "./traces.sh"
   },

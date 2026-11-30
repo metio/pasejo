@@ -8,7 +8,7 @@ module files_test {
   // Both devices advance the HOTP counter from 0: the other device shows
   // the code at 0 and writes 1, which the merge keeps, so this device's
   // code at 0 is never shown.
-  run codeTheOtherDeviceShowedIsNotReleased =
+  run codeTheOtherDeviceShowedIsNotReleasedTest =
     init
       .then(advanceHotp)
       .then(otherAdvance)
@@ -18,7 +18,7 @@ module files_test {
       .then(hotpCode)
       .expect(outcome == "HotpNotAdvanced" and shown == Set(("other", 0)))
 
-  run codeIsReleasedOnceItsSaveIsCommitted =
+  run codeIsReleasedOnceItsSaveIsCommittedTest =
     init
       .then(advanceHotp)
       .then(hotpCode)
@@ -33,7 +33,7 @@ module files_test {
 
   // This device advances twice and holds the code at 1; the other device
   // showed the code at 0, so the code at 1 is released.
-  run codeAheadOfTheOtherDeviceIsReleased =
+  run codeAheadOfTheOtherDeviceIsReleasedTest =
     init
       .then(advanceHotp)
       .then(advanceHotp)
@@ -45,14 +45,14 @@ module files_test {
       .then(hotpCode)
       .expect(outcome == "code" and shown == Set(("other", 0), ("device", 1)))
 
-  run conflictingEditsWriteNothing =
+  run conflictingEditsWriteNothingTest =
     init
       .then(setSecret("b", "1"))
       .then(otherSet("b", "2"))
       .then(save(true))
       .expect(outcome == "Conflicts" and pending == Set() and queued == Set() and edited)
 
-  run aWriteOverAMovedFileIsRejected =
+  run aWriteOverAMovedFileIsRejectedTest =
     init
       .then(setSecret("a", "2"))
       .then(save(false))
@@ -60,7 +60,7 @@ module files_test {
       .then(appWrite)
       .expect(outcome == "Rejected" and file.content.secrets.get("a") == "1")
 
-  run anEarlierSaveIsNotCommitted =
+  run anEarlierSaveIsNotCommittedTest =
     init
       .then(setSecret("a", "2"))
       .then(save(false))
