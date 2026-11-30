@@ -17,13 +17,14 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use pasejo_protocol::Id;
 use pasejo_protocol::encoding::sha256;
+use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::storage::{
+    ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite, StorageError,
+};
 use serde_json::{Map, Value, json};
-use sqlx::Row;
 
 use crate::audit::{self, Event};
-use crate::db::{self, to_i64};
 use crate::state::{AppState, RequestCtx};
 use crate::time::rfc3339;
 use crate::users;
@@ -60,9 +61,9 @@ impl ScimError {
     }
 }
 
-impl From<sqlx::Error> for ScimError {
-    fn from(error: sqlx::Error) -> Self {
-        tracing::error!(%error, "database error");
+impl From<StorageError> for ScimError {
+    fn from(error: StorageError) -> Self {
+        tracing::error!(error = %format!("{error:#}"), "storage error");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, None, "internal error")
     }
 }
@@ -133,18 +134,13 @@ async fn authenticate(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(unauthorized)?;
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT id FROM scim_tokens WHERE hash = $1 AND org = $2 AND revoked = 0"),
-    )
-    .bind(sha256(token.as_bytes()).to_vec())
-    .bind(org.to_string())
-    .fetch_optional(state.db.pool())
-    .await?
-    .ok_or_else(unauthorized)?;
+    let id = state
+        .db
+        .scim_token(org, &sha256(token.as_bytes()))
+        .await?
+        .ok_or_else(unauthorized)?;
     ctx.set_user(None, "scim");
-    Ok((org, db::id(&row, "id")?))
+    Ok((org, id))
 }
 
 async fn record(
@@ -323,6 +319,20 @@ pub struct UserFields {
     pub active: bool,
 }
 
+impl UserFields {
+    /// The write that stores these fields with `resource` at `modified`.
+    #[must_use]
+    pub fn write<'a>(&'a self, resource: &'a Value, modified: Millis) -> ScimUserWrite<'a> {
+        ScimUserWrite {
+            external_id: self.external_id.as_deref(),
+            user_name: &self.user_name,
+            active: self.active,
+            resource,
+            modified,
+        }
+    }
+}
+
 /// Reads and checks a user resource.
 ///
 /// # Errors
@@ -376,34 +386,32 @@ fn clean(resource: &Value) -> Value {
     Value::Object(resource)
 }
 
-fn user_resource(state: &AppState, org: Id, row: &sqlx::any::AnyRow) -> ScimResult<Value> {
-    let id = db::id(row, "user_id")?;
-    let text: String = row.try_get("resource")?;
-    let mut resource: Value = serde_json::from_str(&text)?;
+fn user_resource(state: &AppState, org: Id, user: &ScimUser) -> ScimResult<Value> {
+    let id = user.user;
+    let mut resource = user.resource.clone();
     let object = resource
         .as_object_mut()
         .ok_or_else(|| ScimError::bad("stored resource"))?;
     object.insert("schemas".into(), json!([USER_SCHEMA]));
     object.insert("id".into(), json!(id.to_string()));
-    object.insert("active".into(), json!(db::uint(row, "active")? != 0));
+    object.insert("active".into(), json!(user.active));
     object.insert(
         "meta".into(),
         json!({
             "resourceType": "User",
-            "created": rfc3339(db::uint(row, "created")?),
-            "lastModified": rfc3339(db::uint(row, "modified")?),
+            "created": rfc3339(user.created),
+            "lastModified": rfc3339(user.modified),
             "location": state.config.url(&format!("/scim/v2/{org}/Users/{id}")),
         }),
     );
     Ok(resource)
 }
 
-async fn find_user(state: &AppState, org: Id, id: &str) -> ScimResult<sqlx::any::AnyRow> {
+async fn find_user(state: &AppState, org: Id, id: &str) -> ScimResult<ScimUser> {
     let id = Id::from_str(id).map_err(|_| ScimError::not_found())?;
-    sqlx::query(state.db.sql("SELECT user_id, external_id, user_name, active, resource, created, modified FROM scim_users WHERE org = $1 AND user_id = $2 AND deleted = 0"))
-        .bind(org.to_string())
-        .bind(id.to_string())
-        .fetch_optional(state.db.pool())
+    state
+        .db
+        .scim_user(org, id)
         .await?
         .ok_or_else(ScimError::not_found)
 }
@@ -422,13 +430,9 @@ pub async fn list_users(
         .map(|filter| parse_filter(filter))
         .transpose()
         .map_err(|detail| ScimError::new(StatusCode::BAD_REQUEST, Some("invalidFilter"), detail))?;
-    let rows = sqlx::query(state.db.sql("SELECT user_id, external_id, user_name, active, resource, created, modified FROM scim_users WHERE org = $1 AND deleted = 0 ORDER BY created"))
-        .bind(org.to_string())
-        .fetch_all(state.db.pool())
-        .await?;
     let mut resources = Vec::new();
-    for row in &rows {
-        let resource = user_resource(&state, org, row)?;
+    for user in &state.db.scim_users(org, false).await? {
+        let resource = user_resource(&state, org, user)?;
         let keep = match &filter {
             None => true,
             Some(filter) => {
@@ -462,8 +466,8 @@ pub async fn get_user(
     headers: HeaderMap,
 ) -> ScimResult<Response> {
     let (org, _) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_user(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &user_resource(&state, org, &row)?))
+    let user = find_user(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &user_resource(&state, org, &user)?))
 }
 
 async fn user_name_taken(
@@ -472,21 +476,12 @@ async fn user_name_taken(
     user_name: &str,
     except: Option<Id>,
 ) -> ScimResult<bool> {
-    let rows = sqlx::query(
-        state
-            .db
-            .sql("SELECT user_id, user_name FROM scim_users WHERE org = $1 AND deleted = 0"),
-    )
-    .bind(org.to_string())
-    .fetch_all(state.db.pool())
-    .await?;
-    for row in rows {
-        let name: String = row.try_get("user_name")?;
-        if name.eq_ignore_ascii_case(user_name) && Some(db::id(&row, "user_id")?) != except {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(state
+        .db
+        .scim_users(org, false)
+        .await?
+        .iter()
+        .any(|scim| scim.user_name.eq_ignore_ascii_case(user_name) && Some(scim.user) != except))
 }
 
 /// `POST /scim/v2/{org}/Users`
@@ -507,51 +502,20 @@ pub async fn create_user(
             "userName is taken",
         ));
     }
-    let existing =
-        if fields.email.is_empty() {
-            None
-        } else {
-            sqlx::query(state.db.sql(
-                "SELECT id FROM users WHERE email = $1 AND machine = 0 ORDER BY created LIMIT 1",
-            ))
-            .bind(fields.email.clone())
-            .fetch_optional(state.db.pool())
-            .await?
-            .map(|row| db::id(&row, "id"))
-            .transpose()?
-        };
+    let existing = if fields.email.is_empty() {
+        None
+    } else {
+        state.db.person_by_email(&fields.email).await?
+    };
     let user = match existing {
         Some(user) => user,
         None => users::provision(&state, &fields.email, &fields.display_name).await?,
     };
     let now = state.now();
-    let inserted = sqlx::query(state.db.sql("INSERT INTO scim_users (org, user_id, external_id, user_name, active, deleted, resource, created, modified) VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $7)"))
-        .bind(org.to_string())
-        .bind(user.to_string())
-        .bind(fields.external_id.clone())
-        .bind(fields.user_name.clone())
-        .bind(i64::from(fields.active))
-        .bind(resource.to_string())
-        .bind(to_i64(now))
-        .execute(state.db.pool())
-        .await;
-    match inserted {
-        Ok(_) => {}
-        Err(error) if crate::error::is_unique_violation(&error) => {
-            // A deleted SCIM record of the same user is revived.
-            sqlx::query(state.db.sql("UPDATE scim_users SET external_id = $1, user_name = $2, active = $3, deleted = 0, resource = $4, modified = $5 WHERE org = $6 AND user_id = $7"))
-                .bind(fields.external_id.clone())
-                .bind(fields.user_name.clone())
-                .bind(i64::from(fields.active))
-                .bind(resource.to_string())
-                .bind(to_i64(now))
-                .bind(org.to_string())
-                .bind(user.to_string())
-                .execute(state.db.pool())
-                .await?;
-        }
-        Err(error) => return Err(error.into()),
-    }
+    state
+        .db
+        .create_scim_user(org, user, fields.write(&resource, now), now)
+        .await?;
     record(
         &state,
         &ctx,
@@ -561,10 +525,10 @@ pub async fn create_user(
         format!("user {user}"),
     )
     .await?;
-    let row = find_user(&state, org, &user.to_string()).await?;
+    let created = find_user(&state, org, &user.to_string()).await?;
     Ok(scim(
         StatusCode::CREATED,
-        &user_resource(&state, org, &row)?,
+        &user_resource(&state, org, &created)?,
     ))
 }
 
@@ -582,15 +546,9 @@ async fn store_user(
             "userName is taken",
         ));
     }
-    sqlx::query(state.db.sql("UPDATE scim_users SET external_id = $1, user_name = $2, active = $3, resource = $4, modified = $5 WHERE org = $6 AND user_id = $7"))
-        .bind(fields.external_id.clone())
-        .bind(fields.user_name.clone())
-        .bind(i64::from(fields.active))
-        .bind(resource.to_string())
-        .bind(to_i64(state.now()))
-        .bind(org.to_string())
-        .bind(user.to_string())
-        .execute(state.db.pool())
+    state
+        .db
+        .update_scim_user(org, user, fields.write(resource, state.now()))
         .await?;
     Ok(fields)
 }
@@ -604,8 +562,7 @@ pub async fn replace_user(
     body: Bytes,
 ) -> ScimResult<Response> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_user(&state, org, &id).await?;
-    let user = db::id(&row, "user_id")?;
+    let user = find_user(&state, org, &id).await?.user;
     let resource = clean(&serde_json::from_slice(&body)?);
     let fields = store_user(&state, org, user, &resource).await?;
     record(
@@ -617,8 +574,8 @@ pub async fn replace_user(
         format!("user {user}, active {}", fields.active),
     )
     .await?;
-    let row = find_user(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &user_resource(&state, org, &row)?))
+    let stored = find_user(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &user_resource(&state, org, &stored)?))
 }
 
 fn operations(body: &Value) -> ScimResult<Vec<Value>> {
@@ -736,11 +693,10 @@ pub async fn patch_user_handler(
     body: Bytes,
 ) -> ScimResult<Response> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_user(&state, org, &id).await?;
-    let user = db::id(&row, "user_id")?;
-    let text: String = row.try_get("resource")?;
-    let mut resource: Map<String, Value> = serde_json::from_str(&text)?;
-    resource.insert("active".into(), Value::Bool(db::uint(&row, "active")? != 0));
+    let stored = find_user(&state, org, &id).await?;
+    let user = stored.user;
+    let mut resource: Map<String, Value> = serde_json::from_value(stored.resource)?;
+    resource.insert("active".into(), Value::Bool(stored.active));
     for operation in operations(&serde_json::from_slice(&body)?)? {
         patch_user(&mut resource, &operation)?;
     }
@@ -754,8 +710,8 @@ pub async fn patch_user_handler(
         format!("user {user}, active {}", fields.active),
     )
     .await?;
-    let row = find_user(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &user_resource(&state, org, &row)?))
+    let stored = find_user(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &user_resource(&state, org, &stored)?))
 }
 
 /// `DELETE /scim/v2/{org}/Users/{id}`
@@ -766,14 +722,8 @@ pub async fn delete_user(
     headers: HeaderMap,
 ) -> ScimResult<StatusCode> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_user(&state, org, &id).await?;
-    let user = db::id(&row, "user_id")?;
-    sqlx::query(state.db.sql("UPDATE scim_users SET deleted = 1, active = 0, modified = $1 WHERE org = $2 AND user_id = $3"))
-        .bind(to_i64(state.now()))
-        .bind(org.to_string())
-        .bind(user.to_string())
-        .execute(state.db.pool())
-        .await?;
+    let user = find_user(&state, org, &id).await?.user;
+    state.db.delete_scim_user(org, user, state.now()).await?;
     record(
         &state,
         &ctx,
@@ -787,17 +737,13 @@ pub async fn delete_user(
 }
 
 async fn org_scim_users(state: &AppState, org: Id) -> ScimResult<BTreeSet<Id>> {
-    sqlx::query(
-        state
-            .db
-            .sql("SELECT user_id FROM scim_users WHERE org = $1 AND deleted = 0"),
-    )
-    .bind(org.to_string())
-    .fetch_all(state.db.pool())
-    .await?
-    .iter()
-    .map(|row| db::id(row, "user_id").map_err(ScimError::from))
-    .collect()
+    Ok(state
+        .db
+        .scim_users(org, false)
+        .await?
+        .into_iter()
+        .map(|scim| scim.user)
+        .collect())
 }
 
 fn member_ids(value: &Value, known: &BTreeSet<Id>) -> ScimResult<Vec<Id>> {
@@ -821,34 +767,31 @@ fn member_ids(value: &Value, known: &BTreeSet<Id>) -> ScimResult<Vec<Id>> {
         .collect()
 }
 
-fn group_resource(state: &AppState, org: Id, row: &sqlx::any::AnyRow) -> ScimResult<Value> {
-    let id = db::id(row, "id")?;
-    let members: String = row.try_get("members")?;
-    let members: Vec<Id> = serde_json::from_str(&members)?;
+fn group_resource(state: &AppState, org: Id, group: &ScimGroup) -> Value {
+    let id = group.id;
     let mut resource = json!({
         "schemas": [GROUP_SCHEMA],
         "id": id.to_string(),
-        "displayName": row.try_get::<String, _>("display_name")?,
-        "members": members.iter().map(|member| json!({"value": member.to_string(), "type": "User"})).collect::<Vec<_>>(),
+        "displayName": group.display_name,
+        "members": group.members.iter().map(|member| json!({"value": member.to_string(), "type": "User"})).collect::<Vec<_>>(),
         "meta": {
             "resourceType": "Group",
-            "created": rfc3339(db::uint(row, "created")?),
-            "lastModified": rfc3339(db::uint(row, "modified")?),
+            "created": rfc3339(group.created),
+            "lastModified": rfc3339(group.modified),
             "location": state.config.url(&format!("/scim/v2/{org}/Groups/{id}")),
         },
     });
-    if let Some(external) = row.try_get::<Option<String>, _>("external_id")? {
+    if let Some(external) = &group.external_id {
         resource["externalId"] = json!(external);
     }
-    Ok(resource)
+    resource
 }
 
-async fn find_group(state: &AppState, org: Id, id: &str) -> ScimResult<sqlx::any::AnyRow> {
+async fn find_group(state: &AppState, org: Id, id: &str) -> ScimResult<ScimGroup> {
     let id = Id::from_str(id).map_err(|_| ScimError::not_found())?;
-    sqlx::query(state.db.sql("SELECT id, display_name, external_id, members, created, modified FROM scim_groups WHERE org = $1 AND id = $2 AND deleted = 0"))
-        .bind(org.to_string())
-        .bind(id.to_string())
-        .fetch_optional(state.db.pool())
+    state
+        .db
+        .scim_group(org, id)
         .await?
         .ok_or_else(ScimError::not_found)
 }
@@ -867,13 +810,9 @@ pub async fn list_groups(
         .map(|filter| parse_filter(filter))
         .transpose()
         .map_err(|detail| ScimError::new(StatusCode::BAD_REQUEST, Some("invalidFilter"), detail))?;
-    let rows = sqlx::query(state.db.sql("SELECT id, display_name, external_id, members, created, modified FROM scim_groups WHERE org = $1 AND deleted = 0 ORDER BY created"))
-        .bind(org.to_string())
-        .fetch_all(state.db.pool())
-        .await?;
     let mut resources = Vec::new();
-    for row in &rows {
-        let resource = group_resource(&state, org, row)?;
+    for group in &state.db.scim_groups(org, false).await? {
+        let resource = group_resource(&state, org, group);
         let keep = match &filter {
             None => true,
             Some(filter) => match filter.attribute.as_str() {
@@ -907,8 +846,8 @@ pub async fn get_group(
     headers: HeaderMap,
 ) -> ScimResult<Response> {
     let (org, _) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_group(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &group_resource(&state, org, &row)?))
+    let group = find_group(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &group_resource(&state, org, &group)))
 }
 
 /// `POST /scim/v2/{org}/Groups`
@@ -927,15 +866,19 @@ pub async fn create_group(
     let known = org_scim_users(&state, org).await?;
     let members = member_ids(resource.get("members").unwrap_or(&Value::Null), &known)?;
     let id = Id::random();
-    let now = to_i64(state.now());
-    sqlx::query(state.db.sql("INSERT INTO scim_groups (org, id, display_name, external_id, members, deleted, created, modified) VALUES ($1, $2, $3, $4, $5, 0, $6, $6)"))
-        .bind(org.to_string())
-        .bind(id.to_string())
-        .bind(name)
-        .bind(string(&resource, "externalId"))
-        .bind(serde_json::to_string(&members)?)
-        .bind(now)
-        .execute(state.db.pool())
+    let external = string(&resource, "externalId");
+    state
+        .db
+        .create_scim_group(
+            org,
+            id,
+            ScimGroupWrite {
+                display_name: &name,
+                external_id: external.as_deref(),
+                members: &members,
+                modified: state.now(),
+            },
+        )
         .await?;
     record(
         &state,
@@ -946,10 +889,10 @@ pub async fn create_group(
         format!("group {id}"),
     )
     .await?;
-    let row = find_group(&state, org, &id.to_string()).await?;
+    let group = find_group(&state, org, &id.to_string()).await?;
     Ok(scim(
         StatusCode::CREATED,
-        &group_resource(&state, org, &row)?,
+        &group_resource(&state, org, &group),
     ))
 }
 
@@ -964,15 +907,24 @@ async fn store_group(
     if name.trim().is_empty() || name.len() > 200 {
         return Err(ScimError::bad("displayName is required"));
     }
-    let unique: BTreeSet<Id> = members.iter().copied().collect();
-    sqlx::query(state.db.sql("UPDATE scim_groups SET display_name = $1, external_id = $2, members = $3, modified = $4 WHERE org = $5 AND id = $6"))
-        .bind(name.to_owned())
-        .bind(external)
-        .bind(serde_json::to_string(&unique.into_iter().collect::<Vec<_>>())?)
-        .bind(to_i64(state.now()))
-        .bind(org.to_string())
-        .bind(id.to_string())
-        .execute(state.db.pool())
+    let unique: Vec<Id> = members
+        .iter()
+        .copied()
+        .collect::<BTreeSet<Id>>()
+        .into_iter()
+        .collect();
+    state
+        .db
+        .update_scim_group(
+            org,
+            id,
+            ScimGroupWrite {
+                display_name: name,
+                external_id: external.as_deref(),
+                members: &unique,
+                modified: state.now(),
+            },
+        )
         .await?;
     Ok(())
 }
@@ -986,8 +938,7 @@ pub async fn replace_group(
     body: Bytes,
 ) -> ScimResult<Response> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_group(&state, org, &id).await?;
-    let group = db::id(&row, "id")?;
+    let group = find_group(&state, org, &id).await?.id;
     let resource: Value = serde_json::from_slice(&body)?;
     let known = org_scim_users(&state, org).await?;
     let members = member_ids(resource.get("members").unwrap_or(&Value::Null), &known)?;
@@ -1010,8 +961,8 @@ pub async fn replace_group(
         format!("group {group}"),
     )
     .await?;
-    let row = find_group(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &group_resource(&state, org, &row)?))
+    let stored = find_group(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &group_resource(&state, org, &stored)))
 }
 
 /// The member a path like `members[value eq "id"]` names.
@@ -1032,12 +983,13 @@ pub async fn patch_group(
     body: Bytes,
 ) -> ScimResult<Response> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_group(&state, org, &id).await?;
-    let group = db::id(&row, "id")?;
-    let mut name: String = row.try_get("display_name")?;
-    let mut external: Option<String> = row.try_get("external_id")?;
-    let text: String = row.try_get("members")?;
-    let mut members: Vec<Id> = serde_json::from_str(&text)?;
+    let ScimGroup {
+        id: group,
+        display_name: mut name,
+        external_id: mut external,
+        mut members,
+        ..
+    } = find_group(&state, org, &id).await?;
     let known = org_scim_users(&state, org).await?;
     for operation in operations(&serde_json::from_slice(&body)?)? {
         let op = string(&operation, "op")
@@ -1108,8 +1060,8 @@ pub async fn patch_group(
         format!("group {group}"),
     )
     .await?;
-    let row = find_group(&state, org, &id).await?;
-    Ok(scim(StatusCode::OK, &group_resource(&state, org, &row)?))
+    let stored = find_group(&state, org, &id).await?;
+    Ok(scim(StatusCode::OK, &group_resource(&state, org, &stored)))
 }
 
 /// `DELETE /scim/v2/{org}/Groups/{id}`
@@ -1120,18 +1072,8 @@ pub async fn delete_group(
     headers: HeaderMap,
 ) -> ScimResult<StatusCode> {
     let (org, token) = authenticate(&state, &ctx, &org, &headers).await?;
-    let row = find_group(&state, org, &id).await?;
-    let group = db::id(&row, "id")?;
-    sqlx::query(
-        state
-            .db
-            .sql("UPDATE scim_groups SET deleted = 1, modified = $1 WHERE org = $2 AND id = $3"),
-    )
-    .bind(to_i64(state.now()))
-    .bind(org.to_string())
-    .bind(group.to_string())
-    .execute(state.db.pool())
-    .await?;
+    let group = find_group(&state, org, &id).await?.id;
+    state.db.delete_scim_group(org, group, state.now()).await?;
     record(
         &state,
         &ctx,
