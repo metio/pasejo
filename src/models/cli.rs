@@ -148,6 +148,13 @@ pub struct ServerLoginArgs {
     #[arg(long, value_hint = FilePath)]
     pub workload_token: Option<PathBuf>,
 
+    /// Sign in as a machine with the workload token this command prints,
+    /// run again whenever the session expires. The program and its
+    /// arguments are split with shell quoting rules and run without a
+    /// shell; the token is its trimmed standard output
+    #[arg(long, value_name = "COMMAND", conflicts_with = "workload_token")]
+    pub workload_token_command: Option<String>,
+
     /// A PEM file attesting an age-plugin-yubikey recipient: the slot's
     /// attestation certificate, then the YubiKey's f9 certificate.
     /// Organizations that require hardware attestation need it
@@ -162,7 +169,7 @@ pub struct ServerLoginArgs {
 
     /// Sign in with this device's key while the server's emergency window
     /// is open, without the identity provider
-    #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token", "attestation"])]
+    #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token", "workload_token_command", "attestation"])]
     pub emergency: bool,
 }
 

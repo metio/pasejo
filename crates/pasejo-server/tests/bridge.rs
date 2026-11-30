@@ -418,6 +418,48 @@ async fn an_unreachable_server_or_unreadable_token_is_unavailable() {
     assert!(message.contains("workload token"), "{message}");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bridge_signs_in_with_a_token_command() {
+    let mut world = world().await;
+    let token = world.dir.path().join("token");
+    let settings_text = world.settings_text.clone();
+    let with_command = |command: &str| {
+        let text = settings_text.replace(
+            &format!("workload_token_file = \"{}\"", token.display()),
+            &format!("workload_token_command = {command}"),
+        );
+        let settings = Settings::parse(&text).unwrap();
+        assert!(settings.config.workload_token_file.is_none());
+        Bridge::new(
+            &settings,
+            BridgeDevice::load(&settings.config.device_file).unwrap(),
+        )
+    };
+
+    let mut bridge = with_command(&format!("[\"cat\", \"{}\"]", token.display()));
+    let Failure::Unavailable(message) =
+        sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap_err()
+    else {
+        panic!("expected unavailable");
+    };
+    assert!(message.contains("waits for approval"), "{message}");
+    sync(|| world.approve());
+    let value = sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap();
+    assert!(!value.is_empty());
+
+    let mut failing = with_command("[\"sh\", \"-c\", \"exit 3\"]");
+    let Failure::Unavailable(message) =
+        sync(|| failing.read("prod", "db", &Part::All, "team-a")).unwrap_err()
+    else {
+        panic!("expected unavailable");
+    };
+    assert!(
+        message.contains("workload token command sh failed"),
+        "{message}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_machine_sessions_name_a_tenant_and_labels_are_checked() {
     let mut world = world().await;

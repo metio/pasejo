@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -15,13 +14,14 @@ use pasejo_client::keys::KeyRing;
 use pasejo_client::session::session_valid;
 use pasejo_client::store::{Kind, Snapshot};
 use pasejo_client::transport::{Client, system_clock};
+use pasejo_client::workload::{DEFAULT_TOKEN_COMMAND_TIMEOUT, run_token_command};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::store::{ObjectPlain, Pin};
 use pasejo_protocol::{Hash, Id};
 use zeroize::Zeroizing;
 
-use crate::config::Settings;
+use crate::config::{Settings, TokenSource};
 use crate::device::Device;
 
 /// Which part of a secret a caller asks for.
@@ -73,7 +73,7 @@ pub struct Bridge {
     device: Device,
     org: Id,
     genesis: Hash,
-    token_file: PathBuf,
+    token: TokenSource,
     log: Option<OrgLog>,
     /// Store labels resolved before, checked again on every use.
     labels: HashMap<String, Id>,
@@ -97,7 +97,7 @@ impl Bridge {
             device,
             org: settings.org,
             genesis: settings.genesis,
-            token_file: settings.config.workload_token_file.clone(),
+            token: settings.token.clone(),
             log: None,
             labels: HashMap::new(),
             pins: HashMap::new(),
@@ -120,12 +120,20 @@ impl Bridge {
         {
             return Ok(());
         }
-        let token = Zeroizing::new(fs::read_to_string(&self.token_file).map_err(|error| {
-            Failure::Unavailable(format!(
-                "cannot read the workload token {}: {error}",
-                self.token_file.display()
-            ))
-        })?);
+        let token = match &self.token {
+            TokenSource::File(path) => {
+                Zeroizing::new(fs::read_to_string(path).map_err(|error| {
+                    Failure::Unavailable(format!(
+                        "cannot read the workload token {}: {error}",
+                        path.display()
+                    ))
+                })?)
+            }
+            TokenSource::Command(command) => {
+                run_token_command(command, DEFAULT_TOKEN_COMMAND_TIMEOUT)
+                    .map_err(Failure::unavailable)?
+            }
+        };
         self.client
             .workload_login(token.trim())
             .map_err(Failure::unavailable)?;

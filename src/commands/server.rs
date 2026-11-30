@@ -19,7 +19,9 @@ use pasejo_protocol::encoding::b64;
 use crate::cli::i18n;
 use crate::models::cli::{ServerCommands, ServerLoginArgs, ServerLogoutArgs};
 use crate::models::configuration::{Configuration, ServerRegistration};
-use crate::remote::connect::{self, Remote, normalize_url, parse_hash};
+use crate::remote::connect::{
+    self, Remote, normalize_url, parse_hash, split_workload_token_command,
+};
 use crate::remote::device::DeviceFiles;
 use crate::remote::errors::Localize;
 
@@ -103,15 +105,22 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
         .as_ref()
         .map(|path| absolute(path).context(i18n::error_could_not_resolve_store_path()))
         .transpose()?;
+    let workload_token_command = args
+        .workload_token_command
+        .as_deref()
+        .map(split_workload_token_command)
+        .transpose()?;
     let index = if let Some(index) = configuration
         .servers
         .iter()
         .position(|server| server.url == url)
     {
-        if workload_token.is_some() {
-            configuration.servers[index]
-                .workload_token
-                .clone_from(&workload_token);
+        if workload_token.is_some() || workload_token_command.is_some() {
+            let server = &mut configuration.servers[index];
+            server.workload_token.clone_from(&workload_token);
+            server
+                .workload_token_command
+                .clone_from(&workload_token_command);
         }
         if let Some(attestation) = attestation(args, &configuration.servers[index].recipient)? {
             configuration.servers[index].attestation = Some(attestation);
@@ -133,6 +142,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             recipient,
             checkpoint_key: String::new(),
             workload_token,
+            workload_token_command,
             orgs: Vec::new(),
             attestation,
         });
@@ -147,8 +157,8 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     } else if registration.checkpoint_key != key {
         anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url));
     }
-    if let Some(path) = &registration.workload_token {
-        remote.workload_login(path)?;
+    if let Some(source) = registration.workload_token_source()? {
+        remote.workload_login(source)?;
     } else {
         device_login(&mut remote)?;
     }

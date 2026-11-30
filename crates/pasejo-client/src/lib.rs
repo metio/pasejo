@@ -21,6 +21,7 @@ pub mod reviews;
 pub mod session;
 pub mod store;
 pub mod transport;
+pub mod workload;
 
 pub use crate::error::{Error, Result, Unavailable};
 pub use crate::transport::{Client, Clock, DeviceIdentity, Session};

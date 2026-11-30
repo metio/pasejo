@@ -137,7 +137,7 @@ pub fn facts(
         kind,
         version: version(),
         protection: protection(configuration, registration),
-        machine: server.workload_token.is_some(),
+        machine: server.is_machine(),
     }
 }
 
@@ -149,7 +149,7 @@ pub fn administrator(server: &ServerRegistration) -> ClientFacts {
         kind: ClientKind::Cli,
         version: version(),
         protection: Protection::File,
-        machine: server.workload_token.is_some(),
+        machine: server.is_machine(),
     }
 }
 

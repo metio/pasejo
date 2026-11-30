@@ -14,6 +14,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --workload-token-command <COMMAND>
+          Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey
@@ -45,6 +47,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --workload-token-command <COMMAND>
+          Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey
@@ -76,6 +80,8 @@ Options:
           The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
+      --workload-token-command <COMMAND>
+          Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey

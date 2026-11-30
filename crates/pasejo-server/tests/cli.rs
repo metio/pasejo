@@ -1152,6 +1152,99 @@ async fn a_machine_signs_in_with_a_workload_token() {
     assert!(missing.contains("/nonexistent/token"), "{missing}");
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_signs_in_with_a_workload_token_command() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let harness = Harness::start().await;
+    let machine = Installation::new(&harness);
+    let jwt = harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600);
+    let token_dir = tempfile::tempdir().unwrap();
+    let token = token_dir.path().join("token file");
+    std::fs::write(&token, format!("{jwt}\n")).unwrap();
+    let script = token_dir.path().join("print-token");
+    std::fs::write(&script, "#!/bin/sh\necho run >> \"$0.runs\"\ncat \"$1\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let runs = || {
+        std::fs::read_to_string(token_dir.path().join("print-token.runs"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let command = format!("{} '{}'", script.display(), token.display());
+    machine.ok(&[
+        "server",
+        "login",
+        &harness.url,
+        "--workload-token-command",
+        &command,
+        "--label",
+        "ci",
+    ]);
+    assert_eq!(runs(), 1);
+    machine.create_org("machines");
+    machine.ok(&["store", "create-remote", "deploy"]);
+    machine.add_secret("token", "abc\n");
+    assert_eq!(machine.ok(&["secret", "show", "token"]).stdout, "abc\n\n");
+    assert_eq!(runs(), 1);
+
+    // An expired session renews through the command.
+    let data = machine.path().join("data/pasejo/servers");
+    for entry in std::fs::read_dir(&data).unwrap() {
+        let session = entry.unwrap().path().join("session.json");
+        if session.exists() {
+            std::fs::remove_file(session).unwrap();
+        }
+    }
+    assert_eq!(machine.ok(&["secret", "show", "token"]).stdout, "abc\n\n");
+    assert_eq!(runs(), 2);
+
+    // The token stays in memory: no file of the installation holds it.
+    let mut pending = vec![machine.path().to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                assert!(
+                    !content
+                        .windows(jwt.len())
+                        .any(|window| window == jwt.as_bytes()),
+                    "{} holds the workload token",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    let other = Installation::new(&harness);
+    let failed = other.fails(&[
+        "server",
+        "login",
+        &harness.url,
+        "--workload-token-command",
+        "sh -c 'echo partial; exit 7'",
+    ]);
+    assert!(
+        failed.contains("The workload token command sh failed with exit code 7"),
+        "{failed}"
+    );
+    let empty = other.fails(&[
+        "server",
+        "login",
+        &harness.url,
+        "--workload-token-command",
+        "true",
+    ]);
+    assert!(
+        empty.contains("The workload token command true printed no token"),
+        "{empty}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_browser_host_queries_the_lookup_object_and_reveals_one_secret() {
     let harness = Harness::start().await;

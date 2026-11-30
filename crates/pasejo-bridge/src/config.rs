@@ -44,8 +44,14 @@ pub struct Config {
     pub device_file: PathBuf,
     /// The workload token the bridge signs in with, read again whenever the
     /// session expires: a projected service-account token with the
-    /// audience `pasejo-server`.
-    pub workload_token_file: PathBuf,
+    /// audience `pasejo-server`. Exclusive with `workload_token_command`.
+    #[serde(default)]
+    pub workload_token_file: Option<PathBuf>,
+    /// A command printing the workload token, the program followed by its
+    /// arguments, run without a shell whenever the session expires.
+    /// Exclusive with `workload_token_file`.
+    #[serde(default)]
+    pub workload_token_command: Option<Vec<String>>,
     /// The device label shown to approvers.
     #[serde(default = "default_label")]
     pub label: String,
@@ -67,9 +73,17 @@ pub struct Credential {
     pub token_sha256: String,
 }
 
+/// Where the bridge's workload token comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    File(PathBuf),
+    Command(Vec<String>),
+}
+
 /// A checked configuration.
 pub struct Settings {
     pub config: Config,
+    pub token: TokenSource,
     pub org: Id,
     pub genesis: Hash,
     /// `(token hash, tenant)` pairs.
@@ -102,6 +116,17 @@ impl Settings {
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
             .context("malformed genesis hash")?;
+        let token = match (&config.workload_token_file, &config.workload_token_command) {
+            (Some(file), None) => TokenSource::File(file.clone()),
+            (None, Some(command)) if !command.is_empty() => TokenSource::Command(command.clone()),
+            (None, Some(_)) => anyhow::bail!("workload_token_command names no program"),
+            (Some(_), Some(_)) => anyhow::bail!(
+                "the configuration names both workload_token_file and workload_token_command"
+            ),
+            (None, None) => anyhow::bail!(
+                "the configuration names neither workload_token_file nor workload_token_command"
+            ),
+        };
         if config.credentials.is_empty() {
             anyhow::bail!("the configuration names no credentials, so no caller could read");
         }
@@ -125,6 +150,7 @@ impl Settings {
         }
         Ok(Self {
             config,
+            token,
             org,
             genesis: Hash(genesis),
             credentials,
@@ -182,6 +208,24 @@ mod tests {
         assert_eq!(settings.config.label, "pasejo-bridge");
         assert_eq!(settings.genesis, Hash([7; 32]));
         assert_eq!(settings.credentials, vec![([1; 32], "team-a".to_owned())]);
+        assert_eq!(settings.token, TokenSource::File("/var/run/token".into()));
+    }
+
+    #[test]
+    fn a_token_command_replaces_the_token_file() {
+        let text = config(&credential("team-a", &hex(&[1; 32]))).replace(
+            "workload_token_file = \"/var/run/token\"",
+            "workload_token_command = [\"ortie\", \"token\", \"--audience\", \"pasejo-server\"]",
+        );
+        let settings = Settings::parse(&text).unwrap();
+        assert_eq!(
+            settings.token,
+            TokenSource::Command(
+                ["ortie", "token", "--audience", "pasejo-server"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
     }
 
     #[test]
@@ -209,6 +253,24 @@ mod tests {
             (
                 "unknown key",
                 config(&(credential("a", &good) + "colour = \"red\"\n")),
+            ),
+            (
+                "no token source",
+                config(&credential("a", &good)).replace("workload_token_file = \"/var/run/token\"\n", ""),
+            ),
+            (
+                "two token sources",
+                config(&credential("a", &good)).replace(
+                    "workload_token_file = \"/var/run/token\"",
+                    "workload_token_file = \"/var/run/token\"\nworkload_token_command = [\"ortie\"]",
+                ),
+            ),
+            (
+                "empty token command",
+                config(&credential("a", &good)).replace(
+                    "workload_token_file = \"/var/run/token\"",
+                    "workload_token_command = []",
+                ),
             ),
             (
                 "bad org",
