@@ -23,6 +23,7 @@ pub mod oidc;
 pub mod policy;
 pub mod scim;
 pub mod state;
+pub mod storage;
 pub mod totp;
 pub mod users;
 
