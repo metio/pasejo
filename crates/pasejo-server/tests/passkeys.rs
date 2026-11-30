@@ -1,0 +1,619 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Passkey sign-up and sign-in through the device grant, the app flow and
+//! the console exchange, recovery codes, a second passkey and the
+//! account's chain, with a software authenticator.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::passkeys::{self, Algorithm, Authenticator};
+use common::{Harness, Options, Reply, between};
+use ed25519_dalek::SigningKey;
+use pasejo_protocol::Id;
+use pasejo_protocol::api::{Me, ServerInfo, TokenRequest, TokenResponse};
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_server_core::passkeys::verify_chain;
+use pasejo_server_core::storage::passkeys::PasskeyStorage;
+use rand_core::OsRng;
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+
+fn key() -> SigningKey {
+    SigningKey::generate(&mut OsRng)
+}
+
+async fn start() -> Harness {
+    Harness::start_with(passkeys::options()).await
+}
+
+async fn device_grant_signs_up_and_in(algorithm: Algorithm) {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, algorithm);
+    let alice = harness.passkey_client(&mut authenticator, "Alice").await;
+    let me: Me = alice.get("/v1/me").await.ok();
+    assert_eq!(me.name, "Alice");
+    assert_eq!(me.email, "");
+    let again = harness.passkey_client(&mut authenticator, "Alice").await;
+    assert_eq!(again.user, alice.user);
+    let user = alice.user.unwrap();
+    let events = harness.state.db.account_events(user).await.unwrap();
+    let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
+    assert_eq!(actions, ["account.create", "account.sign-in"]);
+    assert!(verify_chain(user, &events));
+}
+
+#[tokio::test]
+async fn the_device_grant_signs_up_and_in_with_an_es256_passkey() {
+    device_grant_signs_up_and_in(Algorithm::Es256).await;
+}
+
+#[tokio::test]
+async fn the_device_grant_signs_up_and_in_with_an_eddsa_passkey() {
+    device_grant_signs_up_and_in(Algorithm::EdDsa).await;
+}
+
+#[tokio::test]
+async fn the_server_names_passkeys_as_its_sign_in_method() {
+    let harness = start().await;
+    let info: ServerInfo = harness.raw(Method::GET, "/v1/server", None).await.ok();
+    assert!(info.passkeys);
+    assert!(!info.oidc);
+    let plain = Harness::start().await;
+    let info: ServerInfo = plain.raw(Method::GET, "/v1/server", None).await.ok();
+    assert!(!info.passkeys);
+    plain
+        .raw(Method::GET, "/auth/signup", None)
+        .await
+        .expect(StatusCode::NOT_FOUND, "");
+}
+
+#[tokio::test]
+async fn the_passkey_page_runs_one_same_origin_module_under_the_console_policy() {
+    let harness = start().await;
+    let page = Reply::from(
+        harness
+            .http
+            .get(format!("{}/auth/web/start", harness.url))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK);
+    let csp = page.header("content-security-policy").unwrap();
+    assert!(csp.contains("script-src 'self'"), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    let text = page.text();
+    assert!(text.contains("<script type=\"module\" src=\"/console/js/passkey-main.js\">"));
+    assert!(!text.contains("<script>"));
+    assert!(!text.contains("style="));
+    assert!(text.contains("data-sign-up=\"true\""));
+    assert!(!text.contains("data-oidc"));
+    let module = harness
+        .raw(Method::GET, "/console/js/passkey-main.js", None)
+        .await;
+    assert_eq!(module.status, StatusCode::OK);
+    let options: Value = harness
+        .passkey_post(
+            "/auth/passkey/sign-up/options",
+            &json!({"name": "Alice"}),
+            &[],
+        )
+        .await
+        .ok();
+    let algorithms: Vec<i64> = options["options"]["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param["alg"].as_i64().unwrap())
+        .collect();
+    assert_eq!(algorithms, [-8, -7, -257]);
+    assert_eq!(options["options"]["attestation"], "none");
+}
+
+#[tokio::test]
+async fn the_app_flow_returns_a_code_after_a_passkey_sign_in() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    harness.passkey_client(&mut authenticator, "Alice").await;
+    let verifier = b64(&random::<32>());
+    let challenge = b64(&sha256(verifier.as_bytes()));
+    let flow = harness
+        .passkey_flow(&format!(
+            "{}/auth/app/start?challenge={challenge}&redirect_uri=wtf.metio.pasejo%3A%2Fauth&state=s1",
+            harness.url
+        ))
+        .await;
+    let reply = harness
+        .passkey_sign_in(&mut authenticator, Some(&flow))
+        .await;
+    let finished: Value = reply.ok();
+    let location = finished["next"]["redirect"]["location"].as_str().unwrap();
+    assert!(
+        location.starts_with("wtf.metio.pasejo:/auth?code="),
+        "{location}"
+    );
+    assert!(location.ends_with("&state=s1"));
+    let code = between(location, "code=", "&").unwrap();
+    let key = key();
+    let response: TokenResponse = harness
+        .raw(
+            Method::POST,
+            "/v1/auth/app",
+            Some(
+                serde_json::to_value(TokenRequest {
+                    claim: harness.claim(&key, "app", &code),
+                    jwt: None,
+                    verifier: Some(verifier),
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .ok();
+    let me: Me = harness.client(key, response).get("/v1/me").await.ok();
+    assert_eq!(me.name, "Alice");
+}
+
+async fn console_exchange(harness: &Harness, cookie: &str, key: &SigningKey) -> Reply {
+    Reply::from(
+        harness
+            .http
+            .post(format!("{}/v1/auth/web", harness.url))
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(
+                serde_json::to_vec(&TokenRequest {
+                    claim: harness.claim(key, "web", ""),
+                    jwt: None,
+                    verifier: None,
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_console_exchange_follows_a_passkey_sign_up() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let flow = harness
+        .passkey_flow(&format!("{}/auth/web/start", harness.url))
+        .await;
+    let reply = harness
+        .passkey_sign_up(&mut authenticator, Some(&flow), "Carol")
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let cookies = reply.cookies();
+    let finished: Value = reply.json();
+    assert_eq!(finished["recovery_codes"].as_array().unwrap().len(), 10);
+    assert_eq!(finished["next"]["redirect"]["location"], "/console/");
+    let web = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("pasejo_web="))
+        .expect("the console's sign-in cookie");
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| cookie.starts_with("pasejo_account="))
+    );
+    let set = reply
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        set.iter()
+            .any(|cookie| cookie.contains("Path=/auth/passkey") && cookie.contains("HttpOnly"))
+    );
+    let key = key();
+    let response: TokenResponse = console_exchange(&harness, web, &key).await.ok();
+    let me: Me = harness.client(key, response).get("/v1/me").await.ok();
+    assert_eq!(me.name, "Carol");
+}
+
+#[tokio::test]
+async fn sign_ins_from_another_origin_or_relying_party_are_refused() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    harness.passkey_client(&mut authenticator, "Alice").await;
+    authenticator.origin = "http://evil.test".into();
+    harness
+        .passkey_sign_in(&mut authenticator, None)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let mut stranger = Authenticator::new(&harness, Algorithm::Es256);
+    stranger.origin = "http://evil.test".into();
+    let reply = harness
+        .passkey_sign_up(&mut stranger, None, "Mallory")
+        .await;
+    reply.expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let mut elsewhere = Authenticator::new(&harness, Algorithm::Es256);
+    elsewhere.rp_id = Some("evil.test".into());
+    harness
+        .passkey_sign_up(&mut elsewhere, None, "Mallory")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn passkeys_without_user_verification_are_refused() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    authenticator.uv = false;
+    harness
+        .passkey_sign_up(&mut authenticator, None, "Alice")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let mut verified = Authenticator::new(&harness, Algorithm::EdDsa);
+    harness
+        .passkey_sign_up(&mut verified, None, "Bob")
+        .await
+        .ok::<Value>();
+    verified.uv = false;
+    harness
+        .passkey_sign_in(&mut verified, None)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn an_answered_challenge_cannot_be_replayed() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    harness
+        .passkey_sign_up(&mut authenticator, None, "Alice")
+        .await
+        .ok::<Value>();
+    let options: Value = harness
+        .passkey_post("/auth/passkey/sign-in/options", &json!({}), &[])
+        .await
+        .ok();
+    let credential = authenticator.get(&options["options"]);
+    let body = json!({"token": options["token"], "credential": credential});
+    harness
+        .passkey_post("/auth/passkey/sign-in", &body, &[])
+        .await
+        .ok::<Value>();
+    harness
+        .passkey_post("/auth/passkey/sign-in", &body, &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn ceremonies_expire_with_the_servers_clock() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    harness
+        .passkey_sign_up(&mut authenticator, None, "Alice")
+        .await
+        .ok::<Value>();
+    let options: Value = harness
+        .passkey_post("/auth/passkey/sign-in/options", &json!({}), &[])
+        .await
+        .ok();
+    let credential = authenticator.get(&options["options"]);
+    harness.advance(300_001);
+    harness
+        .passkey_post(
+            "/auth/passkey/sign-in",
+            &json!({"token": options["token"], "credential": credential}),
+            &[],
+        )
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn a_passkey_naming_another_account_is_refused() {
+    let harness = start().await;
+    let mut alice = Authenticator::new(&harness, Algorithm::Es256);
+    let mut bob = Authenticator::new(&harness, Algorithm::Es256);
+    harness
+        .passkey_sign_up(&mut alice, None, "Alice")
+        .await
+        .ok::<Value>();
+    harness
+        .passkey_sign_up(&mut bob, None, "Bob")
+        .await
+        .ok::<Value>();
+    let options: Value = harness
+        .passkey_post("/auth/passkey/sign-in/options", &json!({}), &[])
+        .await
+        .ok();
+    let credential = alice.get_with(&options["options"], Some(&bob.user_handle()));
+    harness
+        .passkey_post(
+            "/auth/passkey/sign-in",
+            &json!({"token": options["token"], "credential": credential}),
+            &[],
+        )
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn ceremony_tokens_work_for_their_own_step_only() {
+    let harness = start().await;
+    let options: Value = harness
+        .passkey_post("/auth/passkey/sign-in/options", &json!({}), &[])
+        .await
+        .ok();
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let sign_up: Value = harness
+        .passkey_post(
+            "/auth/passkey/sign-up/options",
+            &json!({"name": "Alice"}),
+            &[],
+        )
+        .await
+        .ok();
+    let credential = authenticator.create(&sign_up["options"]);
+    harness
+        .passkey_post(
+            "/auth/passkey/sign-up",
+            &json!({"token": options["token"], "credential": credential}),
+            &[],
+        )
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    harness
+        .passkey_post(
+            "/auth/passkey/sign-up",
+            &json!({"token": "forged.token", "credential": credential}),
+            &[],
+        )
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+}
+
+#[tokio::test]
+async fn sign_ups_follow_the_registration_setting() {
+    for setting in ["nobody", "invited"] {
+        let harness = Harness::start_with(Options {
+            oidc: false,
+            extra: format!("[passkeys]\nenabled = true\nregistration = \"{setting}\"\n"),
+            ..Options::default()
+        })
+        .await;
+        harness
+            .passkey_post(
+                "/auth/passkey/sign-up/options",
+                &json!({"name": "Alice"}),
+                &[],
+            )
+            .await
+            .expect(StatusCode::FORBIDDEN, "forbidden");
+        let page = harness.raw(Method::GET, "/auth/signup", None).await;
+        assert!(page.text().contains("data-sign-up=\"false\""), "{setting}");
+    }
+    let harness = start().await;
+    for name in ["", " ", &"x".repeat(65)] {
+        harness
+            .passkey_post("/auth/passkey/sign-up/options", &json!({"name": name}), &[])
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+    }
+}
+
+/// Signs up with `authenticator` and answers the account's identifier and
+/// its recovery codes.
+async fn sign_up(harness: &Harness, authenticator: &mut Authenticator) -> (Id, Vec<String>) {
+    let reply = harness.passkey_sign_up(authenticator, None, "Alice").await;
+    let finished: Value = reply.ok();
+    let codes = finished["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|code| code.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(finished["next"]["account"]["recovery_codes_left"], 10);
+    let user = Id(authenticator.user_handle().try_into().unwrap());
+    (user, codes)
+}
+
+#[tokio::test]
+async fn a_recovery_code_signs_in_once_and_requires_a_new_passkey() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let (user, codes) = sign_up(&harness, &mut authenticator).await;
+    authenticator.forget();
+    let key = key();
+    let authorization: pasejo_protocol::api::DeviceAuthorization = harness
+        .raw(
+            Method::POST,
+            "/v1/auth/device",
+            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"})),
+        )
+        .await
+        .ok();
+    let flow = harness
+        .passkey_flow(&authorization.verification_uri_complete)
+        .await;
+    harness
+        .passkey_post(
+            "/auth/passkey/recover",
+            &json!({"flow": flow, "code": "0000-0000-0000-0000-0000-0000-0000-0000"}),
+            &[],
+        )
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let typed = codes[3].to_uppercase().replace('-', " ");
+    let reply = harness
+        .passkey_post(
+            "/auth/passkey/recover",
+            &json!({"flow": flow, "code": typed}),
+            &[],
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    let cookies = reply.cookies();
+    let finished: Value = reply.json();
+    assert!(finished["next"]["approve"].is_null(), "{finished}");
+    let new_passkey = &finished["next"]["new-passkey"];
+    harness
+        .passkey_post("/auth/passkey/recovery-codes", &json!({}), &cookies)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    let credential = authenticator.create(&new_passkey["options"]);
+    let added = harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": new_passkey["token"], "credential": credential, "label": "Phone"}),
+            &cookies,
+        )
+        .await;
+    let finished: Value = added.ok();
+    let approval = finished["next"]["approve"]["approval"].as_str().unwrap();
+    harness.approve(approval, "approve").await;
+    let response: TokenResponse = harness.poll(&key, &authorization.device_code).await.ok();
+    assert_eq!(response.user, Some(user));
+    harness
+        .passkey_post("/auth/passkey/recover", &json!({"code": codes[3]}), &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    assert_eq!(harness.state.db.recovery_codes_left(user).await.unwrap(), 9);
+    harness
+        .passkey_sign_in(&mut authenticator, None)
+        .await
+        .ok::<Value>();
+    let events = harness.state.db.account_events(user).await.unwrap();
+    let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "account.create",
+            "account.recover",
+            "account.passkey.add",
+            "account.sign-in"
+        ]
+    );
+    assert!(verify_chain(user, &events));
+}
+
+#[tokio::test]
+async fn an_account_adds_a_second_passkey_and_replaces_its_recovery_codes() {
+    let harness = start().await;
+    let mut phone = Authenticator::new(&harness, Algorithm::Es256);
+    let (user, old_codes) = sign_up(&harness, &mut phone).await;
+    let signed_in = harness.passkey_sign_in(&mut phone, None).await;
+    let cookies = signed_in.cookies();
+    let finished: Value = signed_in.ok();
+    assert_eq!(finished["next"]["account"]["name"], "Alice");
+    let options: Value = harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), &cookies)
+        .await
+        .ok();
+    let excluded = options["options"]["excludeCredentials"]
+        .as_array()
+        .map_or(0, Vec::len);
+    assert_eq!(excluded, 1, "{options}");
+    let mut key_fob = Authenticator::new(&harness, Algorithm::EdDsa);
+    key_fob.counts = true;
+    let credential = key_fob.create(&options["options"]);
+    let added: Value = harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": options["token"], "credential": credential, "label": "Key fob"}),
+            &cookies,
+        )
+        .await
+        .ok();
+    let labels: Vec<&str> = added["next"]["account"]["passkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|passkey| passkey["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.contains(&"Key fob"));
+    let again: Value = harness.passkey_sign_in(&mut key_fob, None).await.ok();
+    assert_eq!(again["next"]["account"]["name"], "Alice");
+    let replaced: Value = harness
+        .passkey_post("/auth/passkey/recovery-codes", &json!({}), &cookies)
+        .await
+        .ok();
+    let new_codes = replaced["recovery_codes"].as_array().unwrap();
+    assert_eq!(new_codes.len(), 10);
+    harness
+        .passkey_post("/auth/passkey/recover", &json!({"code": old_codes[0]}), &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    harness.advance(300_001);
+    harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), &cookies)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let events = harness.state.db.account_events(user).await.unwrap();
+    assert!(verify_chain(user, &events));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.action == "account.recovery-codes")
+    );
+}
+
+#[tokio::test]
+async fn a_server_with_both_methods_hands_a_passkey_flow_to_the_identity_provider() {
+    let harness = Harness::start_with(Options {
+        extra: "[passkeys]\nenabled = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let page = Reply::from(
+        harness
+            .http
+            .get(format!("{}/auth/web/start", harness.url))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let text = page.text();
+    assert!(text.contains("data-sign-up=\"false\""));
+    let oidc = between(&text, "data-oidc=\"", "\"").unwrap();
+    let flow = between(&text, "data-flow=\"", "\"").unwrap();
+    harness
+        .raw(
+            Method::GET,
+            &format!("/auth/callback?state={flow}&code=x"),
+            None,
+        )
+        .await
+        .expect(StatusCode::BAD_REQUEST, "");
+    harness.idp.set_user("alice", "alice@example.com", "Alice");
+    let reply = harness
+        .follow_to_callback(&format!("{}{oidc}", harness.url))
+        .await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.text());
+    assert_eq!(reply.location().as_deref(), Some("/console/"));
+    let reused = harness.raw(Method::GET, &oidc, None).await;
+    assert_eq!(reused.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn suspended_accounts_cannot_sign_in_with_a_passkey() {
+    let harness = start().await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let (user, _) = sign_up(&harness, &mut authenticator).await;
+    pasejo_server::users::set_active(&harness.state, user, false)
+        .await
+        .unwrap();
+    harness
+        .passkey_sign_in(&mut authenticator, None)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+}

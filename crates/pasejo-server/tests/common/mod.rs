@@ -853,6 +853,7 @@ pub fn totp_now(harness: &Harness, secret: &str, steps: i64) -> String {
     pasejo_server::totp::code(&base32_decode(secret), step)
 }
 
+pub mod passkeys;
 pub mod phones;
 
 pub mod stores {
