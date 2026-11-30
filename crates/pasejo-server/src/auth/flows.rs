@@ -82,7 +82,7 @@ pub async fn device(
     if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
         return Err(ApiError::bad_request("invalid label"));
     }
-    if state.oidc.is_none() {
+    if state.oidc.is_none() && state.passkeys.is_none() {
         return Err(ApiError::new(
             ErrorCode::Unavailable,
             "no identity provider is configured",
@@ -174,7 +174,12 @@ pub async fn token(
     }
 }
 
-async fn start_flow(
+/// Starts a browser sign-in at the identity provider and redirects there.
+///
+/// # Errors
+///
+/// Fails with `unavailable` without a reachable identity provider.
+pub async fn start_flow(
     state: &AppState,
     purpose: &str,
     user_code: Option<String>,
@@ -205,6 +210,22 @@ async fn start_flow(
     Ok(Redirect::to(&flow.url).into_response())
 }
 
+/// Starts a browser sign-in: on the passkey page when passkeys are
+/// enabled, which offers the identity provider too when one is configured,
+/// and at the identity provider otherwise.
+async fn begin(
+    state: &AppState,
+    purpose: &str,
+    user_code: Option<String>,
+    app: Option<AppReturn>,
+) -> ApiResult<Response> {
+    if state.passkeys.is_some() {
+        super::passkeys::flow_page(state, purpose, user_code, app).await
+    } else {
+        start_flow(state, purpose, user_code, app).await
+    }
+}
+
 async fn pending_grant(state: &AppState, user_code: &str) -> ApiResult<Option<PendingGrant>> {
     Ok(state.db.pending_grant(user_code, state.now()).await?)
 }
@@ -230,7 +251,7 @@ pub async fn verify(
         );
     }
     match pending_grant(&state, &code).await {
-        Ok(Some(_)) => match start_flow(&state, "device", Some(code), None).await {
+        Ok(Some(_)) => match begin(&state, "device", Some(code), None).await {
             Ok(response) => response,
             Err(error) => message(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -253,7 +274,7 @@ pub async fn verify(
 
 /// `GET /auth/web/start`
 pub async fn web_start(State(state): State<AppState>) -> Response {
-    match start_flow(&state, "web", None, None).await {
+    match begin(&state, "web", None, None).await {
         Ok(response) => response,
         Err(error) => message(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -301,7 +322,7 @@ pub async fn app_start(
         Ok(app) => app,
         Err(error) => return message(StatusCode::BAD_REQUEST, "Sign-in failed", &error.message),
     };
-    match start_flow(&state, "app", None, Some(app)).await {
+    match begin(&state, "app", None, Some(app)).await {
         Ok(response) => response,
         Err(error) => message(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -331,7 +352,6 @@ pub async fn callback(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 async fn finish_callback(
     state: &AppState,
     ctx: &RequestCtx,
@@ -352,6 +372,7 @@ async fn finish_callback(
         .db
         .unclaimed_flow(flow_state)
         .await?
+        .filter(|flow| !flow.is_passkey())
         .ok_or_else(|| ApiError::bad_request("unknown or used sign-in state"))?;
     let now = state.now();
     if flow.created + FLOW_LIFETIME <= now {
@@ -374,6 +395,121 @@ async fn finish_callback(
             ApiError::bad_request("the identity provider's answer did not verify")
         })?;
     let user = users::sign_in(state, &identity).await?;
+    let name = if identity.email.is_empty() {
+        identity.name.clone()
+    } else {
+        identity.email.clone()
+    };
+    let next = complete(
+        state,
+        ctx,
+        Completion {
+            flow_state,
+            purpose: &purpose,
+            user_code,
+            app,
+            user,
+            name,
+        },
+        Event::ok("auth.oidc").detail(purpose.clone()),
+    )
+    .await?;
+    next.into_response()
+}
+
+/// Where a browser sign-in continues once its person is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// A device grant waits for the person to approve or deny it on the
+    /// decision page `approval` names.
+    Approve {
+        name: String,
+        label: String,
+        fingerprint: String,
+        approval: String,
+    },
+    /// The browser continues at `location`, after storing `cookie` when
+    /// one is set.
+    Redirect {
+        location: String,
+        cookie: Option<String>,
+    },
+}
+
+impl Next {
+    /// The server-rendered answer of the identity provider's callback.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `internal` for a cookie that is no header value.
+    pub fn into_response(self) -> ApiResult<Response> {
+        match self {
+            Self::Approve {
+                name,
+                label,
+                fingerprint,
+                approval,
+            } => Ok(page(
+                StatusCode::OK,
+                "Approve this device?",
+                &format!(
+                    "<p>Signed in as {}.</p><dl><dt>Device</dt><dd>{}</dd><dt>Fingerprint</dt><dd><code>{}</code></dd></dl><p>Approve only if the device shows the same fingerprint.</p><form method=\"post\" action=\"/auth/verify/approve\"><input type=\"hidden\" name=\"approval\" value=\"{}\"><button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></form>",
+                    escape(&name),
+                    escape(&label),
+                    escape(&fingerprint),
+                    escape(&approval),
+                ),
+            )),
+            Self::Redirect { location, cookie } => {
+                let mut response = Redirect::to(&location).into_response();
+                if let Some(cookie) = cookie {
+                    response.headers_mut().insert(
+                        header::SET_COOKIE,
+                        HeaderValue::from_str(&cookie).map_err(|_| ApiError::internal())?,
+                    );
+                }
+                Ok(response)
+            }
+        }
+    }
+}
+
+/// A browser sign-in whose person is known: the flow it continues and
+/// who signed in.
+#[derive(Debug, Clone)]
+pub struct Completion<'a> {
+    pub flow_state: &'a str,
+    pub purpose: &'a str,
+    pub user_code: Option<String>,
+    pub app: Option<AppReturn>,
+    pub user: Id,
+    /// How the decision page names the person.
+    pub name: String,
+}
+
+/// Continues a browser sign-in once its person is known, however they
+/// signed in: a suspended account ends the flow, and otherwise `event` is
+/// recorded and the flow's purpose decides what follows.
+///
+/// # Errors
+///
+/// Fails with `forbidden` for a suspended account and `bad_request` for a
+/// device code that expired meanwhile.
+pub async fn complete(
+    state: &AppState,
+    ctx: &RequestCtx,
+    completion: Completion<'_>,
+    event: Event,
+) -> ApiResult<Next> {
+    let Completion {
+        flow_state,
+        purpose,
+        user_code,
+        app,
+        user,
+        name,
+    } = completion;
+    let now = state.now();
     ctx.set_user(Some(user), SessionKind::Person.label());
     let active = users::summary(state, user)
         .await?
@@ -382,13 +518,8 @@ async fn finish_callback(
         state.db.delete_flow(flow_state).await?;
         return Err(ApiError::forbidden("this account is suspended"));
     }
-    audit::record(
-        state,
-        Some(ctx),
-        Event::ok("auth.oidc").detail(purpose.clone()),
-    )
-    .await?;
-    match purpose.as_str() {
+    audit::record(state, Some(ctx), event).await?;
+    match purpose {
         "device" => {
             let user_code = user_code.ok_or_else(ApiError::internal)?;
             let PendingGrant {
@@ -399,21 +530,12 @@ async fn finish_callback(
                 .ok_or_else(|| ApiError::bad_request("the device code expired"))?;
             let approval = b64(&random::<24>());
             state.db.claim_flow(flow_state, user, &approval).await?;
-            Ok(page(
-                StatusCode::OK,
-                "Approve this device?",
-                &format!(
-                    "<p>Signed in as {}.</p><dl><dt>Device</dt><dd>{}</dd><dt>Fingerprint</dt><dd><code>{}</code></dd></dl><p>Approve only if the device shows the same fingerprint.</p><form method=\"post\" action=\"/auth/verify/approve\"><input type=\"hidden\" name=\"approval\" value=\"{}\"><button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></form>",
-                    escape(if identity.email.is_empty() {
-                        &identity.name
-                    } else {
-                        &identity.email
-                    }),
-                    escape(&label),
-                    escape(&key_fingerprint(&key)),
-                    escape(&approval),
-                ),
-            ))
+            Ok(Next::Approve {
+                name,
+                label,
+                fingerprint: key_fingerprint(&key),
+                approval,
+            })
         }
         "web" => {
             state.db.delete_flow(flow_state).await?;
@@ -423,15 +545,12 @@ async fn finish_callback(
                 .insert_web_login(&sha256(cookie.as_bytes()), user, now + FLOW_LIFETIME)
                 .await?;
             let secure = if state.config.https() { "; Secure" } else { "" };
-            let mut response = Redirect::to("/console/").into_response();
-            response.headers_mut().insert(
-                header::SET_COOKIE,
-                HeaderValue::from_str(&format!(
+            Ok(Next::Redirect {
+                location: "/console/".to_owned(),
+                cookie: Some(format!(
                     "{WEB_COOKIE}={cookie}; Path=/v1/auth/web; HttpOnly; SameSite=Strict; Max-Age=600{secure}"
-                ))
-                .map_err(|_| ApiError::internal())?,
-            );
-            Ok(response)
+                )),
+            })
         }
         "app" => {
             state.db.delete_flow(flow_state).await?;
@@ -451,10 +570,10 @@ async fn finish_callback(
                 )
                 .await?;
             let separator = if redirect.contains('?') { '&' } else { '?' };
-            Ok(Redirect::to(&format!(
-                "{redirect}{separator}code={code}&state={app_state}"
-            ))
-            .into_response())
+            Ok(Next::Redirect {
+                location: format!("{redirect}{separator}code={code}&state={app_state}"),
+                cookie: None,
+            })
         }
         _ => Err(ApiError::internal()),
     }
@@ -521,7 +640,8 @@ async fn finish_approval(state: &AppState, ctx: &RequestCtx, form: &Approval) ->
     Ok(approved)
 }
 
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+/// The value of cookie `name`.
+pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()

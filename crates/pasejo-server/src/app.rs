@@ -22,7 +22,7 @@ use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{audit as audit_api, orgs, reviews, stores};
 use crate::audit::{self, Event};
-use crate::auth::{break_glass, flows};
+use crate::auth::{break_glass, flows, passkeys};
 use crate::state::{AppState, RequestCtx};
 use crate::{actions, console, net, scim};
 
@@ -154,6 +154,29 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/app/start", get(flows::app_start))
         .route("/auth/callback", get(flows::callback))
         .route("/auth/verify/approve", post(flows::approve))
+        .route("/auth/signup", get(passkeys::sign_up_page))
+        .route("/auth/account", get(passkeys::account_page))
+        .route("/auth/oidc", get(passkeys::oidc))
+        .route(
+            "/auth/passkey/sign-in/options",
+            post(passkeys::sign_in_options),
+        )
+        .route("/auth/passkey/sign-in", post(passkeys::sign_in))
+        .route(
+            "/auth/passkey/sign-up/options",
+            post(passkeys::sign_up_options),
+        )
+        .route("/auth/passkey/sign-up", post(passkeys::sign_up))
+        .route("/auth/passkey/recover", post(passkeys::recover))
+        .route(
+            "/auth/passkey/add/options",
+            post(passkeys::add_passkey_options),
+        )
+        .route("/auth/passkey/add", post(passkeys::add_passkey))
+        .route(
+            "/auth/passkey/recovery-codes",
+            post(passkeys::replace_recovery_codes),
+        )
         .route("/", get(console::root))
         .route("/console/", get(console::index))
         .route("/console/{*path}", get(console::file))

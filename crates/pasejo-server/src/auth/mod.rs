@@ -5,6 +5,7 @@
 
 pub mod break_glass;
 pub mod flows;
+pub mod passkeys;
 
 use std::str::FromStr;
 use std::sync::Arc;

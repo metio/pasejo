@@ -108,6 +108,8 @@ mod tests {
             "break-glass.html",
             "js/main.js",
             "js/break-glass-main.js",
+            "js/passkey-main.js",
+            "js/passkey.js",
             "js/app.js",
             "js/messages/zh.js",
         ] {
@@ -122,6 +124,7 @@ mod tests {
             "tests/e2e.js",
             "tests/server.js",
             "tests/app.test.js",
+            "tests/passkey.test.js",
             "package.json",
         ] {
             assert_eq!(asset(path).status(), StatusCode::NOT_FOUND, "{path}");

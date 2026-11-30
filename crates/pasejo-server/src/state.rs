@@ -351,6 +351,8 @@ pub struct Inner {
     pub metrics: Metrics,
     pub http: reqwest::Client,
     pub oidc: Option<crate::oidc::Oidc>,
+    /// The relying party of passkey sign-in, when `[passkeys]` enables it.
+    pub passkeys: Option<pasejo_server_core::passkeys::RelyingParty>,
     pub workload: Vec<(crate::config::WorkloadIssuer, JwksCache)>,
     pub webhook_wake: Notify,
     /// The roots and revocations device attestations are checked against.
@@ -404,6 +406,11 @@ impl AppState {
             })
             .collect();
         let audit = crate::audit::Audit::new(&config.audit);
+        let passkeys = config
+            .passkeys
+            .enabled
+            .then(|| config.relying_party())
+            .transpose()?;
         Ok(Self(Arc::new(Inner {
             config,
             db,
@@ -415,6 +422,7 @@ impl AppState {
             metrics: Metrics::default(),
             http,
             oidc,
+            passkeys,
             workload,
             webhook_wake: Notify::new(),
             attestation: pasejo_protocol::attestation::Anchors::bundled(),

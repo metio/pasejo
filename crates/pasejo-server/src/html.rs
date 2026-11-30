@@ -6,6 +6,8 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::console::CONSOLE_CSP;
+
 pub const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Escapes text for HTML element content and attribute values.
@@ -34,7 +36,12 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
         escape(title),
         body
     );
-    let mut response = (status, html).into_response();
+    secure((status, html).into_response(), PAGE_CSP)
+}
+
+/// Sets the headers every server-rendered page carries, with the content
+/// security policy `csp`.
+fn secure(mut response: Response, csp: &'static str) -> Response {
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -42,7 +49,7 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(PAGE_CSP),
+        HeaderValue::from_static(csp),
     );
     headers.insert(
         header::REFERRER_POLICY,
@@ -58,6 +65,28 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// The page of the passkey ceremonies.
+///
+/// It is an empty `main` carrying `attributes`, which the same-origin module
+/// `passkey-main.js` reads and renders into, localized. It runs under the
+/// console's policy, which allows that module and requests to this origin and
+/// nothing else.
+#[must_use]
+pub fn module_page(attributes: &[(&str, String)]) -> Response {
+    let mut data = String::new();
+    for (name, value) in attributes {
+        data.push(' ');
+        data.push_str(name);
+        data.push_str("=\"");
+        data.push_str(&escape(value));
+        data.push('"');
+    }
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>pasejo</title><link rel=\"stylesheet\" href=\"/console/style.css\"><script type=\"module\" src=\"/console/js/passkey-main.js\"></script></head><body><main class=\"auth\" id=\"passkey\"{data}></main></body></html>"
+    );
+    secure((StatusCode::OK, html).into_response(), CONSOLE_CSP)
 }
 
 /// A short page with one paragraph.
@@ -84,6 +113,16 @@ mod tests {
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             PAGE_CSP
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[test]
+    fn module_pages_load_only_their_module_under_the_console_policy() {
+        let response = module_page(&[("data-flow", "a\"b".to_owned())]);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            CONSOLE_CSP
         );
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
