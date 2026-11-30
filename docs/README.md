@@ -6,9 +6,9 @@ Thanks for checking out `pasejo`! If anything is unclear, don't hesitate to open
 
 `pasejo` is a command-line tool for managing secrets using the [age](https://age-encryption.org/) encryption format. It allows you to securely store and retrieve secrets, manage identities, and share them with recipients.
 
-- [Concepts](./intro/concepts.md): Understand the key concepts of `pasejo`, including stores, identities, recipients, and secrets.
-- [Installation](./intro/installation.md): Learn how to install `pasejo`.
-- [Quickstart](./intro/quickstart.md): Get started with `pasejo`.
+- [Concepts](https://pasejo.org/get-started/concepts/): Understand the key concepts of `pasejo`, including stores, identities, recipients, and secrets.
+- [Installation](https://pasejo.org/installation/cli/): Learn how to install `pasejo`.
+- [Quickstart](https://pasejo.org/get-started/quickstart/): Get started with `pasejo`.
 
 ## Commands
 
@@ -16,11 +16,11 @@ Thanks for checking out `pasejo`! If anything is unclear, don't hesitate to open
 
 ## How-to guides
 
-Multiple in-depth guides for various topics can be found in the [guides directory](./guides/README.md). These guides cover common tasks and provide step-by-step instructions on how to use `pasejo`.
+Multiple in-depth guides for various topics can be found on [pasejo.org](https://pasejo.org/guides/). These guides cover common tasks and provide step-by-step instructions on how to use `pasejo`.
 
 ## Migrate from other password managers
 
-In case you are currently using another password manager, you can migrate your secrets to `pasejo` using the following guides documented in the [migrations directory](./migrations/README.md).
+In case you are currently using another password manager, you can migrate your secrets to `pasejo` using the [migration guides](https://pasejo.org/migrations/).
 
 ## Alternatives
 
