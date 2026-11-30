@@ -23,7 +23,7 @@ export default {
   "org-automatic-approval": "Questa organizzazione approva i dispositivi automaticamente: un dispositivo con chiavi complete che esegue pasejo org actions --run aggiunge ogni dispositivo che un membro registra, senza che nessuno ne confronti l'impronta. Un server o un provider di identità compromesso può allora registrare un proprio dispositivo e ricevere le chiavi degli archivi. Controlla regolarmente i dispositivi.",
   "org-offline-reads": "Questa organizzazione consente le letture offline: i dispositivi possono conservare una copia dei segreti e leggerla senza il server. Una lettura di questo tipo raggiunge il registro di audit solo quando il dispositivo la segnala dopo essersi ricollegato; un dispositivo perso o compromesso non segnala nulla, e rimuovere un membro lascia le copie sui suoi dispositivi.",
   "confirm-title": "Confronta l'impronta dell'organizzazione",
-  "confirm-intro": "Prima che questo browser si fidi di {org}, confronta questa impronta con quella che ti mostra un amministratore, per esempio con pasejo org list. Continua solo se corrispondono.",
+  "confirm-intro": "Prima che questo browser si fidi di {org}, confronta questa impronta con quella che ti mostra un amministratore, per esempio con pasejo server status. Continua solo se corrispondono.",
   "confirm-button": "Le impronte corrispondono",
   "cancel": "Annulla",
   "pending-title": "In attesa di approvazione",

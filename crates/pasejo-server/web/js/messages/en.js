@@ -23,7 +23,7 @@ export default {
   "org-automatic-approval": "This organization approves devices automatically: a device with full keys running pasejo org actions --run adds every device a member enrolls, without anyone comparing its fingerprint. A compromised server or identity provider can then enroll a device of its own and receive store keys. Review the devices regularly.",
   "org-offline-reads": "This organization allows offline reads: devices may keep a copy of secret values and read it without the server. Such a read reaches the audit log only when the device reports it after reconnecting; a lost or compromised device reports nothing, and removing a member leaves the copies on their devices.",
   "confirm-title": "Compare the organization's fingerprint",
-  "confirm-intro": "Before this browser trusts {org}, compare this fingerprint with the one an admin shows you, for example with pasejo org list. Continue only when they match.",
+  "confirm-intro": "Before this browser trusts {org}, compare this fingerprint with the one an admin shows you, for example with pasejo server status. Continue only when they match.",
   "confirm-button": "The fingerprints match",
   "cancel": "Cancel",
   "pending-title": "Waiting for approval",
