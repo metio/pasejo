@@ -384,6 +384,18 @@ fl_log!(
     "import-bitwarden-no-password",
     names
 );
+fl_log!(
+    warn,
+    import_store_nested_recipients,
+    "import-store-nested-recipients",
+    directories
+);
+fl_log!(
+    warn,
+    import_store_recipients_not_carried,
+    "import-store-recipients-not-carried",
+    path
+);
 
 // Status logs — warn / error levels
 fl_log!(
@@ -906,6 +918,17 @@ fl_string!(
     entries
 );
 fl_string!(error_import_invalid_otp, "error-import-invalid-otp", names);
+fl_string!(
+    error_import_store_empty,
+    "error-import-store-empty",
+    path,
+    extension
+);
+fl_string!(
+    error_import_store_cannot_decrypt,
+    "error-import-store-cannot-decrypt",
+    path
+);
 fl_string!(
     error_downloading_public_key_failed,
     "error-downloading-public-key-failed",

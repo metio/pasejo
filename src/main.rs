@@ -8,6 +8,7 @@ mod downloader;
 mod exporters;
 mod hooks;
 mod identities;
+mod importers;
 mod models;
 mod one_time_passwords;
 mod recipients;

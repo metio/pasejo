@@ -58,6 +58,8 @@ import-finished = Secretos importados: { $count }
 import-skipped-existing = Estos secretos ya existen y se han conservado: { $names }
 import-bitwarden-not-logins = Advertencia: estos elementos no son inicios de sesión y se han omitido: { $names }
 import-bitwarden-no-password = Advertencia: estos inicios de sesión no tienen contraseña y se han omitido: { $names }
+import-store-nested-recipients = Advertencia: estos directorios tienen destinatarios propios, que no se han trasladado, por lo que cualquier destinatario del almacén puede leer ahora sus secretos: { $directories }
+import-store-recipients-not-carried = Advertencia: el almacén está en un servidor de pasejo, por lo que los destinatarios de '{ $path }' no se han trasladado.
 
 ## Conflictos de fusión
 
@@ -204,6 +206,8 @@ error-import-missing-password = Estas entradas no tienen contraseña: { $entries
 error-import-line-break = Estas entradas tienen un salto de línea en el nombre, la URL, el usuario, la contraseña o la contraseña de un solo uso: { $entries }. No se ha importado nada.
 error-import-missing-name = Estas entradas no tienen ni nombre ni una URL con host: { $entries }. No se ha importado nada.
 error-import-invalid-otp = Estos secretos tienen una contraseña de un solo uso que no es una URL otpauth válida: { $names }. No se ha importado nada.
+error-import-store-empty = '{ $path }' no contiene archivos { $extension }. No se ha importado nada.
+error-import-store-cannot-decrypt = No se puede descifrar '{ $path }'. No se ha importado nada.
 error-downloading-public-key-failed = Falló la descarga de la clave pública desde { $provider }
 error-download-user-not-found = { $provider } no tiene ningún usuario '{ $username }'
 error-download-rate-limited = { $provider } limitó la frecuencia de la solicitud; espera un momento e inténtalo de nuevo

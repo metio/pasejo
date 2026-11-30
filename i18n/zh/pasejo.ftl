@@ -58,6 +58,8 @@ import-finished = 已导入的密钥：{ $count }
 import-skipped-existing = 这些密钥已存在，已保留：{ $names }
 import-bitwarden-not-logins = 警告：这些条目不是登录信息，已被跳过：{ $names }
 import-bitwarden-no-password = 警告：这些登录信息没有密码，已被跳过：{ $names }
+import-store-nested-recipients = 警告：这些目录有自己的接收者，但未被沿用，因此存储的所有接收者现在都能读取其中的密钥：{ $directories }
+import-store-recipients-not-carried = 警告：该存储位于 pasejo 服务器上，因此未沿用 '{ $path }' 中的接收者。
 
 ## 合并冲突
 
@@ -204,6 +206,8 @@ error-import-missing-password = 这些条目没有密码：{ $entries }。未导
 error-import-line-break = 这些条目的名称、URL、用户名、密码或一次性密码中含有换行符：{ $entries }。未导入任何内容。
 error-import-missing-name = 这些条目既没有名称，也没有带主机的 URL：{ $entries }。未导入任何内容。
 error-import-invalid-otp = 这些密钥的一次性密码不是有效的 otpauth URL：{ $names }。未导入任何内容。
+error-import-store-empty = '{ $path }' 中没有 { $extension } 文件。未导入任何内容。
+error-import-store-cannot-decrypt = 无法解密 '{ $path }'。未导入任何内容。
 error-downloading-public-key-failed = 从 { $provider } 下载公钥失败
 error-download-user-not-found = { $provider } 上没有用户 '{ $username }'
 error-download-rate-limited = { $provider } 限制了请求频率；请稍候再试

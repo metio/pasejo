@@ -58,6 +58,8 @@ import-finished = Secrets imported: { $count }
 import-skipped-existing = These secrets already exist and were kept: { $names }
 import-bitwarden-not-logins = Warning: these items are not logins and were left out: { $names }
 import-bitwarden-no-password = Warning: these logins have no password and were left out: { $names }
+import-store-nested-recipients = Warning: these directories have recipients of their own, which were not carried over, so every recipient of the store can read their secrets now: { $directories }
+import-store-recipients-not-carried = Warning: the store is on a pasejo server, so the recipients in '{ $path }' were not carried over.
 
 ## Merge conflicts
 
@@ -204,6 +206,8 @@ error-import-missing-password = These entries have no password: { $entries }. No
 error-import-line-break = These entries have a line break in their name, URL, username, password or one-time password: { $entries }. Nothing was imported.
 error-import-missing-name = These entries have neither a name nor a URL with a host: { $entries }. Nothing was imported.
 error-import-invalid-otp = These secrets have a one-time password that is not a valid otpauth URL: { $names }. Nothing was imported.
+error-import-store-empty = '{ $path }' holds no { $extension } files. Nothing was imported.
+error-import-store-cannot-decrypt = Cannot decrypt '{ $path }'. Nothing was imported.
 error-downloading-public-key-failed = Downloading public key from { $provider } failed
 error-download-user-not-found = { $provider } has no user '{ $username }'
 error-download-rate-limited = { $provider } rate-limited the request; wait a moment and try again

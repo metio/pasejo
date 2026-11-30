@@ -58,6 +58,8 @@ import-finished = インポートしたシークレット: { $count }
 import-skipped-existing = これらのシークレットは既に存在するため、保持しました: { $names }
 import-bitwarden-not-logins = 警告: これらの項目はログインではないため、除外しました: { $names }
 import-bitwarden-no-password = 警告: これらのログインにはパスワードがないため、除外しました: { $names }
+import-store-nested-recipients = 警告: これらのディレクトリには独自の受信者がいますが、引き継がれていません。ストアのすべての受信者がそのシークレットを読めるようになりました: { $directories }
+import-store-recipients-not-carried = 警告: ストアは pasejo サーバー上にあるため、'{ $path }' の受信者は引き継がれませんでした。
 
 ## マージ競合
 
@@ -204,6 +206,8 @@ error-import-missing-password = これらの項目にはパスワードがあり
 error-import-line-break = これらの項目の名前、URL、ユーザー名、パスワード、またはワンタイムパスワードに改行が含まれています: { $entries }。何もインポートされませんでした。
 error-import-missing-name = これらの項目には名前もホストを含む URL もありません: { $entries }。何もインポートされませんでした。
 error-import-invalid-otp = これらのシークレットのワンタイムパスワードは有効な otpauth URL ではありません: { $names }。何もインポートされませんでした。
+error-import-store-empty = '{ $path }' には { $extension } ファイルがありません。何もインポートされませんでした。
+error-import-store-cannot-decrypt = '{ $path }' を復号できません。何もインポートされませんでした。
 error-downloading-public-key-failed = { $provider } からの公開鍵のダウンロードに失敗しました
 error-download-user-not-found = { $provider } にユーザー '{ $username }' は存在しません
 error-download-rate-limited = { $provider } がリクエストを制限しました。少し待ってから再試行してください

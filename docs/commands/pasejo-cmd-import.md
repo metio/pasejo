@@ -13,7 +13,9 @@ Commands:
   bitwarden      Import logins from an unencrypted Bitwarden JSON export
   firefox-csv    Import passwords from a Firefox CSV file
   google-csv     Import passwords from a Google Password Manager CSV file
+  gopass         Import the secrets of a gopass store
   keepassxc-csv  Import entries from a KeePassXC CSV file
+  passage        Import the secrets of a passage store
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -170,6 +172,35 @@ The import changes the store only when every row can be imported. It is refused,
 
 The error names the lines of the offending rows, or the secrets that already exist. Pass `--skip-existing` to keep existing secrets and import the other rows, or `--force` to overwrite them.
 
+## gopass
+
+`import gopass [DIRECTORY]` reads a gopass store directory. A store using gopass's age backend keeps one `.age` file per secret and is read like a passage store (see [passage](#passage)). The directory defaults to gopass's root store as gopass finds it: `$PASSWORD_STORE_DIR`, else `~/.password-store` when that directory exists, else `stores/root` in gopass's data directory (`$XDG_DATA_HOME/gopass`, by default `~/.local/share/gopass`). Mounted stores live in directories of their own below `stores/`; import each with its directory.
+
+```console
+$ pasejo import gopass --help
+Import the secrets of a gopass store
+
+Usage: pasejo import gopass [OPTIONS] [DIRECTORY]
+
+Arguments:
+  [DIRECTORY]  The store directory [default: $PASSWORD_STORE_DIR, else ~/.password-store if it exists, else $XDG_DATA_HOME/gopass/stores/root]
+
+Options:
+  -s, --store <STORE>        Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+  -i, --identity <IDENTITY>  An identity file to decrypt the .age files of a store using gopass's age backend with; repeat it for several [default: $XDG_CONFIG_HOME/gopass/age/identities]
+      --no-recipients        Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file
+      --force                Overwrite secrets that already exist
+      --skip-existing        Keep secrets that already exist and import only the other entries
+  -v, --verbose...           Increase logging verbosity
+  -q, --quiet...             Decrease logging verbosity
+  -h, --help                 Print help
+
+```
+
+gopass keeps its age identities in a keyring, `$XDG_CONFIG_HOME/gopass/age/identities` (by default `~/.config/gopass/age/identities`), an age file encrypted with a passphrase. That keyring is the default `--identity`; age asks for its passphrase. The keyring stores identities of age plugins together with their recipients on one line, which pasejo cannot read; pass the plugin's own identity file with `--identity` instead.
+
+The plaintext of a gopass secret has the password on the first line, as pass and passage do, and is imported the same way. Secrets in the `GOPASS-SECRET-1.0` format that gopass 1.10 wrote are converted: the `Password` header becomes the first line, every other header a `<key>: <value>` line with the key in lowercase, followed by the body.
+
 ## KeePassXC
 
 `import keepassxc-csv <FILE>` reads the CSV file that the CSV export in KeePassXC's Database menu writes. Pass `-` as the file to read standard input. The file holds every password in cleartext; delete it once the import is done.
@@ -198,3 +229,34 @@ Options:
 KeePassXC writes the header `"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"` and encloses every value in double quotes. Columns are found by their header name, ignoring case and surrounding spaces and in any order. `Title`, `Username`, `Password` and `URL` are required, `Group`, `Notes` and `TOTP` are read when present, and other columns are ignored.
 
 Each entry becomes one secret named after its title below its group, without the root group that every entry shares: the entry `Mail` in the group `Root/Work` becomes `Work/Mail`, and an entry of the root group keeps its title. An entry without a title is named after the host of its URL. The password, `login:`, `uri:` and the notes follow as for a Google Password Manager file. KeePassXC writes the TOTP settings as an `otpauth://` URL, which becomes a one-time password of the same name. A TOTP with an `encoder`, such as Steam Guard's `encoder=steam`, generates codes pasejo cannot produce and refuses the import.
+
+## passage
+
+`import passage [DIRECTORY]` reads a passage store directly, without running passage. The directory defaults to `$PASSAGE_DIR`, else `~/.passage/store`, as passage finds it. Every `.age` file below it is a secret named after its path without the extension, so `work/mail.age` becomes `work/mail`; names keep spaces, quotes and other characters as they are. The `.git` and `.extensions` directories are skipped, as passage skips them.
+
+```console
+$ pasejo import passage --help
+Import the secrets of a passage store
+
+Usage: pasejo import passage [OPTIONS] [DIRECTORY]
+
+Arguments:
+  [DIRECTORY]  The store directory [default: $PASSAGE_DIR, else ~/.passage/store]
+
+Options:
+  -s, --store <STORE>        Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+  -i, --identity <IDENTITY>  An identity file to decrypt the secrets with; repeat it for several [default: $PASSAGE_IDENTITIES_FILE, else ~/.passage/identities]
+      --no-recipients        Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file
+      --force                Overwrite secrets that already exist
+      --skip-existing        Keep secrets that already exist and import only the other entries
+  -v, --verbose...           Increase logging verbosity
+  -q, --quiet...             Decrease logging verbosity
+  -h, --help                 Print help
+
+```
+
+The files are decrypted with the identities given by `--identity` (repeat it for several), by default passage's own identity file, `$PASSAGE_IDENTITIES_FILE`, else `~/.passage/identities`. Identity files of age plugins and passphrase-protected identity files work as elsewhere in pasejo. Every file is decrypted before the store is opened, and a file that cannot be read, decrypted or is not text refuses the whole import and names that file.
+
+The plaintext of a secret becomes the secret as it is, without the line break that ends the file: the password on the first line and everything else below it, so fields such as `login:` or `url:` keep working. A file whose first line is empty has no password and refuses the import, naming the secret.
+
+passage encrypts each secret to the recipients of the nearest `.age-recipients` file. The recipients of the store directory's own `.age-recipients` file are added to the store, so everybody who could read the passage store can read the imported secrets; `--no-recipients` keeps the store's recipients as they are. A pasejo store has one set of recipients, so the recipients of `.age-recipients` files in directories below are not added, and the import names those directories in a warning: every recipient of the store can read their secrets afterwards. A store on a pasejo server grants access through its organization; there, no recipients are added and the import says so.

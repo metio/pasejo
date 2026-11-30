@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: 0BSD
 
 use std::io::Read;
-use std::path::Path;
-use std::{fs, io};
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
 
 use anyhow::Context;
 use pasejo_match::entry::Entry;
@@ -15,10 +15,15 @@ use zeroize::Zeroizing;
 
 use crate::cli::i18n;
 use crate::commands::store_op::{StoreMutation, with_store_fetching};
-use crate::models::cli::{FileImportArgs, ImportCommands, ImportOptions, StoreSelectionArgs};
+use crate::importers::{age_store, store_dir};
+use crate::models::cli::{
+    FileImportArgs, GopassImportArgs, ImportCommands, ImportOptions, PassageImportArgs,
+    StoreSelectionArgs,
+};
 use crate::models::configuration::Configuration;
-use crate::models::password_store::OneTimePassword;
+use crate::models::password_store::{OneTimePassword, PasswordStore, Recipient};
 use crate::one_time_passwords::parser::parse_from_url;
+use crate::recipients::public_key;
 use crate::remote::funnel::Fetch;
 
 pub fn dispatch(
@@ -35,9 +40,11 @@ pub fn dispatch(
         ImportCommands::GoogleCsv(args) => {
             import_csv(configuration, args, offline, google_csv::read)
         }
+        ImportCommands::Gopass(args) => import_gopass(configuration, args, offline),
         ImportCommands::KeepassxcCsv(args) => {
             import_csv(configuration, args, offline, keepassxc_csv::read)
         }
+        ImportCommands::Passage(args) => import_passage(configuration, args, offline),
     }
 }
 
@@ -208,6 +215,14 @@ fn has_encoder(url: &str) -> bool {
 struct Prepared {
     secrets: Vec<ImportedSecret>,
     one_time_passwords: Vec<(String, OneTimePassword)>,
+    recipients: Option<CarriedRecipients>,
+}
+
+/// Recipients of the source to add to the store, and the file they come
+/// from.
+struct CarriedRecipients {
+    source: String,
+    public_keys: Vec<(String, String)>,
 }
 
 impl Prepared {
@@ -236,11 +251,14 @@ impl Prepared {
         Ok(Self {
             secrets,
             one_time_passwords,
+            recipients: None,
         })
     }
 
     /// Writes the secrets, and their one-time passwords under the same names,
-    /// into the selected store.
+    /// into the selected store, and adds the carried recipients the store
+    /// does not have yet. A store on a pasejo server manages access through
+    /// its organization, so recipients are not added there.
     ///
     /// Callers check every entry before they call this, so a faulty source
     /// changes nothing and runs no hooks. A name counts as existing when the
@@ -265,7 +283,15 @@ impl Prepared {
             store_selection.store.as_ref(),
             offline,
             &Fetch::Names,
-            |_, store| {
+            |registration, store| {
+                let added = match self.recipients.take() {
+                    Some(carried) if registration.remote.is_some() => {
+                        i18n::import_store_recipients_not_carried(&carried.source);
+                        vec![]
+                    }
+                    Some(carried) => add_recipients(store, carried.public_keys),
+                    None => vec![],
+                };
                 let plan = import::plan(
                     self.secrets,
                     |name| store.secrets.contains_key(name) || store.otp.contains_key(name),
@@ -286,8 +312,11 @@ impl Prepared {
                         drop(store.otp.insert(name, otp));
                     }
                 }
+                for public_key in &added {
+                    i18n::recipient_added(public_key);
+                }
                 i18n::import_finished(&plan.write.len().to_string());
-                let mutation = if plan.write.is_empty() {
+                let mutation = if plan.write.is_empty() && added.is_empty() {
                     StoreMutation::Unchanged
                 } else {
                     StoreMutation::Modified
@@ -296,6 +325,168 @@ impl Prepared {
             },
         )
     }
+}
+
+/// Adds the recipients among `public_keys` the store does not have yet,
+/// returning their public keys.
+fn add_recipients(store: &mut PasswordStore, public_keys: Vec<(String, String)>) -> Vec<String> {
+    let mut added = vec![];
+    for (public_key, name) in public_keys {
+        let known = store
+            .recipients
+            .iter()
+            .any(|recipient| public_key::normalize(&recipient.public_key) == public_key);
+        if !known && !added.contains(&public_key) {
+            store.recipients.push(Recipient {
+                name,
+                public_key: public_key.clone(),
+            });
+            added.push(public_key);
+        }
+    }
+    added
+}
+
+/// The value of the environment variable `name`, when it is set and not
+/// empty.
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The home directory, or an empty path, which leaves the paths below it
+/// relative, when it cannot be found.
+fn home() -> PathBuf {
+    directories::BaseDirs::new().map_or_else(PathBuf::new, |dirs| dirs.home_dir().to_path_buf())
+}
+
+/// The XDG base directory in `variable`, else `fallback` below the home
+/// directory, as gopass resolves them outside Windows.
+fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
+    env_path(variable).unwrap_or_else(|| home().join(fallback))
+}
+
+/// The directory of a passage store: `PASSAGE_DIR`, else `~/.passage/store`.
+fn passage_directory() -> PathBuf {
+    env_path("PASSAGE_DIR").unwrap_or_else(|| home().join(".passage").join("store"))
+}
+
+/// The identities of a passage store: `PASSAGE_IDENTITIES_FILE`, else
+/// `~/.passage/identities`.
+fn passage_identities() -> PathBuf {
+    env_path("PASSAGE_IDENTITIES_FILE")
+        .unwrap_or_else(|| home().join(".passage").join("identities"))
+}
+
+/// The directory of gopass's root store, as gopass's `PwStoreDir` resolves
+/// it: `PASSWORD_STORE_DIR`, else `~/.password-store` when it exists, else
+/// `stores/root` in gopass's data directory.
+fn gopass_directory() -> PathBuf {
+    env_path("PASSWORD_STORE_DIR").unwrap_or_else(|| {
+        let legacy = home().join(".password-store");
+        if legacy.is_dir() {
+            legacy
+        } else {
+            xdg_dir("XDG_DATA_HOME", ".local/share")
+                .join("gopass")
+                .join("stores")
+                .join("root")
+        }
+    })
+}
+
+/// The age keyring of gopass, an identity file encrypted with a passphrase.
+fn gopass_identities() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", ".config")
+        .join("gopass")
+        .join("age")
+        .join("identities")
+}
+
+/// Imports the `.age` files below `directory`, decrypted with
+/// `identity_files`, and, unless `no_recipients` is set, the recipients of
+/// the directory's own `.age-recipients` file.
+fn import_age_store(
+    configuration: &Configuration,
+    store_selection: &StoreSelectionArgs,
+    options: &ImportOptions,
+    offline: bool,
+    directory: &Path,
+    identity_files: Vec<PathBuf>,
+    no_recipients: bool,
+) -> anyhow::Result<()> {
+    let recipients_file = directory.join(age_store::RECIPIENTS_FILE);
+    let recipients = if no_recipients || !recipients_file.is_file() {
+        None
+    } else {
+        let source = recipients_file.display().to_string();
+        let body = Zeroizing::new(
+            fs::read_to_string(&recipients_file)
+                .with_context(|| i18n::error_cannot_read_file(&source))?,
+        );
+        let public_keys = public_key::parse_recipient_file_body(&body)
+            .with_context(|| i18n::error_cannot_read_file(&source))?;
+        Some(CarriedRecipients {
+            source,
+            public_keys,
+        })
+    };
+    let decrypted = age_store::decrypt(directory, identity_files)?;
+    let entries = store_dir::entries(&decrypted.plaintexts);
+    drop(decrypted.plaintexts);
+    let secrets = import::secrets(&entries, "login", "uri")
+        .map_err(|error| localize_by_name(&entries, error))?;
+    drop(entries);
+    let mut prepared = Prepared::new(secrets)?;
+    prepared.recipients = recipients;
+    prepared.write(configuration, store_selection, options, offline)?;
+    if !no_recipients && !decrypted.nested_recipients.is_empty() {
+        i18n::import_store_nested_recipients(&decrypted.nested_recipients.join(", "));
+    }
+    Ok(())
+}
+
+fn import_passage(
+    configuration: &Configuration,
+    args: &PassageImportArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let identities = if args.identity.is_empty() {
+        vec![passage_identities()]
+    } else {
+        args.identity.clone()
+    };
+    import_age_store(
+        configuration,
+        &args.store_selection,
+        &args.options,
+        offline,
+        &args.directory.clone().unwrap_or_else(passage_directory),
+        identities,
+        args.no_recipients,
+    )
+}
+
+fn import_gopass(
+    configuration: &Configuration,
+    args: &GopassImportArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let identities = if args.identity.is_empty() {
+        vec![gopass_identities()]
+    } else {
+        args.identity.clone()
+    };
+    import_age_store(
+        configuration,
+        &args.store_selection,
+        &args.options,
+        offline,
+        &args.directory.clone().unwrap_or_else(gopass_directory),
+        identities,
+        args.no_recipients,
+    )
 }
 
 #[cfg(test)]
