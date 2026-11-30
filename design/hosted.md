@@ -164,6 +164,8 @@ From `crates/pasejo-server/src`:
 | `rust-embed` | `console.rs` | builds; the Workers build serves the console as static assets instead |
 | `argon2` | `auth/break_glass.rs` | builds; break-glass has no hosted equivalent |
 | `tracing-subscriber`, `clap`, `toml` | `main.rs`, `config.rs` | not checked; self-hosted only |
+| `getrandom` 0.2 | `pasejo-protocol`, `pasejo-server-core` (through `rand`) | builds once its `js` feature is enabled for `wasm32-unknown-unknown` only |
+| `std::time::SystemTime` | `clock.rs` (`Clock::now`) | compiles, but panics at runtime on `wasm32-unknown-unknown`; the Workers backend supplies the time through the clock instead (`Date.now()` in workerd) |
 
 ## Passkey sign-up and sign-in
 
