@@ -3941,6 +3941,7 @@ dependencies = [
  "pasejo-client",
  "pasejo-mobile",
  "pasejo-protocol",
+ "pasejo-server-core",
  "rand_core 0.6.4",
  "reqwest",
  "rust-embed",
@@ -3957,6 +3958,20 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "pasejo-server-core"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "getrandom 0.2.17",
+ "pasejo-protocol",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

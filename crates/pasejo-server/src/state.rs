@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +17,7 @@ use pasejo_protocol::encoding::unb64;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Hash, Id, Millis};
+pub use pasejo_server_core::parse_id;
 use sha2::Sha256;
 use sqlx::Row;
 use tokio::sync::{Notify, RwLock};
@@ -469,15 +469,6 @@ impl AppState {
     pub fn now(&self) -> Millis {
         self.clock.now()
     }
-}
-
-/// Parses an identifier from a path segment.
-///
-/// # Errors
-///
-/// Fails with `not_found` for a malformed identifier.
-pub fn parse_id(text: &str) -> ApiResult<Id> {
-    Id::from_str(text).map_err(|_| ApiError::not_found("no such resource"))
 }
 
 #[cfg(test)]

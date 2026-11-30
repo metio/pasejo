@@ -24,6 +24,7 @@ hkdf = { version = "0.12.4" }
 hmac = { version = "0.12.1" }
 jsonwebtoken = { version = "9.3.1" }
 pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
+pasejo-server-core = { path = "../pasejo-server-core", features = ["sqlx"] }
 reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls"] }
 rust-embed = { version = "8.7", features = ["debug-embed", "include-exclude"] }
 serde = { version = "1.0.228", features = ["derive"] }

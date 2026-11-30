@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The rules of the pasejo server without I/O, and the storage traits that
+//! its backends implement. Everything here compiles to
+//! `wasm32-unknown-unknown`; `design/hosted.md` in the repository describes
+//! the split.
+
+// Rule errors are the documented HTTP error responses.
+#![allow(clippy::missing_errors_doc)]
+
+pub mod clock;
+pub mod error;
+pub mod orgs;
+pub mod time;
+
+use std::str::FromStr;
+
+use pasejo_protocol::Id;
+
+use crate::error::{ApiError, ApiResult};
+
+/// Parses an identifier from a request path; an unparsable one names no
+/// resource.
+pub fn parse_id(text: &str) -> ApiResult<Id> {
+    Id::from_str(text).map_err(|_| ApiError::not_found("no such resource"))
+}
