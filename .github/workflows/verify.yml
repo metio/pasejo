@@ -103,6 +103,29 @@ jobs:
         run: cargo test --package pasejo-server
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
+  # The server's rules and storage traits, which a server on
+  # wasm32-unknown-unknown (design/hosted.md) builds on.
+  wasm:
+    name: Server core on wasm32
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm32-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - name: Set up Rust Target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build the server core and the protocol
+        run: cargo build --package pasejo-server-core --package pasejo-protocol --target wasm32-unknown-unknown
   # The Quint models of the mobile core (crates/pasejo-mobile/model): its
   # file stores and one phone's Device. No fixed seed: every run explores new
   # paths, and a violation or a failed replay prints the seed that
@@ -327,7 +350,7 @@ jobs:
           if-no-files-found: ignore
   verify:
     name: Verify
-    needs: [check, server, git, container, build, web-extension-e2e]
+    needs: [check, server, wasm, git, container, build, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -23,7 +23,7 @@ rewrite "${root}/crates/pasejo-client/Cargo.toml" -e "${requirement}"
 rewrite "${root}/crates/pasejo-match/Cargo.toml" -e "${requirement}"
 
 metadata="$(cargo metadata --manifest-path "${root}/Cargo.toml" --no-deps --offline --format-version 1)"
-for package in pasejo pasejo-protocol pasejo-client pasejo-match pasejo-store pasejo-server pasejo-bridge; do
+for package in pasejo pasejo-protocol pasejo-client pasejo-match pasejo-store pasejo-server pasejo-server-core pasejo-bridge; do
   if ! printf '%s' "${metadata}" | grep -q "\"name\":\"${package}\",\"version\":\"${version}\""; then
     echo "${package} does not have version ${version}" >&2
     exit 1

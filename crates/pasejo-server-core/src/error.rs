@@ -92,13 +92,6 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl From<sqlx::Error> for ApiError {
-    fn from(error: sqlx::Error) -> Self {
-        tracing::error!(%error, "database error");
-        Self::internal()
-    }
-}
-
 impl From<pasejo_protocol::Error> for ApiError {
     fn from(error: pasejo_protocol::Error) -> Self {
         Self::bad_request(error.to_string())
@@ -131,7 +124,16 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
+#[cfg(feature = "sqlx")]
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        tracing::error!(%error, "database error");
+        Self::internal()
+    }
+}
+
 /// Whether a database error reports a duplicate key.
+#[cfg(feature = "sqlx")]
 #[must_use]
 pub fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.kind() == sqlx::error::ErrorKind::UniqueViolation)

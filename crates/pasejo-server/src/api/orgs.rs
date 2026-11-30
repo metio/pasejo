@@ -17,6 +17,7 @@ use pasejo_protocol::envelope::{Context, Envelope, verify};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::{Id, Millis};
+pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
 use sqlx::Row;
 
 use crate::audit::{self, Event};
@@ -231,27 +232,6 @@ async fn after_append(state: &AppState, org: Id, entry: &Entry) -> ApiResult<()>
                 .await?;
         }
         _ => {}
-    }
-    Ok(())
-}
-
-/// How far an entry's or index version's time may lie from the server's
-/// clock.
-///
-/// The log checks grants and expiries at the time an entry names, so a
-/// backdated entry could act on a grant that has already ended.
-pub const MAX_ENTRY_SKEW: Millis = 5 * 60_000;
-
-/// Refuses an entry whose time is far from the server's clock.
-///
-/// # Errors
-///
-/// Fails with `bad_request`.
-pub fn require_fresh(time: Millis, now: Millis) -> ApiResult<()> {
-    if time.abs_diff(now) > MAX_ENTRY_SKEW {
-        return Err(ApiError::bad_request(
-            "the entry's time is too far from the server's clock",
-        ));
     }
     Ok(())
 }
