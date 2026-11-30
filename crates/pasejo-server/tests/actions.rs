@@ -200,7 +200,9 @@ async fn expired_grants_are_listed_for_revocation() {
     alice
         .start_epoch(org, store, 0, &keys, None, &[Target::Age(&alice)])
         .await;
-    let expires = harness.now() + 1_000;
+    // The server's clock runs in real time, so the grant must outlast the
+    // requests before the first check on a slow runner.
+    let expires = harness.now() + 60_000;
     alice
         .append(
             org,
@@ -225,7 +227,7 @@ async fn expired_grants_are_listed_for_revocation() {
         .await;
     let revoke = |action: &Action| matches!(action, Action::RevokeExpired { store: s, principal: Principal::User(u) } if *s == store && *u == bob.user());
     assert_eq!(count(&actions(&alice, org).await, revoke), 0);
-    harness.advance(2_000);
+    harness.advance(120_000);
     let pending = actions(&alice, org).await;
     assert_eq!(count(&pending, revoke), 1);
     // The expired reader's wrapping makes the epoch stale too.
