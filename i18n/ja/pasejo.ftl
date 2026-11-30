@@ -56,6 +56,8 @@ export-google-csv-no-url = 警告: これらのシークレットには URL が�
 export-google-csv-otp-omitted = 警告: Google パスワード マネージャーはワンタイムパスワードを保存できないため、これらはエクスポートに含まれません: { $names }
 import-finished = インポートしたシークレット: { $count }
 import-skipped-existing = これらのシークレットは既に存在するため、保持しました: { $names }
+import-bitwarden-not-logins = 警告: これらの項目はログインではないため、除外しました: { $names }
+import-bitwarden-no-password = 警告: これらのログインにはパスワードがないため、除外しました: { $names }
 
 ## マージ競合
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = これらの行にはパスワードがあ�
 error-import-csv-line-break = これらの行の名前、URL、ユーザー名、またはパスワードに改行が含まれています (行 { $lines })。何もインポートされませんでした。
 error-import-csv-missing-name = これらの行には名前もホストを含む URL もありません (行 { $lines })。何もインポートされませんでした。
 error-import-secrets-exist = これらのシークレットは既に存在します: { $names }。上書きするには --force、保持するには --skip-existing を使用してください。何もインポートされませんでした。
+error-import-bitwarden-unreadable = このファイルは読み取り可能な Bitwarden の JSON エクスポートではありません。
+error-import-bitwarden-encrypted = このファイルは暗号化された Bitwarden のエクスポートです。保管庫を暗号化されていない JSON 形式で再度エクスポートしてください。
+error-import-missing-password = これらの項目にはパスワードがありません: { $entries }。何もインポートされませんでした。
+error-import-line-break = これらの項目の名前、URL、ユーザー名、パスワード、またはワンタイムパスワードに改行が含まれています: { $entries }。何もインポートされませんでした。
+error-import-missing-name = これらの項目には名前もホストを含む URL もありません: { $entries }。何もインポートされませんでした。
+error-import-invalid-otp = これらのシークレットのワンタイムパスワードは有効な otpauth URL ではありません: { $names }。何もインポートされませんでした。
 error-downloading-public-key-failed = { $provider } からの公開鍵のダウンロードに失敗しました
 error-download-user-not-found = { $provider } にユーザー '{ $username }' は存在しません
 error-download-rate-limited = { $provider } がリクエストを制限しました。少し待ってから再試行してください

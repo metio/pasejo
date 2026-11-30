@@ -56,6 +56,8 @@ export-google-csv-no-url = Warnung: Diese Geheimnisse haben keine URL, und der G
 export-google-csv-otp-omitted = Warnung: Der Google Passwortmanager kann keine Einmalpasswörter speichern, daher sind diese nicht Teil des Exports: { $names }
 import-finished = Importierte Geheimnisse: { $count }
 import-skipped-existing = Diese Geheimnisse existieren bereits und wurden beibehalten: { $names }
+import-bitwarden-not-logins = Warnung: Diese Einträge sind keine Zugangsdaten und wurden ausgelassen: { $names }
+import-bitwarden-no-password = Warnung: Diese Zugangsdaten haben kein Passwort und wurden ausgelassen: { $names }
 
 ## Merge-Konflikte
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = Diese Zeilen haben kein Passwort (Zeilen { $
 error-import-csv-line-break = Diese Zeilen enthalten einen Zeilenumbruch in Name, URL, Benutzername oder Passwort (Zeilen { $lines }). Nichts wurde importiert.
 error-import-csv-missing-name = Diese Zeilen haben weder einen Namen noch eine URL mit Host (Zeilen { $lines }). Nichts wurde importiert.
 error-import-secrets-exist = Diese Geheimnisse existieren bereits: { $names }. Verwenden Sie --force, um sie zu überschreiben, oder --skip-existing, um sie zu behalten. Nichts wurde importiert.
+error-import-bitwarden-unreadable = Die Datei ist kein lesbarer Bitwarden-JSON-Export.
+error-import-bitwarden-encrypted = Die Datei ist ein verschlüsselter Bitwarden-Export. Exportieren Sie den Tresor erneut im unverschlüsselten JSON-Format.
+error-import-missing-password = Diese Einträge haben kein Passwort: { $entries }. Nichts wurde importiert.
+error-import-line-break = Diese Einträge enthalten einen Zeilenumbruch in Name, URL, Benutzername, Passwort oder Einmalpasswort: { $entries }. Nichts wurde importiert.
+error-import-missing-name = Diese Einträge haben weder einen Namen noch eine URL mit Host: { $entries }. Nichts wurde importiert.
+error-import-invalid-otp = Diese Geheimnisse haben ein Einmalpasswort, das keine gültige otpauth-URL ist: { $names }. Nichts wurde importiert.
 error-downloading-public-key-failed = Herunterladen des öffentlichen Schlüssels von { $provider } fehlgeschlagen
 error-download-user-not-found = { $provider } kennt keinen Benutzer '{ $username }'
 error-download-rate-limited = { $provider } hat die Anfrage gedrosselt; bitte einen Moment warten und erneut versuchen

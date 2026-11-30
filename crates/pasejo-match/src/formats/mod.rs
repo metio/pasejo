@@ -5,4 +5,5 @@
 //! export. A reader turns a file into [`crate::entry::Entry`] values; a
 //! writer turns entries into a file.
 
+pub mod bitwarden_json;
 pub mod google_csv;

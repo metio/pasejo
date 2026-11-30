@@ -786,27 +786,44 @@ pub struct GoogleCsvExportArgs {
 
 #[derive(Subcommand)]
 pub enum ImportCommands {
+    /// Import logins from an unencrypted Bitwarden JSON export
+    Bitwarden(FileImportArgs),
+
     /// Import passwords from a Google Password Manager CSV file
-    GoogleCsv(GoogleCsvImportArgs),
+    GoogleCsv(FileImportArgs),
 }
 
 #[derive(Args)]
-pub struct GoogleCsvImportArgs {
+pub struct FileImportArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
 
-    /// The CSV file to import, or - to read standard input
+    /// The file to import, or - to read standard input
     #[arg(value_hint = FilePath)]
     pub file: PathBuf,
 
+    #[command(flatten)]
+    pub options: ImportOptions,
+
+    #[command(flatten)]
+    pub keys: ImportKeyArgs,
+}
+
+/// What an import does with secrets that already exist.
+#[derive(Args)]
+pub struct ImportOptions {
     /// Overwrite secrets that already exist
     #[arg(long, conflicts_with = "skip_existing")]
     pub force: bool,
 
-    /// Keep secrets that already exist and import only the other rows
+    /// Keep secrets that already exist and import only the other entries
     #[arg(long)]
     pub skip_existing: bool,
+}
 
+/// The fields an import writes usernames and URLs into.
+#[derive(Args)]
+pub struct ImportKeyArgs {
     /// The field name for usernames
     #[arg(long, default_value = DEFAULT_USERNAME_KEYS[0])]
     pub username_key: String,

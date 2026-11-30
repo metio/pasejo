@@ -56,6 +56,8 @@ export-google-csv-no-url = Advertencia: estos secretos no tienen URL, y el Gesto
 export-google-csv-otp-omitted = Advertencia: el Gestor de contraseñas de Google no puede guardar contraseñas de un solo uso, por lo que estas no forman parte de la exportación: { $names }
 import-finished = Secretos importados: { $count }
 import-skipped-existing = Estos secretos ya existen y se han conservado: { $names }
+import-bitwarden-not-logins = Advertencia: estos elementos no son inicios de sesión y se han omitido: { $names }
+import-bitwarden-no-password = Advertencia: estos inicios de sesión no tienen contraseña y se han omitido: { $names }
 
 ## Conflictos de fusión
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = Estas filas no tienen contraseña (líneas {
 error-import-csv-line-break = Estas filas tienen un salto de línea en el nombre, la URL, el usuario o la contraseña (líneas { $lines }). No se ha importado nada.
 error-import-csv-missing-name = Estas filas no tienen ni nombre ni una URL con host (líneas { $lines }). No se ha importado nada.
 error-import-secrets-exist = Estos secretos ya existen: { $names }. Use --force para sobrescribirlos o --skip-existing para conservarlos. No se ha importado nada.
+error-import-bitwarden-unreadable = El archivo no es una exportación JSON de Bitwarden legible.
+error-import-bitwarden-encrypted = El archivo es una exportación cifrada de Bitwarden. Exporte de nuevo la caja fuerte en el formato JSON sin cifrar.
+error-import-missing-password = Estas entradas no tienen contraseña: { $entries }. No se ha importado nada.
+error-import-line-break = Estas entradas tienen un salto de línea en el nombre, la URL, el usuario, la contraseña o la contraseña de un solo uso: { $entries }. No se ha importado nada.
+error-import-missing-name = Estas entradas no tienen ni nombre ni una URL con host: { $entries }. No se ha importado nada.
+error-import-invalid-otp = Estos secretos tienen una contraseña de un solo uso que no es una URL otpauth válida: { $names }. No se ha importado nada.
 error-downloading-public-key-failed = Falló la descarga de la clave pública desde { $provider }
 error-download-user-not-found = { $provider } no tiene ningún usuario '{ $username }'
 error-download-rate-limited = { $provider } limitó la frecuencia de la solicitud; espera un momento e inténtalo de nuevo

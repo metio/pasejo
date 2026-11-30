@@ -56,6 +56,8 @@ export-google-csv-no-url = 警告：这些密钥没有 URL，Google 密码管理
 export-google-csv-otp-omitted = 警告：Google 密码管理工具无法存储一次性密码，因此这些不在导出内容中：{ $names }
 import-finished = 已导入的密钥：{ $count }
 import-skipped-existing = 这些密钥已存在，已保留：{ $names }
+import-bitwarden-not-logins = 警告：这些条目不是登录信息，已被跳过：{ $names }
+import-bitwarden-no-password = 警告：这些登录信息没有密码，已被跳过：{ $names }
 
 ## 合并冲突
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = 这些行没有密码（第 { $lines } 行�
 error-import-csv-line-break = 这些行的名称、URL、用户名或密码中含有换行符（第 { $lines } 行）。未导入任何内容。
 error-import-csv-missing-name = 这些行既没有名称，也没有带主机的 URL（第 { $lines } 行）。未导入任何内容。
 error-import-secrets-exist = 这些密钥已存在：{ $names }。使用 --force 覆盖它们，或使用 --skip-existing 保留它们。未导入任何内容。
+error-import-bitwarden-unreadable = 该文件不是可读的 Bitwarden JSON 导出文件。
+error-import-bitwarden-encrypted = 该文件是加密的 Bitwarden 导出文件。请以未加密的 JSON 格式重新导出密码库。
+error-import-missing-password = 这些条目没有密码：{ $entries }。未导入任何内容。
+error-import-line-break = 这些条目的名称、URL、用户名、密码或一次性密码中含有换行符：{ $entries }。未导入任何内容。
+error-import-missing-name = 这些条目既没有名称，也没有带主机的 URL：{ $entries }。未导入任何内容。
+error-import-invalid-otp = 这些密钥的一次性密码不是有效的 otpauth URL：{ $names }。未导入任何内容。
 error-downloading-public-key-failed = 从 { $provider } 下载公钥失败
 error-download-user-not-found = { $provider } 上没有用户 '{ $username }'
 error-download-rate-limited = { $provider } 限制了请求频率；请稍候再试
