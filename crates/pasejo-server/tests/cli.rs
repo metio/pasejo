@@ -19,6 +19,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret;
+use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -195,8 +196,28 @@ impl Installation {
     /// Signs in through the device grant, approving it in the browser as
     /// `subject`.
     async fn login(&self, harness: &Harness, subject: &str) {
+        self.login_with(subject, async |url: String| {
+            harness.idp.set_user(
+                subject,
+                &format!("{subject}@example.com"),
+                &capitalize(subject),
+            );
+            let page = harness.follow_to_callback(&url).await;
+            assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+            let approval = between(&page.text(), "name=\"approval\" value=\"", "\"").unwrap();
+            assert_eq!(
+                harness.approve(&approval, "approve").await.status,
+                StatusCode::OK
+            );
+        })
+        .await;
+    }
+
+    /// Signs in through the device grant labelled `label`, with `approve`
+    /// following the link the CLI prints and approving the device there.
+    async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) {
         let mut child = self
-            .command(&["server", "login", &self.url, "--label", subject])
+            .command(&["server", "login", &self.url, "--label", label])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -226,18 +247,7 @@ impl Installation {
                 }
             }
         });
-        harness.idp.set_user(
-            subject,
-            &format!("{subject}@example.com"),
-            &capitalize(subject),
-        );
-        let page = harness.follow_to_callback(&url).await;
-        assert_eq!(page.status, StatusCode::OK, "{}", page.text());
-        let approval = between(&page.text(), "name=\"approval\" value=\"", "\"").unwrap();
-        assert_eq!(
-            harness.approve(&approval, "approve").await.status,
-            StatusCode::OK
-        );
+        approve(url).await;
         let status = sync(|| wait(&mut child, Duration::from_secs(60)));
         let rest: Vec<String> = received.try_iter().collect();
         assert!(status, "sign-in failed:\n{transcript}{}", rest.join("\n"));
@@ -376,6 +386,28 @@ async fn server_login_registers_the_device_and_status_shows_the_session() {
     let status = alice.ok(&["server", "status"]).all();
     assert!(status.contains("No server is registered"), "{status}");
     assert!(!keys[0].exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_login_signs_up_and_in_with_a_passkey() {
+    let harness = Harness::start_with(common::passkeys::options()).await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let alice = Installation::new(&harness);
+    for _ in 0..2 {
+        let authenticator = &mut authenticator;
+        alice
+            .login_with("Alice", async |url: String| {
+                let approval = harness.passkey_approval(authenticator, &url, "Alice").await;
+                assert_eq!(
+                    harness.approve(&approval, "approve").await.status,
+                    StatusCode::OK
+                );
+            })
+            .await;
+    }
+    let status = alice.ok(&["server", "status"]).all();
+    assert!(status.contains(", signed in"), "{status}");
+    alice.create_org("acme");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
