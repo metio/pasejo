@@ -23,6 +23,7 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../migrations/sqlite/0003_enrollment_attestation.sql"),
     ),
+    (4, include_str!("../migrations/sqlite/0004_passkeys.sql")),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -34,6 +35,7 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
         3,
         include_str!("../migrations/postgres/0003_enrollment_attestation.sql"),
     ),
+    (4, include_str!("../migrations/postgres/0004_passkeys.sql")),
 ];
 
 #[derive(Debug, Clone)]
