@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { translator } from "../js/i18n.js";
+import { PasskeyError, PasskeyPage, errorKey, post, settings } from "../js/passkey.js";
+import { alerts, click, submit, text } from "./tree.js";
+
+const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+
+/** A fake server answering each path with the given replies in turn, recording requests. */
+function server(routes) {
+  const requests = [];
+  const fetch = async (path, init) => {
+    const body = init.headers["content-type"] === "application/json" ? JSON.parse(init.body) : init.body;
+    requests.push({ path, body });
+    const queue = routes[path];
+    if (!queue || queue.length === 0) {
+      return reply(404, { code: "not_found", message: path });
+    }
+    const next = queue.shift();
+    return typeof next === "function" ? next(body) : next;
+  };
+  return { fetch, requests };
+}
+
+const authenticator = () => {
+  const calls = [];
+  return {
+    calls,
+    create: async (options) => {
+      calls.push(["create", options]);
+      return { id: "new", response: { kind: "attestation" } };
+    },
+    get: async (options) => {
+      calls.push(["get", options]);
+      return { id: "old", response: { kind: "assertion" } };
+    },
+  };
+};
+
+function page({ routes, data = {}, credentials = authenticator(), language = "en" }) {
+  const fake = server(routes);
+  const navigated = [];
+  let tree = null;
+  const instance = new PasskeyPage({
+    t: translator(language),
+    fetch: fake.fetch,
+    credentials,
+    navigate: (location) => navigated.push(location),
+    show: (next) => (tree = next),
+    settings: settings({ mode: "sign-in", flow: "f1", signUp: "true", ...data }),
+  });
+  instance.start();
+  return { instance, tree: () => tree, requests: fake.requests, navigated, credentials };
+}
+
+const approve = { next: { approve: { name: "Ada", label: "laptop", fingerprint: "AB CD", approval: "tok" } } };
+
+describe("settings", () => {
+  test("read the page's data attributes", () => {
+    assert.deepEqual(settings({ mode: "account", flow: "x", signUp: "false", oidc: "/auth/oidc?flow=x" }), {
+      mode: "account",
+      flow: "x",
+      signUp: false,
+      oidc: "/auth/oidc?flow=x",
+    });
+    assert.deepEqual(settings({}), { mode: "sign-in", flow: null, signUp: false, oidc: null });
+  });
+});
+
+describe("post", () => {
+  test("throws the server's code on a refusal", async () => {
+    const { fetch } = server({ "/x": [reply(401, { code: "unauthorized", message: "no" })] });
+    await assert.rejects(post(fetch, "/x", {}), (error) => error instanceof PasskeyError && error.code === "unauthorized");
+  });
+
+  test("survives a reply that is not JSON", async () => {
+    const fetch = async () => ({ ok: false, status: 502, json: async () => JSON.parse("<") });
+    await assert.rejects(post(fetch, "/x", {}), (error) => error.code === "failed");
+  });
+});
+
+describe("error messages", () => {
+  test("map browser errors and server codes to message keys", () => {
+    assert.equal(errorKey({ name: "NotAllowedError" }), "pk-cancelled");
+    assert.equal(errorKey({ name: "InvalidStateError" }), "pk-registered");
+    assert.equal(errorKey(new PasskeyError("unauthorized", "")), "pk-refused");
+    assert.equal(errorKey(new PasskeyError("rate_limited", "")), "pk-rate-limited");
+    assert.equal(errorKey(new Error("boom")), "pk-failed");
+  });
+});
+
+describe("the passkey page", () => {
+  test("signs in and shows the device to approve", async () => {
+    const view = page({
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: { challenge: "c" }, token: "t1" })],
+        "/auth/passkey/sign-in": [reply(200, approve)],
+        "/auth/verify/approve": [reply(200, {})],
+      },
+    });
+    assert.match(text(view.tree()), /Sign in with a passkey/);
+    await click(view.tree(), "Sign in with a passkey");
+    assert.deepEqual(view.credentials.calls, [["get", { challenge: "c" }]]);
+    assert.deepEqual(view.requests[0].body, { flow: "f1" });
+    assert.deepEqual(view.requests[1].body, { token: "t1", credential: { id: "old", response: { kind: "assertion" } } });
+    assert.match(text(view.tree()), /Signed in as Ada\./);
+    assert.match(text(view.tree()), /AB CD/);
+    await click(view.tree(), "Approve");
+    assert.equal(view.requests[2].body, "approval=tok&decision=approve");
+    assert.match(text(view.tree()), /Device approved/);
+  });
+
+  test("signs up with a display name, shows the codes once and then continues", async () => {
+    const codes = Array.from({ length: 10 }, (_, index) => `code-${index}`);
+    const view = page({
+      data: { mode: "sign-up" },
+      routes: {
+        "/auth/passkey/sign-up/options": [reply(200, { options: { challenge: "c" }, token: "t1" })],
+        "/auth/passkey/sign-up": [reply(200, { recovery_codes: codes, next: { redirect: { location: "/console/" } } })],
+        "/auth/passkey/add/options": [reply(200, { options: { challenge: "d" }, token: "t2" })],
+        "/auth/passkey/add": [reply(200, { next: { account: { name: "Ada", passkeys: [], recovery_codes_left: 10 } } })],
+      },
+    });
+    await submit(view.tree(), { name: "Ada" });
+    assert.equal(view.requests[0].body.name, "Ada");
+    assert.ok(!("email" in view.requests[0].body));
+    assert.match(text(view.tree()), /code-9/);
+    assert.deepEqual(view.navigated, []);
+    await click(view.tree(), "Add a passkey");
+    assert.equal(view.requests[3].body.label, "Second passkey");
+    assert.match(text(view.tree()), /The passkey was added\./);
+    assert.match(text(view.tree()), /code-0/);
+    click(view.tree(), "Continue");
+    assert.deepEqual(view.navigated, ["/console/"]);
+    assert.doesNotMatch(text(view.tree()), /code-0/);
+  });
+
+  test("a recovery code leads to registering a new passkey", async () => {
+    const view = page({
+      routes: {
+        "/auth/passkey/recover": [reply(200, { next: { "new-passkey": { options: { challenge: "r" }, token: "t3" } } })],
+        "/auth/passkey/add": [reply(200, approve)],
+      },
+    });
+    click(view.tree(), "Use a recovery code");
+    await submit(view.tree(), { code: "aaaa-bbbb" });
+    assert.deepEqual(view.requests[0].body, { flow: "f1", code: "aaaa-bbbb" });
+    assert.match(text(view.tree()), /Register a new passkey/);
+    await click(view.tree(), "Register a passkey");
+    assert.deepEqual(view.credentials.calls, [["create", { challenge: "r" }]]);
+    assert.equal(view.requests[1].body.token, "t3");
+    assert.match(text(view.tree()), /Approve this device\?/);
+  });
+
+  test("shows refusals localized and stays usable", async () => {
+    const view = page({
+      language: "de",
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: {}, token: "t" }), reply(200, { options: {}, token: "t" })],
+        "/auth/passkey/sign-in": [reply(401, { code: "unauthorized", message: "x" }), reply(200, approve)],
+      },
+    });
+    await click(view.tree(), "Mit Passkey anmelden");
+    assert.deepEqual(alerts(view.tree()), ["Der Server hat den Passkey oder den Code nicht angenommen."]);
+    await click(view.tree(), "Mit Passkey anmelden");
+    assert.deepEqual(alerts(view.tree()), []);
+    assert.match(text(view.tree()), /Angemeldet als Ada\./);
+  });
+
+  test("without WebAuthn says the browser lacks passkeys", async () => {
+    const view = page({ routes: {}, credentials: null });
+    await click(view.tree(), "Sign in with a passkey");
+    assert.deepEqual(alerts(view.tree()), ["This browser does not support passkeys."]);
+    assert.deepEqual(view.requests, []);
+  });
+
+  test("a closed sign-up offers no account creation and links the identity provider", () => {
+    const view = page({ routes: {}, data: { signUp: "false", oidc: "/auth/oidc?flow=f1" } });
+    assert.doesNotMatch(text(view.tree()), /Create an account/);
+    assert.match(text(view.tree()), /Sign in with your identity provider/);
+  });
+
+  test("the account lists passkeys and replaces recovery codes", async () => {
+    const account = { name: "Ada", passkeys: [{ label: "Phone", created: 0, last_used: null }], recovery_codes_left: 7 };
+    const view = page({
+      data: { mode: "account", flow: undefined },
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: {}, token: "t" })],
+        "/auth/passkey/sign-in": [reply(200, { next: { account } })],
+        "/auth/passkey/recovery-codes": [reply(200, { recovery_codes: ["n-1"], next: { account: { ...account, recovery_codes_left: 10 } } })],
+      },
+    });
+    assert.match(text(view.tree()), /manage your passkeys/);
+    await click(view.tree(), "Sign in with a passkey");
+    assert.match(text(view.tree()), /Phone/);
+    assert.match(text(view.tree()), /Unused recovery codes: 7/);
+    await click(view.tree(), "Replace the recovery codes");
+    assert.match(text(view.tree()), /n-1/);
+    click(view.tree(), "Continue");
+    assert.match(text(view.tree()), /Unused recovery codes: 10/);
+  });
+});
