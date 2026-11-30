@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: metio.pasejo
+PackageVersion: ${VERSION}
+PackageLocale: en-US
+Publisher: metio
+PublisherUrl: https://github.com/metio
+PublisherSupportUrl: https://github.com/metio/pasejo/issues
+PackageName: pasejo
+PackageUrl: https://github.com/metio/pasejo
+License: 0BSD
+LicenseUrl: https://github.com/metio/pasejo/blob/HEAD/LICENSE
+ShortDescription: age-encrypted password manager for teams
+Description: pasejo is a re-implementation of passage for teams. It encrypts every store with age, supports several stores, age and SSH recipients and identities, TOTP and HOTP codes, and configurable sync hooks.
+Moniker: pasejo
+Tags:
+- age
+- cli
+- password-manager
+- totp
+ReleaseNotesUrl: https://github.com/metio/pasejo/releases/tag/${VERSION}
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
