@@ -7,4 +7,5 @@
 //! `pasejo_match::formats::password_store` and the shared import pipeline.
 
 pub mod age_store;
+pub mod gpg_store;
 pub mod store_dir;
