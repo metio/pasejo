@@ -1,0 +1,104 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "9b1c1e8e-0000-4000-8000-000000000001",
+      "name": "work"
+    }
+  ],
+  "items": [
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-11-01T10:00:00.000Z",
+      "creationDate": "2026-11-01T10:00:00.000Z",
+      "deletedDate": null,
+      "id": "9b1c1e8e-0000-4000-8000-000000000002",
+      "organizationId": null,
+      "folderId": "9b1c1e8e-0000-4000-8000-000000000001",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Mail",
+      "notes": "Recovery codes are in the safe",
+      "favorite": false,
+      "fields": [
+        {
+          "name": "email",
+          "value": "alice@example.com",
+          "type": 0,
+          "linkedId": null
+        },
+        {
+          "name": "Username",
+          "value": null,
+          "type": 3,
+          "linkedId": 100
+        }
+      ],
+      "login": {
+        "fido2Credentials": [],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://mail.example.com/"
+          },
+          {
+            "match": null,
+            "uri": "https://webmail.example.com/"
+          }
+        ],
+        "username": "alice",
+        "password": "hunter2",
+        "totp": "JBSWY3DPEHPK3PXP"
+      },
+      "collectionIds": null
+    },
+    {
+      "id": "9b1c1e8e-0000-4000-8000-000000000003",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Bank",
+      "notes": null,
+      "favorite": false,
+      "login": {
+        "uris": [],
+        "username": "bob",
+        "password": "s3cret",
+        "totp": "otpauth://totp/Bank:bob?secret=GEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8&period=60"
+      },
+      "collectionIds": null
+    },
+    {
+      "id": "9b1c1e8e-0000-4000-8000-000000000004",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Passkey only",
+      "notes": null,
+      "favorite": false,
+      "login": {
+        "uris": [],
+        "username": "carol",
+        "password": null,
+        "totp": null
+      },
+      "collectionIds": null
+    },
+    {
+      "id": "9b1c1e8e-0000-4000-8000-000000000005",
+      "organizationId": null,
+      "folderId": null,
+      "type": 2,
+      "reprompt": 0,
+      "name": "Wi-Fi",
+      "notes": "The router is in the hallway",
+      "favorite": false,
+      "secureNote": {
+        "type": 0
+      },
+      "collectionIds": null
+    }
+  ]
+}

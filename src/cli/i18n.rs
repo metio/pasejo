@@ -372,6 +372,18 @@ fl_log!(
     "import-skipped-existing",
     names
 );
+fl_log!(
+    warn,
+    import_bitwarden_not_logins,
+    "import-bitwarden-not-logins",
+    names
+);
+fl_log!(
+    warn,
+    import_bitwarden_no_password,
+    "import-bitwarden-no-password",
+    names
+);
 
 // Status logs — warn / error levels
 fl_log!(
@@ -874,6 +886,26 @@ fl_string!(
     "error-import-secrets-exist",
     names
 );
+fl_string!(
+    error_import_bitwarden_unreadable,
+    "error-import-bitwarden-unreadable"
+);
+fl_string!(
+    error_import_bitwarden_encrypted,
+    "error-import-bitwarden-encrypted"
+);
+fl_string!(
+    error_import_missing_password,
+    "error-import-missing-password",
+    entries
+);
+fl_string!(error_import_line_break, "error-import-line-break", entries);
+fl_string!(
+    error_import_missing_name,
+    "error-import-missing-name",
+    entries
+);
+fl_string!(error_import_invalid_otp, "error-import-invalid-otp", names);
 fl_string!(
     error_downloading_public_key_failed,
     "error-downloading-public-key-failed",

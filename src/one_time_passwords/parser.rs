@@ -50,7 +50,7 @@ impl OtpAddArgs {
 
 /// otp-std's errors are English and the secret-decode error embeds the
 /// secret, so every failure is replaced by one localized error.
-fn parse_from_url(url: &str) -> anyhow::Result<OneTimePassword> {
+pub fn parse_from_url(url: &str) -> anyhow::Result<OneTimePassword> {
     extract_from_url(url).map_err(|_| anyhow::anyhow!(i18n::error_invalid_otpauth_url()))
 }
 

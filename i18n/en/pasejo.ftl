@@ -56,6 +56,8 @@ export-google-csv-no-url = Warning: these secrets have no URL, and Google Passwo
 export-google-csv-otp-omitted = Warning: Google Password Manager cannot store one-time passwords, so these are not part of the export: { $names }
 import-finished = Secrets imported: { $count }
 import-skipped-existing = These secrets already exist and were kept: { $names }
+import-bitwarden-not-logins = Warning: these items are not logins and were left out: { $names }
+import-bitwarden-no-password = Warning: these logins have no password and were left out: { $names }
 
 ## Merge conflicts
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = These rows have no password (lines { $lines 
 error-import-csv-line-break = These rows have a line break in their name, URL, username or password (lines { $lines }). Nothing was imported.
 error-import-csv-missing-name = These rows have neither a name nor a URL with a host (lines { $lines }). Nothing was imported.
 error-import-secrets-exist = These secrets already exist: { $names }. Use --force to overwrite them or --skip-existing to keep them. Nothing was imported.
+error-import-bitwarden-unreadable = The file is not a readable Bitwarden JSON export.
+error-import-bitwarden-encrypted = The file is an encrypted Bitwarden export. Export the vault again in the unencrypted JSON format.
+error-import-missing-password = These entries have no password: { $entries }. Nothing was imported.
+error-import-line-break = These entries have a line break in their name, URL, username, password or one-time password: { $entries }. Nothing was imported.
+error-import-missing-name = These entries have neither a name nor a URL with a host: { $entries }. Nothing was imported.
+error-import-invalid-otp = These secrets have a one-time password that is not a valid otpauth URL: { $names }. Nothing was imported.
 error-downloading-public-key-failed = Downloading public key from { $provider } failed
 error-download-user-not-found = { $provider } has no user '{ $username }'
 error-download-rate-limited = { $provider } rate-limited the request; wait a moment and try again

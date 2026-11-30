@@ -5,6 +5,7 @@ Import passwords
 Usage: pasejo import [OPTIONS] <COMMAND>
 
 Commands:
+  bitwarden   Import logins from an unencrypted Bitwarden JSON export
   google-csv  Import passwords from a Google Password Manager CSV file
   help        Print this message or the help of the given subcommand(s)
 
@@ -22,6 +23,7 @@ Import passwords
 Usage: pasejo import [OPTIONS] <COMMAND>
 
 Commands:
+  bitwarden   Import logins from an unencrypted Bitwarden JSON export
   google-csv  Import passwords from a Google Password Manager CSV file
   help        Print this message or the help of the given subcommand(s)
 
@@ -39,6 +41,7 @@ Import passwords
 Usage: pasejo import [OPTIONS] <COMMAND>
 
 Commands:
+  bitwarden   Import logins from an unencrypted Bitwarden JSON export
   google-csv  Import passwords from a Google Password Manager CSV file
   help        Print this message or the help of the given subcommand(s)
 

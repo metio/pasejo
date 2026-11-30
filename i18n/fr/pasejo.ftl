@@ -56,6 +56,8 @@ export-google-csv-no-url = Avertissement : ces secrets n'ont pas d'URL, et le Ge
 export-google-csv-otp-omitted = Avertissement : le Gestionnaire de mots de passe de Google ne peut pas stocker de mots de passe à usage unique, ceux-ci ne font donc pas partie de l'export : { $names }
 import-finished = Secrets importés : { $count }
 import-skipped-existing = Ces secrets existent déjà et ont été conservés : { $names }
+import-bitwarden-not-logins = Avertissement : ces éléments ne sont pas des identifiants et ont été ignorés : { $names }
+import-bitwarden-no-password = Avertissement : ces identifiants n'ont pas de mot de passe et ont été ignorés : { $names }
 
 ## Conflits de fusion
 
@@ -196,6 +198,12 @@ error-import-csv-missing-password = Ces lignes n'ont pas de mot de passe (lignes
 error-import-csv-line-break = Ces lignes contiennent un saut de ligne dans le nom, l'URL, le nom d'utilisateur ou le mot de passe (lignes { $lines }). Rien n'a été importé.
 error-import-csv-missing-name = Ces lignes n'ont ni nom ni URL avec un hôte (lignes { $lines }). Rien n'a été importé.
 error-import-secrets-exist = Ces secrets existent déjà : { $names }. Utilisez --force pour les écraser ou --skip-existing pour les conserver. Rien n'a été importé.
+error-import-bitwarden-unreadable = Le fichier n'est pas un export JSON Bitwarden lisible.
+error-import-bitwarden-encrypted = Le fichier est un export Bitwarden chiffré. Exportez de nouveau le coffre au format JSON non chiffré.
+error-import-missing-password = Ces entrées n'ont pas de mot de passe : { $entries }. Rien n'a été importé.
+error-import-line-break = Ces entrées contiennent un saut de ligne dans le nom, l'URL, le nom d'utilisateur, le mot de passe ou le mot de passe à usage unique : { $entries }. Rien n'a été importé.
+error-import-missing-name = Ces entrées n'ont ni nom ni URL avec un hôte : { $entries }. Rien n'a été importé.
+error-import-invalid-otp = Ces secrets ont un mot de passe à usage unique qui n'est pas une URL otpauth valide : { $names }. Rien n'a été importé.
 error-downloading-public-key-failed = Échec du téléchargement de la clé publique depuis { $provider }
 error-download-user-not-found = { $provider } n'a aucun utilisateur '{ $username }'
 error-download-rate-limited = { $provider } a limité la requête ; patientez un instant et réessayez
