@@ -4,10 +4,15 @@
 //! The sqlx backend of the storage traits, on SQLite or PostgreSQL.
 
 mod accounts;
+mod audit;
 mod directory;
+mod log;
+mod members;
 mod passkeys;
+mod reviews;
+mod scim;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{ChainLink, Wrapping, WrappingUpload};
 use pasejo_protocol::encoding::Bytes;
@@ -292,6 +297,20 @@ impl OrgStorage for Db {
         .map(|row| db::uint(&row, "full_keys"))
         .transpose()?
         .map(|full| full != 0))
+    }
+
+    async fn wrapped_devices(&self, store: Id, epoch: u64) -> StorageResult<BTreeMap<Id, bool>> {
+        let rows = sqlx::query(
+            self.sql("SELECT device, full_keys FROM wrappings WHERE store = $1 AND epoch = $2"),
+        )
+        .bind(store.to_string())
+        .bind(to_i64(epoch))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| Ok((db::id(row, "device")?, db::uint(row, "full_keys")? != 0)))
+            .collect::<anyhow::Result<_>>()?)
     }
 
     async fn put_wrappings(

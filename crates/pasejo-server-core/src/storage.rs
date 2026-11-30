@@ -9,9 +9,14 @@
 //! backend whose futures are `Send` keeps that property for callers that
 //! name the backend's concrete type.
 
+mod audit;
+mod log;
+mod members;
 pub mod passkeys;
+mod reviews;
+mod scim;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{ChainLink, Commit, OrgSummary, UserSummary, Wrapping, WrappingUpload};
 use pasejo_protocol::encoding::Fixed;
@@ -19,6 +24,11 @@ use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::store::SealedObject;
 use pasejo_protocol::{Hash, Id, Millis};
 
+pub use self::audit::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
+pub use self::log::{LogStorage, NewOrg};
+pub use self::members::{MemberStorage, StoredEnrollment};
+pub use self::reviews::ReviewStorage;
+pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
 use crate::auth::{SessionKind, SessionRecord};
 use crate::error::ApiError;
 use crate::flows::DeviceGrant;
@@ -132,6 +142,10 @@ pub trait OrgStorage {
     /// whether that wrapping carries the data key.
     async fn held_wrapping(&self, store: Id, epoch: u64, device: Id)
     -> StorageResult<Option<bool>>;
+
+    /// The devices holding a wrapping of `store`'s keys of `epoch`, and
+    /// whether each carries the data key.
+    async fn wrapped_devices(&self, store: Id, epoch: u64) -> StorageResult<BTreeMap<Id, bool>>;
 
     /// Stores wrappings of one epoch atomically, replacing a device's
     /// existing wrapping only when `replace` is set. Answers how many were
