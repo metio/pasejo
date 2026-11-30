@@ -7,3 +7,6 @@
 pub const UNLINKED: &str = "";
 /// Issuer of machine users; their subject is the machine name.
 pub const MACHINE: &str = "machine";
+/// Issuer of accounts that sign in with passkeys; their subject is their
+/// identifier.
+pub const PASSKEY: &str = "urn:pasejo:passkey";

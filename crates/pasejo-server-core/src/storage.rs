@@ -9,6 +9,8 @@
 //! backend whose futures are `Send` keeps that property for callers that
 //! name the backend's concrete type.
 
+pub mod passkeys;
+
 use std::collections::BTreeSet;
 
 use pasejo_protocol::api::{ChainLink, Commit, OrgSummary, UserSummary, Wrapping, WrappingUpload};
@@ -222,6 +224,36 @@ pub struct SignInFlow {
     pub created: Millis,
     /// Where an `app` flow returns to.
     pub app: Option<AppReturn>,
+}
+
+impl SignInFlow {
+    /// A flow whose person signs in with a passkey on the server's own
+    /// page. It has no OIDC nonce or verifier.
+    #[must_use]
+    pub fn passkey(
+        state: String,
+        purpose: &str,
+        user_code: Option<String>,
+        app: Option<AppReturn>,
+        created: Millis,
+    ) -> Self {
+        Self {
+            state,
+            nonce: String::new(),
+            verifier: String::new(),
+            purpose: purpose.to_owned(),
+            user_code,
+            created,
+            app,
+        }
+    }
+
+    /// Whether the person signs in with a passkey rather than at the
+    /// identity provider.
+    #[must_use]
+    pub const fn is_passkey(&self) -> bool {
+        self.verifier.is_empty()
+    }
 }
 
 /// A `device` flow whose person signed in and now decides on the grant.

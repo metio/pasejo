@@ -15,6 +15,8 @@ use zeroize::Zeroizing;
 pub struct ServerKeys {
     pub checkpoint: SigningKey,
     pub totp: Key,
+    /// Seals passkey ceremonies and account grants.
+    pub passkeys: [u8; 32],
 }
 
 impl ServerKeys {
@@ -23,12 +25,15 @@ impl ServerKeys {
         let hkdf = Hkdf::<Sha256>::new(None, master);
         let mut checkpoint = Zeroizing::new([0u8; 32]);
         let mut totp = [0u8; 32];
+        let mut passkeys = [0u8; 32];
         // Both outputs are 32 bytes, far below HKDF's limit.
         let _ = hkdf.expand(b"pasejo-server checkpoint v1", checkpoint.as_mut());
         let _ = hkdf.expand(b"pasejo-server totp v1", &mut totp);
+        let _ = hkdf.expand(b"pasejo-server passkeys v1", &mut passkeys);
         Self {
             checkpoint: SigningKey::from_bytes(&checkpoint),
             totp: Key(totp),
+            passkeys,
         }
     }
 
@@ -64,6 +69,8 @@ mod tests {
         assert_eq!(first.totp.0, second.totp.0);
         assert_ne!(first.checkpoint.to_bytes(), other.checkpoint.to_bytes());
         assert_ne!(first.checkpoint.to_bytes(), first.totp.0);
+        assert_eq!(first.passkeys, second.passkeys);
+        assert_ne!(first.passkeys, first.totp.0);
     }
 
     #[test]

@@ -22,18 +22,24 @@ anyhow = { version = "1.0.100" }
 axum = { version = "0.8.4", default-features = false, features = ["json"] }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 hkdf = { version = "0.12.4" }
+hmac = { version = "0.12.1" }
 pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
 sha2 = { version = "0.10.9" }
 sqlx = { version = "0.8.6", default-features = false, optional = true }
 thiserror = { version = "2.0.17" }
 tracing = { version = "0.1.41" }
+webauthn_rp = { version = "0.3.0", default-features = false, features = ["bin", "serde_relaxed", "serializable_server_state"] }
 zeroize = { version = "1.8.2" }
 
 # getrandom needs its JavaScript backend on wasm32-unknown-unknown, which
 # pasejo-protocol reaches through rand_core.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.2.17", features = ["js"] }
+# webauthn_rp draws its challenges through rand 0.9 and getrandom 0.3, which
+# also needs the `getrandom_backend` flag in `.cargo/config.toml`.
+getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 rand_core = { version = "0.6.4", features = ["getrandom"] }
