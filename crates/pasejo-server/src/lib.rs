@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The pasejo server: organizations, remote stores and their audit trail.
-//! `design/server.md` in the repository describes the design.
 
 // Handler errors are the documented HTTP error responses, and query maps
 // come from axum with the default hasher.
