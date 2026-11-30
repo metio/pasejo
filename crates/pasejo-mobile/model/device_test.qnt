@@ -86,6 +86,17 @@ module device_test {
       .then(reveal("a"))
       .expect(outcome == "Locked" and opened == Set())
 
+  // The log grows after the unlock, and another device writes an index
+  // naming the newer log head; the phone catches up with the log to read,
+  // and keeps nothing because that log forbids offline reads.
+  run aReadAfterTheLogGrewTest =
+    initWith(true)
+      .then(unlock)
+      .then(setOfflineReads(false))
+      .then(write("a", 1))
+      .then(reveal("a"))
+      .expect(outcome == "ok" and copy == Map())
+
   // Without offline reads nothing is kept, and without the network the
   // phone stays locked.
   run nothingIsKeptWhileOfflineReadsAreForbiddenTest =

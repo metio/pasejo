@@ -26,7 +26,8 @@ module device {
   type Read = { store: str, version: int, time: int }
 
   // The membership log as the phone last verified it.
-  type Log = { allowed: bool, active: bool, live: Set[str] }
+  // `seq` counts its entries.
+  type Log = { allowed: bool, active: bool, live: Set[str], seq: int }
 
   // Every step has its own time, so the order of log entries and reads is
   // the order of the steps.
@@ -42,6 +43,10 @@ module device {
   var version: str -> int
   var accepted: bool
   var network: bool
+  // How many entries the membership log holds, and the log head each
+  // store's current index names: the log's length when it was written.
+  var logSeq: int
+  var heads: str -> int
 
   // What the phone keeps across restarts: its session, the log it last
   // verified (none before the first), the offline copy (the version of each
@@ -90,11 +95,11 @@ module device {
 
   def unlocked: bool = open != Set() or opened != Set()
 
-  def logOf(logs: Set[Log]): Log = logs.fold({ allowed: false, active: false, live: Set() }, (_, l) => l)
+  def logOf(logs: Set[Log]): Log = logs.fold({ allowed: false, active: false, live: Set(), seq: 0 }, (_, l) => l)
 
   action keepOrg = all {
     settings' = settings, active' = active, live' = live, version' = version,
-    accepted' = accepted, network' = network,
+    accepted' = accepted, network' = network, logSeq' = logSeq, heads' = heads,
   }
 
   action keepPhone = all {
@@ -124,6 +129,8 @@ module device {
     version' = STORES.mapBy(_ => 1),
     accepted' = true,
     network' = true,
+    logSeq' = 0,
+    heads' = STORES.mapBy(_ => 0),
     session' = true,
     cached' = Set(),
     copy' = Map(),
@@ -148,6 +155,7 @@ module device {
     allowedNow != allow,
     settings' = settings.append((time, allow)),
     active' = active, live' = live, version' = version, accepted' = accepted, network' = network,
+    logSeq' = logSeq + 1, heads' = heads,
     keepPhone,
     did(if (allow) "allowOffline" else "forbidOffline", "", "ok"),
   }
@@ -157,6 +165,7 @@ module device {
     live.size() > 1,
     live' = live.exclude(Set(s)),
     settings' = settings, active' = active, version' = version, accepted' = accepted, network' = network,
+    logSeq' = logSeq + 1, heads' = heads,
     keepPhone,
     did("deleteStore", s, "ok"),
   }
@@ -167,6 +176,7 @@ module device {
     live.contains(s),
     version' = version.set(s, version.get(s) + times),
     settings' = settings, active' = active, live' = live, accepted' = accepted, network' = network,
+    logSeq' = logSeq, heads' = heads.set(s, logSeq),
     keepPhone,
     did(if (times == 1) "write" else "rewrite", s, "ok"),
   }
@@ -177,6 +187,7 @@ module device {
     active' = false,
     accepted' = false,
     settings' = settings, live' = live, version' = version, network' = network,
+    logSeq' = logSeq + 1, heads' = heads,
     keepPhone,
     did("revoke", "", "ok"),
   }
@@ -185,6 +196,7 @@ module device {
     network != up,
     network' = up,
     settings' = settings, active' = active, live' = live, version' = version, accepted' = accepted,
+    logSeq' = logSeq, heads' = heads,
     keepPhone,
     did(if (up) "networkUp" else "networkDown", "", "ok"),
   }
@@ -219,7 +231,7 @@ module device {
   // The log fetched now, and the offline copy that remains under it: none
   // while the log forbids offline reads or no longer lists the phone, and
   // only of stores the log still entitles the phone to.
-  def fetched: Log = { allowed: allowedNow, active: active, live: live }
+  def fetched: Log = { allowed: allowedNow, active: active, live: live, seq: logSeq }
 
   def prunedBy(l: Log): Set[str] =
     if (l.allowed and l.active) copy.keys().exclude(l.live) else Set()
@@ -366,14 +378,21 @@ module device {
         open' = o, opened' = opened, unlockedAt' = unlockedAt,
         session' = session, journal' = journal, reads' = reads,
         fetchedBy("reveal", s, "Refused", if (verified) Set() else prunedBy(fetched), false),
-      } else all {
-        // The value read is sealed into the copy while the log the phone
-        // holds allows offline reads.
-        copy' = if (l.allowed) c.put(s, version.get(s)) else c,
-        cached' = Set(l), verified' = true,
-        open' = o, opened' = opened, unlockedAt' = unlockedAt,
-        session' = session, journal' = journal, reads' = reads,
-        fetchedBy("reveal", s, "ok", if (verified) Set() else prunedBy(fetched), false),
+      } else {
+        // An index naming a log head past the log the phone holds makes
+        // Device::fresh fetch the log first.
+        val behind = verified and heads.get(s) > l.seq
+        val l2 = if (behind) fetched else l
+        val c2 = if (behind) keptCopy(fetched) else c
+        all {
+          // The value read is sealed into the copy while the log the phone
+          // holds allows offline reads.
+          copy' = if (l2.allowed) c2.put(s, version.get(s)) else c2,
+          cached' = Set(l2), verified' = true,
+          open' = o, opened' = opened, unlockedAt' = unlockedAt,
+          session' = session, journal' = journal, reads' = reads,
+          fetchedBy("reveal", s, "ok", if (verified and not(behind)) Set() else prunedBy(fetched), false),
+        }
       }
     },
     keepOrg,
@@ -404,6 +423,7 @@ module device {
     not(session), network, active,
     session' = true, accepted' = true,
     settings' = settings, active' = active, live' = live, version' = version, network' = network,
+    logSeq' = logSeq, heads' = heads,
     cached' = cached, copy' = copy, journal' = journal, verified' = verified, open' = open,
     opened' = opened, unlockedAt' = unlockedAt, clock' = clock, audited' = audited, reads' = reads,
     did("signIn", "", "ok"),
