@@ -18,7 +18,7 @@ Seven decisions shape the design:
 3. **A storage trait with two backends.** The self-hosted server keeps axum and sqlx. The protocol rules move into a crate without I/O that compiles to `wasm32-unknown-unknown`, and storage moves behind traits with a sqlx backend and a Durable Object backend.
 4. **Passkeys replace the identity provider's step only.** The three browser flows that exist today (device grant, app PKCE, console cookie) keep their wire protocol; a WebAuthn ceremony on the server's own page stands where the OIDC redirect stood. Clients, the Android app and the console's protocol code do not change.
 5. **Signing in never restores keys.** Account recovery (a second passkey or a recovery code) gives back a session. Decrypting needs a device the organization approved, so the operator, who controls sign-in completely, still cannot read stores.
-6. **A lapsed subscription freezes growth and keeps reads.** Reads, exports, device replacement, revocation and rotation always work; new members, new stores and new secrets stop.
+6. **Signing up is buying, and a lapsed subscription winds down in stages.** There is no free tier and no trial. A lapsed organization is read-only for seven days, then disabled except for its data export, and deleted after thirty days.
 7. **Passkeys and plans land in the self-hosted server first.** The same server with passkeys and plans is what metio.cloud runs later on PostgreSQL. The Workers backend is the only Cloudflare-specific part.
 
 ## Platform facts
@@ -82,7 +82,7 @@ Each organization gets one SQLite-backed Durable Object, named by the organizati
 | `users` (the person), passkey credentials, recovery codes | account object | read and written only when that person signs in or manages the account |
 | `sessions`, `nonces`, `device_grants`, `oidc_flows`, `web_logins`, `app_logins` | account object | every authenticated request checks a session and stores a nonce; spreading that over account objects keeps it off any shared database |
 | sign-in and refusal events of the server chain | account object (one chain per account) and an operator object | see [Server audit chain](#server-audit-chain) |
-| email → account, organization → name and creator, subscriptions, invites by token hash, sign-up counters | D1 | global lookups at low write rates |
+| organization → name and creator, subscriptions, invites by token hash, sign-up counters | D1 | global lookups at low write rates |
 | nightly snapshots, customer exports | R2 | large, written once, read rarely |
 
 ### Durable Objects compared with D1
@@ -121,7 +121,7 @@ Storage is shaped by the atomic units the server needs, so each backend can make
 
 - `OrgStorage`: `log_since`, `append_log` (fails with `Conflict` when the sequence number is taken), proposals, enrollments and join requests, `store`, `index`, `lookup`, `objects`, `commit(CommitPlan)` (fails with `Conflict` on a moved version), wrappings and chain links, `record_audit`, checkpoints, reviews, SCIM resources, sink positions, `size`.
 - `AccountStorage`: the user record, passkey credentials, recovery codes, sessions, nonces, device grants, browser flows and logins.
-- `Directory`: organizations, the organizations of an account, email lookup, subscriptions, invites.
+- `Directory`: organizations, the organizations of an account, subscriptions, invites.
 
 The traits use `async fn` without a `Send` bound on their futures, because futures over JavaScript values are not `Send`; the self-hosted backend's futures are `Send` anyway, and workers-rs offers `send::SendFuture` where axum asks for `Send` [F7]. The Durable Object backend answers from synchronous `exec` calls and returns ready futures, which is what keeps a commit free of `await` points [F14].
 
@@ -169,11 +169,11 @@ From `crates/pasejo-server/src`:
 
 ### Accounts and organizations
 
-An account is a person: one `users` row with the issuer `urn:pasejo:passkey` and the account identifier as subject, a display name, an optional email address and one or more passkeys. Using the existing `(issuer, subject)` pair lets `users::sign_in` and everything downstream treat passkey accounts like OIDC users. An organization is what a subscription pays for, created by an account through the existing `POST /v1/orgs` with a genesis envelope; a person using pasejo alone creates an organization of one. Machine users stay organization-scoped as today.
+An account is a person: one `users` row with the issuer `urn:pasejo:passkey` and the account identifier as subject, a display name and one or more passkeys. The service collects no email address. Using the existing `(issuer, subject)` pair lets `users::sign_in` and everything downstream treat passkey accounts like OIDC users. An organization is what a subscription pays for, created by an account through the existing `POST /v1/orgs` with a genesis envelope; a person using pasejo alone creates an organization of one. Machine users stay organization-scoped as today.
 
 ### Registration
 
-1. The sign-up page (`/auth/signup`) asks for a display name and an optional email address and runs a Turnstile challenge, which the Worker validates at `siteverify` [F23].
+1. The sign-up page (`/auth/signup`) asks for a display name and runs a Turnstile challenge, which the Worker validates at `siteverify` [F23].
 2. The server creates a fresh account identifier and returns WebAuthn creation options: relying party identifier the service's domain, `user.id` the 16 identifier bytes, a 32-byte challenge, `residentKey: required`, `userVerification: required`, algorithms ES256, EdDSA and RS256, `attestation: none`.
 3. The page calls `navigator.credentials.create` from a same-origin module, so the console's CSP holds.
 4. The account object verifies the response (origin, relying party hash, challenge, UV and UP flags) with a WebAuthn crate that builds for wasm32 (`webauthn-rs-core` and `webauthn_rp` both build; compile checks above), stores the credential identifier, COSE public key, sign count, backup flags, transports and a label, and records `account.create` in the account's chain.
@@ -222,13 +222,13 @@ Passkeys become a sign-in method of `pasejo-server` with a `[passkeys]` section:
 
 ## Subscriptions
 
-An organization has a plan record in the directory: plan name, status (`trial`, `active`, `past_due`, `lapsed`, `cancelled`), seat limit, device limit per person, store limit, storage quota, audit retention days, period end, and the payment provider's customer and subscription identifiers. The provider's webhook updates the directory and pushes the record to the organization object, which enforces it without another hop and re-reads it from an alarm. The operator stores no payment data.
+An organization has a plan record in the directory: plan name, status (`active`, `past_due`, `lapsed`, `disabled`), seat limit, device limit per person, store limit, storage quota, audit retention days, period end, and the payment provider's customer and subscription identifiers. The provider's webhook updates the directory and pushes the record to the organization object, which enforces it without another hop and re-reads it from an alarm. The operator stores no payment data.
 
 Seats are members with a role other than `none` who are not machine users, counted from the replayed log. Limits are checked where the server already decides:
 
 | Request | Refused when |
 |---|---|
-| `POST /v1/orgs` | the account reached its organization limit, or no trial or plan is available |
+| `POST /v1/orgs` | the account reached its organization limit, or no paid plan is available for it |
 | invitation create and redeem, `member.role` granting membership | seats are full, or the subscription lapsed |
 | `store.create` | the store limit is reached, or the subscription lapsed |
 | `device.add` | the person's device limit is reached |
@@ -236,15 +236,24 @@ Seats are members with a role other than `none` who are not machine users, count
 
 A refusal answers `402` with a new error code `plan_limit` in `pasejo-protocol`'s `ErrorCode`, which the CLI, the apps and the console translate into their eight languages.
 
-A lapsed organization keeps working for everything that protects or retrieves what it has:
+An organization is created only after a completed checkout; there is no free tier and no trial. Its subscription moves through these states:
+
+| State | Entered when | What works |
+|---|---|---|
+| `active` | the checkout completes or a payment succeeds | everything within the plan's limits |
+| `past_due` | a renewal payment fails and the payment provider is still retrying | everything, so an expired card does not lock a team out on the first failed charge |
+| `lapsed` | the provider cancels the subscription, or its retries run out | reads and protective writes only (below) |
+| `disabled` | seven days after `lapsed` | sign-in and the data export only |
+| deleted | thirty days after `lapsed` | nothing: the organization object, its directory rows and its R2 snapshots are removed |
+
+A `lapsed` organization is read-only, except for writes that protect what it has:
 
 - every read: log, keys, index, lookup, objects, audit, rotation lists, the recovery export and the data export;
-- sign-in, `device.add` within limits and `device.revoke`, so a person can replace a lost phone;
+- sign-in and `device.revoke`, so a lost phone can be locked out;
 - member removal, `store.grant none`, epoch rotation and wrapping uploads, so revocation completes;
-- commits that rewrite or delete existing identifiers, so HOTP counters advance and `pasejo store rekey` runs;
 - checkpoint co-signatures and pending actions that need only these.
 
-The server tells new identifiers apart because it stores every object identifier of a store. Grace periods, the time until a cancelled organization's data is deleted, and the notices before deletion are open questions; the export stays available until deletion.
+New members, devices, stores and secrets are refused, and so are commits that change a secret. HOTP codes need a commit that advances the counter, so they stop with the rest. A `disabled` organization refuses every request except sign-in and the data export, which still needs an approved device to decrypt. A payment in either state returns the organization to `active`; after deletion nothing can be restored.
 
 ## Operations
 
@@ -268,7 +277,7 @@ The in-memory Prometheus counters become Analytics Engine data points [F24] writ
 
 - Turnstile on sign-up and on recovery-code sign-in [F23].
 - The Rate Limiting binding on sign-up, sign-in and invitation redemption [F22]. Unauthenticated endpoints have only the address to key on, and the binding's counts are approximate and per location, so these limits slow abuse and guarantee nothing.
-- A small organization limit per account and a trial plan with one store, a low storage quota, no machine users and an end date.
+- A small organization limit per account, and no organization without a completed checkout. An account without an organization holds only its passkeys and sessions.
 - Storage quotas from the object's database size (`SqlStorage::database_size` [F7]) and a hosted commit body limit of 16 MiB, below the 32 MiB RPC cap the forwarded request has to fit [F19]. Clients do not split commits today, so `store migrate --to-remote` of a large store would need splitting.
 
 ### Backups and export
@@ -287,7 +296,7 @@ The operator still holds no key that decrypts a secret, a secret name or a store
 
 | Data | Seen by the operator |
 |---|---|
-| Display names and optional email addresses | yes, as an identity provider would hold them |
+| Display names | yes, as an identity provider would hold them |
 | Passkey credential identifiers, public keys, sign counts, backup flags | yes |
 | Sign-in times, client addresses, user agents | yes; the self-hosted audit records them too |
 | Plan, seat counts, storage use | yes |
@@ -305,7 +314,7 @@ Each phase ships on its own and is tested before the next starts.
 
 1. **Storage traits in the self-hosted server.** Create `pasejo-server-core`, move the pure rules, and put the sqlx code behind the traits. Tests: the existing integration suites pass unchanged on SQLite and PostgreSQL; unit tests for the moved rules; a CI step builds `pasejo-server-core` and `pasejo-protocol` for `wasm32-unknown-unknown`.
 2. **Passkeys in the self-hosted server.** The `[passkeys]` section, registration, discoverable sign-in on the three browser pages, recovery codes, a second passkey, account chains. Tests: a software authenticator in `tests/common` that produces ES256 and EdDSA attestations and assertions, driving the device grant, the app flow and the console exchange; refusals for a wrong origin or relying party, missing UV, a replayed challenge, a spent recovery code and a foreign `userHandle`; `tests/cli.rs` signing the CLI in through passkeys; the console's Node suite for the page module.
-3. **Plans and invitations in the self-hosted server.** Plan records set by configuration or an admin command, `plan_limit`, the lapsed rules, invitations. Tests: an integration test per row of the refusal table and per allowed lapsed operation, including a HOTP read-and-commit and an epoch rotation in a lapsed organization; language-suite gates for `plan_limit` in the CLI.
+3. **Plans and invitations in the self-hosted server.** Plan records set by configuration or an admin command, `plan_limit`, the lapsed rules, invitations. Tests: an integration test per row of the refusal table and per allowed lapsed operation, including an epoch rotation and a member removal in a lapsed organization, and the move from `lapsed` to `disabled` and to deletion against a test clock; language-suite gates for `plan_limit` in the CLI.
 4. **Workers backend.** `pasejo-server-workers` with the front Worker, account and organization objects and the directory, run locally under `wrangler dev`. Tests: the client-against-server suites (`crates/pasejo-server/tests/client.rs`, `cli.rs`, `mobile.rs`) parameterized by base URL and run against the local Worker; concurrent appends and commits to one organization answering exactly one success and `conflict` for the rest; latency of the two-object hop measured on a staging deployment.
 5. **Export and import.** The export endpoint and `pasejo-server import`. Tests: a round trip from the self-hosted server and from the local Worker into SQLite, after which a client with the old pins reads every store and verifies the audit chain.
 6. **Operations.** Alarms, the cron watchdog, R2 snapshots, Analytics Engine, Turnstile and rate limits, a staging deployment, and a restore drill from PITR and from a snapshot. Tests: alarm tasks against a test clock in the core crate; a staging restore exercise written down as a runbook.
@@ -314,21 +323,22 @@ Each phase ships on its own and is tested before the next starts.
 
 ## Decisions
 
-Taken by the maintainer on 2026-11-29.
+Taken by the maintainer on 2026-11-29 and 2026-11-30.
 
 - **Cloudflare first.** The hosted service starts on Workers, which is the cheaper and quicker start. metio.cloud is where people are pointed when they want to run their own server, and the hosted service moves onto metio.cloud later so that everything runs in one place.
 - **pasejo.org, with the service at app.pasejo.org.** metio owns pasejo.org (bought 2026-11-29). The project site, with the open-source documentation, lives at pasejo.org and links to the hosted service and to metio.cloud for people who run their own server. The hosted service runs at app.pasejo.org, which is also the relying party identifier from the first passkey on; a page on pasejo.org therefore cannot request or use the service's passkeys. Session cookies are host-only on app.pasejo.org. Moving the service into metio.cloud then changes where app.pasejo.org points and nothing else, so passkeys and sign-ins carry over.
+- **No free tier, no trial, no email.** Decided 2026-11-30. Signing up means buying a subscription, because metio cannot give the service away. The service collects no email address: invitations are links an admin passes on, and Paddle keeps the billing contacts.
+- **Lapse in stages.** Decided 2026-11-30. A subscription lapses when Paddle cancels it or its payment retries run out; the organization is then read-only with protective writes, disabled except for the export after seven days, and deleted after thirty days (see [Subscriptions](#subscriptions)).
+- **Invitations as designed, SSO self-hosted.** Decided 2026-11-30. Organizations that want their own identity provider run the self-hosted server; per-organization OIDC and SCIM on the hosted service stay a later phase.
 - **Paddle as merchant of record.** Paddle sells the subscription, so VAT and sales tax worldwide, invoices, refunds and cancellations are its responsibility. The same choice covers metio.cloud and klimpi. The server keeps only the plan record above and reconciles it against Paddle's subscription state through webhooks and the daily trigger. Paddle's acceptable use policy (read 2026-11-29 at https://paddle.com/support/aup/, updated 2026-04-13) names neither password managers nor hosting; its item on software that improves a device's security is a restricted category, so Paddle's onboarding review has to confirm the hosted service.
 
 ## Open questions
 
-1. **Free tier or trial only**, and the trial's limits and length.
-2. **Lapsed rules.** Whether the frozen state above is right, how long the grace period runs, and when a cancelled organization's data is deleted.
-3. **Sole-admin loss.** Whether losing every device without a recovery recipient or paper device is acceptable data loss, or whether the log should gain a recovery authority that can add a device, which is a protocol change.
-4. **Automatic approval.** Whether the hosted service refuses `org.settings` with `device_approval: automatic`.
-5. **Server audit chain.** Whether per-account chains plus a sampled operator chain may replace the single server chain on the hosted service, and how `pasejo audit verify` and the break-glass page treat that.
-6. **Email.** Whether to collect email at all, given that invitations work as links, the payment provider keeps billing contacts, and sign-in notifications are the remaining use.
-7. **Machines and the bridge.** Hosted organizations will want CI and Kubernetes access. That needs workload issuers per organization and JWT verification without ring, or a machine credential of its own.
-8. **Per-organization OIDC and SCIM** for business plans.
-9. **Jurisdiction.** Whether every object goes into the `eu` jurisdiction, and whether non-EU customers get a choice.
-10. **Commit size.** Whether the hosted 16 MiB commit limit is acceptable, or clients learn to split commits.
+1. **Sole-admin loss.** Whether losing every device without a recovery recipient or paper device is acceptable data loss, or whether the log should gain a recovery authority that can add a device, which is a protocol change.
+2. **Automatic approval.** Whether the hosted service refuses `org.settings` with `device_approval: automatic`.
+3. **Server audit chain.** Whether per-account chains plus a sampled operator chain may replace the single server chain on the hosted service, and how `pasejo audit verify` and the break-glass page treat that.
+4. **Machines and the bridge.** Hosted organizations will want CI and Kubernetes access. That needs workload issuers per organization and JWT verification without ring, or a machine credential of its own.
+5. **Per-organization OIDC and SCIM** for business plans.
+6. **Jurisdiction.** Whether every object goes into the `eu` jurisdiction, and whether non-EU customers get a choice.
+7. **Commit size.** Whether the hosted 16 MiB commit limit is acceptable, or clients learn to split commits.
+8. **HOTP in lapsed organizations.** Whether a commit that only advances an HOTP counter counts as a protective write, so HOTP codes keep working while read-only.
