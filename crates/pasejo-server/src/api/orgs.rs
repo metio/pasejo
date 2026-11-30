@@ -36,6 +36,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         version: env!("CARGO_PKG_VERSION").to_owned(),
         checkpoint_key: Fixed(state.keys.checkpoint.verifying_key().to_bytes()),
         oidc: state.oidc.is_some(),
+        passkeys: state.passkeys.is_some(),
         break_glass: state.config.break_glass.enabled,
         emergency_until: emergency_until(&state).await?,
         policy: crate::policy::operator_settings(&state.config),

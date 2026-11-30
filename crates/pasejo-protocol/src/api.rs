@@ -119,6 +119,9 @@ pub struct ServerInfo {
     pub version: String,
     pub checkpoint_key: Fixed<32>,
     pub oidc: bool,
+    /// Whether people sign in with passkeys on the server's own pages.
+    #[serde(default)]
+    pub passkeys: bool,
     pub break_glass: bool,
     pub emergency_until: Option<Millis>,
     /// The operator's policy layer, which every organization on this

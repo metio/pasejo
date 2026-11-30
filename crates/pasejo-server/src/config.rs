@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use pasejo_server_core::passkeys::{RegistrationPolicy, RelyingParty};
 use serde::Deserialize;
 use url::Url;
 
@@ -41,6 +42,8 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub apps: Apps,
+    #[serde(default)]
+    pub passkeys: Passkeys,
     /// The operator's policy layer: keys and values every organization on
     /// this server is held to, as `key = value`.
     #[serde(default)]
@@ -221,6 +224,25 @@ fn default_app_redirect_uris() -> Vec<String> {
     vec!["wtf.metio.pasejo:/auth".into()]
 }
 
+/// Sign-up and sign-in with passkeys on the server's own pages.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Passkeys {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The relying party identifier passkeys are scoped to; the host of
+    /// `public_url` by default.
+    #[serde(default)]
+    pub rp_id: Option<String>,
+    /// The origins whose pages run passkey ceremonies; the origin of
+    /// `public_url` by default.
+    #[serde(default)]
+    pub origins: Vec<String>,
+    /// Who may create an account with a passkey.
+    #[serde(default)]
+    pub registration: RegistrationPolicy,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -293,6 +315,9 @@ impl Config {
                 bail!("workload issuer {} has no rules", issuer.issuer);
             }
         }
+        if self.passkeys.enabled {
+            self.relying_party()?;
+        }
         if self.audit.checkpoint_every == 0 {
             bail!("audit.checkpoint_every must be positive");
         }
@@ -313,6 +338,38 @@ impl Config {
     #[must_use]
     pub fn https(&self) -> bool {
         self.public_url.scheme() == "https"
+    }
+
+    /// The relying party of the `[passkeys]` section. Every origin must be
+    /// the relying party's domain or below it, as WebAuthn requires.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the identifier is no domain or an origin lies outside it.
+    pub fn relying_party(&self) -> anyhow::Result<RelyingParty> {
+        let rp_id = match &self.passkeys.rp_id {
+            Some(rp_id) => rp_id.clone(),
+            None => self
+                .public_url
+                .host_str()
+                .context("public_url has no host")?
+                .to_owned(),
+        };
+        let origins = if self.passkeys.origins.is_empty() {
+            vec![self.public_url.origin().ascii_serialization()]
+        } else {
+            self.passkeys.origins.clone()
+        };
+        for origin in &origins {
+            let url = Url::parse(origin).with_context(|| format!("passkeys origin {origin}"))?;
+            let host = url.host_str().unwrap_or_default();
+            if url.origin().ascii_serialization() != *origin
+                || !(host == rp_id || host.ends_with(&format!(".{rp_id}")))
+            {
+                bail!("passkeys origin {origin} is not an origin on {rp_id}");
+            }
+        }
+        RelyingParty::new(&rp_id, origins)
     }
 
     /// An absolute URL below the public URL.
@@ -365,6 +422,39 @@ master_key_file = "k""#
         let no_rules =
             format!("{MINIMAL}\n[[workload]]\nissuer = \"i\"\njwks_file = \"f\"\nrules = []");
         assert!(Config::parse(&no_rules).is_err());
+    }
+
+    #[test]
+    fn passkeys_default_to_the_public_url_and_refuse_foreign_origins() {
+        let config = Config::parse(MINIMAL).unwrap();
+        assert!(!config.passkeys.enabled);
+        assert_eq!(config.passkeys.registration, RegistrationPolicy::Nobody);
+        let enabled = Config::parse(&format!(
+            "{MINIMAL}\n[passkeys]\nenabled = true\nregistration = \"anyone\""
+        ))
+        .unwrap();
+        assert_eq!(enabled.passkeys.registration, RegistrationPolicy::Anyone);
+        assert_eq!(enabled.relying_party().unwrap().id(), "pasejo.example.com");
+        assert!(
+            Config::parse(&format!(
+                "{MINIMAL}\n[passkeys]\nenabled = true\nrp_id = \"example.com\"\norigins = [\"https://app.example.com\"]"
+            ))
+            .is_ok()
+        );
+        for origins in [
+            "[\"https://evil.test\"]",
+            "[\"https://notexample.com\"]",
+            "[\"https://app.example.com/path\"]",
+        ] {
+            assert!(
+                Config::parse(&format!(
+                    "{MINIMAL}\n[passkeys]\nenabled = true\nrp_id = \"example.com\"\norigins = {origins}"
+                ))
+                .is_err(),
+                "{origins}"
+            );
+        }
+        assert!(Config::parse(&format!("{MINIMAL}\n[passkeys]\nregistration = \"some\"")).is_err());
     }
 
     #[test]

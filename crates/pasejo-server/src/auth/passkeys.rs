@@ -1,0 +1,874 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Passkey sign-up and sign-in on the server's own pages.
+//!
+//! The three browser flows (device grant, app PKCE, console cookie) keep
+//! their wire protocol: where the identity provider's redirect stood, the
+//! server renders a page whose module runs the WebAuthn ceremony against
+//! the JSON endpoints below, and a verified passkey continues the flow
+//! through [`flows::complete`]. Ceremony state travels sealed in the page,
+//! so issuing a challenge writes nothing; answering one spends it.
+//!
+//! A finished ceremony leaves an account grant in an `HttpOnly` cookie
+//! scoped to these endpoints, which lets the page add a passkey or replace
+//! the recovery codes. A recovery code signs the account in only through
+//! such a grant marked `recovering`: the flow continues once the account
+//! holds a new passkey.
+
+use std::sync::Arc;
+
+use axum::Extension;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use pasejo_protocol::Id;
+use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::encoding::{b64, random};
+use pasejo_server_core::flows::FLOW_LIFETIME;
+use pasejo_server_core::passkeys::{
+    self as rules, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME, Ceremony,
+    CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash, recovery_codes,
+};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::storage::{AccountStorage, AppReturn, NewUser, SignInFlow};
+use pasejo_server_core::users::PASSKEY;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::flows::{self, Completion, Next, cookie, limit, parse};
+use crate::audit::{self, Event};
+use crate::error::{ApiError, ApiResult};
+use crate::html::module_page;
+use crate::state::{AppState, RequestCtx};
+use crate::users;
+
+const ACCOUNT_COOKIE: &str = "pasejo_account";
+const DEFAULT_LABEL: &str = "Passkey";
+
+fn party(state: &AppState) -> ApiResult<&RelyingParty> {
+    state
+        .passkeys
+        .as_ref()
+        .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "passkeys are not enabled"))
+}
+
+/// What a passkey page offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Signs in to continue a browser flow, offering sign-up when allowed.
+    SignIn,
+    /// Creates an account.
+    SignUp,
+    /// Signs in to manage the account's passkeys and recovery codes.
+    Account,
+}
+
+impl Mode {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::SignIn => "sign-in",
+            Self::SignUp => "sign-up",
+            Self::Account => "account",
+        }
+    }
+}
+
+/// Whether the server lets someone create an account here. Invitations,
+/// which `registration = "invited"` admits, do not exist yet.
+fn sign_up_open(state: &AppState) -> bool {
+    state.config.passkeys.registration.admits(false)
+}
+
+/// The page whose module runs passkey ceremonies, continuing `flow` when
+/// one is given.
+fn render(state: &AppState, mode: Mode, flow: Option<&str>) -> Response {
+    let mut attributes = vec![
+        ("data-mode", mode.label().to_owned()),
+        ("data-sign-up", sign_up_open(state).to_string()),
+    ];
+    if let Some(flow) = flow {
+        attributes.push(("data-flow", flow.to_owned()));
+        if state.oidc.is_some() {
+            attributes.push(("data-oidc", format!("/auth/oidc?flow={flow}")));
+        }
+    }
+    module_page(&attributes)
+}
+
+/// Starts a browser flow that signs in with a passkey and renders its page.
+///
+/// # Errors
+///
+/// Fails when the flow cannot be stored.
+pub async fn flow_page(
+    state: &AppState,
+    purpose: &str,
+    user_code: Option<String>,
+    app: Option<AppReturn>,
+) -> ApiResult<Response> {
+    let flow = SignInFlow::passkey(b64(&random::<24>()), purpose, user_code, app, state.now());
+    state.db.insert_flow(&flow).await?;
+    Ok(render(state, Mode::SignIn, Some(&flow.state)))
+}
+
+fn standalone(state: &AppState, mode: Mode) -> Response {
+    if state.passkeys.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    render(state, mode, None)
+}
+
+/// `GET /auth/signup`
+pub async fn sign_up_page(State(state): State<AppState>) -> Response {
+    standalone(&state, Mode::SignUp)
+}
+
+/// `GET /auth/account`
+pub async fn account_page(State(state): State<AppState>) -> Response {
+    standalone(&state, Mode::Account)
+}
+
+/// `GET /auth/oidc?flow=…`: hands a passkey page's flow to the identity
+/// provider instead, on a server that offers both.
+pub async fn oidc(
+    State(state): State<AppState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let result = async {
+        let flow = live_flow(&state, query.get("flow").map(String::as_str))
+            .await?
+            .ok_or_else(|| ApiError::bad_request("unknown or used sign-in"))?;
+        state.db.delete_flow(&flow.state).await?;
+        flows::start_flow(&state, &flow.purpose, flow.user_code, flow.app).await
+    }
+    .await;
+    result.unwrap_or_else(|error| {
+        crate::html::message(
+            StatusCode::BAD_REQUEST,
+            "Sign-in unavailable",
+            &error.message,
+        )
+    })
+}
+
+/// The unclaimed passkey flow `state`, when one is named.
+async fn live_flow(state: &AppState, flow: Option<&str>) -> ApiResult<Option<SignInFlow>> {
+    let Some(flow) = flow else {
+        return Ok(None);
+    };
+    let flow = state
+        .db
+        .unclaimed_flow(flow)
+        .await?
+        .filter(SignInFlow::is_passkey)
+        .ok_or_else(|| ApiError::bad_request("unknown or used sign-in"))?;
+    if flow.created + FLOW_LIFETIME <= state.now() {
+        return Err(ApiError::bad_request("the sign-in took too long"));
+    }
+    Ok(Some(flow))
+}
+
+/// Options for `navigator.credentials` and the sealed ceremony that
+/// verifies their answer.
+#[derive(Debug, Serialize)]
+pub struct Options {
+    pub options: Value,
+    pub token: String,
+}
+
+/// Where a page continues after a ceremony.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    /// Shows the device grant's decision.
+    Approve {
+        name: String,
+        label: String,
+        fingerprint: String,
+        approval: String,
+    },
+    /// Navigates to `location`.
+    Redirect { location: String },
+    /// Shows the account: its name, passkeys and unspent recovery codes.
+    Account(AccountView),
+    /// Registers a new passkey before anything else, after a recovery
+    /// code signed the account in.
+    NewPasskey(Box<OptionsView>),
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct OptionsView {
+    pub options: Value,
+    pub token: String,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AccountView {
+    pub name: String,
+    pub passkeys: Vec<PasskeyView>,
+    pub recovery_codes_left: u64,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PasskeyView {
+    pub label: String,
+    pub created: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<u64>,
+}
+
+/// The answer to a finished ceremony.
+#[derive(Debug, Serialize)]
+pub struct Finished {
+    /// The recovery codes, shown once, after a sign-up or a replacement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_codes: Option<Vec<String>>,
+    pub next: Step,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignInOptionsRequest {
+    #[serde(default)]
+    flow: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignUpOptionsRequest {
+    #[serde(default)]
+    flow: Option<String>,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CeremonyRequest {
+    token: String,
+    credential: Value,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RecoverRequest {
+    #[serde(default)]
+    flow: Option<String>,
+    code: String,
+}
+
+fn seal_ceremony(state: &AppState, ceremony: &Ceremony) -> String {
+    rules::seal(&state.keys.passkeys, Purpose::Ceremony, ceremony)
+}
+
+fn open_ceremony(state: &AppState, token: &str) -> ApiResult<Ceremony> {
+    rules::open(&state.keys.passkeys, Purpose::Ceremony, token)
+}
+
+fn account_cookie(state: &AppState, grant: &AccountGrant) -> ApiResult<HeaderValue> {
+    let secure = if state.config.https() { "; Secure" } else { "" };
+    let value = rules::seal(&state.keys.passkeys, Purpose::Account, grant);
+    HeaderValue::from_str(&format!(
+        "{ACCOUNT_COOKIE}={value}; Path=/auth/passkey; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+        CEREMONY_LIFETIME / 1_000
+    ))
+    .map_err(|_| ApiError::internal())
+}
+
+fn account_grant(state: &AppState, headers: &HeaderMap) -> ApiResult<AccountGrant> {
+    let value = cookie(headers, ACCOUNT_COOKIE)
+        .ok_or_else(|| ApiError::unauthorized("sign in with a passkey first"))?;
+    let grant: AccountGrant = rules::open(&state.keys.passkeys, Purpose::Account, &value)?;
+    grant.check(state.now())?;
+    Ok(grant)
+}
+
+/// Answers `body` with the account grant cookie for `grant` and, for a
+/// redirect into the console, the console's sign-in cookie.
+fn respond(
+    state: &AppState,
+    grant: &AccountGrant,
+    body: Finished,
+    extra_cookie: Option<String>,
+) -> ApiResult<Response> {
+    let mut response = Json(body).into_response();
+    let headers = response.headers_mut();
+    headers.append(header::SET_COOKIE, account_cookie(state, grant)?);
+    if let Some(extra) = extra_cookie {
+        headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&extra).map_err(|_| ApiError::internal())?,
+        );
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn account_view(state: &AppState, user: Id) -> ApiResult<AccountView> {
+    let name = users::summary(state, user)
+        .await?
+        .map_or_default(|summary| summary.name);
+    let passkeys = state
+        .db
+        .passkeys_of(user)
+        .await?
+        .into_iter()
+        .map(|passkey| PasskeyView {
+            label: passkey.label,
+            created: passkey.created,
+            last_used: passkey.last_used,
+        })
+        .collect();
+    Ok(AccountView {
+        name,
+        passkeys,
+        recovery_codes_left: state.db.recovery_codes_left(user).await?,
+    })
+}
+
+/// Continues `flow` for `user`, or shows the account when the ceremony
+/// continues no flow. Answers the step and a cookie the step needs.
+async fn proceed(
+    state: &AppState,
+    ctx: &RequestCtx,
+    flow: Option<&str>,
+    user: Id,
+    event: Event,
+) -> ApiResult<(Step, Option<String>)> {
+    let Some(flow) = live_flow(state, flow).await? else {
+        ctx.set_user(Some(user), "person");
+        if !users::summary(state, user)
+            .await?
+            .is_some_and(|summary| summary.active)
+        {
+            return Err(ApiError::forbidden("this account is suspended"));
+        }
+        audit::record(state, Some(ctx), event).await?;
+        return Ok((Step::Account(account_view(state, user).await?), None));
+    };
+    let name = users::summary(state, user)
+        .await?
+        .map_or_default(|summary| summary.name);
+    let next = flows::complete(
+        state,
+        ctx,
+        Completion {
+            flow_state: &flow.state,
+            purpose: &flow.purpose,
+            user_code: flow.user_code,
+            app: flow.app,
+            user,
+            name,
+        },
+        event,
+    )
+    .await?;
+    Ok(match next {
+        Next::Approve {
+            name,
+            label,
+            fingerprint,
+            approval,
+        } => (
+            Step::Approve {
+                name,
+                label,
+                fingerprint,
+                approval,
+            },
+            None,
+        ),
+        Next::Redirect { location, cookie } => (Step::Redirect { location }, cookie),
+    })
+}
+
+/// Spends the challenge a verified answer named, so it verifies once.
+async fn spend(state: &AppState, challenge: &[u8]) -> ApiResult<()> {
+    if state
+        .db
+        .spend_challenge(challenge, state.now() + CEREMONY_LIFETIME)
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::unauthorized("the challenge was answered before"))
+    }
+}
+
+fn credential_bytes(request: &CeremonyRequest) -> ApiResult<Vec<u8>> {
+    serde_json::to_vec(&request.credential).map_err(|_| ApiError::bad_request("bad credential"))
+}
+
+/// `POST /auth/passkey/sign-in/options`
+pub async fn sign_in_options(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    body: Bytes,
+) -> ApiResult<Json<Options>> {
+    limit(&state, &ctx, "passkey")?;
+    let party = party(&state)?;
+    let request: SignInOptionsRequest = parse(&body)?;
+    live_flow(&state, request.flow.as_deref()).await?;
+    let started = rules::start_assertion(party)?;
+    let token = seal_ceremony(
+        &state,
+        &Ceremony {
+            kind: CeremonyKind::SignIn,
+            expires: state.now() + CEREMONY_LIFETIME,
+            user: None,
+            name: None,
+            flow: request.flow,
+            state: b64(&started.state),
+        },
+    );
+    Ok(Json(Options {
+        options: started.options,
+        token,
+    }))
+}
+
+/// `POST /auth/passkey/sign-in`
+pub async fn sign_in(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    let party = party(&state)?;
+    let request: CeremonyRequest = parse(&body)?;
+    let now = state.now();
+    let ceremony = open_ceremony(&state, &request.token)?;
+    let server_state = ceremony.state(CeremonyKind::SignIn, now)?;
+    let assertion = Assertion::parse(&credential_bytes(&request)?)?;
+    let credential_id = assertion.credential_id();
+    let refused = |message: &str| ApiError::unauthorized(message.to_owned());
+    let result = async {
+        let stored = state
+            .db
+            .passkey(&credential_id)
+            .await?
+            .ok_or_else(|| refused("the passkey is unknown"))?;
+        let changed = rules::finish_assertion(party, &server_state, &assertion, &stored)?;
+        spend(&state, &assertion.challenge()?).await?;
+        state
+            .db
+            .record_passkey_use(&credential_id, changed.as_deref(), now)
+            .await?;
+        Ok::<_, ApiError>(stored.user)
+    }
+    .await;
+    let user = match result {
+        Ok(user) => user,
+        Err(error) => {
+            audit::record(
+                &state,
+                Some(&ctx),
+                Event::denied("auth.passkey").detail(error.message.clone()),
+            )
+            .await?;
+            return Err(error);
+        }
+    };
+    let (next, extra) = proceed(
+        &state,
+        &ctx,
+        ceremony.flow.as_deref(),
+        user,
+        Event::ok("auth.passkey").detail("sign-in"),
+    )
+    .await?;
+    state
+        .db
+        .append_account_event(
+            user,
+            &AccountEventDraft {
+                time: now,
+                action: action::SIGN_IN,
+                credential: Some(b64(&credential_id)),
+            },
+        )
+        .await?;
+    respond(
+        &state,
+        &AccountGrant {
+            user,
+            expires: now + CEREMONY_LIFETIME,
+            flow: None,
+            recovering: false,
+        },
+        Finished {
+            recovery_codes: None,
+            next,
+        },
+        extra,
+    )
+}
+
+/// `POST /auth/passkey/sign-up/options`
+pub async fn sign_up_options(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    body: Bytes,
+) -> ApiResult<Json<Options>> {
+    limit(&state, &ctx, "passkey")?;
+    let party = party(&state)?;
+    if !sign_up_open(&state) {
+        return Err(ApiError::forbidden("this server does not take sign-ups"));
+    }
+    let request: SignUpOptionsRequest = parse(&body)?;
+    let name = clean_name(&request.name)
+        .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
+    live_flow(&state, request.flow.as_deref()).await?;
+    let user = Id::random();
+    let started = rules::start_registration(party, user, &name, &[])?;
+    let token = seal_ceremony(
+        &state,
+        &Ceremony {
+            kind: CeremonyKind::SignUp,
+            expires: state.now() + CEREMONY_LIFETIME,
+            user: Some(user),
+            name: Some(name),
+            flow: request.flow,
+            state: b64(&started.state),
+        },
+    );
+    Ok(Json(Options {
+        options: started.options,
+        token,
+    }))
+}
+
+/// `POST /auth/passkey/sign-up`
+pub async fn sign_up(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    let party = party(&state)?;
+    if !sign_up_open(&state) {
+        return Err(ApiError::forbidden("this server does not take sign-ups"));
+    }
+    let request: CeremonyRequest = parse(&body)?;
+    let now = state.now();
+    let ceremony = open_ceremony(&state, &request.token)?;
+    let server_state = ceremony.state(CeremonyKind::SignUp, now)?;
+    let user = ceremony.user.ok_or_else(ApiError::internal)?;
+    let name = ceremony.name.clone().ok_or_else(ApiError::internal)?;
+    let (credential, challenge) =
+        rules::finish_registration(party, &server_state, &credential_bytes(&request)?)?;
+    if credential.user != user {
+        return Err(ApiError::unauthorized(
+            "the passkey belongs to another account",
+        ));
+    }
+    spend(&state, &challenge).await?;
+    let codes = recovery_codes();
+    let hashes: Vec<[u8; 32]> = codes
+        .iter()
+        .filter_map(|code| recovery_code_hash(code))
+        .collect();
+    let label = label(request.label.as_deref());
+    let subject = user.to_string();
+    let created = state
+        .db
+        .create_account(NewAccount {
+            user: NewUser {
+                id: user,
+                issuer: PASSKEY,
+                subject: &subject,
+                email: "",
+                name: &name,
+                machine: false,
+                created: now,
+            },
+            passkey: NewPasskey {
+                id: &credential.id,
+                user,
+                static_state: &credential.static_state,
+                dynamic_state: &credential.dynamic_state,
+                transports: credential.transports,
+                label: &label,
+                created: now,
+            },
+            recovery_codes: &hashes,
+            event: &AccountEventDraft {
+                time: now,
+                action: action::CREATE,
+                credential: Some(b64(&credential.id)),
+            },
+        })
+        .await?;
+    if created.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "this passkey is registered already",
+        ));
+    }
+    let (next, extra) = proceed(
+        &state,
+        &ctx,
+        ceremony.flow.as_deref(),
+        user,
+        Event::ok("auth.passkey").detail("sign-up"),
+    )
+    .await?;
+    respond(
+        &state,
+        &AccountGrant {
+            user,
+            expires: now + CEREMONY_LIFETIME,
+            flow: None,
+            recovering: false,
+        },
+        Finished {
+            recovery_codes: Some(codes),
+            next,
+        },
+        extra,
+    )
+}
+
+fn label(requested: Option<&str>) -> String {
+    requested
+        .and_then(clean_name)
+        .unwrap_or_else(|| DEFAULT_LABEL.to_owned())
+}
+
+/// Options to register another passkey for `user`, excluding the ones it
+/// holds.
+async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiResult<OptionsView> {
+    let party = party(state)?;
+    let name = users::summary(state, user)
+        .await?
+        .map_or_default(|summary| summary.name);
+    let exclude: Vec<Vec<u8>> = state
+        .db
+        .passkeys_of(user)
+        .await?
+        .into_iter()
+        .map(|passkey| passkey.id)
+        .collect();
+    let started = rules::start_registration(
+        party,
+        user,
+        clean_name(&name).as_deref().unwrap_or(DEFAULT_LABEL),
+        &exclude,
+    )?;
+    Ok(OptionsView {
+        options: started.options,
+        token: seal_ceremony(
+            state,
+            &Ceremony {
+                kind: CeremonyKind::AddPasskey,
+                expires: state.now() + CEREMONY_LIFETIME,
+                user: Some(user),
+                name: None,
+                flow,
+                state: b64(&started.state),
+            },
+        ),
+    })
+}
+
+/// `POST /auth/passkey/recover`: signs in with a recovery code, which is
+/// spent, and asks for a new passkey before the flow continues.
+pub async fn recover(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    party(&state)?;
+    let request: RecoverRequest = parse(&body)?;
+    live_flow(&state, request.flow.as_deref()).await?;
+    let now = state.now();
+    let hash = recovery_code_hash(&request.code);
+    let user = match hash {
+        Some(hash) => {
+            state
+                .db
+                .spend_recovery_code(
+                    &hash,
+                    &AccountEventDraft {
+                        time: now,
+                        action: action::RECOVER,
+                        credential: None,
+                    },
+                    now,
+                )
+                .await?
+        }
+        None => None,
+    };
+    let Some(user) = user else {
+        audit::record(
+            &state,
+            Some(&ctx),
+            Event::denied("auth.passkey").detail("unknown or spent recovery code"),
+        )
+        .await?;
+        return Err(ApiError::unauthorized("unknown or spent recovery code"));
+    };
+    ctx.set_user(Some(user), "person");
+    audit::record(
+        &state,
+        Some(&ctx),
+        Event::ok("auth.passkey").detail("recovery code"),
+    )
+    .await?;
+    let options = add_options(&state, user, request.flow.clone()).await?;
+    respond(
+        &state,
+        &AccountGrant {
+            user,
+            expires: now + CEREMONY_LIFETIME,
+            flow: request.flow,
+            recovering: true,
+        },
+        Finished {
+            recovery_codes: None,
+            next: Step::NewPasskey(Box::new(options)),
+        },
+        None,
+    )
+}
+
+/// `POST /auth/passkey/add/options`
+pub async fn add_passkey_options(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<OptionsView>> {
+    limit(&state, &ctx, "passkey")?;
+    let grant = account_grant(&state, &headers)?;
+    Ok(Json(add_options(&state, grant.user, grant.flow).await?))
+}
+
+/// `POST /auth/passkey/add`
+pub async fn add_passkey(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    let party = party(&state)?;
+    let grant = account_grant(&state, &headers)?;
+    let request: CeremonyRequest = parse(&body)?;
+    let now = state.now();
+    let ceremony = open_ceremony(&state, &request.token)?;
+    let server_state = ceremony.state(CeremonyKind::AddPasskey, now)?;
+    if ceremony.user != Some(grant.user) {
+        return Err(ApiError::unauthorized(
+            "the ceremony is for another account",
+        ));
+    }
+    let (credential, challenge) =
+        rules::finish_registration(party, &server_state, &credential_bytes(&request)?)?;
+    if credential.user != grant.user {
+        return Err(ApiError::unauthorized(
+            "the passkey belongs to another account",
+        ));
+    }
+    spend(&state, &challenge).await?;
+    let label = label(request.label.as_deref());
+    let added = state
+        .db
+        .add_passkey(
+            NewPasskey {
+                id: &credential.id,
+                user: grant.user,
+                static_state: &credential.static_state,
+                dynamic_state: &credential.dynamic_state,
+                transports: credential.transports,
+                label: &label,
+                created: now,
+            },
+            &AccountEventDraft {
+                time: now,
+                action: action::PASSKEY_ADD,
+                credential: Some(b64(&credential.id)),
+            },
+        )
+        .await?;
+    if added.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "this passkey is registered already",
+        ));
+    }
+    let flow = grant.recovering.then_some(grant.flow).flatten();
+    let (next, extra) = proceed(
+        &state,
+        &ctx,
+        flow.as_deref(),
+        grant.user,
+        Event::ok("auth.passkey").detail("passkey added"),
+    )
+    .await?;
+    respond(
+        &state,
+        &AccountGrant {
+            user: grant.user,
+            expires: now + CEREMONY_LIFETIME,
+            flow: None,
+            recovering: false,
+        },
+        Finished {
+            recovery_codes: None,
+            next,
+        },
+        extra,
+    )
+}
+
+/// `POST /auth/passkey/recovery-codes`: replaces the account's recovery
+/// codes with ten new ones, shown once.
+pub async fn replace_recovery_codes(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    party(&state)?;
+    let grant = account_grant(&state, &headers)?;
+    if grant.recovering {
+        return Err(ApiError::forbidden("register a new passkey first"));
+    }
+    let now = state.now();
+    let codes = recovery_codes();
+    let hashes: Vec<[u8; 32]> = codes
+        .iter()
+        .filter_map(|code| recovery_code_hash(code))
+        .collect();
+    state
+        .db
+        .replace_recovery_codes(
+            grant.user,
+            &hashes,
+            &AccountEventDraft {
+                time: now,
+                action: action::RECOVERY_CODES,
+                credential: None,
+            },
+            now,
+        )
+        .await?;
+    ctx.set_user(Some(grant.user), "person");
+    audit::record(
+        &state,
+        Some(&ctx),
+        Event::ok("auth.passkey").detail("recovery codes replaced"),
+    )
+    .await?;
+    respond(
+        &state,
+        &grant,
+        Finished {
+            recovery_codes: Some(codes),
+            next: Step::Account(account_view(&state, grant.user).await?),
+        },
+        None,
+    )
+}
