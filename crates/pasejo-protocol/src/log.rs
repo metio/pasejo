@@ -816,7 +816,7 @@ impl OrgLog {
         let author = envelope.signatures.first().ok_or(Error::Signature)?.device;
         let seq = self
             .seq_of(&payload.log_head)
-            .ok_or(Error::Invalid("index names an unknown log head"))?;
+            .ok_or(Error::UnknownLogHead)?;
         let state = self.state_at(seq)?;
         let device = state
             .active_device(author)

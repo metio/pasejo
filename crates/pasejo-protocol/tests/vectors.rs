@@ -82,6 +82,7 @@ fn rejection_code(rejection: &Rejection) -> String {
 fn error_code(error: &Error) -> String {
     match error {
         Error::Invalid(message) => (*message).to_owned(),
+        Error::UnknownLogHead => Error::UnknownLogHead.to_string(),
         Error::Signature => "signature".into(),
         Error::Log(rejection) => rejection_code(rejection),
         other => format!("{other:?}"),

@@ -400,12 +400,20 @@ impl Inner {
     }
 
     /// Fetches the store's current index, refusing one older than the pin.
+    /// The log cached since the unlock ends before the log head an index
+    /// written after a later log entry names, so such an index is checked
+    /// once more against the current log.
     fn fresh(&mut self, store: Id) -> Result<&Opened, MobileError> {
-        let log = self.log.as_ref().ok_or(MobileError::Locked)?;
-        let opened = self.stores.get(&store).ok_or(MobileError::NotFound)?;
-        let fetched = self
-            .client
-            .index(log, &opened.ring, self.state.pins.get(&store).copied());
+        let mut fetched = self.index(store)?;
+        if matches!(
+            fetched,
+            Err(pasejo_client::Error::Protocol(
+                pasejo_protocol::Error::UnknownLogHead
+            ))
+        ) {
+            self.fetch_log()?;
+            fetched = self.index(store)?;
+        }
         let snapshot = self.checked(fetched)?;
         if let Some(pin) = snapshot.pin() {
             self.state.pins.insert(store, pin);
@@ -413,6 +421,14 @@ impl Inner {
         let opened = self.stores.get_mut(&store).ok_or(MobileError::NotFound)?;
         opened.snapshot = snapshot;
         Ok(opened)
+    }
+
+    fn index(&self, store: Id) -> Result<pasejo_client::Result<Snapshot>, MobileError> {
+        let log = self.log.as_ref().ok_or(MobileError::Locked)?;
+        let opened = self.stores.get(&store).ok_or(MobileError::NotFound)?;
+        Ok(self
+            .client
+            .index(log, &opened.ring, self.state.pins.get(&store).copied()))
     }
 
     fn object(&mut self, store: Id, kind: Kind, name: &str) -> Result<ObjectPlain, MobileError> {

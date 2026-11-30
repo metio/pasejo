@@ -46,6 +46,10 @@ pub enum Error {
     Log(#[from] Rejection),
     #[error("{0}")]
     Invalid(&'static str),
+    /// An index names a log head the log does not hold, which also happens
+    /// when the log is older than the one the index was written against.
+    #[error("index names an unknown log head")]
+    UnknownLogHead,
     #[error("age: {0}")]
     Age(String),
     /// The device key could not sign, for example because a key in secure
