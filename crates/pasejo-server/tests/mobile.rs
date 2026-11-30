@@ -1134,3 +1134,57 @@ async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
     .unwrap();
     assert_eq!(restored.state(), attested.device.state());
 }
+
+/// The phone's keys set up as a new installation, as after forgetting the
+/// server, signed in as Alice again.
+async fn set_up_again(w: &World) -> Phone {
+    let device = Device::create(
+        w.harness.url.clone(),
+        "phone".into(),
+        Arc::clone(&w.phone.signer),
+        w.phone.agreement.public_key(),
+        vec![],
+    )
+    .unwrap();
+    let phone = Phone {
+        device,
+        signer: Arc::clone(&w.phone.signer),
+        agreement: Arc::clone(&w.phone.agreement),
+    };
+    sync(|| phone.device.connect(None)).unwrap();
+    sign_in(&w.harness, &phone, "alice").await;
+    phone
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_set_up_again_with_its_keys_resumes_its_device() {
+    let w = world().await;
+    let again = set_up_again(&w).await;
+    assert_ne!(again.device.device_id(), w.phone.device.device_id());
+    let genesis = w.log.genesis_hash().to_string();
+    let enrollment = sync(|| again.device.join(w.org.to_string(), genesis)).unwrap();
+    assert!(enrollment.active && !enrollment.pending);
+    assert_eq!(again.device.device_id(), w.phone.device.device_id());
+    sync(|| again.device.unlock(Arc::clone(&again.agreement))).unwrap();
+    let secret = sync(|| again.device.reveal(w.store.to_string(), "example".into())).unwrap();
+    assert!(secret.starts_with("hunter2"), "{secret}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_of_a_revoked_device_cannot_enroll_again() {
+    let mut w = world().await;
+    let id: Id = w.phone.device.device_id().parse().unwrap();
+    sync(|| {
+        w.alice
+            .client
+            .append_fresh(&mut w.log, Body::DeviceRevoke { device: id })
+    })
+    .unwrap();
+    let again = set_up_again(&w).await;
+    let genesis = w.log.genesis_hash().to_string();
+    let error = sync(|| again.device.join(w.org.to_string(), genesis)).unwrap_err();
+    assert!(
+        matches!(&error, MobileError::Refused { reason } if reason.contains("revoked device")),
+        "{error}"
+    );
+}
