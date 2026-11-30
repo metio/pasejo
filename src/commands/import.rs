@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
@@ -15,10 +16,10 @@ use zeroize::Zeroizing;
 
 use crate::cli::i18n;
 use crate::commands::store_op::{StoreMutation, with_store_fetching};
-use crate::importers::{age_store, store_dir};
+use crate::importers::{age_store, gpg_store, store_dir};
 use crate::models::cli::{
-    FileImportArgs, GopassImportArgs, ImportCommands, ImportOptions, PassageImportArgs,
-    StoreSelectionArgs,
+    FileImportArgs, GopassImportArgs, ImportCommands, ImportOptions, PassImportArgs,
+    PassageImportArgs, StoreSelectionArgs,
 };
 use crate::models::configuration::Configuration;
 use crate::models::password_store::{OneTimePassword, PasswordStore, Recipient};
@@ -44,6 +45,7 @@ pub fn dispatch(
         ImportCommands::KeepassxcCsv(args) => {
             import_csv(configuration, args, offline, keepassxc_csv::read)
         }
+        ImportCommands::Pass(args) => import_pass(configuration, args, offline),
         ImportCommands::Passage(args) => import_passage(configuration, args, offline),
     }
 }
@@ -468,11 +470,63 @@ fn import_passage(
     )
 }
 
+/// Imports the `.gpg` files below `directory`, decrypted by running `gpg`.
+fn import_gpg_store(
+    configuration: &Configuration,
+    store_selection: &StoreSelectionArgs,
+    options: &ImportOptions,
+    offline: bool,
+    directory: &Path,
+    gpg: &OsStr,
+) -> anyhow::Result<()> {
+    let plaintexts = gpg_store::decrypt(directory, gpg)?;
+    let entries = store_dir::entries(&plaintexts);
+    drop(plaintexts);
+    let secrets = import::secrets(&entries, "login", "uri")
+        .map_err(|error| localize_by_name(&entries, error))?;
+    drop(entries);
+    Prepared::new(secrets)?.write(configuration, store_selection, options, offline)
+}
+
+/// The directory of a pass store: `PASSWORD_STORE_DIR`, else
+/// `~/.password-store`.
+fn pass_directory() -> PathBuf {
+    env_path("PASSWORD_STORE_DIR").unwrap_or_else(|| home().join(".password-store"))
+}
+
+fn import_pass(
+    configuration: &Configuration,
+    args: &PassImportArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    import_gpg_store(
+        configuration,
+        &args.store_selection,
+        &args.options,
+        offline,
+        &args.directory.clone().unwrap_or_else(pass_directory),
+        &args.gpg,
+    )
+}
+
+/// Imports a gopass store through the backend its files were written with:
+/// age when the directory holds `.age` files, gpg otherwise.
 fn import_gopass(
     configuration: &Configuration,
     args: &GopassImportArgs,
     offline: bool,
 ) -> anyhow::Result<()> {
+    let directory = args.directory.clone().unwrap_or_else(gopass_directory);
+    if store_dir::list(&directory, "age", None)?.files.is_empty() {
+        return import_gpg_store(
+            configuration,
+            &args.store_selection,
+            &args.options,
+            offline,
+            &directory,
+            &args.gpg,
+        );
+    }
     let identities = if args.identity.is_empty() {
         vec![gopass_identities()]
     } else {
@@ -483,7 +537,7 @@ fn import_gopass(
         &args.store_selection,
         &args.options,
         offline,
-        &args.directory.clone().unwrap_or_else(gopass_directory),
+        &directory,
         identities,
         args.no_recipients,
     )

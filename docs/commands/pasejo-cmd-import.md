@@ -15,6 +15,7 @@ Commands:
   google-csv     Import passwords from a Google Password Manager CSV file
   gopass         Import the secrets of a gopass store
   keepassxc-csv  Import entries from a KeePassXC CSV file
+  pass           Import the secrets of a pass store
   passage        Import the secrets of a passage store
   help           Print this message or the help of the given subcommand(s)
 
@@ -174,7 +175,7 @@ The error names the lines of the offending rows, or the secrets that already exi
 
 ## gopass
 
-`import gopass [DIRECTORY]` reads a gopass store directory. A store using gopass's age backend keeps one `.age` file per secret and is read like a passage store (see [passage](#passage)). The directory defaults to gopass's root store as gopass finds it: `$PASSWORD_STORE_DIR`, else `~/.password-store` when that directory exists, else `stores/root` in gopass's data directory (`$XDG_DATA_HOME/gopass`, by default `~/.local/share/gopass`). Mounted stores live in directories of their own below `stores/`; import each with its directory.
+`import gopass [DIRECTORY]` reads a gopass store directory. A store using gopass's age backend keeps one `.age` file per secret and is read like a passage store (see [passage](#passage)); a store using its gpg backend keeps `.gpg` files and is read like a pass store (see [pass](#pass)), with the program `--gpg` names. A directory holding `.age` files is read with age, any other with gpg. The directory defaults to gopass's root store as gopass finds it: `$PASSWORD_STORE_DIR`, else `~/.password-store` when that directory exists, else `stores/root` in gopass's data directory (`$XDG_DATA_HOME/gopass`, by default `~/.local/share/gopass`). Mounted stores live in directories of their own below `stores/`; import each with its directory.
 
 ```console
 $ pasejo import gopass --help
@@ -189,6 +190,7 @@ Options:
   -s, --store <STORE>        Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
   -i, --identity <IDENTITY>  An identity file to decrypt the .age files of a store using gopass's age backend with; repeat it for several [default: $XDG_CONFIG_HOME/gopass/age/identities]
       --no-recipients        Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file
+      --gpg <GPG>            The GnuPG program that decrypts the .gpg files of a store using gopass's gpg backend [default: gpg]
       --force                Overwrite secrets that already exist
       --skip-existing        Keep secrets that already exist and import only the other entries
   -v, --verbose...           Increase logging verbosity
@@ -229,6 +231,36 @@ Options:
 KeePassXC writes the header `"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"` and encloses every value in double quotes. Columns are found by their header name, ignoring case and surrounding spaces and in any order. `Title`, `Username`, `Password` and `URL` are required, `Group`, `Notes` and `TOTP` are read when present, and other columns are ignored.
 
 Each entry becomes one secret named after its title below its group, without the root group that every entry shares: the entry `Mail` in the group `Root/Work` becomes `Work/Mail`, and an entry of the root group keeps its title. An entry without a title is named after the host of its URL. The password, `login:`, `uri:` and the notes follow as for a Google Password Manager file. KeePassXC writes the TOTP settings as an `otpauth://` URL, which becomes a one-time password of the same name. A TOTP with an `encoder`, such as Steam Guard's `encoder=steam`, generates codes pasejo cannot produce and refuses the import.
+
+## pass
+
+`import pass [DIRECTORY]` reads a pass store directly. The directory defaults to `$PASSWORD_STORE_DIR`, else `~/.password-store`, as pass finds it. Every `.gpg` file below it is a secret named after its path without the extension, so `work/mail.gpg` becomes `work/mail`; names keep spaces, quotes and other characters as they are. The `.git` and `.extensions` directories are skipped, as pass skips them.
+
+```console
+$ pasejo import pass --help
+Import the secrets of a pass store
+
+Usage: pasejo import pass [OPTIONS] [DIRECTORY]
+
+Arguments:
+  [DIRECTORY]  The store directory [default: $PASSWORD_STORE_DIR, else ~/.password-store]
+
+Options:
+  -s, --store <STORE>  Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+      --gpg <GPG>      The GnuPG program that decrypts the secrets [default: gpg]
+      --force          Overwrite secrets that already exist
+      --skip-existing  Keep secrets that already exist and import only the other entries
+  -v, --verbose...     Increase logging verbosity
+  -q, --quiet...       Decrease logging verbosity
+  -h, --help           Print help
+
+```
+
+Each file is decrypted by running GnuPG once, `gpg` by default or the program `--gpg` names, with the options pass uses: `gpg --decrypt --quiet --yes --batch --compress-algo=none --no-encrypt-to -- <file>`. No shell is involved and the path is a single argument, so file names cannot be misread as options or shell syntax. GnuPG's agent asks for a passphrase or a smartcard PIN through its pinentry, as it does for pass, and the messages GnuPG writes appear on the terminal. Every file is decrypted before the store is opened; a file that GnuPG cannot decrypt refuses the whole import, naming the file and GnuPG's exit code, and so does a plaintext that is not text.
+
+The plaintext of a secret becomes the secret as it is, without the line break that ends the file: the password on the first line and everything else below it. A file whose first line is empty has no password and refuses the import, naming the secret.
+
+A pass store is encrypted to GnuPG keys, which cannot be recipients of a pasejo store, so `.gpg-id` files are not read. Add the age or SSH keys of everybody who should read the secrets with `recipient add`.
 
 ## passage
 

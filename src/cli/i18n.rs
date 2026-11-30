@@ -930,6 +930,22 @@ fl_string!(
     path
 );
 fl_string!(
+    error_import_store_not_text,
+    "error-import-store-not-text",
+    path
+);
+fl_string!(
+    error_import_gpg_not_started,
+    "error-import-gpg-not-started",
+    program
+);
+fl_string!(
+    error_import_gpg_failed,
+    "error-import-gpg-failed",
+    path,
+    code
+);
+fl_string!(
     error_downloading_public_key_failed,
     "error-downloading-public-key-failed",
     provider

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::ValueHint::{DirPath, FilePath};
@@ -811,8 +812,34 @@ pub enum ImportCommands {
     /// Import entries from a KeePassXC CSV file
     KeepassxcCsv(FileImportArgs),
 
+    /// Import the secrets of a pass store
+    Pass(PassImportArgs),
+
     /// Import the secrets of a passage store
     Passage(PassageImportArgs),
+}
+
+#[derive(Args)]
+pub struct PassImportArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    #[arg(
+        value_hint = DirPath,
+        help = "The store directory [default: $PASSWORD_STORE_DIR, else ~/.password-store]"
+    )]
+    pub directory: Option<PathBuf>,
+
+    #[arg(
+        long,
+        default_value = "gpg",
+        value_hint = clap::ValueHint::CommandName,
+        help = "The GnuPG program that decrypts the secrets"
+    )]
+    pub gpg: OsString,
+
+    #[command(flatten)]
+    pub options: ImportOptions,
 }
 
 #[derive(Args)]
@@ -868,6 +895,14 @@ pub struct GopassImportArgs {
         help = "Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file"
     )]
     pub no_recipients: bool,
+
+    #[arg(
+        long,
+        default_value = "gpg",
+        value_hint = clap::ValueHint::CommandName,
+        help = "The GnuPG program that decrypts the .gpg files of a store using gopass's gpg backend"
+    )]
+    pub gpg: OsString,
 
     #[command(flatten)]
     pub options: ImportOptions,
