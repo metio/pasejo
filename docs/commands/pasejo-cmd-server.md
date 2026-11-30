@@ -40,7 +40,13 @@ pasejo checks the chain against Yubico's PIV anchors and refuses a file that att
 pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation-from-yubikey
 ```
 
-Without `--workload-token`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the device's fingerprint, which an approver compares before admitting the device to an organization. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
+Without `--workload-token` or `--workload-token-command`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the device's fingerprint, which an approver compares before admitting the device to an organization. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
+
+`--workload-token-command COMMAND` signs in as a machine with the JWT a command prints, for tokens that a program fetches on demand: an OAuth client-credentials grant, a CI provider's OIDC endpoint or `gcloud auth print-identity-token`. pasejo splits the command into a program and its arguments with shell quoting rules and runs it without a shell, so pipes, redirections and variables are not expanded; wrap the command in `sh -c '…'` when it needs them. The program's standard input is closed, its standard error passes through, and its standard output, trimmed, is the token. pasejo runs the command again whenever the session expires and keeps the token only in memory. A command that cannot be started, exits unsuccessfully, prints nothing or runs longer than 60 seconds fails the sign-in. The two options exclude each other; passing either for a registered server replaces the other.
+
+```shell
+pasejo server login https://pasejo.example --workload-token-command 'gcloud auth print-identity-token --audiences=pasejo-server'
+```
 
 With `--emergency`, a device that is already registered signs in with its own signing key while the server's break-glass administrator has opened an emergency window, for example during an outage of the identity provider. The session lasts at most one hour and never outlasts the window. The window admits only devices that are active in an organization, so it creates no new trust, and a new installation cannot use it.
 

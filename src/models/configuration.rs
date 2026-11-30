@@ -148,6 +148,11 @@ pub struct ServerRegistration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload_token: Option<PathBuf>,
 
+    /// A command printing a workload token, the program followed by its
+    /// arguments, run without a shell whenever the session has expired
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_token_command: Option<Vec<String>>,
+
     /// Organizations whose genesis this device pinned
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orgs: Vec<OrgRegistration>,
@@ -156,6 +161,42 @@ pub struct ServerRegistration {
     /// enrollment of the device
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
+}
+
+/// Where a machine's workload token comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkloadTokenSource<'a> {
+    /// A file, read again on every sign-in
+    File(&'a Path),
+    /// A command, run again on every sign-in
+    Command(&'a [String]),
+}
+
+impl ServerRegistration {
+    /// Whether this device signs in as a machine, with a workload token.
+    #[must_use]
+    pub const fn is_machine(&self) -> bool {
+        self.workload_token.is_some() || self.workload_token_command.is_some()
+    }
+
+    /// The source of this device's workload token, if it signs in as a
+    /// machine.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the registration names both a file and a command.
+    pub fn workload_token_source(&self) -> Result<Option<WorkloadTokenSource<'_>>> {
+        match (&self.workload_token, &self.workload_token_command) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!(i18n::error_remote_workload_token_sources_conflict(
+                    &self.url
+                ))
+            }
+            (Some(path), None) => Ok(Some(WorkloadTokenSource::File(path))),
+            (None, Some(command)) => Ok(Some(WorkloadTokenSource::Command(command))),
+            (None, None) => Ok(None),
+        }
+    }
 }
 
 /// An organization and the hash of its genesis entry.

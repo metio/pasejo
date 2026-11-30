@@ -1534,6 +1534,48 @@ fl_string!(
     "error-remote-verification-failed"
 );
 fl_string!(
+    error_remote_workload_token_command_empty,
+    "error-remote-workload-token-command-empty",
+    program
+);
+fl_string!(
+    error_remote_workload_token_command_ended,
+    "error-remote-workload-token-command-ended",
+    program
+);
+fl_string!(
+    error_remote_workload_token_command_failed,
+    "error-remote-workload-token-command-failed",
+    program,
+    code
+);
+fl_string!(
+    error_remote_workload_token_command_malformed,
+    "error-remote-workload-token-command-malformed",
+    command
+);
+fl_string!(
+    error_remote_workload_token_command_not_text,
+    "error-remote-workload-token-command-not-text",
+    program
+);
+fl_string!(
+    error_remote_workload_token_command_timed_out,
+    "error-remote-workload-token-command-timed-out",
+    program,
+    seconds
+);
+fl_string!(
+    error_remote_workload_token_command_unstartable,
+    "error-remote-workload-token-command-unstartable",
+    program
+);
+fl_string!(
+    error_remote_workload_token_sources_conflict,
+    "error-remote-workload-token-sources-conflict",
+    url
+);
+fl_string!(
     error_remote_workload_token_unreadable,
     "error-remote-workload-token-unreadable",
     path

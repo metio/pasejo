@@ -1,0 +1,43 @@
+identities = []
+pull_commands = []
+push_commands = []
+
+[[servers]]
+url = "https://both.example"
+device = "0123456789abcdef0123456789abcdef"
+label = "ci"
+recipient = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+checkpoint_key = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"
+workload_token = "token"
+workload_token_command = ["printf", "token"]
+
+[[servers.orgs]]
+id = "0000000000000000000000000000000b"
+name = "both"
+genesis = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+
+[[servers]]
+url = "https://missing.example"
+device = "0123456789abcdef0123456789abcdef"
+label = "ci"
+recipient = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+checkpoint_key = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"
+workload_token_command = ["/nonexistent/pasejo-token-command"]
+
+[[servers.orgs]]
+id = "0000000000000000000000000000000c"
+name = "missing"
+genesis = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+
+[[servers]]
+url = "https://failing.example"
+device = "0123456789abcdef0123456789abcdef"
+label = "ci"
+recipient = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+checkpoint_key = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk"
+workload_token_command = ["false"]
+
+[[servers.orgs]]
+id = "0000000000000000000000000000000d"
+name = "failing"
+genesis = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"

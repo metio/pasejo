@@ -48,7 +48,7 @@ token_sha256 = "..."
 
 `org` and `genesis` are the `id` and `genesis` values that `pasejo org join` stored for the organization in the `[[servers.orgs]]` table of your pasejo configuration. The bridge checks the membership log against that genesis hash on every read.
 
-The bridge signs in with a projected service-account token whose audience is `pasejo-server`. The server's `[[workload]]` configuration maps the service account to a machine name, for example `system:serviceaccount:pasejo:bridge` to `cluster-1`. Mount the token, the device Secret and the configuration into the bridge's pod and start it with `pasejo-bridge serve --config /etc/pasejo-bridge/config.toml`. It listens on port 8080 unless `listen` says otherwise.
+The bridge signs in with a projected service-account token whose audience is `pasejo-server`. The server's `[[workload]]` configuration maps the service account to a machine name, for example `system:serviceaccount:pasejo:bridge` to `cluster-1`. Outside Kubernetes, or with a token that a program fetches on demand, replace `workload_token_file` with `workload_token_command`, the program followed by its arguments, for example `workload_token_command = ["gcloud", "auth", "print-identity-token", "--audiences=pasejo-server"]`. The bridge runs it without a shell whenever its session expires, takes the trimmed standard output as the token and gives up after 60 seconds. The configuration names exactly one of the two. Mount the token, the device Secret and the configuration into the bridge's pod and start it with `pasejo-bridge serve --config /etc/pasejo-bridge/config.toml`. It listens on port 8080 unless `listen` says otherwise.
 
 ## Approval and access
 

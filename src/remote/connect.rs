@@ -5,11 +5,13 @@
 //! this device's key, and keeping its organization logs verified.
 
 use std::fs;
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use pasejo_client::session::session_valid;
 use pasejo_client::transport::{DEFAULT_TIMEOUT, system_clock};
+use pasejo_client::workload::{
+    DEFAULT_TOKEN_COMMAND_TIMEOUT, TokenCommandError, run_token_command,
+};
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ClientKind;
@@ -19,7 +21,9 @@ use pasejo_protocol::log::OrgLog;
 use zeroize::Zeroizing;
 
 use crate::cli::i18n;
-use crate::models::configuration::{Configuration, OrgRegistration, ServerRegistration};
+use crate::models::configuration::{
+    Configuration, OrgRegistration, ServerRegistration, WorkloadTokenSource,
+};
 use crate::remote::device::DeviceFiles;
 use crate::remote::errors::Localize;
 
@@ -180,27 +184,23 @@ impl Remote {
                 remote.client.set_session(Some(session));
             }
             _ => {
-                let Some(path) = &server.workload_token else {
+                let Some(source) = server.workload_token_source()? else {
                     anyhow::bail!(i18n::error_remote_not_logged_in(&server.url));
                 };
-                remote.workload_login(path)?;
+                remote.workload_login(source)?;
             }
         }
         Ok(remote)
     }
 
-    /// Signs in with the workload token in the file at `path` and stores
-    /// the session.
+    /// Signs in with a workload token read from `source` and stores the
+    /// session.
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read or the server refuses the token.
-    pub fn workload_login(&mut self, path: &Path) -> Result<()> {
-        let display = path.display().to_string();
-        let token = Zeroizing::new(
-            fs::read_to_string(path)
-                .with_context(|| i18n::error_remote_workload_token_unreadable(&display))?,
-        );
+    /// Fails when no token can be read or the server refuses it.
+    pub fn workload_login(&mut self, source: WorkloadTokenSource<'_>) -> Result<()> {
+        let token = read_workload_token(source)?;
         let session = self.client.workload_login(token.trim()).localized()?;
         self.files.save_session(&session)
     }
@@ -225,6 +225,70 @@ impl Remote {
         let log = self.client.fetch_log(id, known, Some(pinned)).localized()?;
         self.files.save_log(id, &log)?;
         Ok(log)
+    }
+}
+
+/// The workload token `source` gives: the file's content or the command's
+/// output.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or the command gives no token.
+pub fn read_workload_token(source: WorkloadTokenSource<'_>) -> Result<Zeroizing<String>> {
+    match source {
+        WorkloadTokenSource::File(path) => {
+            let display = path.display().to_string();
+            Ok(Zeroizing::new(fs::read_to_string(path).with_context(
+                || i18n::error_remote_workload_token_unreadable(&display),
+            )?))
+        }
+        WorkloadTokenSource::Command(command) => {
+            run_token_command(command, DEFAULT_TOKEN_COMMAND_TIMEOUT)
+                .map_err(localize_token_command)
+        }
+    }
+}
+
+fn localize_token_command(error: TokenCommandError) -> anyhow::Error {
+    let program = error.program().to_owned();
+    let message = match &error {
+        TokenCommandError::NoProgram => i18n::error_remote_workload_token_command_malformed(""),
+        TokenCommandError::Spawn { .. } => {
+            i18n::error_remote_workload_token_command_unstartable(&program)
+        }
+        TokenCommandError::Failed { status, .. } => status.code().map_or_else(
+            || i18n::error_remote_workload_token_command_ended(&program),
+            |code| i18n::error_remote_workload_token_command_failed(&program, &code.to_string()),
+        ),
+        TokenCommandError::TimedOut { timeout, .. } => {
+            i18n::error_remote_workload_token_command_timed_out(
+                &program,
+                &timeout.as_secs().to_string(),
+            )
+        }
+        TokenCommandError::Empty { .. } => {
+            i18n::error_remote_workload_token_command_empty(&program)
+        }
+        TokenCommandError::NotText { .. } => {
+            i18n::error_remote_workload_token_command_not_text(&program)
+        }
+    };
+    match error {
+        TokenCommandError::Spawn { source, .. } => anyhow::Error::new(source).context(message),
+        _ => anyhow::anyhow!(message),
+    }
+}
+
+/// Splits a workload token command line into the program and its
+/// arguments, with shell quoting rules but without running a shell.
+///
+/// # Errors
+///
+/// Fails for unbalanced quotes and for a line naming no program.
+pub fn split_workload_token_command(line: &str) -> Result<Vec<String>> {
+    match shlex::split(line) {
+        Some(command) if !command.is_empty() => Ok(command),
+        _ => anyhow::bail!(i18n::error_remote_workload_token_command_malformed(line)),
     }
 }
 
@@ -378,5 +442,74 @@ mod tests {
         assert_eq!(parse_hash(&hash).unwrap().0, [5; 32]);
         assert!(parse_hash(&pasejo_protocol::encoding::b64(&[5; 31])).is_err());
         assert!(parse_hash("%%%").is_err());
+    }
+
+    #[test]
+    fn token_command_lines_split_with_shell_quoting() {
+        i18n::init_for_tests();
+        assert_eq!(
+            split_workload_token_command("ortie token --scope 'read write'").unwrap(),
+            ["ortie", "token", "--scope", "read write"]
+        );
+        for bad in ["", "   ", "ortie 'unbalanced"] {
+            assert!(
+                split_workload_token_command(bad)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("names no program"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_registration_names_at_most_one_token_source() {
+        i18n::init_for_tests();
+        let mut server = registration("https://pasejo.example", &[]);
+        assert!(!server.is_machine());
+        assert_eq!(server.workload_token_source().unwrap(), None);
+        server.workload_token_command = Some(vec!["ortie".into()]);
+        assert!(server.is_machine());
+        assert_eq!(
+            server.workload_token_source().unwrap(),
+            Some(WorkloadTokenSource::Command(&["ortie".to_owned()]))
+        );
+        server.workload_token = Some("token".into());
+        let refused = server.workload_token_source().unwrap_err().to_string();
+        assert!(refused.contains("https://pasejo.example"), "{refused}");
+        assert!(refused.contains("both"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_token_command_gives_its_trimmed_output_or_a_localized_error() {
+        i18n::init_for_tests();
+        let command = ["sh", "-c", "printf ' header.payload.signature\\n'"].map(str::to_owned);
+        assert_eq!(
+            read_workload_token(WorkloadTokenSource::Command(&command))
+                .unwrap()
+                .as_str(),
+            "header.payload.signature"
+        );
+        for (script, expected) in [
+            ("exit 4", "failed with exit code 4"),
+            ("kill -9 $$", "was ended by a signal"),
+            ("true", "printed no token"),
+            ("printf '\\377'", "not text"),
+        ] {
+            let command = ["sh", "-c", script].map(str::to_owned);
+            let error = read_workload_token(WorkloadTokenSource::Command(&command))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{script}: {error}");
+            assert!(error.contains("sh"), "{script}: {error}");
+        }
+        let missing = ["/nonexistent/pasejo-token".to_owned()];
+        let error = format!(
+            "{:#}",
+            read_workload_token(WorkloadTokenSource::Command(&missing)).unwrap_err()
+        );
+        assert!(error.contains("cannot be started"), "{error}");
+        assert!(error.contains("/nonexistent/pasejo-token"), "{error}");
     }
 }
