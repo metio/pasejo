@@ -82,4 +82,3 @@ crates/pasejo-server/web/js/messages/ja.js:generic-password:151
 # The CI PostgreSQL service's credentials and the guide's example URL.
 .github/workflows/verify.yml:generic-credential-uri:96
 .github/workflows/verify.yml:generic-password:64
-docs/guides/how-to-run-pasejo-server.md:generic-credential-uri:42
