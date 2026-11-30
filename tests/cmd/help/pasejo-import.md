@@ -9,7 +9,9 @@ Commands:
   bitwarden      Import logins from an unencrypted Bitwarden JSON export
   firefox-csv    Import passwords from a Firefox CSV file
   google-csv     Import passwords from a Google Password Manager CSV file
+  gopass         Import the secrets of a gopass store
   keepassxc-csv  Import entries from a KeePassXC CSV file
+  passage        Import the secrets of a passage store
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -30,7 +32,9 @@ Commands:
   bitwarden      Import logins from an unencrypted Bitwarden JSON export
   firefox-csv    Import passwords from a Firefox CSV file
   google-csv     Import passwords from a Google Password Manager CSV file
+  gopass         Import the secrets of a gopass store
   keepassxc-csv  Import entries from a KeePassXC CSV file
+  passage        Import the secrets of a passage store
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -51,7 +55,9 @@ Commands:
   bitwarden      Import logins from an unencrypted Bitwarden JSON export
   firefox-csv    Import passwords from a Firefox CSV file
   google-csv     Import passwords from a Google Password Manager CSV file
+  gopass         Import the secrets of a gopass store
   keepassxc-csv  Import entries from a KeePassXC CSV file
+  passage        Import the secrets of a passage store
   help           Print this message or the help of the given subcommand(s)
 
 Options:

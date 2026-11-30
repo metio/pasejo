@@ -58,6 +58,8 @@ import-finished = Importierte Geheimnisse: { $count }
 import-skipped-existing = Diese Geheimnisse existieren bereits und wurden beibehalten: { $names }
 import-bitwarden-not-logins = Warnung: Diese Einträge sind keine Zugangsdaten und wurden ausgelassen: { $names }
 import-bitwarden-no-password = Warnung: Diese Zugangsdaten haben kein Passwort und wurden ausgelassen: { $names }
+import-store-nested-recipients = Warnung: Diese Verzeichnisse haben eigene Empfänger, die nicht übernommen wurden; jeder Empfänger des Speichers kann ihre Geheimnisse jetzt lesen: { $directories }
+import-store-recipients-not-carried = Warnung: Der Speicher liegt auf einem pasejo-Server, daher wurden die Empfänger in '{ $path }' nicht übernommen.
 
 ## Merge-Konflikte
 
@@ -204,6 +206,8 @@ error-import-missing-password = Diese Einträge haben kein Passwort: { $entries 
 error-import-line-break = Diese Einträge enthalten einen Zeilenumbruch in Name, URL, Benutzername, Passwort oder Einmalpasswort: { $entries }. Nichts wurde importiert.
 error-import-missing-name = Diese Einträge haben weder einen Namen noch eine URL mit Host: { $entries }. Nichts wurde importiert.
 error-import-invalid-otp = Diese Geheimnisse haben ein Einmalpasswort, das keine gültige otpauth-URL ist: { $names }. Nichts wurde importiert.
+error-import-store-empty = '{ $path }' enthält keine { $extension }-Dateien. Nichts wurde importiert.
+error-import-store-cannot-decrypt = '{ $path }' kann nicht entschlüsselt werden. Nichts wurde importiert.
 error-downloading-public-key-failed = Herunterladen des öffentlichen Schlüssels von { $provider } fehlgeschlagen
 error-download-user-not-found = { $provider } kennt keinen Benutzer '{ $username }'
 error-download-rate-limited = { $provider } hat die Anfrage gedrosselt; bitte einen Moment warten und erneut versuchen

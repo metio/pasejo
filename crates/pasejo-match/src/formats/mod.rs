@@ -11,3 +11,4 @@ pub mod csv_file;
 pub mod firefox_csv;
 pub mod google_csv;
 pub mod keepassxc_csv;
+pub mod password_store;

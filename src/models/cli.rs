@@ -798,8 +798,72 @@ pub enum ImportCommands {
     /// Import passwords from a Google Password Manager CSV file
     GoogleCsv(FileImportArgs),
 
+    /// Import the secrets of a gopass store
+    Gopass(GopassImportArgs),
+
     /// Import entries from a KeePassXC CSV file
     KeepassxcCsv(FileImportArgs),
+
+    /// Import the secrets of a passage store
+    Passage(PassageImportArgs),
+}
+
+#[derive(Args)]
+pub struct PassageImportArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    #[arg(
+        value_hint = DirPath,
+        help = "The store directory [default: $PASSAGE_DIR, else ~/.passage/store]"
+    )]
+    pub directory: Option<PathBuf>,
+
+    #[arg(
+        short,
+        long,
+        value_hint = FilePath,
+        help = "An identity file to decrypt the secrets with; repeat it for several [default: $PASSAGE_IDENTITIES_FILE, else ~/.passage/identities]"
+    )]
+    pub identity: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file"
+    )]
+    pub no_recipients: bool,
+
+    #[command(flatten)]
+    pub options: ImportOptions,
+}
+
+#[derive(Args)]
+pub struct GopassImportArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    #[arg(
+        value_hint = DirPath,
+        help = "The store directory [default: $PASSWORD_STORE_DIR, else ~/.password-store if it exists, else $XDG_DATA_HOME/gopass/stores/root]"
+    )]
+    pub directory: Option<PathBuf>,
+
+    #[arg(
+        short,
+        long,
+        value_hint = FilePath,
+        help = "An identity file to decrypt the .age files of a store using gopass's age backend with; repeat it for several [default: $XDG_CONFIG_HOME/gopass/age/identities]"
+    )]
+    pub identity: Vec<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Keep the store's recipients as they are instead of adding those of the directory's .age-recipients file"
+    )]
+    pub no_recipients: bool,
+
+    #[command(flatten)]
+    pub options: ImportOptions,
 }
 
 #[derive(Args)]

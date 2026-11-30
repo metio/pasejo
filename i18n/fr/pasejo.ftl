@@ -58,6 +58,8 @@ import-finished = Secrets importés : { $count }
 import-skipped-existing = Ces secrets existent déjà et ont été conservés : { $names }
 import-bitwarden-not-logins = Avertissement : ces éléments ne sont pas des identifiants et ont été ignorés : { $names }
 import-bitwarden-no-password = Avertissement : ces identifiants n'ont pas de mot de passe et ont été ignorés : { $names }
+import-store-nested-recipients = Avertissement : ces répertoires ont leurs propres destinataires, qui n'ont pas été repris ; tout destinataire du magasin peut désormais lire leurs secrets : { $directories }
+import-store-recipients-not-carried = Avertissement : le magasin se trouve sur un serveur pasejo, les destinataires de '{ $path }' n'ont donc pas été repris.
 
 ## Conflits de fusion
 
@@ -204,6 +206,8 @@ error-import-missing-password = Ces entrées n'ont pas de mot de passe : { $entr
 error-import-line-break = Ces entrées contiennent un saut de ligne dans le nom, l'URL, le nom d'utilisateur, le mot de passe ou le mot de passe à usage unique : { $entries }. Rien n'a été importé.
 error-import-missing-name = Ces entrées n'ont ni nom ni URL avec un hôte : { $entries }. Rien n'a été importé.
 error-import-invalid-otp = Ces secrets ont un mot de passe à usage unique qui n'est pas une URL otpauth valide : { $names }. Rien n'a été importé.
+error-import-store-empty = '{ $path }' ne contient aucun fichier { $extension }. Rien n'a été importé.
+error-import-store-cannot-decrypt = Impossible de déchiffrer '{ $path }'. Rien n'a été importé.
 error-downloading-public-key-failed = Échec du téléchargement de la clé publique depuis { $provider }
 error-download-user-not-found = { $provider } n'a aucun utilisateur '{ $username }'
 error-download-rate-limited = { $provider } a limité la requête ; patientez un instant et réessayez

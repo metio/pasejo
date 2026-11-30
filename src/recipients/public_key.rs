@@ -39,7 +39,7 @@ pub fn get(
 /// preceding comment keeps its own inline comment. Pure, so the
 /// comment-association logic is testable without a tempfile. Blank lines
 /// are skipped, as in age's own recipients-file format.
-fn parse_recipient_file_body(content: &str) -> anyhow::Result<Vec<(String, String)>> {
+pub fn parse_recipient_file_body(content: &str) -> anyhow::Result<Vec<(String, String)>> {
     let mut public_keys = vec![];
     let mut comment = String::new();
     for line in content.lines() {
