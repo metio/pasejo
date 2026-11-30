@@ -3968,12 +3968,15 @@ dependencies = [
  "axum",
  "ed25519-dalek",
  "getrandom 0.2.17",
+ "hkdf",
  "pasejo-protocol",
  "rand_core 0.6.4",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror 2.0.21",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

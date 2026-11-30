@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Sessions and `token/v1` claims.
+
+use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::envelope::{Context, Envelope, TokenClaim, verify};
+use pasejo_protocol::request::MAX_SKEW_MILLIS;
+use pasejo_protocol::{Id, Millis};
+
+use crate::error::{ApiError, ApiResult};
+
+pub const PERSON_LIFETIME: Millis = 12 * 3_600_000;
+pub const BREAK_GLASS_LIFETIME: Millis = 15 * 60_000;
+pub const EMERGENCY_LIFETIME: Millis = 3_600_000;
+
+/// How long a request nonce is remembered: a proof older than the allowed
+/// skew is refused anyway, in either direction.
+pub const NONCE_LIFETIME: Millis = 2 * MAX_SKEW_MILLIS;
+
+/// What kind of sign-in created a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    Person,
+    Machine,
+    BreakGlass,
+    Emergency,
+}
+
+impl SessionKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Machine => "machine",
+            Self::BreakGlass => "break-glass",
+            Self::Emergency => "emergency",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "person" => Some(Self::Person),
+            "machine" => Some(Self::Machine),
+            "break-glass" => Some(Self::BreakGlass),
+            "emergency" => Some(Self::Emergency),
+            _ => None,
+        }
+    }
+}
+
+/// A live session.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub token_hash: Vec<u8>,
+    pub user: Option<Id>,
+    pub signing_key: Fixed<32>,
+    pub kind: SessionKind,
+    pub expires: Millis,
+}
+
+/// A session as storage holds it, with the state of its user.
+#[derive(Debug, Clone)]
+pub struct SessionRecord {
+    pub token_hash: Vec<u8>,
+    pub user: Option<Id>,
+    pub signing_key: Fixed<32>,
+    pub kind: SessionKind,
+    pub expires: Millis,
+    pub revoked: bool,
+    /// Whether the session's user may sign in; `None` when the user is
+    /// unknown or the session has none.
+    pub user_active: Option<bool>,
+}
+
+impl SessionRecord {
+    /// The session, unless it was revoked, expired by `now`, or belongs to
+    /// a suspended or unknown user.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unauthorized`.
+    pub fn check(self, now: Millis) -> ApiResult<Session> {
+        if self.revoked || self.expires <= now {
+            return Err(ApiError::unauthorized("session ended"));
+        }
+        if self.user.is_some() && self.user_active != Some(true) {
+            return Err(ApiError::unauthorized("user suspended"));
+        }
+        Ok(Session {
+            token_hash: self.token_hash,
+            user: self.user,
+            signing_key: self.signing_key,
+            kind: self.kind,
+            expires: self.expires,
+        })
+    }
+}
+
+/// When a session created at `now` for `lifetime` ends: never past
+/// `ends_by`.
+#[must_use]
+pub fn session_end(now: Millis, lifetime: Millis, ends_by: Option<Millis>) -> Millis {
+    ends_by.map_or(now + lifetime, |end| end.min(now + lifetime))
+}
+
+/// Checks a `token/v1` claim: its signature by the key it names, its
+/// purpose and its freshness.
+///
+/// # Errors
+///
+/// Fails with `bad_request` or `invalid_proof`.
+pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult<TokenClaim> {
+    let claim: TokenClaim = envelope.open()?;
+    let signature = envelope
+        .signatures
+        .first()
+        .ok_or_else(|| ApiError::new(ErrorCode::InvalidProof, "unsigned claim"))?;
+    verify(
+        Context::Token,
+        &envelope.payload.0,
+        &claim.signing_key.0,
+        &signature.signature.0,
+    )
+    .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
+    if claim.purpose != purpose {
+        return Err(ApiError::bad_request("claim has another purpose"));
+    }
+    if claim.time.abs_diff(now) > MAX_SKEW_MILLIS {
+        return Err(ApiError::new(ErrorCode::InvalidProof, "claim is stale"));
+    }
+    ed25519_dalek::VerifyingKey::from_bytes(&claim.signing_key.0)
+        .map_err(|_| ApiError::bad_request("invalid signing key"))?;
+    Ok(claim)
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::SigningKey;
+    use pasejo_protocol::api::purpose;
+    use rand_core::OsRng;
+
+    use super::*;
+
+    const NOW: Millis = 1_000_000_000;
+
+    fn claim(key: &SigningKey, purpose: &str, time: Millis) -> Envelope {
+        Envelope::seal(
+            Context::Token,
+            &TokenClaim {
+                purpose: purpose.to_owned(),
+                value: "code".to_owned(),
+                signing_key: Fixed(key.verifying_key().to_bytes()),
+                time,
+            },
+            Id::random(),
+            key,
+        )
+        .unwrap()
+    }
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            token_hash: vec![1; 32],
+            user: Some(Id::random()),
+            signing_key: Fixed([2; 32]),
+            kind: SessionKind::Person,
+            expires: NOW + 1,
+            revoked: false,
+            user_active: Some(true),
+        }
+    }
+
+    #[test]
+    fn session_kinds_round_trip_through_their_labels() {
+        for kind in [
+            SessionKind::Person,
+            SessionKind::Machine,
+            SessionKind::BreakGlass,
+            SessionKind::Emergency,
+        ] {
+            assert_eq!(SessionKind::parse(kind.label()), Some(kind));
+        }
+        assert_eq!(SessionKind::parse("admin"), None);
+    }
+
+    #[test]
+    fn a_live_session_of_an_active_user_is_accepted() {
+        let session = record().check(NOW).unwrap();
+        assert_eq!(session.expires, NOW + 1);
+        assert_eq!(session.kind, SessionKind::Person);
+    }
+
+    #[test]
+    fn revoked_and_expired_sessions_are_refused() {
+        let revoked = SessionRecord {
+            revoked: true,
+            ..record()
+        };
+        assert_eq!(revoked.check(NOW).unwrap_err().message, "session ended");
+        let expired = SessionRecord {
+            expires: NOW,
+            ..record()
+        };
+        assert_eq!(expired.check(NOW).unwrap_err().message, "session ended");
+    }
+
+    #[test]
+    fn sessions_of_suspended_or_unknown_users_are_refused() {
+        for user_active in [Some(false), None] {
+            let error = SessionRecord {
+                user_active,
+                ..record()
+            }
+            .check(NOW)
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Unauthorized);
+            assert_eq!(error.message, "user suspended");
+        }
+    }
+
+    #[test]
+    fn sessions_without_a_user_need_no_active_user() {
+        let session = SessionRecord {
+            user: None,
+            user_active: None,
+            kind: SessionKind::BreakGlass,
+            ..record()
+        }
+        .check(NOW)
+        .unwrap();
+        assert_eq!(session.user, None);
+    }
+
+    #[test]
+    fn sessions_end_at_their_lifetime_or_earlier() {
+        assert_eq!(session_end(NOW, 10, None), NOW + 10);
+        assert_eq!(session_end(NOW, 10, Some(NOW + 5)), NOW + 5);
+        assert_eq!(session_end(NOW, 10, Some(NOW + 50)), NOW + 10);
+    }
+
+    #[test]
+    fn fresh_claims_for_their_purpose_are_accepted() {
+        let key = SigningKey::generate(&mut OsRng);
+        let claim = check_claim(&claim(&key, purpose::DEVICE, NOW), purpose::DEVICE, NOW).unwrap();
+        assert_eq!(claim.signing_key.0, key.verifying_key().to_bytes());
+        assert_eq!(claim.value, "code");
+    }
+
+    #[test]
+    fn claims_for_another_purpose_are_refused() {
+        let key = SigningKey::generate(&mut OsRng);
+        let error = check_claim(&claim(&key, purpose::WEB, NOW), purpose::DEVICE, NOW).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn stale_claims_are_refused() {
+        let key = SigningKey::generate(&mut OsRng);
+        let envelope = claim(&key, purpose::DEVICE, NOW - MAX_SKEW_MILLIS - 1);
+        let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidProof);
+        assert_eq!(error.message, "claim is stale");
+    }
+
+    #[test]
+    fn claims_signed_by_another_key_are_refused() {
+        let key = SigningKey::generate(&mut OsRng);
+        let mut envelope = claim(&key, purpose::DEVICE, NOW);
+        let other = claim(&SigningKey::generate(&mut OsRng), purpose::DEVICE, NOW);
+        envelope.signatures = other.signatures;
+        let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
+        assert_eq!(error.message, "claim signature does not verify");
+    }
+
+    #[test]
+    fn unsigned_claims_are_refused() {
+        let key = SigningKey::generate(&mut OsRng);
+        let mut envelope = claim(&key, purpose::DEVICE, NOW);
+        envelope.signatures.clear();
+        let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
+        assert_eq!(error.message, "unsigned claim");
+    }
+}

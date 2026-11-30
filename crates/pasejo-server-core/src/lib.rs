@@ -9,12 +9,16 @@
 // Rule errors are the documented HTTP error responses.
 #![allow(clippy::missing_errors_doc)]
 
+pub mod auth;
 pub mod clock;
 pub mod error;
+pub mod flows;
+pub mod keys;
 pub mod orgs;
 pub mod storage;
 pub mod stores;
 pub mod time;
+pub mod users;
 
 use std::str::FromStr;
 

@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The keys derived from the server's master key.
+
+use anyhow::bail;
+use ed25519_dalek::SigningKey;
+use hkdf::Hkdf;
+use pasejo_protocol::crypto::Key;
+use pasejo_protocol::encoding::unb64;
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+/// Keys derived from the server's master key.
+pub struct ServerKeys {
+    pub checkpoint: SigningKey,
+    pub totp: Key,
+}
+
+impl ServerKeys {
+    #[must_use]
+    pub fn derive(master: &[u8; 32]) -> Self {
+        let hkdf = Hkdf::<Sha256>::new(None, master);
+        let mut checkpoint = Zeroizing::new([0u8; 32]);
+        let mut totp = [0u8; 32];
+        // Both outputs are 32 bytes, far below HKDF's limit.
+        let _ = hkdf.expand(b"pasejo-server checkpoint v1", checkpoint.as_mut());
+        let _ = hkdf.expand(b"pasejo-server totp v1", &mut totp);
+        Self {
+            checkpoint: SigningKey::from_bytes(&checkpoint),
+            totp: Key(totp),
+        }
+    }
+
+    /// Derives the keys from a master key written as base64url text of 32
+    /// bytes, with surrounding whitespace.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the text does not hold 32 bytes.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let bytes = Zeroizing::new(
+            unb64(text.trim()).map_err(|_| anyhow::anyhow!("master key is not base64url"))?,
+        );
+        let Ok(master) = <[u8; 32]>::try_from(bytes.as_slice()) else {
+            bail!("master key must hold 32 bytes");
+        };
+        Ok(Self::derive(&master))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pasejo_protocol::encoding::b64;
+
+    use super::*;
+
+    #[test]
+    fn server_keys_are_deterministic_and_distinct() {
+        let first = ServerKeys::derive(&[7; 32]);
+        let second = ServerKeys::derive(&[7; 32]);
+        let other = ServerKeys::derive(&[8; 32]);
+        assert_eq!(first.checkpoint.to_bytes(), second.checkpoint.to_bytes());
+        assert_eq!(first.totp.0, second.totp.0);
+        assert_ne!(first.checkpoint.to_bytes(), other.checkpoint.to_bytes());
+        assert_ne!(first.checkpoint.to_bytes(), first.totp.0);
+    }
+
+    #[test]
+    fn master_keys_must_hold_32_bytes_of_base64url() {
+        let parsed = ServerKeys::parse(&format!("{}\n", b64(&[1; 32]))).unwrap();
+        assert_eq!(
+            parsed.checkpoint.to_bytes(),
+            ServerKeys::derive(&[1; 32]).checkpoint.to_bytes()
+        );
+        assert!(ServerKeys::parse(&b64(&[1; 16])).is_err());
+        assert!(ServerKeys::parse("not base64!").is_err());
+    }
+}
