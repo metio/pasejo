@@ -7,7 +7,7 @@
 //! checks the answer against the model's outcome, and compares the open store
 //! with the model's after every step.
 //!
-//! The traces come from `model/traces.sh`: `model/traces/` holds one per
+//! The traces come from `model/traces.sh files`: `model/traces/` holds one per
 //! witness, and `PASEJO_MODEL_TRACES` names another directory to replay
 //! instead, such as fresh random runs.
 

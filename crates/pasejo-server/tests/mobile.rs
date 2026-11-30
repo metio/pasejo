@@ -10,87 +10,21 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::Harness;
-use ed25519_dalek::SigningKey;
-use pasejo_client::session::Poll;
+use common::phones::{Laptop, Phone, REDIRECT, approve, laptop, phone, sign_in, sync};
 use pasejo_client::store::Changes;
-use pasejo_client::transport::Clock;
-use pasejo_client::{Client, DeviceIdentity};
 use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FillRequest, InvalidReason,
     KeyAgreement, MobileError, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
-    generate_secret, software_agreement, software_signer,
+    generate_secret, software_agreement,
 };
 use pasejo_protocol::Id;
-use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Settings};
 use pasejo_protocol::store::OtpParams;
-use rand_core::OsRng;
-use reqwest::StatusCode;
 
-const REDIRECT: &str = "wtf.metio.pasejo:/auth";
 const CERT: &str = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5";
-
-fn sync<T>(work: impl FnOnce() -> T) -> T {
-    tokio::task::block_in_place(work)
-}
-
-fn clock(harness: &Harness) -> Clock {
-    let clock = Arc::clone(&harness.state.clock);
-    Arc::new(move || clock.now())
-}
-
-struct Laptop {
-    client: Client,
-    identity: age::x25519::Identity,
-}
-
-impl Laptop {
-    fn identities(&self) -> Vec<Box<dyn age::Identity>> {
-        vec![Box::new(self.identity.clone())]
-    }
-}
-
-async fn laptop(harness: &Harness, subject: &str) -> Laptop {
-    let identity = age::x25519::Identity::generate();
-    let mut client = Client::new(
-        &harness.url,
-        DeviceIdentity {
-            id: Id::random(),
-            signer: Arc::new(SigningKey::generate(&mut OsRng)),
-            kind: DeviceKind::Age,
-            recipient: identity.to_public().to_string(),
-            label: "laptop".into(),
-            protection: None,
-            attestation: None,
-        },
-        clock(harness),
-        Duration::from_secs(20),
-    );
-    let authorization = sync(|| client.start_login()).unwrap();
-    harness.idp.set_user(
-        subject,
-        &format!("{subject}@example.com"),
-        &common::capitalize(subject),
-    );
-    let page = harness
-        .follow_to_callback(&authorization.verification_uri_complete)
-        .await;
-    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
-    let approval = common::between(&page.text(), "name=\"approval\" value=\"", "\"").unwrap();
-    assert_eq!(
-        harness.approve(&approval, "approve").await.status,
-        StatusCode::OK
-    );
-    assert!(matches!(
-        sync(|| client.poll_login(&authorization)).unwrap(),
-        Poll::Done(_)
-    ));
-    Laptop { client, identity }
-}
 
 fn totp() -> OtpParams {
     OtpParams {
@@ -102,42 +36,6 @@ fn totp() -> OtpParams {
         counter: 0,
         skew: 1,
     }
-}
-
-struct Phone {
-    device: Arc<Device>,
-    signer: Arc<dyn DeviceSigner>,
-    agreement: Arc<dyn KeyAgreement>,
-}
-
-fn phone(harness: &Harness) -> Phone {
-    let signer = software_signer(generate_secret()).unwrap();
-    let agreement = software_agreement(generate_secret()).unwrap();
-    let device = Device::create(
-        harness.url.clone(),
-        "phone".into(),
-        Arc::clone(&signer),
-        agreement.public_key(),
-        vec![],
-    )
-    .unwrap();
-    Phone {
-        device,
-        signer,
-        agreement,
-    }
-}
-
-async fn sign_in(harness: &Harness, phone: &Phone, subject: &str) {
-    let url = phone.device.start_sign_in(REDIRECT.into());
-    harness.idp.set_user(
-        subject,
-        &format!("{subject}@example.com"),
-        &common::capitalize(subject),
-    );
-    let redirect = harness.follow_to_callback(&url).await.location().unwrap();
-    assert!(redirect.starts_with(REDIRECT), "{redirect}");
-    sync(|| phone.device.finish_sign_in(redirect)).unwrap();
 }
 
 /// Alice's laptop founds an organization with one store, and her phone
@@ -198,35 +96,6 @@ async fn world() -> World {
         org,
         phone,
     }
-}
-
-/// Approves the phone's enrollment and wraps the store keys to it.
-fn approve(alice: &Laptop, log: &mut OrgLog, phone: &Phone) {
-    let org = log.state().org;
-    let id: Id = phone.device.device_id().parse().unwrap();
-    sync(|| {
-        let enrollment = alice
-            .client
-            .enrollments(org)
-            .unwrap()
-            .into_iter()
-            .find(|enrollment| enrollment.device.id == id)
-            .unwrap();
-        assert_eq!(enrollment.fingerprint, phone.device.fingerprint());
-        alice
-            .client
-            .append_fresh(
-                log,
-                Body::DeviceAdd {
-                    device: enrollment.device,
-                },
-            )
-            .unwrap();
-        alice
-            .client
-            .run_actions(log, &alice.identities(), &[0; 32])
-            .unwrap();
-    });
 }
 
 fn web(domain: &str) -> FillRequest {
