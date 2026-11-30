@@ -34,6 +34,12 @@ pasejo server login https://pasejo.example --recipient age1yubikey1... --attesta
 
 pasejo checks the chain against Yubico's PIV anchors and refuses a file that attests another key than the recipient. The attestation is kept with the server registration and goes with every later `org create` and `org join`; passing `--attestation` to `server login` for a registered server replaces it. Enrollments made before keep the attestation they carried.
 
+`--attestation-from-yubikey` records the same chain directly: pasejo finds the connected YubiKey slot holding the recipient's key, asks the YubiKey to attest it, reads the `f9` certificate and checks the chain as it checks a file. It needs neither ykman nor a PIN, but it needs `pcscd` running and a pasejo built with the `yubikey` feature (`cargo install pasejo --features yubikey`; on Linux the build links libpcsclite, found through pkg-config). The release archives are built without it and refuse the flag with a message naming the ykman route.
+
+```shell
+pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation-from-yubikey
+```
+
 Without `--workload-token`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the device's fingerprint, which an approver compares before admitting the device to an organization. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
 
 With `--emergency`, a device that is already registered signs in with its own signing key while the server's break-glass administrator has opened an emergency window, for example during an outage of the identity provider. The session lasts at most one hour and never outlasts the window. The window admits only devices that are active in an organization, so it creates no new trust, and a new installation cannot use it.
