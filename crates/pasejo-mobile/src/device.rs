@@ -314,7 +314,7 @@ impl Inner {
 
     /// Enrolls this device in `org` unless the organization already knows
     /// it, and returns its enrollment.
-    fn enroll_once(&self, org: Id) -> Result<Enrollment, MobileError> {
+    fn enroll_once(&mut self, org: Id, genesis: Hash) -> Result<Enrollment, MobileError> {
         let status = match self.client.enrollment_status(org) {
             Ok(status) => status,
             Err(error) if error.is(ErrorCode::NotFound) => EnrollmentStatus {
@@ -325,6 +325,8 @@ impl Inner {
         };
         let status = if status.active || status.pending {
             status
+        } else if self.resume(org, genesis) {
+            self.client.enrollment_status(org)?
         } else {
             self.client.enroll(org)?;
             self.client.enrollment_status(org)?
@@ -333,6 +335,36 @@ impl Inner {
             pending: status.pending,
             active: status.active,
         })
+    }
+
+    /// Takes over the identifier of the active device that holds this
+    /// installation's keys, as one does that forgot its server and was set
+    /// up again with the same keys, and returns whether it found one. The
+    /// server identifies a session by its signing key and refuses to enroll
+    /// a key an active device holds, so without this such an installation
+    /// could not join again. A log the server does not hand out or that
+    /// does not verify against `genesis` leaves the decision to enrolling.
+    fn resume(&mut self, org: Id, genesis: Hash) -> bool {
+        let Some(user) = self.state.session.as_ref().and_then(|session| session.user) else {
+            return false;
+        };
+        let Ok(log) = self.client.fetch_log(org, None, Some(genesis)) else {
+            return false;
+        };
+        let Some(device) = log
+            .state()
+            .devices_of(user)
+            .find(|device| {
+                b64(&device.signing_key.0) == self.state.signing_key
+                    && device.recipient == self.state.recipient
+            })
+            .map(|device| device.id)
+        else {
+            return false;
+        };
+        self.state.device = device;
+        self.client.device.id = device;
+        true
     }
 
     fn remember_session(&mut self, session: &Session) {
@@ -929,7 +961,7 @@ impl Device {
         {
             return Err(MobileError::invalid(InvalidReason::OtherOrganization));
         }
-        let enrollment = inner.enroll_once(org)?;
+        let enrollment = inner.enroll_once(org, genesis)?;
         // The organization is pinned only once the server knows this device,
         // because the app takes a pinned organization to mean joined and
         // never joins again; a failed join stays retryable.

@@ -619,6 +619,20 @@ pub async fn enroll(
             "your account is deactivated in this organization",
         ));
     }
+    // A key stays with the device that first held it: once that device is
+    // revoked, the key must not come back under a new identifier.
+    if access
+        .log
+        .state()
+        .devices
+        .values()
+        .any(|device| device.record.signing_key == authed.session.signing_key)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "this signing key belonged to a revoked device; create new device keys",
+        ));
+    }
     let record = enrollment_record(&state, &authed, &access, user)?;
     if access.log.state().devices.contains_key(&record.id) {
         return Err(ApiError::new(
