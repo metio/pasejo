@@ -11,12 +11,15 @@
 
 use std::collections::BTreeSet;
 
-use pasejo_protocol::api::{ChainLink, Commit, Wrapping, WrappingUpload};
+use pasejo_protocol::api::{ChainLink, Commit, OrgSummary, UserSummary, Wrapping, WrappingUpload};
+use pasejo_protocol::encoding::Fixed;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::store::SealedObject;
 use pasejo_protocol::{Hash, Id, Millis};
 
+use crate::auth::{SessionKind, SessionRecord};
 use crate::error::ApiError;
+use crate::flows::DeviceGrant;
 
 /// A failure of the storage backend. Callers answer it with `internal`.
 #[derive(Debug, thiserror::Error)]
@@ -152,4 +155,292 @@ pub trait OrgStorage {
     /// The objects of `store` that `user` fetched, by the organization's
     /// audit events.
     async fn objects_read_by(&self, org: Id, user: Id, store: Id) -> StorageResult<BTreeSet<Id>>;
+}
+
+/// A user to create.
+#[derive(Debug, Clone, Copy)]
+pub struct NewUser<'a> {
+    pub id: Id,
+    pub issuer: &'a str,
+    pub subject: &'a str,
+    pub email: &'a str,
+    pub name: &'a str,
+    pub machine: bool,
+    pub created: Millis,
+}
+
+/// A session to create.
+#[derive(Debug, Clone, Copy)]
+pub struct NewSession<'a> {
+    pub token_hash: &'a [u8],
+    pub user: Option<Id>,
+    pub signing_key: &'a Fixed<32>,
+    pub kind: SessionKind,
+    pub created: Millis,
+    pub expires: Millis,
+}
+
+/// A device grant to create, pending until a person approves or denies it.
+#[derive(Debug, Clone, Copy)]
+pub struct NewDeviceGrant<'a> {
+    pub code_hash: &'a [u8],
+    pub user_code: &'a str,
+    pub signing_key: &'a [u8; 32],
+    pub label: &'a str,
+    pub created: Millis,
+    pub expires: Millis,
+}
+
+/// A pending device grant as the person approving it sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingGrant {
+    pub label: String,
+    pub signing_key: [u8; 32],
+}
+
+/// What an app sign-in returns to: the PKCE challenge, the redirect URI and
+/// the app's own state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppReturn {
+    pub challenge: String,
+    pub redirect: String,
+    pub state: String,
+}
+
+/// A browser sign-in through the identity provider, from its start until
+/// its callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInFlow {
+    /// The OAuth state that names the flow.
+    pub state: String,
+    pub nonce: String,
+    pub verifier: String,
+    /// `device`, `web` or `app`.
+    pub purpose: String,
+    /// The device grant a `device` flow approves.
+    pub user_code: Option<String>,
+    pub created: Millis,
+    /// Where an `app` flow returns to.
+    pub app: Option<AppReturn>,
+}
+
+/// A `device` flow whose person signed in and now decides on the grant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalFlow {
+    pub state: String,
+    pub user: Option<Id>,
+    pub user_code: Option<String>,
+    pub created: Millis,
+}
+
+/// A console sign-in waiting for the console to claim its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebLogin {
+    pub user: Id,
+    pub expires: Millis,
+}
+
+/// An app sign-in waiting for the app to exchange its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLogin {
+    pub challenge: String,
+    pub user: Id,
+    pub expires: Millis,
+}
+
+/// What [`AccountStorage::prune_expired`] deletes: rows that expired, or for
+/// flows were created, before each cutoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpiryCutoffs {
+    pub nonces: Millis,
+    pub device_grants: Millis,
+    pub flows: Millis,
+    pub web_logins: Millis,
+    pub sessions: Millis,
+}
+
+impl ExpiryCutoffs {
+    /// The cutoffs at `now`: device grants and flows are kept an hour past
+    /// their end, sessions a day.
+    #[must_use]
+    pub const fn at(now: Millis) -> Self {
+        Self {
+            nonces: now,
+            device_grants: now.saturating_sub(3_600_000),
+            flows: now.saturating_sub(3_600_000),
+            web_logins: now,
+            sessions: now.saturating_sub(86_400_000),
+        }
+    }
+}
+
+/// The storage of accounts: users, sessions, request nonces and the state
+/// of sign-ins in progress.
+#[allow(async_fn_in_trait)]
+pub trait AccountStorage {
+    /// The user an identity provider's `issuer` and `subject` name.
+    async fn user_by_identity(&self, issuer: &str, subject: &str) -> StorageResult<Option<Id>>;
+
+    /// The oldest user of `issuer` with `email`.
+    async fn user_by_email(&self, issuer: &str, email: &str) -> StorageResult<Option<Id>>;
+
+    async fn insert_user(&self, user: NewUser<'_>) -> StorageResult<()>;
+
+    /// Sets a user's email and display name.
+    async fn update_user(&self, user: Id, email: &str, name: &str) -> StorageResult<()>;
+
+    /// Links a user of `from_issuer` to the identity `issuer` and `subject`,
+    /// and sets its display name. Changes nothing when the user's issuer is
+    /// no longer `from_issuer`.
+    async fn link_user(
+        &self,
+        user: Id,
+        from_issuer: &str,
+        issuer: &str,
+        subject: &str,
+        name: &str,
+    ) -> StorageResult<()>;
+
+    /// Whether `user` belongs to `issuer`.
+    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool>;
+
+    /// Sets whether a user may sign in; answers whether the user exists.
+    async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool>;
+
+    async fn user_summary(&self, user: Id) -> StorageResult<Option<UserSummary>>;
+
+    /// Every user, oldest first.
+    async fn user_summaries(&self) -> StorageResult<Vec<UserSummary>>;
+
+    async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()>;
+
+    /// The session with the SHA-256 `token_hash` of its token.
+    async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>>;
+
+    async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()>;
+
+    /// Revokes the live sessions of `user`; answers how many.
+    async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;
+
+    /// Revokes the live sessions bound to `signing_key`; answers how many.
+    async fn revoke_sessions_of_key(&self, signing_key: &Fixed<32>) -> StorageResult<u64>;
+
+    /// Revokes the live sessions of `kind`; answers how many.
+    async fn revoke_sessions_of_kind(&self, kind: SessionKind) -> StorageResult<u64>;
+
+    /// Records a request nonce until `expires`; answers `false` when the
+    /// nonce is already recorded.
+    async fn remember_nonce(&self, nonce: &str, expires: Millis) -> StorageResult<bool>;
+
+    /// Whether a device grant holds `user_code`.
+    async fn user_code_taken(&self, user_code: &str) -> StorageResult<bool>;
+
+    async fn insert_device_grant(&self, grant: NewDeviceGrant<'_>) -> StorageResult<()>;
+
+    /// The device grant with the SHA-256 `code_hash` of its device code.
+    async fn device_grant(&self, code_hash: &[u8]) -> StorageResult<Option<DeviceGrant>>;
+
+    /// Records a poll of a device grant at `time`.
+    async fn record_grant_poll(&self, code_hash: &[u8], time: Millis) -> StorageResult<()>;
+
+    /// Marks an approved device grant consumed; answers `false` when it was
+    /// not approved, so each grant yields one session.
+    async fn consume_device_grant(&self, code_hash: &[u8]) -> StorageResult<bool>;
+
+    /// The pending device grant with `user_code` that is live at `now`.
+    async fn pending_grant(
+        &self,
+        user_code: &str,
+        now: Millis,
+    ) -> StorageResult<Option<PendingGrant>>;
+
+    /// Approves or denies the pending device grant with `user_code` for
+    /// `user`, when it is live at `now`; answers whether it was.
+    async fn decide_device_grant(
+        &self,
+        user_code: &str,
+        user: Id,
+        approved: bool,
+        now: Millis,
+    ) -> StorageResult<bool>;
+
+    async fn insert_flow(&self, flow: &SignInFlow) -> StorageResult<()>;
+
+    /// The flow with the OAuth `state` whose person has not signed in yet.
+    async fn unclaimed_flow(&self, state: &str) -> StorageResult<Option<SignInFlow>>;
+
+    /// Records the person who signed in through a flow and the approval
+    /// token of its decision page.
+    async fn claim_flow(&self, state: &str, user: Id, approval: &str) -> StorageResult<()>;
+
+    /// The flow whose decision page carries `approval`.
+    async fn flow_by_approval(&self, approval: &str) -> StorageResult<Option<ApprovalFlow>>;
+
+    async fn delete_flow(&self, state: &str) -> StorageResult<()>;
+
+    async fn insert_web_login(
+        &self,
+        cookie_hash: &[u8],
+        user: Id,
+        expires: Millis,
+    ) -> StorageResult<()>;
+
+    /// Removes and answers the console sign-in with the SHA-256
+    /// `cookie_hash` of its cookie.
+    async fn take_web_login(&self, cookie_hash: &[u8]) -> StorageResult<Option<WebLogin>>;
+
+    async fn insert_app_login(
+        &self,
+        code_hash: &[u8],
+        challenge: &str,
+        user: Id,
+        expires: Millis,
+    ) -> StorageResult<()>;
+
+    /// Removes and answers the app sign-in with the SHA-256 `code_hash` of
+    /// its code.
+    async fn take_app_login(&self, code_hash: &[u8]) -> StorageResult<Option<AppLogin>>;
+
+    /// Deletes what expired before the cutoffs.
+    async fn prune_expired(&self, cutoffs: ExpiryCutoffs) -> StorageResult<()>;
+}
+
+/// The storage shared by every organization: which organizations exist,
+/// which an account belongs to, and server-wide settings.
+#[allow(async_fn_in_trait)]
+pub trait Directory {
+    /// Every organization, oldest first.
+    async fn orgs(&self) -> StorageResult<Vec<OrgSummary>>;
+
+    async fn org_exists(&self, org: Id) -> StorageResult<bool>;
+
+    /// The organizations `user` asked to join and is not yet decided on.
+    async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>>;
+
+    /// When the emergency window closes, as the operator last set it; zero
+    /// or a past time when it is closed.
+    async fn emergency_until(&self) -> StorageResult<Option<Millis>>;
+
+    async fn set_emergency_until(&self, until: Millis) -> StorageResult<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants_and_flows_outlive_their_end_by_an_hour_and_sessions_by_a_day() {
+        let now = 100_000_000;
+        assert_eq!(
+            ExpiryCutoffs::at(now),
+            ExpiryCutoffs {
+                nonces: now,
+                device_grants: now - 3_600_000,
+                flows: now - 3_600_000,
+                web_logins: now,
+                sessions: now - 86_400_000,
+            }
+        );
+        assert_eq!(ExpiryCutoffs::at(0).sessions, 0);
+    }
 }

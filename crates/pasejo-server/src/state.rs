@@ -8,17 +8,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, bail};
-use ed25519_dalek::SigningKey;
-use hkdf::Hkdf;
+use anyhow::Context;
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::crypto::Key;
-use pasejo_protocol::encoding::unb64;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Hash, Id, Millis};
+pub use pasejo_server_core::keys::ServerKeys;
 pub use pasejo_server_core::parse_id;
-use sha2::Sha256;
 use sqlx::Row;
 use tokio::sync::{Notify, RwLock};
 use zeroize::Zeroizing;
@@ -29,45 +25,18 @@ use crate::db::{self, Db};
 use crate::error::{ApiError, ApiResult, is_unique_violation};
 use crate::jwt::JwksCache;
 
-/// Keys derived from the server's master key.
-pub struct ServerKeys {
-    pub checkpoint: SigningKey,
-    pub totp: Key,
-}
-
-impl ServerKeys {
-    #[must_use]
-    pub fn derive(master: &[u8; 32]) -> Self {
-        let hkdf = Hkdf::<Sha256>::new(None, master);
-        let mut checkpoint = Zeroizing::new([0u8; 32]);
-        let mut totp = [0u8; 32];
-        // Both outputs are 32 bytes, far below HKDF's limit.
-        let _ = hkdf.expand(b"pasejo-server checkpoint v1", checkpoint.as_mut());
-        let _ = hkdf.expand(b"pasejo-server totp v1", &mut totp);
-        Self {
-            checkpoint: SigningKey::from_bytes(&checkpoint),
-            totp: Key(totp),
-        }
-    }
-
-    /// Reads the master key file: 32 bytes as base64url text.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the file is missing or does not hold 32 bytes.
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let text = Zeroizing::new(
-            std::fs::read_to_string(path)
-                .with_context(|| format!("cannot read master key {}", path.display()))?,
-        );
-        let bytes = Zeroizing::new(
-            unb64(text.trim()).map_err(|_| anyhow::anyhow!("master key is not base64url"))?,
-        );
-        let Ok(master) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            bail!("master key must hold 32 bytes");
-        };
-        Ok(Self::derive(&master))
-    }
+/// Reads the master key file, 32 bytes as base64url text, and derives the
+/// server's keys from it.
+///
+/// # Errors
+///
+/// Fails when the file is missing or does not hold 32 bytes.
+pub fn load_keys(path: &Path) -> anyhow::Result<ServerKeys> {
+    let text = Zeroizing::new(
+        std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read master key {}", path.display()))?,
+    );
+    ServerKeys::parse(&text)
 }
 
 /// Who is behind a request, for audit events.
@@ -476,17 +445,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn server_keys_are_deterministic_and_distinct() {
-        let first = ServerKeys::derive(&[7; 32]);
-        let second = ServerKeys::derive(&[7; 32]);
-        let other = ServerKeys::derive(&[8; 32]);
-        assert_eq!(first.checkpoint.to_bytes(), second.checkpoint.to_bytes());
-        assert_eq!(first.totp.0, second.totp.0);
-        assert_ne!(first.checkpoint.to_bytes(), other.checkpoint.to_bytes());
-        assert_ne!(first.checkpoint.to_bytes(), first.totp.0);
-    }
-
-    #[test]
     fn master_key_files_must_hold_32_bytes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("key");
@@ -495,12 +453,12 @@ mod tests {
             format!("{}\n", pasejo_protocol::encoding::b64(&[1; 32])),
         )
         .unwrap();
-        assert!(ServerKeys::load(&path).is_ok());
+        assert!(load_keys(&path).is_ok());
         std::fs::write(&path, pasejo_protocol::encoding::b64(&[1; 16])).unwrap();
-        assert!(ServerKeys::load(&path).is_err());
+        assert!(load_keys(&path).is_err());
         std::fs::write(&path, "not base64!").unwrap();
-        assert!(ServerKeys::load(&path).is_err());
-        assert!(ServerKeys::load(&directory.path().join("missing")).is_err());
+        assert!(load_keys(&path).is_err());
+        assert!(load_keys(&directory.path().join("missing")).is_err());
     }
 
     #[test]

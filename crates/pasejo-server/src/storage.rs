@@ -3,6 +3,9 @@
 
 //! The sqlx backend of the storage traits, on SQLite or PostgreSQL.
 
+mod accounts;
+mod directory;
+
 use std::collections::BTreeSet;
 
 use pasejo_protocol::api::{ChainLink, Wrapping, WrappingUpload};

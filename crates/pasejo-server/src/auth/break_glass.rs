@@ -17,11 +17,11 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use pasejo_protocol::api::{
-    BreakGlassLogin, BreakGlassToken, EmergencyState, EmergencyWindow, ErrorCode, OrgList,
-    OrgSummary, Users,
+    BreakGlassLogin, BreakGlassToken, EmergencyState, EmergencyWindow, ErrorCode, OrgList, Users,
 };
 use pasejo_protocol::crypto::{open, seal};
 use pasejo_protocol::encoding::random;
+use pasejo_server_core::storage::{AccountStorage, Directory};
 use sqlx::Row;
 use zeroize::Zeroizing;
 
@@ -275,20 +275,11 @@ pub async fn emergency(
     } else {
         state.now() + request.duration
     };
-    let db = &state.db;
-    sqlx::query(db.sql("DELETE FROM settings WHERE name = $1"))
-        .bind("emergency_until")
-        .execute(db.pool())
-        .await?;
-    sqlx::query(db.sql("INSERT INTO settings (name, value) VALUES ($1, $2)"))
-        .bind("emergency_until")
-        .bind(until.to_string())
-        .execute(db.pool())
-        .await?;
+    state.db.set_emergency_until(until).await?;
     if until == 0 {
-        sqlx::query(db.sql("UPDATE sessions SET revoked = 1 WHERE kind = $1"))
-            .bind(SessionKind::Emergency.label())
-            .execute(db.pool())
+        state
+            .db
+            .revoke_sessions_of_kind(SessionKind::Emergency)
             .await?;
     }
     audit::record(
@@ -319,18 +310,7 @@ pub async fn list_users(State(state): State<AppState>, authed: Authed) -> ApiRes
 /// `GET /v1/break-glass/orgs`
 pub async fn list_orgs(State(state): State<AppState>, authed: Authed) -> ApiResult<Json<OrgList>> {
     authed.require_break_glass()?;
-    let rows = sqlx::query("SELECT id, name FROM orgs ORDER BY created")
-        .fetch_all(state.db.pool())
-        .await?;
-    let orgs = rows
-        .iter()
-        .map(|row| {
-            Ok(OrgSummary {
-                id: db::id(row, "id")?,
-                name: row.try_get("name")?,
-            })
-        })
-        .collect::<ApiResult<Vec<_>>>()?;
+    let orgs = state.db.orgs().await?;
     audit::record(&state, Some(&authed.ctx), Event::ok("break-glass.orgs")).await?;
     Ok(Json(OrgList { orgs }))
 }

@@ -5,7 +5,6 @@
 //! the console's cookie exchange, workload tokens and the emergency window.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -20,25 +19,27 @@ use pasejo_protocol::api::{
     purpose,
 };
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256, unb64};
+pub use pasejo_server_core::flows::key_fingerprint;
+use pasejo_server_core::flows::{
+    FLOW_LIFETIME, GRANT_LIFETIME, POLL_INTERVAL, Poll, normalize_user_code, pkce_challenge, poll,
+    unreserved, used, user_code, valid_verifier,
+};
+use pasejo_server_core::storage::{
+    AccountStorage, AppReturn, Directory, NewDeviceGrant, PendingGrant, SignInFlow,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use sqlx::Row;
 
 use super::{
     Authed, EMERGENCY_LIFETIME, PERSON_LIFETIME, SessionKind, check_claim, create_session,
 };
 use crate::audit::{self, Event};
-use crate::db::{self, to_i64};
 use crate::error::{ApiError, ApiResult};
 use crate::html::{escape, message, page};
 use crate::state::{AppState, RequestCtx};
 use crate::users;
 
-const GRANT_LIFETIME: u64 = 600_000;
-const POLL_INTERVAL: u64 = 5_000;
-const FLOW_LIFETIME: u64 = 600_000;
 const WEB_COOKIE: &str = "pasejo_web";
-const USER_CODE_ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
 
 /// Parses a JSON request body into a stable error on failure.
 ///
@@ -67,48 +68,6 @@ pub fn limit(state: &AppState, ctx: &RequestCtx, bucket: &'static str) -> ApiRes
     }
 }
 
-/// The fingerprint shown for a signing key during a device grant: the
-/// first 20 bytes of its SHA-256 in five groups of eight hex digits.
-#[must_use]
-pub fn key_fingerprint(key: &[u8; 32]) -> String {
-    let digest = sha256(key);
-    let mut text = String::new();
-    for (index, byte) in digest[..20].iter().enumerate() {
-        if index > 0 && index % 4 == 0 {
-            text.push(' ');
-        }
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}
-
-fn user_code() -> String {
-    let bytes = random::<8>();
-    let mut code = String::with_capacity(9);
-    for (index, byte) in bytes.iter().enumerate() {
-        if index == 4 {
-            code.push('-');
-        }
-        code.push(char::from(
-            USER_CODE_ALPHABET[usize::from(*byte) % USER_CODE_ALPHABET.len()],
-        ));
-    }
-    code
-}
-
-fn normalize_user_code(text: &str) -> String {
-    let letters: String = text
-        .chars()
-        .filter(char::is_ascii_alphabetic)
-        .map(|character| character.to_ascii_uppercase())
-        .collect();
-    if letters.len() == 8 {
-        format!("{}-{}", &letters[..4], &letters[4..])
-    } else {
-        letters
-    }
-}
-
 /// `POST /v1/auth/device`
 pub async fn device(
     State(state): State<AppState>,
@@ -133,26 +92,20 @@ pub async fn device(
     let now = state.now();
     let code = loop {
         let code = user_code();
-        let taken = sqlx::query(
-            state
-                .db
-                .sql("SELECT 1 AS taken FROM device_grants WHERE user_code = $1"),
-        )
-        .bind(code.clone())
-        .fetch_optional(state.db.pool())
-        .await?;
-        if taken.is_none() {
+        if !state.db.user_code_taken(&code).await? {
             break code;
         }
     };
-    sqlx::query(state.db.sql("INSERT INTO device_grants (code_hash, user_code, signing_key, label, created, expires, user_id, status, last_poll) VALUES ($1, $2, $3, $4, $5, $6, NULL, 'pending', 0)"))
-        .bind(sha256(device_code.as_bytes()).to_vec())
-        .bind(code.clone())
-        .bind(request.signing_key.0.to_vec())
-        .bind(label.to_owned())
-        .bind(to_i64(now))
-        .bind(to_i64(now + GRANT_LIFETIME))
-        .execute(state.db.pool())
+    state
+        .db
+        .insert_device_grant(NewDeviceGrant {
+            code_hash: &sha256(device_code.as_bytes()),
+            user_code: &code,
+            signing_key: &request.signing_key.0,
+            label,
+            created: now,
+            expires: now + GRANT_LIFETIME,
+        })
         .await?;
     audit::record(
         &state,
@@ -180,62 +133,20 @@ pub async fn token(
     let request: TokenRequest = parse(&body)?;
     let now = state.now();
     let claim = check_claim(&request.claim, purpose::DEVICE, now)?;
-    let hash = sha256(claim.value.as_bytes()).to_vec();
-    let row = sqlx::query(state.db.sql("SELECT signing_key, expires, user_id, status, last_poll FROM device_grants WHERE code_hash = $1"))
-        .bind(hash.clone())
-        .fetch_optional(state.db.pool())
+    let hash = sha256(claim.value.as_bytes());
+    let grant = state
+        .db
+        .device_grant(&hash)
         .await?
         .ok_or_else(|| ApiError::new(ErrorCode::ExpiredToken, "unknown device code"))?;
-    if db::bytes32(&row, "signing_key")? != claim.signing_key.0 {
-        return Err(ApiError::new(
-            ErrorCode::InvalidProof,
-            "the claim is signed by another key",
-        ));
-    }
-    if db::uint(&row, "expires")? <= now {
-        return Err(ApiError::new(
-            ErrorCode::ExpiredToken,
-            "the device code expired",
-        ));
-    }
-    let status: String = row.try_get("status")?;
-    match status.as_str() {
-        "pending" => {
-            let last_poll = db::uint(&row, "last_poll")?;
-            sqlx::query(
-                state
-                    .db
-                    .sql("UPDATE device_grants SET last_poll = $1 WHERE code_hash = $2"),
-            )
-            .bind(to_i64(now))
-            .bind(hash)
-            .execute(state.db.pool())
-            .await?;
-            if now.saturating_sub(last_poll) < POLL_INTERVAL {
-                Err(ApiError::new(ErrorCode::SlowDown, "poll less often"))
-            } else {
-                Err(ApiError::new(
-                    ErrorCode::AuthorizationPending,
-                    "waiting for approval",
-                ))
-            }
+    match poll(&grant, &claim.signing_key.0, now)? {
+        Poll::Pending { slow_down } => {
+            state.db.record_grant_poll(&hash, now).await?;
+            Err(Poll::pending_error(slow_down))
         }
-        "denied" => Err(ApiError::new(
-            ErrorCode::AccessDenied,
-            "the sign-in was denied",
-        )),
-        "approved" => {
-            let user = db::optional_id(&row, "user_id")?.ok_or_else(ApiError::internal)?;
-            let consumed = sqlx::query(state.db.sql("UPDATE device_grants SET status = 'consumed' WHERE code_hash = $1 AND status = 'approved'"))
-                .bind(hash)
-                .execute(state.db.pool())
-                .await?
-                .rows_affected();
-            if consumed == 0 {
-                return Err(ApiError::new(
-                    ErrorCode::ExpiredToken,
-                    "the device code was used",
-                ));
+        Poll::Approved(user) => {
+            if !state.db.consume_device_grant(&hash).await? {
+                return Err(used());
             }
             crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
             let (token, expires) = create_session(
@@ -260,19 +171,7 @@ pub async fn token(
                 user: Some(user),
             }))
         }
-        _ => Err(ApiError::new(
-            ErrorCode::ExpiredToken,
-            "the device code was used",
-        )),
     }
-}
-
-/// What an app sign-in returns to: the PKCE challenge, the redirect URI and
-/// the app's own state.
-struct AppReturn {
-    challenge: String,
-    redirect: String,
-    state: String,
 }
 
 async fn start_flow(
@@ -291,32 +190,23 @@ async fn start_flow(
             "the identity provider is unavailable",
         )
     })?;
-    let (challenge, redirect, app_state) = app.map_or((None, None, None), |app| {
-        (Some(app.challenge), Some(app.redirect), Some(app.state))
-    });
-    sqlx::query(state.db.sql("INSERT INTO oidc_flows (state, nonce, verifier, purpose, user_code, created, user_id, approval, app_challenge, app_redirect, app_state) VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7, $8, $9)"))
-        .bind(flow.state)
-        .bind(flow.nonce)
-        .bind(flow.verifier)
-        .bind(purpose.to_owned())
-        .bind(user_code)
-        .bind(to_i64(state.now()))
-        .bind(challenge)
-        .bind(redirect)
-        .bind(app_state)
-        .execute(state.db.pool())
+    state
+        .db
+        .insert_flow(&SignInFlow {
+            state: flow.state,
+            nonce: flow.nonce,
+            verifier: flow.verifier,
+            purpose: purpose.to_owned(),
+            user_code,
+            created: state.now(),
+            app,
+        })
         .await?;
     Ok(Redirect::to(&flow.url).into_response())
 }
 
-async fn pending_grant(state: &AppState, user_code: &str) -> ApiResult<Option<(String, [u8; 32])>> {
-    let row = sqlx::query(state.db.sql("SELECT label, signing_key FROM device_grants WHERE user_code = $1 AND status = 'pending' AND expires > $2"))
-        .bind(user_code.to_owned())
-        .bind(to_i64(state.now()))
-        .fetch_optional(state.db.pool())
-        .await?;
-    row.map(|row| Ok((row.try_get("label")?, db::bytes32(&row, "signing_key")?)))
-        .transpose()
+async fn pending_grant(state: &AppState, user_code: &str) -> ApiResult<Option<PendingGrant>> {
+    Ok(state.db.pending_grant(user_code, state.now()).await?)
 }
 
 /// `GET /auth/verify`
@@ -371,20 +261,6 @@ pub async fn web_start(State(state): State<AppState>) -> Response {
             &error.message,
         ),
     }
-}
-
-/// Whether `value` is 1 to `max` characters of the URL-safe set RFC 3986
-/// calls unreserved.
-fn unreserved(value: &str, max: usize) -> bool {
-    (1..=max).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
-}
-
-/// The S256 challenge of a PKCE `verifier` (RFC 7636).
-fn pkce_challenge(verifier: &str) -> String {
-    b64(&sha256(verifier.as_bytes()))
 }
 
 fn app_return(state: &AppState, query: &HashMap<String, String>) -> ApiResult<AppReturn> {
@@ -472,19 +348,23 @@ async fn finish_callback(
     let code = query
         .get("code")
         .ok_or_else(|| ApiError::bad_request("missing code"))?;
-    let row = sqlx::query(state.db.sql("SELECT nonce, verifier, purpose, user_code, created, app_challenge, app_redirect, app_state FROM oidc_flows WHERE state = $1 AND user_id IS NULL"))
-        .bind(flow_state.clone())
-        .fetch_optional(state.db.pool())
+    let flow = state
+        .db
+        .unclaimed_flow(flow_state)
         .await?
         .ok_or_else(|| ApiError::bad_request("unknown or used sign-in state"))?;
     let now = state.now();
-    if db::uint(&row, "created")? + FLOW_LIFETIME <= now {
+    if flow.created + FLOW_LIFETIME <= now {
         return Err(ApiError::bad_request("the sign-in took too long"));
     }
-    let nonce: String = row.try_get("nonce")?;
-    let verifier: String = row.try_get("verifier")?;
-    let purpose: String = row.try_get("purpose")?;
-    let user_code: Option<String> = row.try_get("user_code")?;
+    let SignInFlow {
+        nonce,
+        verifier,
+        purpose,
+        user_code,
+        app,
+        ..
+    } = flow;
     let oidc = state.oidc.as_ref().ok_or_else(ApiError::internal)?;
     let identity = oidc
         .finish(code, &verifier, &nonce, now)
@@ -499,10 +379,7 @@ async fn finish_callback(
         .await?
         .is_some_and(|summary| summary.active);
     if !active {
-        sqlx::query(state.db.sql("DELETE FROM oidc_flows WHERE state = $1"))
-            .bind(flow_state.clone())
-            .execute(state.db.pool())
-            .await?;
+        state.db.delete_flow(flow_state).await?;
         return Err(ApiError::forbidden("this account is suspended"));
     }
     audit::record(
@@ -514,20 +391,14 @@ async fn finish_callback(
     match purpose.as_str() {
         "device" => {
             let user_code = user_code.ok_or_else(ApiError::internal)?;
-            let (label, key) = pending_grant(state, &user_code)
+            let PendingGrant {
+                label,
+                signing_key: key,
+            } = pending_grant(state, &user_code)
                 .await?
                 .ok_or_else(|| ApiError::bad_request("the device code expired"))?;
             let approval = b64(&random::<24>());
-            sqlx::query(
-                state
-                    .db
-                    .sql("UPDATE oidc_flows SET user_id = $1, approval = $2 WHERE state = $3"),
-            )
-            .bind(user.to_string())
-            .bind(approval.clone())
-            .bind(flow_state.clone())
-            .execute(state.db.pool())
-            .await?;
+            state.db.claim_flow(flow_state, user, &approval).await?;
             Ok(page(
                 StatusCode::OK,
                 "Approve this device?",
@@ -545,21 +416,12 @@ async fn finish_callback(
             ))
         }
         "web" => {
-            sqlx::query(state.db.sql("DELETE FROM oidc_flows WHERE state = $1"))
-                .bind(flow_state.clone())
-                .execute(state.db.pool())
-                .await?;
+            state.db.delete_flow(flow_state).await?;
             let cookie = b64(&random::<32>());
-            sqlx::query(
-                state.db.sql(
-                    "INSERT INTO web_logins (cookie_hash, user_id, expires) VALUES ($1, $2, $3)",
-                ),
-            )
-            .bind(sha256(cookie.as_bytes()).to_vec())
-            .bind(user.to_string())
-            .bind(to_i64(now + FLOW_LIFETIME))
-            .execute(state.db.pool())
-            .await?;
+            state
+                .db
+                .insert_web_login(&sha256(cookie.as_bytes()), user, now + FLOW_LIFETIME)
+                .await?;
             let secure = if state.config.https() { "; Secure" } else { "" };
             let mut response = Redirect::to("/console/").into_response();
             response.headers_mut().insert(
@@ -572,26 +434,21 @@ async fn finish_callback(
             Ok(response)
         }
         "app" => {
-            sqlx::query(state.db.sql("DELETE FROM oidc_flows WHERE state = $1"))
-                .bind(flow_state.clone())
-                .execute(state.db.pool())
-                .await?;
-            let challenge: String = row
-                .try_get::<Option<String>, _>("app_challenge")?
-                .ok_or_else(ApiError::internal)?;
-            let redirect: String = row
-                .try_get::<Option<String>, _>("app_redirect")?
-                .ok_or_else(ApiError::internal)?;
-            let app_state: String = row
-                .try_get::<Option<String>, _>("app_state")?
-                .ok_or_else(ApiError::internal)?;
+            state.db.delete_flow(flow_state).await?;
+            let AppReturn {
+                challenge,
+                redirect,
+                state: app_state,
+            } = app.ok_or_else(ApiError::internal)?;
             let code = b64(&random::<32>());
-            sqlx::query(state.db.sql("INSERT INTO app_logins (code_hash, challenge, user_id, expires) VALUES ($1, $2, $3, $4)"))
-                .bind(sha256(code.as_bytes()).to_vec())
-                .bind(challenge)
-                .bind(user.to_string())
-                .bind(to_i64(now + FLOW_LIFETIME))
-                .execute(state.db.pool())
+            state
+                .db
+                .insert_app_login(
+                    &sha256(code.as_bytes()),
+                    &challenge,
+                    user,
+                    now + FLOW_LIFETIME,
+                )
                 .await?;
             let separator = if redirect.contains('?') { '&' } else { '?' };
             Ok(Redirect::to(&format!(
@@ -631,37 +488,23 @@ pub async fn approve(
 }
 
 async fn finish_approval(state: &AppState, ctx: &RequestCtx, form: &Approval) -> ApiResult<bool> {
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT state, user_id, user_code, created FROM oidc_flows WHERE approval = $1"),
-    )
-    .bind(form.approval.clone())
-    .fetch_optional(state.db.pool())
-    .await?
-    .ok_or_else(|| ApiError::bad_request("unknown or used approval"))?;
-    let flow_state: String = row.try_get("state")?;
-    sqlx::query(state.db.sql("DELETE FROM oidc_flows WHERE state = $1"))
-        .bind(flow_state)
-        .execute(state.db.pool())
-        .await?;
-    if db::uint(&row, "created")? + FLOW_LIFETIME <= state.now() {
+    let flow = state
+        .db
+        .flow_by_approval(&form.approval)
+        .await?
+        .ok_or_else(|| ApiError::bad_request("unknown or used approval"))?;
+    state.db.delete_flow(&flow.state).await?;
+    if flow.created + FLOW_LIFETIME <= state.now() {
         return Err(ApiError::bad_request("the approval took too long"));
     }
-    let user = db::optional_id(&row, "user_id")?.ok_or_else(ApiError::internal)?;
-    let user_code: String = row
-        .try_get::<Option<String>, _>("user_code")?
-        .ok_or_else(ApiError::internal)?;
+    let user = flow.user.ok_or_else(ApiError::internal)?;
+    let user_code = flow.user_code.ok_or_else(ApiError::internal)?;
     let approved = form.decision == "approve";
-    let updated = sqlx::query(state.db.sql("UPDATE device_grants SET status = $1, user_id = $2 WHERE user_code = $3 AND status = 'pending' AND expires > $4"))
-        .bind(if approved { "approved" } else { "denied" })
-        .bind(user.to_string())
-        .bind(user_code)
-        .bind(to_i64(state.now()))
-        .execute(state.db.pool())
+    if !state
+        .db
+        .decide_device_grant(&user_code, user, approved, state.now())
         .await?
-        .rows_affected();
-    if updated == 0 {
+    {
         return Err(ApiError::bad_request("the device code expired"));
     }
     ctx.set_user(Some(user), SessionKind::Person.label());
@@ -702,28 +545,15 @@ pub async fn web(
     let claim = check_claim(&request.claim, purpose::WEB, now)?;
     let value =
         cookie(&headers, WEB_COOKIE).ok_or_else(|| ApiError::unauthorized("no console sign-in"))?;
-    let hash = sha256(value.as_bytes()).to_vec();
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT user_id, expires FROM web_logins WHERE cookie_hash = $1"),
-    )
-    .bind(hash.clone())
-    .fetch_optional(state.db.pool())
-    .await?
-    .ok_or_else(|| ApiError::unauthorized("unknown console sign-in"))?;
-    sqlx::query(
-        state
-            .db
-            .sql("DELETE FROM web_logins WHERE cookie_hash = $1"),
-    )
-    .bind(hash)
-    .execute(state.db.pool())
-    .await?;
-    if db::uint(&row, "expires")? <= now {
+    let login = state
+        .db
+        .take_web_login(&sha256(value.as_bytes()))
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("unknown console sign-in"))?;
+    if login.expires <= now {
         return Err(ApiError::unauthorized("the console sign-in expired"));
     }
-    let user = db::id(&row, "user_id")?;
+    let user = login.user;
     crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
@@ -761,34 +591,24 @@ pub async fn app(
     let claim = check_claim(&request.claim, purpose::APP, now)?;
     let verifier = request
         .verifier
-        .filter(|verifier| verifier.len() >= 43 && unreserved(verifier, 128))
+        .filter(|verifier| valid_verifier(verifier))
         .ok_or_else(|| {
             ApiError::bad_request("the verifier must be 43 to 128 URL-safe characters")
         })?;
-    let hash = sha256(claim.value.as_bytes()).to_vec();
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT challenge, user_id, expires FROM app_logins WHERE code_hash = $1"),
-    )
-    .bind(hash.clone())
-    .fetch_optional(state.db.pool())
-    .await?
-    .ok_or_else(|| ApiError::unauthorized("unknown or used app sign-in"))?;
-    sqlx::query(state.db.sql("DELETE FROM app_logins WHERE code_hash = $1"))
-        .bind(hash)
-        .execute(state.db.pool())
-        .await?;
-    if db::uint(&row, "expires")? <= now {
+    let login = state
+        .db
+        .take_app_login(&sha256(claim.value.as_bytes()))
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("unknown or used app sign-in"))?;
+    if login.expires <= now {
         return Err(ApiError::unauthorized("the app sign-in expired"));
     }
-    let challenge: String = row.try_get("challenge")?;
-    if pkce_challenge(&verifier) != challenge {
+    if pkce_challenge(&verifier) != login.challenge {
         return Err(ApiError::unauthorized(
             "the verifier does not match the challenge",
         ));
     }
-    let user = db::id(&row, "user_id")?;
+    let user = login.user;
     crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
@@ -906,14 +726,7 @@ pub async fn workload(
 ///
 /// Fails when the database does.
 pub async fn emergency_until(state: &AppState) -> ApiResult<Option<u64>> {
-    let row = sqlx::query(state.db.sql("SELECT value FROM settings WHERE name = $1"))
-        .bind("emergency_until")
-        .fetch_optional(state.db.pool())
-        .await?;
-    let until = row
-        .map(|row| row.try_get::<String, _>("value"))
-        .transpose()?
-        .and_then(|value| value.parse::<u64>().ok());
+    let until = state.db.emergency_until().await?;
     Ok(until.filter(|until| *until > state.now()))
 }
 
@@ -966,12 +779,8 @@ pub async fn emergency(
 
 /// The user owning an active device with `key` in some organization.
 async fn device_user(state: &AppState, key: &Fixed<32>) -> ApiResult<Option<Id>> {
-    let rows = sqlx::query("SELECT id FROM orgs")
-        .fetch_all(state.db.pool())
-        .await?;
-    for row in rows {
-        let org = db::id(&row, "id")?;
-        let log = state.logs.get(&state.db, org).await?;
+    for org in state.db.orgs().await? {
+        let log = state.logs.get(&state.db, org.id).await?;
         if let Some(device) = log
             .state()
             .devices
@@ -986,14 +795,7 @@ async fn device_user(state: &AppState, key: &Fixed<32>) -> ApiResult<Option<Id>>
 
 /// `POST /v1/auth/logout`
 pub async fn logout(State(state): State<AppState>, authed: Authed) -> ApiResult<StatusCode> {
-    sqlx::query(
-        state
-            .db
-            .sql("UPDATE sessions SET revoked = 1 WHERE token_hash = $1"),
-    )
-    .bind(authed.session.token_hash.clone())
-    .execute(state.db.pool())
-    .await?;
+    state.db.revoke_session(&authed.session.token_hash).await?;
     audit::record(&state, Some(&authed.ctx), Event::ok("auth.logout")).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1001,34 +803,6 @@ pub async fn logout(State(state): State<AppState>, authed: Authed) -> ApiResult<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn user_codes_use_the_unambiguous_alphabet() {
-        for _ in 0..100 {
-            let code = user_code();
-            assert_eq!(code.len(), 9);
-            assert_eq!(&code[4..5], "-");
-            assert!(
-                code.chars()
-                    .filter(|c| *c != '-')
-                    .all(|c| USER_CODE_ALPHABET.contains(&(c as u8)))
-            );
-        }
-    }
-
-    #[test]
-    fn typed_user_codes_are_normalized() {
-        assert_eq!(normalize_user_code("bcdf ghjk"), "BCDF-GHJK");
-        assert_eq!(normalize_user_code("BCDF-GHJK"), "BCDF-GHJK");
-        assert_eq!(normalize_user_code("bcd"), "BCD");
-    }
-
-    #[test]
-    fn key_fingerprints_have_five_groups() {
-        let fingerprint = key_fingerprint(&[1; 32]);
-        assert_eq!(fingerprint.split(' ').count(), 5);
-        assert!(fingerprint.split(' ').all(|group| group.len() == 8));
-    }
 
     #[test]
     fn cookies_are_found_among_others() {
