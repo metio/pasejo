@@ -259,6 +259,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -286,6 +288,46 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - name: Build Code
         run: cargo build --release --target ${{ matrix.target }}
+      - name: Upload the Windows binary
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-exe-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/pasejo.exe
+          if-no-files-found: error
+          retention-days: 1
+  # Runs each Windows release binary, built as the release builds it, on a
+  # runner of its architecture: file stores, secrets, exec, and the
+  # native-messaging host started through the .cmd wrapper that
+  # install-manifest writes for Chrome, Edge and Firefox. What still needs a
+  # person is listed in docs/windows-verification-checklist.md.
+  windows-e2e:
+    name: Windows end-to-end ${{ matrix.target }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-pc-windows-gnu
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-exe-${{ matrix.target }}
+          path: exe
+      - name: Run pasejo.exe end-to-end
+        shell: pwsh
+        run: ./dev/verify-windows-e2e.ps1 -Binary exe/pasejo.exe
   # The web extension's Playwright suite against the host built from this
   # commit, so a protocol change the extension does not follow fails here.
   # The extension's own CI runs the suite against the released host.
@@ -350,7 +392,7 @@ jobs:
           if-no-files-found: ignore
   verify:
     name: Verify
-    needs: [check, server, wasm, git, container, build, web-extension-e2e]
+    needs: [check, server, wasm, git, container, build, windows-e2e, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
