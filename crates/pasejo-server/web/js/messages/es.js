@@ -23,7 +23,7 @@ export default {
   "org-automatic-approval": "Esta organización aprueba los dispositivos automáticamente: un dispositivo con claves completas que ejecuta pasejo org actions --run añade cada dispositivo que inscribe un miembro, sin que nadie compare su huella. Un servidor o proveedor de identidad comprometido puede entonces inscribir un dispositivo propio y recibir las claves de los almacenes. Revisa los dispositivos con regularidad.",
   "org-offline-reads": "Esta organización permite lecturas sin conexión: los dispositivos pueden guardar una copia de los secretos y leerla sin el servidor. Esa lectura llega al registro de auditoría solo cuando el dispositivo la informa al volver a conectarse; un dispositivo perdido o comprometido no informa nada, y quitar a un miembro deja las copias en sus dispositivos.",
   "confirm-title": "Compara la huella de la organización",
-  "confirm-intro": "Antes de que este navegador confíe en {org}, compara esta huella con la que te muestre un administrador, por ejemplo con pasejo org list. Continúa solo si coinciden.",
+  "confirm-intro": "Antes de que este navegador confíe en {org}, compara esta huella con la que te muestre un administrador, por ejemplo con pasejo server status. Continúa solo si coinciden.",
   "confirm-button": "Las huellas coinciden",
   "cancel": "Cancelar",
   "pending-title": "Esperando aprobación",

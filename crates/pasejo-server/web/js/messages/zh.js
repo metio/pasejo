@@ -23,7 +23,7 @@ export default {
   "org-automatic-approval": "此组织自动批准设备：运行 pasejo org actions --run 且拥有完整密钥的设备会添加成员注册的每台设备，而无人比较其指纹。被攻破的服务器或身份提供商随后可以注册自己的设备并获得存储密钥。请定期检查设备。",
   "org-offline-reads": "此组织允许离线读取：设备可以保留机密的副本并在没有服务器的情况下读取。这种读取只有在设备重新连接后报告时才会进入审计日志；丢失或被入侵的设备不会报告任何内容，移除成员后其设备上的副本仍会保留。",
   "confirm-title": "比较组织指纹",
-  "confirm-intro": "在此浏览器信任 {org} 之前，请将此指纹与管理员给你看的指纹进行比较，例如使用 pasejo org list。只有一致时才继续。",
+  "confirm-intro": "在此浏览器信任 {org} 之前，请将此指纹与管理员给你看的指纹进行比较，例如使用 pasejo server status。只有一致时才继续。",
   "confirm-button": "指纹一致",
   "cancel": "取消",
   "pending-title": "等待批准",
