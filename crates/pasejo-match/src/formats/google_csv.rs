@@ -21,6 +21,8 @@
 
 use zeroize::Zeroizing;
 
+pub use super::csv_file::Error;
+use super::csv_file::{self, Header};
 use crate::entry::Entry;
 
 const URL_COLUMNS: &[&str] = &["url", "website", "origin", "hostname", "login_uri"];
@@ -31,85 +33,25 @@ const NOTE_COLUMNS: &[&str] = &["note", "notes", "comment", "comments"];
 const NAME_COLUMN: &str = "name";
 const HEADER: &str = "name,url,username,password,note\n";
 
-/// Why a file cannot be read.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Error {
-    /// The file is not CSV, or not UTF-8; carries the parser's message.
-    Unreadable(String),
-    /// A required column is missing from the header.
-    MissingColumn(&'static str),
-    /// A required column appears more than once in the header.
-    DuplicateColumn(&'static str),
-}
-
-#[derive(Default)]
 struct Columns {
     name: Option<usize>,
-    url: Option<usize>,
-    username: Option<usize>,
-    password: Option<usize>,
-    note: Option<(usize, usize)>,
+    url: usize,
+    username: usize,
+    password: usize,
+    note: Option<usize>,
 }
 
 impl Columns {
-    fn from_header(header: &csv::StringRecord) -> Result<Self, Error> {
-        let mut columns = Self::default();
-        for (index, raw) in header.iter().enumerate() {
-            let name = raw.trim().to_ascii_lowercase();
-            let slot = if URL_COLUMNS.contains(&name.as_str()) {
-                Some((&mut columns.url, "url"))
-            } else if USERNAME_COLUMNS.contains(&name.as_str()) {
-                Some((&mut columns.username, "username"))
-            } else if PASSWORD_COLUMNS.contains(&name.as_str()) {
-                Some((&mut columns.password, "password"))
-            } else {
-                None
-            };
-            if let Some((slot, label)) = slot {
-                if slot.replace(index).is_some() {
-                    return Err(Error::DuplicateColumn(label));
-                }
-            } else if let Some(priority) = NOTE_COLUMNS.iter().position(|note| *note == name) {
-                if columns.note.is_none_or(|(_, current)| priority < current) {
-                    columns.note = Some((index, priority));
-                }
-            } else if name == NAME_COLUMN && columns.name.is_none() {
-                columns.name = Some(index);
-            }
-        }
-        if columns.url.is_none() {
-            return Err(Error::MissingColumn("url"));
-        }
-        if columns.username.is_none() {
-            return Err(Error::MissingColumn("username"));
-        }
-        if columns.password.is_none() {
-            return Err(Error::MissingColumn("password"));
-        }
-        Ok(columns)
+    fn from_header(header: &Header) -> Result<Self, Error> {
+        let first_named = |name: &str| header.names().iter().position(|column| column == name);
+        Ok(Self {
+            url: header.required(URL_COLUMNS, "url")?,
+            username: header.required(USERNAME_COLUMNS, "username")?,
+            password: header.required(PASSWORD_COLUMNS, "password")?,
+            note: NOTE_COLUMNS.iter().find_map(|name| first_named(name)),
+            name: first_named(NAME_COLUMN),
+        })
     }
-}
-
-fn field(record: &csv::StringRecord, index: Option<usize>) -> String {
-    index
-        .and_then(|index| record.get(index))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// The line on which a record starts. On CRLF line endings the csv crate
-/// places a record's start before the `\n` that ends the previous line,
-/// and its line count stays one behind; lines are therefore counted from the
-/// byte offset, past any line terminators at it.
-fn line_at(csv: &[u8], position: Option<&csv::Position>) -> u64 {
-    let mut offset = position.map_or(0, |position| {
-        usize::try_from(position.byte()).unwrap_or(usize::MAX)
-    });
-    while matches!(csv.get(offset), Some(b'\r' | b'\n')) {
-        offset += 1;
-    }
-    let before = csv.get(..offset).unwrap_or(csv);
-    before.split(|byte| *byte == b'\n').count() as u64
 }
 
 /// Reads one entry per row.
@@ -123,39 +65,18 @@ fn line_at(csv: &[u8], position: Option<&csv::Position>) -> u64 {
 /// [`Error`] when the file is not UTF-8 CSV or its header lacks a required
 /// column or repeats one.
 pub fn read(csv: &[u8]) -> Result<Vec<Entry>, Error> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(true)
-        .from_reader(csv);
-    let header = reader
-        .headers()
-        .map_err(|error| Error::Unreadable(error.to_string()))?
-        .clone();
-    let columns = Columns::from_header(&header)?;
-
-    let mut entries = vec![];
-    // One reused record, so the parser keeps a single buffer of row data.
-    // Neither it nor the reader's own buffer can be scrubbed: the csv crate
-    // gives no access to them, so their last contents stay in freed memory.
-    let mut record = csv::StringRecord::new();
-    loop {
-        match reader.read_record(&mut record) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(error) => return Err(Error::Unreadable(error.to_string())),
-        }
-        let url = field(&record, columns.url);
-        entries.push(Entry {
-            position: line_at(csv, record.position()),
-            name: field(&record, columns.name),
-            password: field(&record, columns.password),
-            username: field(&record, columns.username),
+    csv_file::read(csv, Columns::from_header, |columns, line, record| {
+        let url = csv_file::field(record, Some(columns.url));
+        Some(Entry {
+            position: line,
+            name: csv_file::field(record, columns.name),
+            password: csv_file::field(record, Some(columns.password)),
+            username: csv_file::field(record, Some(columns.username)),
             urls: if url.is_empty() { vec![] } else { vec![url] },
-            notes: field(&record, columns.note.map(|(index, _)| index)),
+            notes: csv_file::field(record, columns.note),
             otp: None,
-        });
-    }
-    Ok(entries)
+        })
+    })
 }
 
 /// Writes the header and one row per entry, in the order of `entries`.

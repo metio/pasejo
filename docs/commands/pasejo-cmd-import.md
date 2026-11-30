@@ -9,9 +9,12 @@ Import passwords
 Usage: pasejo import [OPTIONS] <COMMAND>
 
 Commands:
-  bitwarden   Import logins from an unencrypted Bitwarden JSON export
-  google-csv  Import passwords from a Google Password Manager CSV file
-  help        Print this message or the help of the given subcommand(s)
+  apple-csv      Import passwords from a CSV file of Apple's Passwords app or Safari
+  bitwarden      Import logins from an unencrypted Bitwarden JSON export
+  firefox-csv    Import passwords from a Firefox CSV file
+  google-csv     Import passwords from a Google Password Manager CSV file
+  keepassxc-csv  Import entries from a KeePassXC CSV file
+  help           Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -21,6 +24,35 @@ Options:
 ```
 
 Every importer reads the whole source and checks every entry before it opens the store, so a refused import changes nothing and runs no hooks. A secret of the same name that already exists in the store refuses the import; `--skip-existing` keeps the existing secrets and imports the other entries, and `--force` overwrites them. A one-time password that comes with an entry is stored as a one-time password of the same name as the secret, and an existing one-time password of that name counts as an existing secret.
+
+## Apple Passwords
+
+`import apple-csv <FILE>` reads the file that "Export All Passwords to File" writes in Apple's Passwords app (or Safari's password settings on older systems). Pass `-` as the file to read standard input. The file holds every password in cleartext; delete it once the import is done.
+
+```console
+$ pasejo import apple-csv --help
+Import passwords from a CSV file of Apple's Passwords app or Safari
+
+Usage: pasejo import apple-csv [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The file to import, or - to read standard input
+
+Options:
+  -s, --store <STORE>                Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+      --force                        Overwrite secrets that already exist
+      --skip-existing                Keep secrets that already exist and import only the other entries
+      --username-key <USERNAME_KEY>  The field name for usernames [default: login]
+      --uri-key <URI_KEY>            The field name for URLs [default: uri]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
+
+```
+
+The file starts with the header `Title,URL,Username,Password,Notes,OTPAuth`; exports of older Safari versions have only `Title,Url,Username,Password`. Columns are found by their header name, ignoring case and surrounding spaces and in any order. `Title`, `URL`, `Username` and `Password` are required, `Notes` and `OTPAuth` are read when present, and other columns are ignored. Apple does not document these columns; the header comes from the files the apps write, as the importers of other password managers read them.
+
+Each row becomes one secret named after its title, such as `example.com (alice)`, with the password, `login:`, `uri:` and the notes as for a Google Password Manager file. The `OTPAuth` column holds an `otpauth://` URL, which becomes a one-time password of the same name. Errors name the lines of the offending rows, as for a Google Password Manager file.
 
 ## Bitwarden
 
@@ -54,6 +86,35 @@ The login's TOTP becomes a one-time password of the same name as the secret. Bit
 Items that are not logins (secure notes, cards, identities, SSH keys and the other types) and logins without a password have nothing to put on a secret's first line. They are left out, and the import names them in a warning.
 
 `pasejo export bitwarden` writes a file that this command reads back into the same secrets and TOTP entries, as long as the secrets keep their username and URL in the `login` and `uri` fields (or the fields named by `--username-key` and `--uri-key`) and their other fields in alphabetical order ahead of the free text. The export writes fields in that order, and the import writes them back in the order the export lists them.
+
+## Firefox
+
+`import firefox-csv <FILE>` reads the CSV file that the export action in the menu of Firefox's password manager (`about:logins`) writes. Pass `-` as the file to read standard input. The file holds every password in cleartext; delete it once the import is done.
+
+```console
+$ pasejo import firefox-csv --help
+Import passwords from a Firefox CSV file
+
+Usage: pasejo import firefox-csv [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The file to import, or - to read standard input
+
+Options:
+  -s, --store <STORE>                Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+      --force                        Overwrite secrets that already exist
+      --skip-existing                Keep secrets that already exist and import only the other entries
+      --username-key <USERNAME_KEY>  The field name for usernames [default: login]
+      --uri-key <URI_KEY>            The field name for URLs [default: uri]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
+
+```
+
+Firefox writes the header `"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"` and encloses every value in double quotes. The `url`, `username` and `password` columns are found by their header name, ignoring case and surrounding spaces, and are required; the other columns are ignored.
+
+A Firefox login has no name of its own, so each secret is named after the host of its URL, and logins on one host are told apart by their username (`example.com/alice`, `example.com/bob`) as for a Google Password Manager file. The row whose URL is `chrome://FirefoxAccounts` holds the session of the Firefox account signed in to the browser, not a website login, and is left out.
 
 ## Google Password Manager
 
@@ -108,3 +169,32 @@ The import changes the store only when every row can be imported. It is refused,
 - or a secret of the same name already exists in the store.
 
 The error names the lines of the offending rows, or the secrets that already exist. Pass `--skip-existing` to keep existing secrets and import the other rows, or `--force` to overwrite them.
+
+## KeePassXC
+
+`import keepassxc-csv <FILE>` reads the CSV file that the CSV export in KeePassXC's Database menu writes. Pass `-` as the file to read standard input. The file holds every password in cleartext; delete it once the import is done.
+
+```console
+$ pasejo import keepassxc-csv --help
+Import entries from a KeePassXC CSV file
+
+Usage: pasejo import keepassxc-csv [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  The file to import, or - to read standard input
+
+Options:
+  -s, --store <STORE>                Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
+      --force                        Overwrite secrets that already exist
+      --skip-existing                Keep secrets that already exist and import only the other entries
+      --username-key <USERNAME_KEY>  The field name for usernames [default: login]
+      --uri-key <URI_KEY>            The field name for URLs [default: uri]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
+
+```
+
+KeePassXC writes the header `"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"` and encloses every value in double quotes. Columns are found by their header name, ignoring case and surrounding spaces and in any order. `Title`, `Username`, `Password` and `URL` are required, `Group`, `Notes` and `TOTP` are read when present, and other columns are ignored.
+
+Each entry becomes one secret named after its title below its group, without the root group that every entry shares: the entry `Mail` in the group `Root/Work` becomes `Work/Mail`, and an entry of the root group keeps its title. An entry without a title is named after the host of its URL. The password, `login:`, `uri:` and the notes follow as for a Google Password Manager file. KeePassXC writes the TOTP settings as an `otpauth://` URL, which becomes a one-time password of the same name. A TOTP with an `encoder`, such as Steam Guard's `encoder=steam`, generates codes pasejo cannot produce and refuses the import.

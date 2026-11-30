@@ -1,0 +1,4 @@
+"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Root","Bank","bob","s3cret","https://bank.example/","","","0","2026-11-01T10:00:00Z","2026-11-01T10:00:00Z"
+"Root/Work","Mail","alice","hunter2","https://mail.example.com/","first line
+second line","otpauth://totp/Mail:alice?secret=JBSWY3DPEHPK3PXP&period=30&digits=6&issuer=Mail","0","2026-11-01T10:00:00Z","2026-11-01T10:00:00Z"
