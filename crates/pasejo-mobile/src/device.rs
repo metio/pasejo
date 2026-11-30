@@ -381,6 +381,14 @@ impl Inner {
         if !self.merged(&log).offline_reads {
             self.state.offline.clear();
         }
+        // The copy keeps only stores whose keys the log still gives this
+        // device, so a store deleted or no longer granted does not open
+        // from it once the server is out of reach.
+        let (device, now) = (self.state.device, self.client.now());
+        let state = log.state();
+        self.state
+            .offline
+            .retain(|record| state.entitled(record.store, now).full.contains(&device));
         Ok(self.log.insert(log))
     }
 
@@ -583,15 +591,34 @@ impl Inner {
         Ok(sources)
     }
 
-    /// Reports the journaled offline reads. Reads the server refuses, such
-    /// as reads outside the periods the log allowed or of a store this
-    /// device lost, are dropped; reads that could not be sent stay.
+    /// Reports the journaled offline reads. The server refuses a report
+    /// as a whole when it refuses one of its reads, so a refused report is
+    /// sent again one read at a time, and only the reads the server
+    /// refuses, such as reads outside the periods the log allowed, are
+    /// dropped. Reads that could not be sent stay.
     fn report_journal(&mut self, log: &OrgLog) {
         for (store, reads) in std::mem::take(&mut self.state.journal) {
-            if let Err(pasejo_client::Error::Transport(_)) =
-                self.client.report_offline_reads(log, store, &reads)
-            {
-                self.state.journal.insert(store, reads);
+            let unsent: Vec<OfflineRead> =
+                match self.client.report_offline_reads(log, store, &reads) {
+                    Ok(()) => Vec::new(),
+                    Err(pasejo_client::Error::Transport(_)) => reads,
+                    Err(_) if reads.len() == 1 => Vec::new(),
+                    Err(_) => reads
+                        .into_iter()
+                        .filter(|read| {
+                            matches!(
+                                self.client.report_offline_reads(
+                                    log,
+                                    store,
+                                    std::slice::from_ref(read)
+                                ),
+                                Err(pasejo_client::Error::Transport(_))
+                            )
+                        })
+                        .collect(),
+                };
+            if !unsent.is_empty() {
+                self.state.journal.insert(store, unsent);
             }
         }
     }

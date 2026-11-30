@@ -673,17 +673,22 @@ pub async fn offline_reads(
                 "the organization did not allow offline reads at that time",
             ));
         }
-        sqlx::query(
+        // The server keeps only the last HISTORY versions of an object, so a
+        // read of an older version counts while the object has reached it.
+        let latest = sqlx::query(
             state
                 .db
-                .sql("SELECT 1 FROM objects WHERE store = $1 AND id = $2 AND version = $3"),
+                .sql("SELECT MAX(version) AS version FROM objects WHERE store = $1 AND id = $2"),
         )
         .bind(store.to_string())
         .bind(read.id.to_string())
-        .bind(to_i64(read.version))
-        .fetch_optional(state.db.pool())
+        .fetch_one(state.db.pool())
         .await?
-        .ok_or_else(|| ApiError::not_found("no such object version"))?;
+        .try_get::<Option<i64>, _>("version")?
+        .map(db::to_u64);
+        if read.version == 0 || latest.is_none_or(|latest| read.version > latest) {
+            return Err(ApiError::not_found("no such object version"));
+        }
     }
     for read in request.reads {
         audit::record(

@@ -40,7 +40,7 @@ SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
 
 [[annotations]]
-path = ["crates/pasejo-mobile/model/package.json", "crates/pasejo-mobile/model/package-lock.json", "crates/pasejo-mobile/model/traces/*.itf.json"]
+path = ["crates/pasejo-mobile/model/package.json", "crates/pasejo-mobile/model/package-lock.json", "crates/pasejo-mobile/model/traces/*.itf.json", "crates/pasejo-mobile/model/device-traces/*.itf.json"]
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"

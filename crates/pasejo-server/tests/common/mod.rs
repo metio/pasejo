@@ -853,6 +853,8 @@ pub fn totp_now(harness: &Harness, secret: &str, steps: i64) -> String {
     pasejo_server::totp::code(&base32_decode(secret), step)
 }
 
+pub mod phones;
+
 pub mod stores {
     //! Store fixtures: epochs, wrappings and commits built with the protocol
     //! crate, as a client builds them.

@@ -103,11 +103,12 @@ jobs:
         run: cargo test --package pasejo-server
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
-  # The Quint model of the mobile core's file stores (crates/pasejo-mobile/
-  # model). No fixed seed: every run explores new paths, and a violation or a
-  # failed replay prints the seed that reproduces it.
+  # The Quint models of the mobile core (crates/pasejo-mobile/model): its
+  # file stores and one phone's Device. No fixed seed: every run explores new
+  # paths, and a violation or a failed replay prints the seed that
+  # reproduces it.
   model:
-    name: File-store model
+    name: Mobile core models
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -138,13 +139,20 @@ jobs:
       - name: Simulate the model and check its invariants
         working-directory: crates/pasejo-mobile/model
         run: npm run simulate
-      - name: Replay fresh model traces against the core
+      - name: Replay fresh file-store traces against the core
         run: |
           set -eu
           seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
           echo "Replaying traces of seed ${seed}"
-          crates/pasejo-mobile/model/traces.sh "${RUNNER_TEMP}/traces" "${seed}" 300
+          crates/pasejo-mobile/model/traces.sh files "${RUNNER_TEMP}/traces" "${seed}" 300
           PASEJO_MODEL_TRACES="${RUNNER_TEMP}/traces" cargo test --package pasejo-mobile --test model_replay
+      - name: Replay fresh device traces against the core and the server
+        run: |
+          set -eu
+          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
+          echo "Replaying traces of seed ${seed}"
+          crates/pasejo-mobile/model/traces.sh device "${RUNNER_TEMP}/device-traces" "${seed}" 100
+          PASEJO_DEVICE_TRACES="${RUNNER_TEMP}/device-traces" cargo test --package pasejo-server --test device_model
   # pasejo-git sits outside the workspace with its own Cargo.lock, so the
   # workspace jobs never build it. Its SSH tests run the runner's git.
   git:
