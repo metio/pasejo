@@ -5,6 +5,7 @@
 
 mod accounts;
 mod directory;
+mod passkeys;
 
 use std::collections::BTreeSet;
 
