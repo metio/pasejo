@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: metio.pasejo
+PackageVersion: ${VERSION}
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: pasejo.exe
+  PortableCommandAlias: pasejo
+Commands:
+- pasejo
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/metio/pasejo/releases/download/${VERSION}/pasejo-x86_64-pc-windows-msvc.zip
+  InstallerSha256: ${SHA256_X64}
+- Architecture: arm64
+  InstallerUrl: https://github.com/metio/pasejo/releases/download/${VERSION}/pasejo-aarch64-pc-windows-msvc.zip
+  InstallerSha256: ${SHA256_ARM64}
+ManifestType: installer
+ManifestVersion: 1.28.0
