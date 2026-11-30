@@ -1,31 +1,30 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
     Enrollments, ErrorCode, LogPage, Me, OrgSummary, Proposal, Proposals, ScimTokenCreated,
-    ScimTokenInfo, ScimTokens, ServerInfo, Users,
+    ScimTokens, ServerInfo, Users,
 };
-use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, verify};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
-use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::log::cosign_proposal;
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
-use pasejo_server_core::storage::Directory;
-use sqlx::Row;
+use pasejo_server_core::storage::{Directory, LogStorage, MemberStorage, ScimStorage};
 
 use crate::audit::{self, Event};
 use crate::auth::flows::emergency_until;
 use crate::auth::{Authed, OrgAccess, SessionKind, revoke_sessions_of_key};
 use crate::config::Creation;
-use crate::db::{self, to_i64};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, parse_id};
 use crate::users;
@@ -127,19 +126,6 @@ pub async fn create(
     ))
 }
 
-async fn has_enrollment(state: &AppState, org: Id, user: Id) -> ApiResult<bool> {
-    Ok(sqlx::query(
-        state
-            .db
-            .sql("SELECT 1 AS present FROM enrollments WHERE org = $1 AND user_id = $2"),
-    )
-    .bind(org.to_string())
-    .bind(user.to_string())
-    .fetch_optional(state.db.pool())
-    .await?
-    .is_some())
-}
-
 /// `GET /v1/orgs/{org}/log`
 pub async fn log(
     State(state): State<AppState>,
@@ -152,7 +138,7 @@ pub async fn log(
     let allowed = access.device.is_some()
         || access.role.is_some()
         || match access.user {
-            Some(user) => has_enrollment(&state, org, user).await?,
+            Some(user) => state.db.has_enrollment(org, user).await?,
             None => false,
         };
     if !allowed {
@@ -170,15 +156,7 @@ pub async fn log(
 async fn after_append(state: &AppState, org: Id, entry: &Entry) -> ApiResult<()> {
     match &entry.body {
         Body::DeviceAdd { device } => {
-            sqlx::query(
-                state
-                    .db
-                    .sql("DELETE FROM enrollments WHERE org = $1 AND device = $2"),
-            )
-            .bind(org.to_string())
-            .bind(device.id.to_string())
-            .execute(state.db.pool())
-            .await?;
+            state.db.delete_enrollment(org, device.id).await?;
         }
         Body::DeviceRevoke { device } => {
             let log = state.logs.get(&state.db, org).await?;
@@ -187,15 +165,7 @@ async fn after_append(state: &AppState, org: Id, entry: &Entry) -> ApiResult<()>
             }
         }
         Body::MemberRole { user, role } => {
-            sqlx::query(
-                state
-                    .db
-                    .sql("DELETE FROM join_requests WHERE org = $1 AND user_id = $2"),
-            )
-            .bind(org.to_string())
-            .bind(user.to_string())
-            .execute(state.db.pool())
-            .await?;
+            state.db.delete_join_request(org, *user).await?;
             if role.role().is_none() {
                 let log = state.logs.get(&state.db, org).await?;
                 for device in log
@@ -209,12 +179,7 @@ async fn after_append(state: &AppState, org: Id, entry: &Entry) -> ApiResult<()>
             }
         }
         Body::StoreCreate { store } => {
-            sqlx::query(state.db.sql("INSERT INTO stores (id, org, version, index_hash, lookup, created) VALUES ($1, $2, 0, NULL, NULL, $3)"))
-                .bind(store.to_string())
-                .bind(org.to_string())
-                .bind(to_i64(entry.time))
-                .execute(state.db.pool())
-                .await?;
+            state.db.create_store(org, *store, entry.time).await?;
         }
         _ => {}
     }
@@ -334,17 +299,7 @@ pub async fn propose(
         entry: request.entry,
         created: state.now(),
     };
-    sqlx::query(
-        state
-            .db
-            .sql("INSERT INTO proposals (id, org, envelope, created) VALUES ($1, $2, $3, $4)"),
-    )
-    .bind(proposal.id.to_string())
-    .bind(org.to_string())
-    .bind(serde_json::to_string(&proposal.entry)?)
-    .bind(to_i64(proposal.created))
-    .execute(state.db.pool())
-    .await?;
+    state.db.put_proposal(org, &proposal).await?;
     audit::record(
         &state,
         Some(&authed.ctx),
@@ -354,27 +309,6 @@ pub async fn propose(
     )
     .await?;
     Ok((StatusCode::CREATED, Json(proposal)))
-}
-
-async fn load_proposals(state: &AppState, org: Id) -> ApiResult<Vec<Proposal>> {
-    let rows = sqlx::query(
-        state
-            .db
-            .sql("SELECT id, envelope, created FROM proposals WHERE org = $1 ORDER BY created"),
-    )
-    .bind(org.to_string())
-    .fetch_all(state.db.pool())
-    .await?;
-    rows.iter()
-        .map(|row| {
-            let text: String = row.try_get("envelope")?;
-            Ok(Proposal {
-                id: db::id(row, "id")?,
-                entry: serde_json::from_str(&text)?,
-                created: db::uint(row, "created")?,
-            })
-        })
-        .collect()
 }
 
 /// `GET /v1/orgs/{org}/log/proposals`
@@ -387,7 +321,7 @@ pub async fn proposals(
     let access = OrgAccess::load(&state, &authed, org).await?;
     access.require(&[Role::Admin])?;
     Ok(Json(Proposals {
-        proposals: load_proposals(&state, org).await?,
+        proposals: state.db.proposals(org).await?,
     }))
 }
 
@@ -405,7 +339,9 @@ pub async fn cosign(
     if request.signature.device != device.id {
         return Err(ApiError::forbidden("co-sign with this device"));
     }
-    let proposal = load_proposals(&state, org)
+    let proposal = state
+        .db
+        .proposals(org)
         .await?
         .into_iter()
         .find(|proposal| proposal.id == id)
@@ -417,32 +353,18 @@ pub async fn cosign(
         &device.signing_key.0,
         &request.signature.signature.0,
     )?;
-    envelope
-        .signatures
-        .retain(|signature| signature.device != device.id);
-    envelope.signatures.push(request.signature);
+    cosign_proposal(&mut envelope, request.signature);
     let mut trial = (*access.log).clone();
     match trial.append(envelope.clone()) {
         Err(Rejection::SecondAdminRequired) => {
-            sqlx::query(
-                state
-                    .db
-                    .sql("UPDATE proposals SET envelope = $1 WHERE id = $2"),
-            )
-            .bind(serde_json::to_string(&envelope)?)
-            .bind(id.to_string())
-            .execute(state.db.pool())
-            .await?;
+            state.db.update_proposal(id, &envelope).await?;
             Err(ApiError::new(
                 ErrorCode::Rejected,
                 "still needs another admin's signature",
             ))
         }
         Err(Rejection::WrongSequence | Rejection::WrongPredecessor) => {
-            sqlx::query(state.db.sql("DELETE FROM proposals WHERE id = $1"))
-                .bind(id.to_string())
-                .execute(state.db.pool())
-                .await?;
+            state.db.delete_proposal(id).await?;
             Err(ApiError::new(
                 ErrorCode::Conflict,
                 "the log moved on; propose the entry again",
@@ -450,10 +372,7 @@ pub async fn cosign(
         }
         _ => {
             let appended = append_entry(&state, &authed, org, envelope).await?;
-            sqlx::query(state.db.sql("DELETE FROM proposals WHERE id = $1"))
-                .bind(id.to_string())
-                .execute(state.db.pool())
-                .await?;
+            state.db.delete_proposal(id).await?;
             Ok(Json(appended))
         }
     }
@@ -467,45 +386,21 @@ pub async fn cosign(
 /// Fails when the database does.
 pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enrollment>> {
     let log = state.logs.get(&state.db, org).await?;
-    let rows = sqlx::query(state.db.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
-        .bind(org.to_string())
-        .fetch_all(state.db.pool())
-        .await?;
     let mut enrollments = Vec::new();
-    for row in rows {
-        let device = db::id(&row, "device")?;
-        let user = db::id(&row, "user_id")?;
-        if log.state().devices.contains_key(&device)
-            || db::uint(&row, "active")? == 0
+    for stored in state.db.enrollments(org).await? {
+        let user = stored.record.user;
+        if log.state().devices.contains_key(&stored.record.id)
+            || !stored.user_active
             || crate::auth::scim_suspended(state, org, user).await?
         {
             continue;
         }
-        let kind: String = row.try_get("kind")?;
-        let record = DeviceRecord {
-            id: device,
-            user,
-            kind: if kind == "hpke" {
-                DeviceKind::Hpke
-            } else {
-                DeviceKind::Age
-            },
-            recipient: row.try_get("recipient")?,
-            signing_key: Fixed(db::bytes32(&row, "signing_key")?),
-            label: row.try_get("label")?,
-            protection: row
-                .try_get::<Option<String>, _>("protection")?
-                .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
-            attestation: row
-                .try_get::<Option<String>, _>("attestation")?
-                .and_then(|text| serde_json::from_str(&text).ok()),
-        };
         enrollments.push(Enrollment {
-            fingerprint: record.fingerprint(),
-            device: record,
-            requested: db::uint(&row, "requested")?,
-            user_name: row.try_get("name")?,
-            user_email: row.try_get("email")?,
+            fingerprint: stored.record.fingerprint(),
+            device: stored.record,
+            requested: stored.requested,
+            user_name: stored.user_name,
+            user_email: stored.user_email,
         });
     }
     Ok(enrollments)
@@ -606,47 +501,15 @@ pub async fn enroll(
         ));
     }
     let now = state.now();
-    let inserted = sqlx::query(state.db.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"))
-        .bind(org.to_string())
-        .bind(record.id.to_string())
-        .bind(user.to_string())
-        .bind(record.kind.label())
-        .bind(record.recipient.clone())
-        .bind(record.signing_key.0.to_vec())
-        .bind(record.label.clone())
-        .bind(to_i64(now))
-        .bind(record.protection.map(|protection| protection.as_str().to_owned()))
-        .bind(
-            record
-                .attestation
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|_| ApiError::bad_request("the attestation cannot be stored"))?,
-        )
-        .execute(state.db.pool())
-        .await;
-    match inserted {
-        Ok(_) => {}
-        Err(error) if crate::error::is_unique_violation(&error) => {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "the device identifier is taken",
-            ));
-        }
-        Err(error) => return Err(error.into()),
+    if !state.db.put_enrollment(org, &record, now).await? {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "the device identifier is taken",
+        ));
     }
     if access.log.state().settings.auto_join && !access.log.state().members.contains_key(&user) {
-        let _ = sqlx::query(
-            state
-                .db
-                .sql("INSERT INTO join_requests (org, user_id, created) VALUES ($1, $2, $3)"),
-        )
-        .bind(org.to_string())
-        .bind(user.to_string())
-        .bind(to_i64(now))
-        .execute(state.db.pool())
-        .await;
+        // A request from an earlier enrollment stays as it is.
+        let _ = state.db.put_join_request(org, user, now).await;
     }
     audit::record(
         &state,
@@ -729,18 +592,15 @@ pub async fn org_users(
     for enrollment in pending_enrollments(&state, org).await? {
         ids.insert(enrollment.device.user);
     }
-    for table in [
-        "SELECT user_id FROM join_requests WHERE org = $1",
-        "SELECT user_id FROM scim_users WHERE org = $1 AND deleted = 0",
-    ] {
-        for row in sqlx::query(state.db.sql(table))
-            .bind(org.to_string())
-            .fetch_all(state.db.pool())
+    ids.extend(state.db.join_requests(org).await?.into_keys());
+    ids.extend(
+        state
+            .db
+            .scim_users(org, false)
             .await?
-        {
-            ids.insert(db::id(&row, "user_id")?);
-        }
-    }
+            .into_iter()
+            .map(|scim| scim.user),
+    );
     Ok(Json(Users {
         users: users::summaries(&state, ids).await?,
     }))
@@ -757,15 +617,10 @@ pub async fn create_scim_token(
     access.require(&[Role::Admin])?;
     let id = Id::random();
     let token = format!("pasejo-scim-{}", b64(&random::<32>()));
-    sqlx::query(state.db.sql(
-        "INSERT INTO scim_tokens (id, org, hash, created, revoked) VALUES ($1, $2, $3, $4, 0)",
-    ))
-    .bind(id.to_string())
-    .bind(org.to_string())
-    .bind(sha256(token.as_bytes()).to_vec())
-    .bind(to_i64(state.now()))
-    .execute(state.db.pool())
-    .await?;
+    state
+        .db
+        .put_scim_token(org, id, &sha256(token.as_bytes()), state.now())
+        .await?;
     audit::record(
         &state,
         Some(&authed.ctx),
@@ -786,21 +641,7 @@ pub async fn list_scim_tokens(
     let org = parse_id(&org)?;
     let access = OrgAccess::load(&state, &authed, org).await?;
     access.require(&[Role::Admin])?;
-    let rows = sqlx::query(state.db.sql(
-        "SELECT id, created FROM scim_tokens WHERE org = $1 AND revoked = 0 ORDER BY created",
-    ))
-    .bind(org.to_string())
-    .fetch_all(state.db.pool())
-    .await?;
-    let tokens = rows
-        .iter()
-        .map(|row| {
-            Ok(ScimTokenInfo {
-                id: db::id(row, "id")?,
-                created: db::uint(row, "created")?,
-            })
-        })
-        .collect::<ApiResult<Vec<_>>>()?;
+    let tokens = state.db.scim_tokens(org).await?;
     Ok(Json(ScimTokens { tokens }))
 }
 
@@ -814,17 +655,8 @@ pub async fn delete_scim_token(
     let id = parse_id(&id)?;
     let access = OrgAccess::load(&state, &authed, org).await?;
     access.require(&[Role::Admin])?;
-    let revoked = sqlx::query(
-        state
-            .db
-            .sql("UPDATE scim_tokens SET revoked = 1 WHERE id = $1 AND org = $2 AND revoked = 0"),
-    )
-    .bind(id.to_string())
-    .bind(org.to_string())
-    .execute(state.db.pool())
-    .await?
-    .rows_affected();
-    if revoked == 0 {
+    let revoked = state.db.revoke_scim_token(org, id).await?;
+    if !revoked {
         return Err(ApiError::not_found("no such token"));
     }
     audit::record(
@@ -836,23 +668,4 @@ pub async fn delete_scim_token(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Users who asked to join `org` and are not members yet.
-///
-/// # Errors
-///
-/// Fails when the database does.
-pub async fn join_requests(state: &AppState, org: Id) -> ApiResult<BTreeMap<Id, Millis>> {
-    let rows = sqlx::query(
-        state
-            .db
-            .sql("SELECT user_id, created FROM join_requests WHERE org = $1"),
-    )
-    .bind(org.to_string())
-    .fetch_all(state.db.pool())
-    .await?;
-    rows.iter()
-        .map(|row| Ok((db::id(row, "user_id")?, db::uint(row, "created")?)))
-        .collect()
 }

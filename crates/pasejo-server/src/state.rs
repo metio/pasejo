@@ -14,15 +14,16 @@ use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Hash, Id, Millis};
 pub use pasejo_server_core::keys::ServerKeys;
+use pasejo_server_core::log;
 pub use pasejo_server_core::parse_id;
-use sqlx::Row;
+use pasejo_server_core::storage::{LogStorage, NewOrg};
 use tokio::sync::{Notify, RwLock};
 use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::db::{self, Db};
-use crate::error::{ApiError, ApiResult, is_unique_violation};
+use crate::db::Db;
+use crate::error::{ApiError, ApiResult};
 use crate::jwt::JwksCache;
 
 /// Reads the master key file, 32 bytes as base64url text, and derives the
@@ -198,51 +199,19 @@ impl LogCache {
     ///
     /// Fails with `unknown_org` when it has no log.
     pub async fn get(&self, db: &Db, org: Id) -> ApiResult<Arc<OrgLog>> {
-        let stored: Option<i64> =
-            sqlx::query(db.sql("SELECT MAX(seq) AS seq FROM log_entries WHERE org = $1"))
-                .bind(org.to_string())
-                .fetch_one(db.pool())
-                .await?
-                .try_get("seq")?;
-        let Some(stored) = stored.map(db::to_u64) else {
+        let Some(stored) = db.log_last_seq(org).await? else {
             return Err(ApiError::new(ErrorCode::UnknownOrg, "unknown organization"));
         };
         let cached = self.logs.read().await.get(&org).cloned();
         if let Some(log) = &cached
-            && log.state().next_seq == stored + 1
+            && log::is_current(log, stored)
         {
             return Ok(Arc::clone(log));
         }
-        let after = cached
-            .as_ref()
-            .map_or(-1, |log| db::to_i64(log.state().next_seq) - 1);
-        let rows = sqlx::query(
-            db.sql("SELECT envelope FROM log_entries WHERE org = $1 AND seq > $2 ORDER BY seq"),
-        )
-        .bind(org.to_string())
-        .bind(after)
-        .fetch_all(db.pool())
-        .await?;
-        let mut envelopes = Vec::with_capacity(rows.len());
-        for row in rows {
-            let text: String = row.try_get("envelope")?;
-            envelopes.push(serde_json::from_str::<Envelope>(&text).map_err(anyhow::Error::from)?);
-        }
-        let log = match cached {
-            Some(log) => {
-                let mut log = (*log).clone();
-                for envelope in envelopes {
-                    log.append(envelope).map_err(|rejection| {
-                        anyhow::anyhow!("stored log of {org} does not replay: {rejection}")
-                    })?;
-                }
-                log
-            }
-            None => OrgLog::replay(envelopes).map_err(|(seq, rejection)| {
-                anyhow::anyhow!("stored log of {org} does not replay at {seq}: {rejection}")
-            })?,
-        };
-        let log = Arc::new(log);
+        let envelopes = db
+            .log_after(org, cached.as_deref().map(log::last_seq))
+            .await?;
+        let log = Arc::new(log::catch_up(org, cached.as_deref(), envelopes)?);
         self.logs.write().await.insert(org, Arc::clone(&log));
         Ok(log)
     }
@@ -274,27 +243,12 @@ impl LogCache {
         let mut log = (*current).clone();
         let entry = log.append(envelope.clone())?;
         crate::policy::admit(&entry, &current, operator)?;
-        let hash = envelope.hash();
-        let result = sqlx::query(db.sql(
-            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5)",
-        ))
-        .bind(org.to_string())
-        .bind(db::to_i64(entry.seq))
-        .bind(serde_json::to_string(&envelope).map_err(anyhow::Error::from)?)
-        .bind(hash.0.to_vec())
-        .bind(db::to_i64(entry.time))
-        .execute(db.pool())
-        .await;
-        match result {
-            Ok(_) => {}
-            Err(error) if is_unique_violation(&error) => {
-                return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
-            }
-            Err(error) => return Err(error.into()),
+        if !db.append_log(org, entry.seq, &envelope, entry.time).await? {
+            return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
         }
         let log = Arc::new(log);
         self.logs.write().await.insert(org, Arc::clone(&log));
-        Ok((log, entry.seq, hash))
+        Ok((log, entry.seq, envelope.hash()))
     }
 
     /// Stores a genesis entry for a new organization.
@@ -305,34 +259,21 @@ impl LogCache {
     pub async fn create(&self, db: &Db, envelope: Envelope, now: Millis) -> ApiResult<Arc<OrgLog>> {
         let log = OrgLog::genesis(envelope.clone())?;
         let org = log.state().org;
-        let mut transaction = db.begin().await?;
-        let inserted =
-            sqlx::query(db.sql("INSERT INTO orgs (id, name, created) VALUES ($1, $2, $3)"))
-                .bind(org.to_string())
-                .bind(log.state().name.clone())
-                .bind(db::to_i64(now))
-                .execute(&mut *transaction)
-                .await;
-        match inserted {
-            Ok(_) => {}
-            Err(error) if is_unique_violation(&error) => {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "the organization exists",
-                ));
-            }
-            Err(error) => return Err(error.into()),
+        let created = db
+            .create_org(NewOrg {
+                org,
+                name: &log.state().name,
+                created: now,
+                genesis: &envelope,
+                time: log.state().last_time,
+            })
+            .await?;
+        if !created {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "the organization exists",
+            ));
         }
-        sqlx::query(db.sql(
-            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, 0, $2, $3, $4)",
-        ))
-        .bind(org.to_string())
-        .bind(serde_json::to_string(&envelope).map_err(anyhow::Error::from)?)
-        .bind(envelope.hash().0.to_vec())
-        .bind(db::to_i64(log.state().last_time))
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
         let log = Arc::new(log);
         self.logs.write().await.insert(org, Arc::clone(&log));
         Ok(log)
