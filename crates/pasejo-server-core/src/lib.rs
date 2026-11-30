@@ -15,6 +15,7 @@ pub mod error;
 pub mod flows;
 pub mod keys;
 pub mod orgs;
+pub mod passkeys;
 pub mod storage;
 pub mod stores;
 pub mod time;
