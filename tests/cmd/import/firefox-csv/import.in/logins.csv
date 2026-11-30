@@ -1,0 +1,5 @@
+"url","username","password","httpRealm","formActionOrigin","guid","timeCreated","timeLastUsed","timePasswordChanged"
+"chrome://FirefoxAccounts","0123456789abcdef","{""version"":1}","Firefox Accounts credentials",,"{a1}","1700000000000","1700000000000","1700000000000"
+"https://example.com","alice","hunter2",,"https://example.com","{b2}","1700000000000","1700000000000","1700000000000"
+"https://example.com","bob","pa,ss""word",,"https://example.com","{c3}","1700000000000","1700000000000","1700000000000"
+"https://intranet.example.org:8443","","basic",,"Intranet","{d4}","1700000000000","1700000000000","1700000000000"

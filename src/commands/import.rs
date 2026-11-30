@@ -7,7 +7,9 @@ use std::{fs, io};
 
 use anyhow::Context;
 use pasejo_match::entry::Entry;
-use pasejo_match::formats::{bitwarden_json, google_csv};
+use pasejo_match::formats::{
+    apple_csv, bitwarden_json, csv_file, firefox_csv, google_csv, keepassxc_csv,
+};
 use pasejo_match::import::{self, Existing, ImportedSecret};
 use zeroize::Zeroizing;
 
@@ -25,8 +27,17 @@ pub fn dispatch(
     offline: bool,
 ) -> anyhow::Result<()> {
     match command {
+        ImportCommands::AppleCsv(args) => import_csv(configuration, args, offline, apple_csv::read),
         ImportCommands::Bitwarden(args) => import_bitwarden(configuration, args, offline),
-        ImportCommands::GoogleCsv(args) => import_google_csv(configuration, args, offline),
+        ImportCommands::FirefoxCsv(args) => {
+            import_csv(configuration, args, offline, firefox_csv::read)
+        }
+        ImportCommands::GoogleCsv(args) => {
+            import_csv(configuration, args, offline, google_csv::read)
+        }
+        ImportCommands::KeepassxcCsv(args) => {
+            import_csv(configuration, args, offline, keepassxc_csv::read)
+        }
     }
 }
 
@@ -79,15 +90,15 @@ fn entry_names(entries: &[Entry], positions: &[u64]) -> String {
         .join(", ")
 }
 
-fn localize_csv_read(error: google_csv::Error) -> anyhow::Error {
+fn localize_csv_read(error: csv_file::Error) -> anyhow::Error {
     match error {
-        google_csv::Error::Unreadable(message) => {
+        csv_file::Error::Unreadable(message) => {
             anyhow::Error::msg(message).context(i18n::error_import_csv_unreadable())
         }
-        google_csv::Error::MissingColumn(column) => {
+        csv_file::Error::MissingColumn(column) => {
             anyhow::anyhow!(i18n::error_import_csv_missing_column(column))
         }
-        google_csv::Error::DuplicateColumn(column) => {
+        csv_file::Error::DuplicateColumn(column) => {
             anyhow::anyhow!(i18n::error_import_csv_duplicate_column(column))
         }
     }
@@ -134,13 +145,15 @@ fn localize_by_name(entries: &[Entry], error: import::Error) -> anyhow::Error {
     })
 }
 
-fn import_google_csv(
+/// Imports a CSV file that `read` turns into entries.
+fn import_csv(
     configuration: &Configuration,
     args: &FileImportArgs,
     offline: bool,
+    read: fn(&[u8]) -> Result<Vec<Entry>, csv_file::Error>,
 ) -> anyhow::Result<()> {
     let input = read_input(&args.file)?;
-    let entries = google_csv::read(&input).map_err(localize_csv_read)?;
+    let entries = read(&input).map_err(localize_csv_read)?;
     drop(input);
     let secrets = import::secrets(&entries, &args.keys.username_key, &args.keys.uri_key)
         .map_err(localize_by_line)?;

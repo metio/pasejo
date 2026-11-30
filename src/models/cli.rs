@@ -786,11 +786,20 @@ pub struct GoogleCsvExportArgs {
 
 #[derive(Subcommand)]
 pub enum ImportCommands {
+    /// Import passwords from a CSV file of Apple's Passwords app or Safari
+    AppleCsv(FileImportArgs),
+
     /// Import logins from an unencrypted Bitwarden JSON export
     Bitwarden(FileImportArgs),
 
+    /// Import passwords from a Firefox CSV file
+    FirefoxCsv(FileImportArgs),
+
     /// Import passwords from a Google Password Manager CSV file
     GoogleCsv(FileImportArgs),
+
+    /// Import entries from a KeePassXC CSV file
+    KeepassxcCsv(FileImportArgs),
 }
 
 #[derive(Args)]
