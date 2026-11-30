@@ -27,6 +27,11 @@ regexTarget = "line"
 regexes = ['''"password": ?"hunter2"''']
 
 [[allowlists]]
+description = "Placeholder password of the Bitwarden import test vault; it protects no real data"
+regexTarget = "line"
+regexes = ['''"password": ?"s3cret"''']
+
+[[allowlists]]
 description = "RFC 6238's published SHA-1 test secret, used by the one-time password tests"
 regexTarget = "line"
 regexes = ['''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
