@@ -104,7 +104,7 @@ jobs:
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
   # The server's rules and storage traits, which a server on
-  # wasm32-unknown-unknown (design/hosted.md) builds on.
+  # wasm32-unknown-unknown (the hosted design, kajero 7f1e166a) builds on.
   wasm:
     name: Server core on wasm32
     runs-on: ubuntu-latest

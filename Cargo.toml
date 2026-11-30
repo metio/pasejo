@@ -15,7 +15,6 @@ categories = ["command-line-utilities"]
 readme = "README.md"
 exclude = [
     ".github/*",
-    "design/*",
     "dev/*",
     "docs/*",
     "tests/*",

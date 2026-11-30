@@ -4,8 +4,7 @@
 //! The protocol between pasejo clients and `pasejo-server`: wire types, the
 //! encrypted object formats of remote stores, key wrapping, request proofs
 //! and verification of the membership log. Both sides link this crate, so it
-//! does no I/O. `design/server.md` at the root of the repository specifies
-//! every format implemented here.
+//! does no I/O.
 
 pub mod api;
 pub mod attestation;

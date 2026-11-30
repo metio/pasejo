@@ -3,7 +3,7 @@
 
 //! The rules of the pasejo server without I/O, and the storage traits that
 //! its backends implement. Everything here compiles to
-//! `wasm32-unknown-unknown`; `design/hosted.md` in the repository describes
+//! `wasm32-unknown-unknown`; the hosted design (kajero `7f1e166a`) describes
 //! the split.
 
 // Rule errors are the documented HTTP error responses.
