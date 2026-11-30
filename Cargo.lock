@@ -3966,8 +3966,10 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ed25519-dalek",
  "getrandom 0.2.17",
  "pasejo-protocol",
+ "rand_core 0.6.4",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",

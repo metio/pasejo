@@ -1,0 +1,823 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Rules for stores: who reads and writes them, which wrappings and chain
+//! links they accept, and which commits.
+
+use std::collections::BTreeSet;
+
+use pasejo_protocol::api::{ChainLink, Commit, ErrorCode, WrappingUpload};
+use pasejo_protocol::log::{OrgLog, Recipients, StoreRole, StoreState};
+use pasejo_protocol::store::IndexPayload;
+use pasejo_protocol::{Hash, Id, Millis};
+
+use crate::error::{ApiError, ApiResult};
+use crate::storage::{IndexVersion, StoreHead};
+
+/// Object versions kept per identifier.
+pub const HISTORY: u64 = 10;
+/// Largest accepted object ciphertext.
+pub const MAX_OBJECT: usize = 1 << 20;
+/// Largest accepted wrapping ciphertext.
+pub const MAX_WRAPPING: usize = 64 * 1024;
+/// Most objects one request fetches, and most reads one report names.
+pub const MAX_REFERENCES: usize = 10_000;
+
+#[must_use]
+pub fn unknown_store() -> ApiError {
+    ApiError::new(ErrorCode::UnknownStore, "unknown store")
+}
+
+/// The current epoch of `store`, if the log names one.
+#[must_use]
+pub fn current_epoch(log: &OrgLog, store: Id) -> Option<u64> {
+    log.state()
+        .stores
+        .get(&store)
+        .and_then(StoreState::current_epoch)
+}
+
+/// The devices entitled to `store` now, or `unknown_store`.
+pub fn entitled(log: &OrgLog, store: Id, now: Millis) -> ApiResult<Recipients> {
+    match log.state().stores.get(&store) {
+        Some(state) if !state.deleted => Ok(log.state().entitled(store, now)),
+        _ => Err(unknown_store()),
+    }
+}
+
+/// Requires `device` to hold `store`'s keys now: full keys, or at least the
+/// names key.
+pub fn require_keys(log: &OrgLog, device: Id, store: Id, now: Millis, full: bool) -> ApiResult<()> {
+    let recipients = entitled(log, store, now)?;
+    let allowed =
+        recipients.full.contains(&device) || (!full && recipients.names_only.contains(&device));
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("this device may not read this store"))
+    }
+}
+
+/// Whether `user` administers `store` now.
+#[must_use]
+pub fn store_admin(log: &OrgLog, user: Option<Id>, store: Id, now: Millis) -> bool {
+    user.is_some_and(|user| log.state().store_role(store, user, now) == Some(StoreRole::Admin))
+}
+
+/// Checks that each wrapping goes to a device entitled to what it carries.
+pub fn check_targets(recipients: &Recipients, wrappings: &[WrappingUpload]) -> ApiResult<()> {
+    let mut seen = BTreeSet::new();
+    for wrapping in wrappings {
+        if !seen.insert(wrapping.device) {
+            return Err(ApiError::bad_request("a device appears twice"));
+        }
+        let allowed = recipients.full.contains(&wrapping.device)
+            || (!wrapping.full && recipients.names_only.contains(&wrapping.device));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "a wrapping goes to a device not entitled to it",
+            ));
+        }
+        if wrapping.ciphertext.0.is_empty() || wrapping.ciphertext.0.len() > MAX_WRAPPING {
+            return Err(ApiError::bad_request("a wrapping has an invalid size"));
+        }
+    }
+    Ok(())
+}
+
+/// The chain link an epoch upload must store: none for epoch 0, and the
+/// link into `epoch` for every later epoch.
+pub fn epoch_chain(epoch: u64, chain: Option<&ChainLink>) -> ApiResult<Option<&ChainLink>> {
+    match (chain, epoch) {
+        (None, 0) => Ok(None),
+        (Some(chain), _) if epoch > 0 && chain.epoch == epoch => Ok(Some(chain)),
+        _ => Err(ApiError::bad_request(
+            "epochs after the first need exactly their chain link",
+        )),
+    }
+}
+
+/// Refuses an uploaded chain link that differs from the one stored for its
+/// epoch.
+pub fn check_stored_chain(stored: &ChainLink, uploaded: &ChainLink) -> ApiResult<()> {
+    if stored.prev_names != uploaded.prev_names || stored.prev_data != uploaded.prev_data {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "the epoch's chain is already stored",
+        ));
+    }
+    Ok(())
+}
+
+/// Requires the uploader to hold a wrapping of the epoch's keys that
+/// carries at least what its uploads carry.
+///
+/// Only a device holding the keys can wrap them; anything else would hand
+/// others a wrapping that fails their commitment check.
+pub fn require_held(held: Option<bool>, carries_data: bool) -> ApiResult<()> {
+    match held {
+        Some(full) if full || !carries_data => Ok(()),
+        _ => Err(ApiError::forbidden(
+            "this device holds no wrapping of these keys",
+        )),
+    }
+}
+
+/// The audit detail naming the tenant a read is made for. Only machine
+/// sessions read on behalf of a tenant.
+pub fn tenant_detail(tenant: Option<&str>, machine: bool) -> ApiResult<Option<String>> {
+    match tenant {
+        None => Ok(None),
+        Some(_) if !machine => Err(ApiError::bad_request(
+            "only machine sessions read on behalf of a tenant",
+        )),
+        Some(label) if !pasejo_protocol::api::valid_tenant(label) => {
+            Err(ApiError::bad_request("malformed tenant label"))
+        }
+        Some(label) => Ok(Some(format!("tenant {label}"))),
+    }
+}
+
+/// Checks one reported offline read.
+///
+/// Its time lies no further in the future than the request skew allows,
+/// the log allowed offline reads at that time, and the object has reached
+/// the version read. The server
+/// keeps only the last [`HISTORY`] versions of an object, so a read of an
+/// older version counts while the object has reached it.
+pub fn check_offline_read(
+    log: &OrgLog,
+    time: Millis,
+    version: u64,
+    latest: Option<u64>,
+    now: Millis,
+) -> ApiResult<()> {
+    if time > now + pasejo_protocol::request::MAX_SKEW_MILLIS {
+        return Err(ApiError::bad_request("a reported read lies in the future"));
+    }
+    if !log.offline_reads_allowed_at(time) {
+        return Err(ApiError::forbidden(
+            "the organization did not allow offline reads at that time",
+        ));
+    }
+    if version == 0 || latest.is_none_or(|latest| version > latest) {
+        return Err(ApiError::not_found("no such object version"));
+    }
+    Ok(())
+}
+
+/// Checks a commit by `device` of `user` against the log and the stored
+/// head, before anything is written.
+pub fn check_commit(
+    log: &OrgLog,
+    user: Option<Id>,
+    store: Id,
+    device: Id,
+    head: &StoreHead,
+    commit: &Commit,
+    now: Millis,
+) -> ApiResult<IndexPayload> {
+    let user = user.ok_or_else(|| ApiError::forbidden("this session has no user"))?;
+    match log.state().store_role(store, user, now) {
+        Some(StoreRole::Writer | StoreRole::Admin) => {}
+        _ => return Err(ApiError::forbidden("you may not write this store")),
+    }
+    if commit
+        .index
+        .signatures
+        .first()
+        .map(|signature| signature.device)
+        != Some(device)
+    {
+        return Err(ApiError::forbidden(
+            "the index must be signed by this device",
+        ));
+    }
+    let payload = log.check_index(&commit.index)?;
+    crate::orgs::require_fresh(payload.time, now)?;
+    if payload.store != store {
+        return Err(ApiError::bad_request("the index names another store"));
+    }
+    if Some(payload.epoch) != current_epoch(log, store) {
+        return Err(ApiError::bad_request(
+            "the index must use the current epoch",
+        ));
+    }
+    if payload.version != head.version + 1 || payload.prev != head.index_hash {
+        return Err(ApiError::conflict(head.version));
+    }
+    let changed: BTreeSet<Id> = payload.changed.iter().copied().collect();
+    let uploaded: BTreeSet<Id> = commit.objects.iter().map(|object| object.id).collect();
+    if changed.len() != payload.changed.len()
+        || uploaded.len() != commit.objects.len()
+        || changed != uploaded
+    {
+        return Err(ApiError::bad_request(
+            "changed identifiers must match the uploaded objects",
+        ));
+    }
+    let deleted: BTreeSet<Id> = payload.deleted.iter().copied().collect();
+    if !deleted.is_disjoint(&changed) {
+        return Err(ApiError::bad_request(
+            "an identifier cannot change and be deleted",
+        ));
+    }
+    for object in &commit.objects {
+        if object.epoch != payload.epoch {
+            return Err(ApiError::bad_request("objects must use the index's epoch"));
+        }
+        if object.ciphertext.0.is_empty() || object.ciphertext.0.len() > MAX_OBJECT {
+            return Err(ApiError::bad_request("an object has an invalid size"));
+        }
+    }
+    match (&payload.lookup_hash, &commit.lookup) {
+        (Some(hash), Some(lookup)) if Hash::of(&lookup.0) == *hash => {}
+        (None, None) => {}
+        _ => {
+            return Err(ApiError::bad_request(
+                "the lookup object does not match its hash",
+            ));
+        }
+    }
+    Ok(payload)
+}
+
+/// When `user`'s access to `store` ended, replaying the log entry by entry:
+/// the time of the entry that took it away, or of an expiry. `None` while
+/// the access lasts or when the user never had any.
+#[must_use]
+pub fn access_ended(log: &OrgLog, store: Id, user: Id, now: Millis) -> Option<Option<Millis>> {
+    let entries = log.entries();
+    let mut replay = OrgLog::genesis(entries.first()?.clone()).ok()?;
+    let mut had = false;
+    let mut ended = None;
+    let mut last_expiry = None;
+    for envelope in &entries[1..] {
+        let entry = replay.append(envelope.clone()).ok()?;
+        let state = replay.state();
+        let role = state.store_role(store, user, entry.time);
+        if role.is_some() {
+            had = true;
+            ended = None;
+            last_expiry = state
+                .stores
+                .get(&store)
+                .and_then(|store| {
+                    store
+                        .grants
+                        .values()
+                        .filter(|grant| grant.effective(entry.time))
+                        .map(|grant| grant.expires)
+                        .max()
+                })
+                .flatten();
+        } else if had && ended.is_none() {
+            ended = Some(
+                last_expiry
+                    .filter(|expiry| *expiry <= entry.time)
+                    .unwrap_or(entry.time),
+            );
+        }
+    }
+    if !had {
+        return None;
+    }
+    if ended.is_none() && log.state().store_role(store, user, now).is_none() {
+        ended = Some(last_expiry.unwrap_or(now).min(now));
+    }
+    Some(ended)
+}
+
+/// The identifiers that existed in a store at `cutoff`, by replaying its
+/// index versions up to that time.
+pub fn existing_at(versions: &[IndexVersion], cutoff: Millis) -> ApiResult<BTreeSet<Id>> {
+    let mut existing = BTreeSet::new();
+    for version in versions {
+        if version.time > cutoff {
+            break;
+        }
+        let payload: IndexPayload = version.envelope.open()?;
+        for id in &payload.changed {
+            existing.insert(*id);
+        }
+        for id in &payload.deleted {
+            existing.remove(id);
+        }
+    }
+    Ok(existing)
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::SigningKey;
+    use pasejo_protocol::api::ErrorCode;
+    use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+    use pasejo_protocol::encoding::{Bytes, Fixed};
+    use pasejo_protocol::envelope::{Context, Envelope};
+    use pasejo_protocol::log::{
+        Body, Principal, RoleChange, Settings, StoreRoleChange, genesis, next_entry, seal_entry,
+    };
+    use pasejo_protocol::store::SealedObject;
+    use rand_core::OsRng;
+
+    use super::*;
+
+    const TIME: Millis = 1_800_000_000_000;
+    const HOUR: Millis = 3_600_000;
+
+    /// An organization whose founder created one store with one epoch.
+    struct Org {
+        log: OrgLog,
+        key: SigningKey,
+        founder: Id,
+        device: Id,
+        store: Id,
+    }
+
+    impl Org {
+        fn new(settings: Settings) -> Self {
+            let key = SigningKey::generate(&mut OsRng);
+            let founder = Id::random();
+            let device = Id::random();
+            let record = DeviceRecord {
+                id: device,
+                user: founder,
+                kind: DeviceKind::Age,
+                recipient: "age1test".into(),
+                signing_key: Fixed(key.verifying_key().to_bytes()),
+                label: "laptop".into(),
+                protection: None,
+                attestation: None,
+            };
+            let envelope = genesis(Id::random(), "Acme", record, settings, TIME, &key).unwrap();
+            let mut org = Self {
+                log: OrgLog::genesis(envelope).unwrap(),
+                key,
+                founder,
+                device,
+                store: Id::random(),
+            };
+            org.append(TIME, Body::StoreCreate { store: org.store });
+            org.append(
+                TIME,
+                Body::StoreEpoch {
+                    store: org.store,
+                    epoch: 0,
+                    names_commit: Hash([1; 32]),
+                    data_commit: Hash([2; 32]),
+                    full: vec![device],
+                    names_only: Vec::new(),
+                },
+            );
+            org
+        }
+
+        fn append(&mut self, time: Millis, body: Body) {
+            let entry = next_entry(&self.log, self.device, time, body);
+            self.log
+                .append(seal_entry(&entry, &self.key).unwrap())
+                .unwrap();
+        }
+
+        fn add_member(&mut self, time: Millis) -> Id {
+            let user = Id::random();
+            self.append(
+                time,
+                Body::MemberRole {
+                    user,
+                    role: RoleChange::Member,
+                },
+            );
+            user
+        }
+
+        fn grant(
+            &mut self,
+            time: Millis,
+            user: Id,
+            role: StoreRoleChange,
+            expires: Option<Millis>,
+        ) {
+            self.append(
+                time,
+                Body::StoreGrant {
+                    store: self.store,
+                    principal: Principal::User(user),
+                    role,
+                    expires,
+                },
+            );
+        }
+
+        fn payload(&self, version: u64, objects: &[SealedObject]) -> IndexPayload {
+            IndexPayload {
+                store: self.store,
+                version,
+                prev: None,
+                epoch: 0,
+                log_head: self.log.state().head,
+                time: TIME,
+                index: Bytes(vec![7; 16]),
+                lookup_hash: None,
+                changed: objects.iter().map(|object| object.id).collect(),
+                deleted: Vec::new(),
+            }
+        }
+
+        fn commit(&self, payload: &IndexPayload, objects: Vec<SealedObject>) -> Commit {
+            Commit {
+                index: Envelope::seal(Context::Index, payload, self.device, &self.key).unwrap(),
+                lookup: None,
+                objects,
+            }
+        }
+
+        fn check(&self, commit: &Commit, head: &StoreHead) -> ApiResult<IndexPayload> {
+            check_commit(
+                &self.log,
+                Some(self.founder),
+                self.store,
+                self.device,
+                head,
+                commit,
+                TIME,
+            )
+        }
+    }
+
+    fn object(version: u64) -> SealedObject {
+        SealedObject {
+            id: Id::random(),
+            version,
+            epoch: 0,
+            ciphertext: Bytes(vec![1; 32]),
+        }
+    }
+
+    const EMPTY: StoreHead = StoreHead {
+        version: 0,
+        index_hash: None,
+    };
+
+    fn upload(device: Id, full: bool, size: usize) -> WrappingUpload {
+        WrappingUpload {
+            device,
+            full,
+            ciphertext: Bytes(vec![0; size]),
+        }
+    }
+
+    fn link(epoch: u64, byte: u8) -> ChainLink {
+        ChainLink {
+            epoch,
+            prev_names: Bytes(vec![byte; 8]),
+            prev_data: Bytes(vec![byte; 8]),
+        }
+    }
+
+    #[test]
+    fn only_existing_stores_have_entitled_devices() {
+        let mut org = Org::new(Settings::default());
+        let recipients = entitled(&org.log, org.store, TIME).unwrap();
+        assert!(recipients.full.contains(&org.device));
+        assert_eq!(
+            entitled(&org.log, Id::random(), TIME).unwrap_err().code,
+            ErrorCode::UnknownStore
+        );
+        org.append(TIME, Body::StoreDelete { store: org.store });
+        assert_eq!(
+            entitled(&org.log, org.store, TIME).unwrap_err().code,
+            ErrorCode::UnknownStore
+        );
+    }
+
+    #[test]
+    fn reading_keys_needs_an_entitled_device() {
+        let org = Org::new(Settings::default());
+        assert!(require_keys(&org.log, org.device, org.store, TIME, true).is_ok());
+        let error = require_keys(&org.log, Id::random(), org.store, TIME, false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn the_store_creator_administers_it() {
+        let mut org = Org::new(Settings::default());
+        assert!(store_admin(&org.log, Some(org.founder), org.store, TIME));
+        assert!(!store_admin(&org.log, None, org.store, TIME));
+        let member = org.add_member(TIME);
+        assert!(!store_admin(&org.log, Some(member), org.store, TIME));
+    }
+
+    #[test]
+    fn wrappings_go_once_to_entitled_devices_at_a_sane_size() {
+        let full = Id::random();
+        let names = Id::random();
+        let recipients = Recipients {
+            full: [full].into(),
+            names_only: [names].into(),
+        };
+        assert!(
+            check_targets(
+                &recipients,
+                &[upload(full, true, 32), upload(names, false, 32)]
+            )
+            .is_ok()
+        );
+        let code =
+            |wrappings: &[WrappingUpload]| check_targets(&recipients, wrappings).unwrap_err().code;
+        assert_eq!(
+            code(&[upload(full, true, 32), upload(full, false, 32)]),
+            ErrorCode::BadRequest
+        );
+        assert_eq!(code(&[upload(names, true, 32)]), ErrorCode::Forbidden);
+        assert_eq!(
+            code(&[upload(Id::random(), false, 32)]),
+            ErrorCode::Forbidden
+        );
+        assert_eq!(code(&[upload(full, true, 0)]), ErrorCode::BadRequest);
+        assert_eq!(
+            code(&[upload(full, true, MAX_WRAPPING + 1)]),
+            ErrorCode::BadRequest
+        );
+        assert!(check_targets(&recipients, &[upload(full, true, MAX_WRAPPING)]).is_ok());
+    }
+
+    #[test]
+    fn only_epochs_after_the_first_carry_their_chain_link() {
+        assert_eq!(epoch_chain(0, None).unwrap(), None);
+        assert_eq!(
+            epoch_chain(2, Some(&link(2, 1))).unwrap(),
+            Some(&link(2, 1))
+        );
+        for (epoch, chain) in [(0, Some(link(0, 1))), (1, None), (2, Some(link(1, 1)))] {
+            let error = epoch_chain(epoch, chain.as_ref()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::BadRequest);
+        }
+    }
+
+    #[test]
+    fn a_stored_chain_link_cannot_be_replaced() {
+        assert!(check_stored_chain(&link(1, 1), &link(1, 1)).is_ok());
+        let error = check_stored_chain(&link(1, 1), &link(1, 2)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
+
+    #[test]
+    fn only_holders_of_the_data_key_wrap_it() {
+        assert!(require_held(Some(true), true).is_ok());
+        assert!(require_held(Some(false), false).is_ok());
+        assert_eq!(
+            require_held(Some(false), true).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            require_held(None, false).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn only_machine_sessions_name_a_well_formed_tenant() {
+        assert_eq!(tenant_detail(None, false).unwrap(), None);
+        assert_eq!(
+            tenant_detail(Some("team-a"), true).unwrap().as_deref(),
+            Some("tenant team-a")
+        );
+        assert_eq!(
+            tenant_detail(Some("team-a"), false).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(
+            tenant_detail(Some("bad label!"), true).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+    }
+
+    #[test]
+    fn offline_reads_count_while_allowed_and_the_version_exists() {
+        let allowed = Org::new(Settings {
+            offline_reads: true,
+            ..Settings::default()
+        });
+        let check = |log: &OrgLog, time, version, latest| {
+            check_offline_read(log, time, version, latest, TIME + HOUR)
+        };
+        assert!(check(&allowed.log, TIME, 3, Some(3)).is_ok());
+        assert!(check(&allowed.log, TIME, 1, Some(12)).is_ok());
+        let future = TIME + HOUR + pasejo_protocol::request::MAX_SKEW_MILLIS + 1;
+        assert_eq!(
+            check(&allowed.log, future, 1, Some(1)).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        for (version, latest) in [(0, Some(1)), (2, Some(1)), (1, None)] {
+            let error = check(&allowed.log, TIME, version, latest).unwrap_err();
+            assert_eq!(error.code, ErrorCode::NotFound);
+        }
+        let refused = Org::new(Settings::default());
+        assert_eq!(
+            check(&refused.log, TIME, 1, Some(1)).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn a_well_formed_commit_passes() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1), object(1)];
+        let payload = org.payload(1, &objects);
+        let checked = org.check(&org.commit(&payload, objects), &EMPTY).unwrap();
+        assert_eq!(checked, payload);
+    }
+
+    #[test]
+    fn a_commit_against_a_moved_store_conflicts() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let commit = org.commit(&org.payload(1, &objects), objects);
+        let moved = StoreHead {
+            version: 1,
+            index_hash: Some(Hash([3; 32])),
+        };
+        let error = org.check(&commit, &moved).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.current_version, Some(1));
+    }
+
+    #[test]
+    fn a_commit_needs_a_writer_signing_with_this_device() {
+        let mut org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let commit = org.commit(&org.payload(1, &objects), objects);
+        let without_user =
+            check_commit(&org.log, None, org.store, org.device, &EMPTY, &commit, TIME);
+        assert_eq!(without_user.unwrap_err().code, ErrorCode::Forbidden);
+        let other_device = check_commit(
+            &org.log,
+            Some(org.founder),
+            org.store,
+            Id::random(),
+            &EMPTY,
+            &commit,
+            TIME,
+        );
+        assert_eq!(other_device.unwrap_err().code, ErrorCode::Forbidden);
+        let reader = org.add_member(TIME);
+        org.grant(TIME, reader, StoreRoleChange::Reader, None);
+        let as_reader = check_commit(
+            &org.log,
+            Some(reader),
+            org.store,
+            org.device,
+            &EMPTY,
+            &commit,
+            TIME,
+        );
+        assert_eq!(as_reader.unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn a_commit_uploads_exactly_the_changed_objects() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1), object(1)];
+        let payload = org.payload(1, &objects[..1]);
+        let error = org
+            .check(&org.commit(&payload, objects), &EMPTY)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+
+        let objects = vec![object(1)];
+        let mut payload = org.payload(1, &objects);
+        payload.deleted = vec![objects[0].id];
+        let error = org
+            .check(&org.commit(&payload, objects), &EMPTY)
+            .unwrap_err();
+        assert_eq!(error.message, "an identifier cannot change and be deleted");
+    }
+
+    #[test]
+    fn committed_objects_use_the_index_epoch_and_a_sane_size() {
+        let org = Org::new(Settings::default());
+        for broken in [
+            SealedObject {
+                epoch: 1,
+                ..object(1)
+            },
+            SealedObject {
+                ciphertext: Bytes(Vec::new()),
+                ..object(1)
+            },
+            SealedObject {
+                ciphertext: Bytes(vec![0; MAX_OBJECT + 1]),
+                ..object(1)
+            },
+        ] {
+            let objects = vec![broken];
+            let commit = org.commit(&org.payload(1, &objects), objects);
+            assert_eq!(
+                org.check(&commit, &EMPTY).unwrap_err().code,
+                ErrorCode::BadRequest
+            );
+        }
+    }
+
+    #[test]
+    fn a_commit_carries_the_lookup_its_index_names() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let lookup = Bytes(vec![5; 64]);
+        let mut payload = org.payload(1, &objects);
+        payload.lookup_hash = Some(Hash::of(&lookup.0));
+        let mut commit = org.commit(&payload, objects);
+        assert_eq!(
+            org.check(&commit, &EMPTY).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        commit.lookup = Some(lookup);
+        assert!(org.check(&commit, &EMPTY).is_ok());
+        commit.lookup = Some(Bytes(vec![6; 64]));
+        assert_eq!(
+            org.check(&commit, &EMPTY).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+    }
+
+    #[test]
+    fn a_commit_names_this_store_at_a_fresh_time() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let mut payload = org.payload(1, &objects);
+        payload.time = TIME - crate::orgs::MAX_ENTRY_SKEW - 1;
+        let stale = org.commit(&payload, objects.clone());
+        assert_eq!(
+            org.check(&stale, &EMPTY).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        let payload = org.payload(1, &objects);
+        let commit = org.commit(&payload, objects);
+        let elsewhere = check_commit(
+            &org.log,
+            Some(org.founder),
+            Id::random(),
+            org.device,
+            &EMPTY,
+            &commit,
+            TIME,
+        );
+        assert_eq!(elsewhere.unwrap_err().code, ErrorCode::Forbidden);
+    }
+
+    #[test]
+    fn access_ends_with_the_entry_that_takes_it_away() {
+        let mut org = Org::new(Settings::default());
+        let user = org.add_member(TIME);
+        assert_eq!(access_ended(&org.log, org.store, user, TIME), None);
+        org.grant(TIME + HOUR, user, StoreRoleChange::Reader, None);
+        assert_eq!(
+            access_ended(&org.log, org.store, user, TIME + 2 * HOUR),
+            Some(None)
+        );
+        org.grant(TIME + 3 * HOUR, user, StoreRoleChange::None, None);
+        assert_eq!(
+            access_ended(&org.log, org.store, user, TIME + 4 * HOUR),
+            Some(Some(TIME + 3 * HOUR))
+        );
+    }
+
+    #[test]
+    fn access_ends_when_its_grant_expires() {
+        let mut org = Org::new(Settings::default());
+        let user = org.add_member(TIME);
+        org.grant(TIME, user, StoreRoleChange::Reader, Some(TIME + HOUR));
+        assert_eq!(
+            access_ended(&org.log, org.store, user, TIME + 2 * HOUR),
+            Some(Some(TIME + HOUR))
+        );
+        assert_eq!(
+            access_ended(&org.log, org.store, user, TIME + HOUR / 2),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn existing_identifiers_replay_index_versions_up_to_the_cutoff() {
+        let org = Org::new(Settings::default());
+        let (first, second) = (object(1), object(1));
+        let version = |payload: &IndexPayload, time| IndexVersion {
+            envelope: Envelope::seal(Context::Index, payload, org.device, &org.key).unwrap(),
+            time,
+        };
+        let created = org.payload(1, &[first.clone(), second.clone()]);
+        let mut removed = org.payload(2, &[]);
+        removed.deleted = vec![first.id];
+        let versions = [version(&created, TIME), version(&removed, TIME + HOUR)];
+        assert_eq!(
+            existing_at(&versions, TIME).unwrap(),
+            [first.id, second.id].into()
+        );
+        assert_eq!(
+            existing_at(&versions, TIME + HOUR).unwrap(),
+            [second.id].into()
+        );
+        assert!(existing_at(&versions, TIME - 1).unwrap().is_empty());
+    }
+}
