@@ -10,7 +10,9 @@ use pasejo_store::generator::PasswordOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::completer;
-use crate::cli::constants::{default_uri_keys, default_username_keys};
+use crate::cli::constants::{
+    DEFAULT_URI_KEYS, DEFAULT_USERNAME_KEYS, default_uri_keys, default_username_keys,
+};
 use crate::cli::parser;
 use crate::models::environment::EnvAssignment;
 use crate::models::password_store::{OneTimePasswordAlgorithm, OneTimePasswordType};
@@ -69,6 +71,12 @@ pub enum Commands {
     Identity {
         #[command(subcommand)]
         command: IdentityCommands,
+    },
+
+    /// Import passwords
+    Import {
+        #[command(subcommand)]
+        command: ImportCommands,
     },
 
     /// Manage organizations on a pasejo server
@@ -752,6 +760,60 @@ pub struct HostArgs {
 pub enum ExportCommands {
     /// Export all passwords of a store in Bitwarden JSON format
     Bitwarden(BitwardenArgs),
+
+    /// Export all passwords of a store as a Google Password Manager CSV file
+    GoogleCsv(GoogleCsvExportArgs),
+}
+
+#[derive(Args)]
+pub struct GoogleCsvExportArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// Field names whose first match becomes the username column
+    #[arg(long, default_values_t = default_username_keys())]
+    pub username_keys: Vec<String>,
+
+    /// Field names whose first match becomes the url column
+    #[arg(long, default_values_t = default_uri_keys())]
+    pub uri_keys: Vec<String>,
+
+    /// Write the export to this file (created mode 0600 on Unix) instead
+    /// of stdout
+    #[arg(long, value_hint = FilePath)]
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub enum ImportCommands {
+    /// Import passwords from a Google Password Manager CSV file
+    GoogleCsv(GoogleCsvImportArgs),
+}
+
+#[derive(Args)]
+pub struct GoogleCsvImportArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// The CSV file to import, or - to read standard input
+    #[arg(value_hint = FilePath)]
+    pub file: PathBuf,
+
+    /// Overwrite secrets that already exist
+    #[arg(long, conflicts_with = "skip_existing")]
+    pub force: bool,
+
+    /// Keep secrets that already exist and import only the other rows
+    #[arg(long)]
+    pub skip_existing: bool,
+
+    /// The field name for usernames
+    #[arg(long, default_value = DEFAULT_USERNAME_KEYS[0])]
+    pub username_key: String,
+
+    /// The field name for URLs
+    #[arg(long, default_value = DEFAULT_URI_KEYS[0])]
+    pub uri_key: String,
 }
 
 #[derive(Args)]

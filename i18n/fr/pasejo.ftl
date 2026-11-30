@@ -51,6 +51,11 @@ export-plaintext-warning = Avertissement : l'export contient tous les secrets en
 export-hotp-omitted = Avertissement : Bitwarden ne peut pas stocker de mots de passe à usage unique HOTP, ceux-ci ne font donc pas partie de l'export : { $names }
 export-orphaned-otp-omitted = Avertissement : ces mots de passe à usage unique n'ont pas de secret du même nom et ne font pas partie de l'export : { $names }
 export-written-to-file = Export écrit dans '{ $path }'
+export-google-csv-no-password-omitted = Avertissement : ces secrets n'ont pas de mot de passe et ne font pas partie de l'export : { $names }
+export-google-csv-no-url = Avertissement : ces secrets n'ont pas d'URL, et le Gestionnaire de mots de passe de Google ignore ces lignes lors de l'importation du fichier : { $names }
+export-google-csv-otp-omitted = Avertissement : le Gestionnaire de mots de passe de Google ne peut pas stocker de mots de passe à usage unique, ceux-ci ne font donc pas partie de l'export : { $names }
+import-finished = Secrets importés : { $count }
+import-skipped-existing = Ces secrets existent déjà et ont été conservés : { $names }
 
 ## Conflits de fusion
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = Impossible de déchiffrer le coffre
 error-cannot-decrypt-current-version-store = Impossible de déchiffrer le coffre de la version actuelle
 error-cannot-decrypt-other-version-store = Impossible de déchiffrer le coffre de l'autre version
 error-cannot-read-file = Impossible de lire le fichier à '{ $path }'
+error-import-csv-unreadable = Le fichier n'est pas un fichier CSV lisible.
+error-import-csv-missing-column = Le fichier n'a pas de colonne { $column }.
+error-import-csv-duplicate-column = Le fichier a plus d'une colonne { $column }.
+error-import-csv-missing-password = Ces lignes n'ont pas de mot de passe (lignes { $lines }). Rien n'a été importé.
+error-import-csv-line-break = Ces lignes contiennent un saut de ligne dans le nom, l'URL, le nom d'utilisateur ou le mot de passe (lignes { $lines }). Rien n'a été importé.
+error-import-csv-missing-name = Ces lignes n'ont ni nom ni URL avec un hôte (lignes { $lines }). Rien n'a été importé.
+error-import-secrets-exist = Ces secrets existent déjà : { $names }. Utilisez --force pour les écraser ou --skip-existing pour les conserver. Rien n'a été importé.
 error-downloading-public-key-failed = Échec du téléchargement de la clé publique depuis { $provider }
 error-download-user-not-found = { $provider } n'a aucun utilisateur '{ $username }'
 error-download-rate-limited = { $provider } a limité la requête ; patientez un instant et réessayez

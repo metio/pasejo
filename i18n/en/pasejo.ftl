@@ -51,6 +51,11 @@ export-plaintext-warning = Warning: the export contains every secret in plaintex
 export-hotp-omitted = Warning: Bitwarden cannot store HOTP one-time passwords, so these are not part of the export: { $names }
 export-orphaned-otp-omitted = Warning: these one-time passwords have no secret of the same name and are not part of the export: { $names }
 export-written-to-file = Wrote the export to '{ $path }'
+export-google-csv-no-password-omitted = Warning: these secrets have no password and are not part of the export: { $names }
+export-google-csv-no-url = Warning: these secrets have no URL, and Google Password Manager skips such rows when it imports the file: { $names }
+export-google-csv-otp-omitted = Warning: Google Password Manager cannot store one-time passwords, so these are not part of the export: { $names }
+import-finished = Secrets imported: { $count }
+import-skipped-existing = These secrets already exist and were kept: { $names }
 
 ## Merge conflicts
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = Cannot decrypt common ancestor stor
 error-cannot-decrypt-current-version-store = Cannot decrypt current version store
 error-cannot-decrypt-other-version-store = Cannot decrypt other version store
 error-cannot-read-file = Cannot read file at '{ $path }'
+error-import-csv-unreadable = The file is not a readable CSV file.
+error-import-csv-missing-column = The file has no { $column } column.
+error-import-csv-duplicate-column = The file has more than one { $column } column.
+error-import-csv-missing-password = These rows have no password (lines { $lines }). Nothing was imported.
+error-import-csv-line-break = These rows have a line break in their name, URL, username or password (lines { $lines }). Nothing was imported.
+error-import-csv-missing-name = These rows have neither a name nor a URL with a host (lines { $lines }). Nothing was imported.
+error-import-secrets-exist = These secrets already exist: { $names }. Use --force to overwrite them or --skip-existing to keep them. Nothing was imported.
 error-downloading-public-key-failed = Downloading public key from { $provider } failed
 error-download-user-not-found = { $provider } has no user '{ $username }'
 error-download-rate-limited = { $provider } rate-limited the request; wait a moment and try again

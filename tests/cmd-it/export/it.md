@@ -20,4 +20,13 @@ Attenzione: Bitwarden non può memorizzare password monouso HOTP, quindi queste 
 Attenzione: queste password monouso non hanno un segreto con lo stesso nome e non fanno parte dell'esportazione: orphan
 Esportazione scritta in 'backup.json'
 
+$ pasejo secret generate github
+[..]
+
+$ pasejo export google-csv --out google.csv
+Attenzione: l'esportazione contiene ogni segreto in chiaro.
+Avviso: questi segreti non hanno un URL e Gestore delle password di Google salta tali righe quando importa il file: github
+Avviso: Gestore delle password di Google non può memorizzare password monouso, quindi queste non fanno parte dell'esportazione: bank, orphan
+Esportazione scritta in 'google.csv'
+
 ```

@@ -3,7 +3,7 @@
 
 [package]
 name = "pasejo-match"
-description = "Credential matching, look-alike domain detection and fill policies shared by pasejo's browser host and apps"
+description = "Credential matching, look-alike domain detection, fill policies and the Google Password Manager CSV format shared by pasejo's browser host and apps"
 version.workspace = true
 authors = ["Sebastian Hoß <seb@xn--ho-hia.de>"]
 license.workspace = true
@@ -15,6 +15,7 @@ categories = ["authentication"]
 
 [dependencies]
 pasejo-protocol = { path = "../pasejo-protocol", version = "=1.0.0", default-features = false }
+csv = { version = "1.4.0" }
 psl = { version = "2.1.210" }
 serde = { version = "1.0.228", features = ["derive"] }
 unicode-security = { version = "0.1.3" }

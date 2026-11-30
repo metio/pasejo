@@ -51,6 +51,11 @@ export-plaintext-warning = Warnung: Der Export enthält jedes Geheimnis im Klart
 export-hotp-omitted = Warnung: Bitwarden kann keine HOTP-Einmalpasswörter speichern, daher sind diese nicht Teil des Exports: { $names }
 export-orphaned-otp-omitted = Warnung: Diese Einmalpasswörter haben kein gleichnamiges Geheimnis und sind nicht Teil des Exports: { $names }
 export-written-to-file = Export nach '{ $path }' geschrieben
+export-google-csv-no-password-omitted = Warnung: Diese Geheimnisse haben kein Passwort und sind nicht Teil des Exports: { $names }
+export-google-csv-no-url = Warnung: Diese Geheimnisse haben keine URL, und der Google Passwortmanager überspringt solche Zeilen beim Importieren der Datei: { $names }
+export-google-csv-otp-omitted = Warnung: Der Google Passwortmanager kann keine Einmalpasswörter speichern, daher sind diese nicht Teil des Exports: { $names }
+import-finished = Importierte Geheimnisse: { $count }
+import-skipped-existing = Diese Geheimnisse existieren bereits und wurden beibehalten: { $names }
 
 ## Merge-Konflikte
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = Gemeinsamer Vorgängerspeicher konn
 error-cannot-decrypt-current-version-store = Aktueller Versionsspeicher konnte nicht entschlüsselt werden
 error-cannot-decrypt-other-version-store = Anderer Versionsspeicher konnte nicht entschlüsselt werden
 error-cannot-read-file = Datei bei '{ $path }' konnte nicht gelesen werden
+error-import-csv-unreadable = Die Datei ist keine lesbare CSV-Datei.
+error-import-csv-missing-column = Die Datei hat keine Spalte { $column }.
+error-import-csv-duplicate-column = Die Datei hat mehr als eine Spalte { $column }.
+error-import-csv-missing-password = Diese Zeilen haben kein Passwort (Zeilen { $lines }). Nichts wurde importiert.
+error-import-csv-line-break = Diese Zeilen enthalten einen Zeilenumbruch in Name, URL, Benutzername oder Passwort (Zeilen { $lines }). Nichts wurde importiert.
+error-import-csv-missing-name = Diese Zeilen haben weder einen Namen noch eine URL mit Host (Zeilen { $lines }). Nichts wurde importiert.
+error-import-secrets-exist = Diese Geheimnisse existieren bereits: { $names }. Verwenden Sie --force, um sie zu überschreiben, oder --skip-existing, um sie zu behalten. Nichts wurde importiert.
 error-downloading-public-key-failed = Herunterladen des öffentlichen Schlüssels von { $provider } fehlgeschlagen
 error-download-user-not-found = { $provider } kennt keinen Benutzer '{ $username }'
 error-download-rate-limited = { $provider } hat die Anfrage gedrosselt; bitte einen Moment warten und erneut versuchen

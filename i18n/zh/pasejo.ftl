@@ -51,6 +51,11 @@ export-plaintext-warning = 警告：导出内容包含所有明文密钥。
 export-hotp-omitted = 警告：Bitwarden 无法存储 HOTP 一次性密码，因此以下条目不包含在导出中：{ $names }
 export-orphaned-otp-omitted = 警告：以下一次性密码没有同名的密文，不包含在导出中：{ $names }
 export-written-to-file = 已将导出写入 '{ $path }'
+export-google-csv-no-password-omitted = 警告：这些密钥没有密码，不在导出内容中：{ $names }
+export-google-csv-no-url = 警告：这些密钥没有 URL，Google 密码管理工具导入文件时会跳过这些行：{ $names }
+export-google-csv-otp-omitted = 警告：Google 密码管理工具无法存储一次性密码，因此这些不在导出内容中：{ $names }
+import-finished = 已导入的密钥：{ $count }
+import-skipped-existing = 这些密钥已存在，已保留：{ $names }
 
 ## 合并冲突
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = 无法解密公共祖先存储
 error-cannot-decrypt-current-version-store = 无法解密当前版本存储
 error-cannot-decrypt-other-version-store = 无法解密其他版本存储
 error-cannot-read-file = 无法读取 '{ $path }' 的文件
+error-import-csv-unreadable = 该文件不是可读的 CSV 文件。
+error-import-csv-missing-column = 该文件没有 { $column } 列。
+error-import-csv-duplicate-column = 该文件有多个 { $column } 列。
+error-import-csv-missing-password = 这些行没有密码（第 { $lines } 行）。未导入任何内容。
+error-import-csv-line-break = 这些行的名称、URL、用户名或密码中含有换行符（第 { $lines } 行）。未导入任何内容。
+error-import-csv-missing-name = 这些行既没有名称，也没有带主机的 URL（第 { $lines } 行）。未导入任何内容。
+error-import-secrets-exist = 这些密钥已存在：{ $names }。使用 --force 覆盖它们，或使用 --skip-existing 保留它们。未导入任何内容。
 error-downloading-public-key-failed = 从 { $provider } 下载公钥失败
 error-download-user-not-found = { $provider } 上没有用户 '{ $username }'
 error-download-rate-limited = { $provider } 限制了请求频率；请稍候再试

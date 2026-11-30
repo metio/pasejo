@@ -20,4 +20,13 @@ Avertissement : Bitwarden ne peut pas stocker de mots de passe à usage unique H
 Avertissement : ces mots de passe à usage unique n'ont pas de secret du même nom et ne font pas partie de l'export : orphan
 Export écrit dans 'backup.json'
 
+$ pasejo secret generate github
+[..]
+
+$ pasejo export google-csv --out google.csv
+Avertissement : l'export contient tous les secrets en clair.
+Avertissement : ces secrets n'ont pas d'URL, et le Gestionnaire de mots de passe de Google ignore ces lignes lors de l'importation du fichier : github
+Avertissement : le Gestionnaire de mots de passe de Google ne peut pas stocker de mots de passe à usage unique, ceux-ci ne font donc pas partie de l'export : bank, orphan
+Export écrit dans 'google.csv'
+
 ```

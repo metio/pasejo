@@ -51,6 +51,11 @@ export-plaintext-warning = 警告: エクスポートにはすべてのシーク
 export-hotp-omitted = 警告: Bitwarden は HOTP ワンタイムパスワードを保存できないため、次のものはエクスポートに含まれません: { $names }
 export-orphaned-otp-omitted = 警告: 次のワンタイムパスワードには同名のシークレットがないため、エクスポートに含まれません: { $names }
 export-written-to-file = エクスポートを '{ $path }' に書き込みました
+export-google-csv-no-password-omitted = 警告: これらのシークレットにはパスワードがないため、エクスポートに含まれません: { $names }
+export-google-csv-no-url = 警告: これらのシークレットには URL がなく、Google パスワード マネージャーはファイルのインポート時にそのような行をスキップします: { $names }
+export-google-csv-otp-omitted = 警告: Google パスワード マネージャーはワンタイムパスワードを保存できないため、これらはエクスポートに含まれません: { $names }
+import-finished = インポートしたシークレット: { $count }
+import-skipped-existing = これらのシークレットは既に存在するため、保持しました: { $names }
 
 ## マージ競合
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = 共通祖先ストアを復号で�
 error-cannot-decrypt-current-version-store = 現在のバージョンのストアを復号できません
 error-cannot-decrypt-other-version-store = 他のバージョンのストアを復号できません
 error-cannot-read-file = '{ $path }' のファイルを読み取れません
+error-import-csv-unreadable = このファイルは読み取り可能な CSV ファイルではありません。
+error-import-csv-missing-column = ファイルに { $column } 列がありません。
+error-import-csv-duplicate-column = ファイルに { $column } 列が複数あります。
+error-import-csv-missing-password = これらの行にはパスワードがありません (行 { $lines })。何もインポートされませんでした。
+error-import-csv-line-break = これらの行の名前、URL、ユーザー名、またはパスワードに改行が含まれています (行 { $lines })。何もインポートされませんでした。
+error-import-csv-missing-name = これらの行には名前もホストを含む URL もありません (行 { $lines })。何もインポートされませんでした。
+error-import-secrets-exist = これらのシークレットは既に存在します: { $names }。上書きするには --force、保持するには --skip-existing を使用してください。何もインポートされませんでした。
 error-downloading-public-key-failed = { $provider } からの公開鍵のダウンロードに失敗しました
 error-download-user-not-found = { $provider } にユーザー '{ $username }' は存在しません
 error-download-rate-limited = { $provider } がリクエストを制限しました。少し待ってから再試行してください

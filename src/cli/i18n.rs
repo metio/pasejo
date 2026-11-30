@@ -347,6 +347,31 @@ fl_log!(
     names
 );
 fl_log_path!(info, export_written_to_file, "export-written-to-file", path);
+fl_log!(
+    warn,
+    export_google_csv_no_password_omitted,
+    "export-google-csv-no-password-omitted",
+    names
+);
+fl_log!(
+    warn,
+    export_google_csv_no_url,
+    "export-google-csv-no-url",
+    names
+);
+fl_log!(
+    warn,
+    export_google_csv_otp_omitted,
+    "export-google-csv-otp-omitted",
+    names
+);
+fl_log!(info, import_finished, "import-finished", count);
+fl_log!(
+    info,
+    import_skipped_existing,
+    "import-skipped-existing",
+    names
+);
 
 // Status logs — warn / error levels
 fl_log!(
@@ -818,6 +843,37 @@ fl_string!(
     "error-cannot-decrypt-other-version-store"
 );
 fl_string!(error_cannot_read_file, "error-cannot-read-file", path);
+fl_string!(error_import_csv_unreadable, "error-import-csv-unreadable");
+fl_string!(
+    error_import_csv_missing_column,
+    "error-import-csv-missing-column",
+    column
+);
+fl_string!(
+    error_import_csv_duplicate_column,
+    "error-import-csv-duplicate-column",
+    column
+);
+fl_string!(
+    error_import_csv_missing_password,
+    "error-import-csv-missing-password",
+    lines
+);
+fl_string!(
+    error_import_csv_line_break,
+    "error-import-csv-line-break",
+    lines
+);
+fl_string!(
+    error_import_csv_missing_name,
+    "error-import-csv-missing-name",
+    lines
+);
+fl_string!(
+    error_import_secrets_exist,
+    "error-import-secrets-exist",
+    names
+);
 fl_string!(
     error_downloading_public_key_failed,
     "error-downloading-public-key-failed",

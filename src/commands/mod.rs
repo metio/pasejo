@@ -8,6 +8,7 @@ pub mod environment;
 pub mod export;
 pub mod hooks;
 pub mod identities;
+pub mod import;
 pub mod one_time_passwords;
 pub mod org;
 pub mod policies;

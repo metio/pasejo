@@ -51,6 +51,11 @@ export-plaintext-warning = 경고: 내보내기에는 모든 비밀이 평문으
 export-hotp-omitted = 경고: Bitwarden은 HOTP 일회용 비밀번호를 저장할 수 없으므로 다음 항목은 내보내기에 포함되지 않습니다: { $names }
 export-orphaned-otp-omitted = 경고: 다음 일회용 비밀번호에는 같은 이름의 비밀이 없어 내보내기에 포함되지 않습니다: { $names }
 export-written-to-file = 내보내기를 '{ $path }'에 작성했습니다
+export-google-csv-no-password-omitted = 경고: 이 비밀에는 비밀번호가 없어 내보내기에 포함되지 않습니다: { $names }
+export-google-csv-no-url = 경고: 이 비밀에는 URL이 없으며, Google 비밀번호 관리자는 파일을 가져올 때 이러한 행을 건너뜁니다: { $names }
+export-google-csv-otp-omitted = 경고: Google 비밀번호 관리자는 일회용 비밀번호를 저장할 수 없으므로 다음은 내보내기에 포함되지 않습니다: { $names }
+import-finished = 가져온 비밀: { $count }
+import-skipped-existing = 이 비밀은 이미 존재하여 유지했습니다: { $names }
 
 ## 병합 충돌
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = 공통 조상 저장소를 복호�
 error-cannot-decrypt-current-version-store = 현재 버전 저장소를 복호화할 수 없습니다
 error-cannot-decrypt-other-version-store = 다른 버전 저장소를 복호화할 수 없습니다
 error-cannot-read-file = '{ $path }'의 파일을 읽을 수 없습니다
+error-import-csv-unreadable = 이 파일은 읽을 수 있는 CSV 파일이 아닙니다.
+error-import-csv-missing-column = 파일에 { $column } 열이 없습니다.
+error-import-csv-duplicate-column = 파일에 { $column } 열이 둘 이상 있습니다.
+error-import-csv-missing-password = 이 행에는 비밀번호가 없습니다 (줄 { $lines }). 아무것도 가져오지 않았습니다.
+error-import-csv-line-break = 이 행의 이름, URL, 사용자 이름 또는 비밀번호에 줄바꿈이 있습니다 (줄 { $lines }). 아무것도 가져오지 않았습니다.
+error-import-csv-missing-name = 이 행에는 이름도 호스트가 있는 URL도 없습니다 (줄 { $lines }). 아무것도 가져오지 않았습니다.
+error-import-secrets-exist = 이 비밀은 이미 존재합니다: { $names }. 덮어쓰려면 --force, 유지하려면 --skip-existing을 사용하세요. 아무것도 가져오지 않았습니다.
 error-downloading-public-key-failed = { $provider }에서 공개 키 다운로드 실패
 error-download-user-not-found = { $provider }에 '{ $username }' 사용자가 없습니다
 error-download-rate-limited = { $provider }에서 요청 속도를 제한했습니다. 잠시 후 다시 시도하세요
