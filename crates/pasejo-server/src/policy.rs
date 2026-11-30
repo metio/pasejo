@@ -11,6 +11,7 @@ use pasejo_protocol::attestation::requirement::{
 };
 use pasejo_protocol::log::{Approval, Body, Entry, OrgLog, PolicySetting, Settings};
 use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Scope, Source};
+use pasejo_server_core::storage::Directory;
 
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
@@ -219,13 +220,9 @@ pub async fn require_sign_in_network(
     user: pasejo_protocol::Id,
     address: std::net::IpAddr,
 ) -> ApiResult<()> {
-    let rows = sqlx::query("SELECT id FROM orgs")
-        .fetch_all(state.db.pool())
-        .await?;
     let mut member_of_any = false;
-    for row in rows {
-        let org = crate::db::id(&row, "id")?;
-        let log = state.logs.get(&state.db, org).await?;
+    for org in state.db.orgs().await? {
+        let log = state.logs.get(&state.db, org.id).await?;
         if !log.state().members.contains_key(&user) {
             continue;
         }

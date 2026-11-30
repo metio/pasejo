@@ -7,17 +7,12 @@
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::UserSummary;
-use sqlx::Row;
+use pasejo_server_core::storage::{AccountStorage, NewUser};
+pub use pasejo_server_core::users::{MACHINE, UNLINKED};
 
-use crate::db::{self, to_i64};
 use crate::error::ApiResult;
 use crate::oidc::Identity;
 use crate::state::AppState;
-
-/// Issuer of SCIM-provisioned users who have not signed in yet.
-pub const UNLINKED: &str = "";
-/// Issuer of machine users; their subject is the machine name.
-pub const MACHINE: &str = "machine";
 
 /// Finds or creates the user an OIDC identity signs in as. A SCIM user with
 /// the same verified email and no linked identity yet becomes that user.
@@ -27,42 +22,24 @@ pub const MACHINE: &str = "machine";
 /// Fails when the database does.
 pub async fn sign_in(state: &AppState, identity: &Identity) -> ApiResult<Id> {
     let db = &state.db;
-    if let Some(row) =
-        sqlx::query(db.sql("SELECT id FROM users WHERE issuer = $1 AND subject = $2"))
-            .bind(identity.issuer.clone())
-            .bind(identity.subject.clone())
-            .fetch_optional(db.pool())
-            .await?
+    if let Some(user) = db
+        .user_by_identity(&identity.issuer, &identity.subject)
+        .await?
     {
-        let user = db::id(&row, "id")?;
-        sqlx::query(db.sql("UPDATE users SET email = $1, name = $2 WHERE id = $3"))
-            .bind(identity.email.clone())
-            .bind(identity.name.clone())
-            .bind(user.to_string())
-            .execute(db.pool())
+        db.update_user(user, &identity.email, &identity.name)
             .await?;
         return Ok(user);
     }
     if !identity.email.is_empty()
-        && let Some(row) =
-            sqlx::query(db.sql(
-                "SELECT id FROM users WHERE issuer = $1 AND email = $2 ORDER BY created LIMIT 1",
-            ))
-            .bind(UNLINKED)
-            .bind(identity.email.clone())
-            .fetch_optional(db.pool())
-            .await?
+        && let Some(user) = db.user_by_email(UNLINKED, &identity.email).await?
     {
-        let user = db::id(&row, "id")?;
-        sqlx::query(db.sql(
-            "UPDATE users SET issuer = $1, subject = $2, name = $3 WHERE id = $4 AND issuer = $5",
-        ))
-        .bind(identity.issuer.clone())
-        .bind(identity.subject.clone())
-        .bind(identity.name.clone())
-        .bind(user.to_string())
-        .bind(UNLINKED)
-        .execute(db.pool())
+        db.link_user(
+            user,
+            UNLINKED,
+            &identity.issuer,
+            &identity.subject,
+            &identity.name,
+        )
         .await?;
         return Ok(user);
     }
@@ -83,15 +60,8 @@ pub async fn sign_in(state: &AppState, identity: &Identity) -> ApiResult<Id> {
 ///
 /// Fails when the database does.
 pub async fn machine(state: &AppState, name: &str) -> ApiResult<Id> {
-    let db = &state.db;
-    if let Some(row) =
-        sqlx::query(db.sql("SELECT id FROM users WHERE issuer = $1 AND subject = $2"))
-            .bind(MACHINE)
-            .bind(name.to_owned())
-            .fetch_optional(db.pool())
-            .await?
-    {
-        return Ok(db::id(&row, "id")?);
+    if let Some(user) = state.db.user_by_identity(MACHINE, name).await? {
+        return Ok(user);
     }
     insert(state, MACHINE, name, "", name, true).await
 }
@@ -102,15 +72,7 @@ pub async fn machine(state: &AppState, name: &str) -> ApiResult<Id> {
 ///
 /// Fails when the database does.
 pub async fn is_machine(state: &AppState, user: Id) -> ApiResult<bool> {
-    let db = &state.db;
-    Ok(
-        sqlx::query(db.sql("SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2"))
-            .bind(user.to_string())
-            .bind(MACHINE)
-            .fetch_optional(db.pool())
-            .await?
-            .is_some(),
-    )
+    Ok(state.db.user_has_issuer(user, MACHINE).await?)
 }
 
 /// Creates an unlinked user for SCIM.
@@ -132,15 +94,17 @@ async fn insert(
     machine: bool,
 ) -> ApiResult<Id> {
     let id = Id::random();
-    sqlx::query(state.db.sql("INSERT INTO users (id, issuer, subject, email, name, machine, active, created) VALUES ($1, $2, $3, $4, $5, $6, 1, $7)"))
-        .bind(id.to_string())
-        .bind(issuer.to_owned())
-        .bind(subject.to_owned())
-        .bind(email.to_owned())
-        .bind(name.to_owned())
-        .bind(i64::from(machine))
-        .bind(to_i64(state.now()))
-        .execute(state.db.pool())
+    state
+        .db
+        .insert_user(NewUser {
+            id,
+            issuer,
+            subject,
+            email,
+            name,
+            machine,
+            created: state.now(),
+        })
         .await?;
     Ok(id)
 }
@@ -151,17 +115,7 @@ async fn insert(
 ///
 /// Fails when the database does.
 pub async fn rename(state: &AppState, user: Id, email: &str, name: &str) -> ApiResult<()> {
-    sqlx::query(
-        state
-            .db
-            .sql("UPDATE users SET email = $1, name = $2 WHERE id = $3"),
-    )
-    .bind(email.to_owned())
-    .bind(name.to_owned())
-    .bind(user.to_string())
-    .execute(state.db.pool())
-    .await?;
-    Ok(())
+    Ok(state.db.update_user(user, email, name).await?)
 }
 
 /// Sets whether a user may sign in.
@@ -170,15 +124,7 @@ pub async fn rename(state: &AppState, user: Id, email: &str, name: &str) -> ApiR
 ///
 /// Fails when the database does.
 pub async fn set_active(state: &AppState, user: Id, active: bool) -> ApiResult<bool> {
-    Ok(
-        sqlx::query(state.db.sql("UPDATE users SET active = $1 WHERE id = $2"))
-            .bind(i64::from(active))
-            .bind(user.to_string())
-            .execute(state.db.pool())
-            .await?
-            .rows_affected()
-            > 0,
-    )
+    Ok(state.db.set_user_active(user, active).await?)
 }
 
 /// One user's summary.
@@ -187,15 +133,7 @@ pub async fn set_active(state: &AppState, user: Id, active: bool) -> ApiResult<b
 ///
 /// Fails when the database does.
 pub async fn summary(state: &AppState, user: Id) -> ApiResult<Option<UserSummary>> {
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT id, name, email, machine, active FROM users WHERE id = $1"),
-    )
-    .bind(user.to_string())
-    .fetch_optional(state.db.pool())
-    .await?;
-    row.map(|row| to_summary(&row)).transpose()
+    Ok(state.db.user_summary(user).await?)
 }
 
 /// Summaries of `users`, skipping unknown ones.
@@ -222,18 +160,5 @@ pub async fn summaries(
 ///
 /// Fails when the database does.
 pub async fn all(state: &AppState) -> ApiResult<Vec<UserSummary>> {
-    let rows = sqlx::query("SELECT id, name, email, machine, active FROM users ORDER BY created")
-        .fetch_all(state.db.pool())
-        .await?;
-    rows.iter().map(to_summary).collect()
-}
-
-fn to_summary(row: &sqlx::any::AnyRow) -> ApiResult<UserSummary> {
-    Ok(UserSummary {
-        id: db::id(row, "id")?,
-        name: row.try_get("name")?,
-        email: row.try_get("email")?,
-        machine: db::uint(row, "machine")? != 0,
-        active: db::uint(row, "active")? != 0,
-    })
+    Ok(state.db.user_summaries().await?)
 }

@@ -14,7 +14,7 @@ use pasejo_server::auth::break_glass;
 use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
-use pasejo_server::state::{AppState, ServerKeys};
+use pasejo_server::state::{AppState, load_keys};
 use pasejo_server::{app, time};
 
 /// Syncs pasejo remote stores, manages organizations and audits access.
@@ -75,7 +75,7 @@ enum AuditCommand {
 
 async fn open(config: &Path) -> anyhow::Result<AppState> {
     let config = Config::load(config)?;
-    let keys = ServerKeys::load(&config.master_key_file)?;
+    let keys = load_keys(&config.master_key_file)?;
     let db = Db::connect(&config.database_url).await?;
     db.migrate().await?;
     AppState::new(config, db, keys, Arc::new(Clock::default()))

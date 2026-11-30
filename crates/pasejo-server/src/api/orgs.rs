@@ -18,6 +18,7 @@ use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
+use pasejo_server_core::storage::Directory;
 use sqlx::Row;
 
 use crate::audit::{self, Event};
@@ -43,29 +44,12 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
 
 /// The organizations `user` belongs to or asked to join.
 async fn orgs_of(state: &AppState, user: Id) -> ApiResult<Vec<OrgSummary>> {
-    let rows = sqlx::query("SELECT id, name FROM orgs ORDER BY created")
-        .fetch_all(state.db.pool())
-        .await?;
-    let pending: BTreeSet<Id> = sqlx::query(
-        state
-            .db
-            .sql("SELECT org FROM enrollments WHERE user_id = $1"),
-    )
-    .bind(user.to_string())
-    .fetch_all(state.db.pool())
-    .await?
-    .iter()
-    .map(|row| db::id(row, "org"))
-    .collect::<anyhow::Result<_>>()?;
+    let pending = state.db.orgs_enrolling(user).await?;
     let mut orgs = Vec::new();
-    for row in rows {
-        let org = db::id(&row, "id")?;
-        let log = state.logs.get(&state.db, org).await?;
-        if log.state().members.contains_key(&user) || pending.contains(&org) {
-            orgs.push(OrgSummary {
-                id: org,
-                name: row.try_get("name")?,
-            });
+    for org in state.db.orgs().await? {
+        let log = state.logs.get(&state.db, org.id).await?;
+        if log.state().members.contains_key(&user) || pending.contains(&org.id) {
+            orgs.push(org);
         }
     }
     Ok(orgs)

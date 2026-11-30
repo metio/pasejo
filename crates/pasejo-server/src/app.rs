@@ -18,11 +18,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{audit as audit_api, orgs, reviews, stores};
 use crate::audit::{self, Event};
 use crate::auth::{break_glass, flows};
-use crate::db::to_i64;
 use crate::state::{AppState, RequestCtx};
 use crate::{actions, console, net, scim};
 
@@ -207,13 +207,7 @@ fn org_in_path(path: &str) -> Option<Id> {
 }
 
 async fn known_org(state: &AppState, org: Id) -> bool {
-    sqlx::query(state.db.sql("SELECT 1 AS present FROM orgs WHERE id = $1"))
-        .bind(org.to_string())
-        .fetch_optional(state.db.pool())
-        .await
-        .ok()
-        .flatten()
-        .is_some()
+    state.db.org_exists(org).await.unwrap_or(false)
 }
 
 /// Request context, refusal auditing, security headers and metrics.
@@ -291,30 +285,10 @@ async fn wrap(State(state): State<AppState>, mut request: Request, next: Next) -
 ///
 /// Fails when the database does.
 pub async fn prune_expired(state: &AppState) -> anyhow::Result<()> {
-    let now = state.now();
-    let db = &state.db;
-    let statements: [(&'static str, u64); 5] = [
-        ("DELETE FROM nonces WHERE expires < $1", now),
-        (
-            "DELETE FROM device_grants WHERE expires < $1",
-            now.saturating_sub(3_600_000),
-        ),
-        (
-            "DELETE FROM oidc_flows WHERE created < $1",
-            now.saturating_sub(3_600_000),
-        ),
-        ("DELETE FROM web_logins WHERE expires < $1", now),
-        (
-            "DELETE FROM sessions WHERE expires < $1",
-            now.saturating_sub(86_400_000),
-        ),
-    ];
-    for (statement, cutoff) in statements {
-        sqlx::query(db.sql(statement))
-            .bind(to_i64(cutoff))
-            .execute(db.pool())
-            .await?;
-    }
+    state
+        .db
+        .prune_expired(ExpiryCutoffs::at(state.now()))
+        .await?;
     Ok(())
 }
 

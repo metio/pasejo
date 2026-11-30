@@ -16,60 +16,19 @@ use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::log::{OrgLog, Role};
 use pasejo_protocol::request::{
-    MAX_SKEW_MILLIS, NONCE_HEADER, PROOF_HEADER, Received, TIMESTAMP_HEADER, check,
-    token_from_header,
+    NONCE_HEADER, PROOF_HEADER, Received, TIMESTAMP_HEADER, check, token_from_header,
 };
 use pasejo_protocol::{Id, Millis};
+pub use pasejo_server_core::auth::{
+    BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PERSON_LIFETIME, Session, SessionKind, check_claim,
+};
+use pasejo_server_core::auth::{NONCE_LIFETIME, session_end};
+use pasejo_server_core::storage::{AccountStorage, NewSession};
 use serde::de::DeserializeOwned;
-use sqlx::Row;
 
-use crate::db::{self, to_i64};
-use crate::error::{ApiError, ApiResult, is_unique_violation};
+use crate::db;
+use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
-
-pub const PERSON_LIFETIME: Millis = 12 * 3_600_000;
-pub const BREAK_GLASS_LIFETIME: Millis = 15 * 60_000;
-pub const EMERGENCY_LIFETIME: Millis = 3_600_000;
-
-/// What kind of sign-in created a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionKind {
-    Person,
-    Machine,
-    BreakGlass,
-    Emergency,
-}
-
-impl SessionKind {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Person => "person",
-            Self::Machine => "machine",
-            Self::BreakGlass => "break-glass",
-            Self::Emergency => "emergency",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "person" => Some(Self::Person),
-            "machine" => Some(Self::Machine),
-            "break-glass" => Some(Self::BreakGlass),
-            "emergency" => Some(Self::Emergency),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Session {
-    pub token_hash: Vec<u8>,
-    pub user: Option<Id>,
-    pub signing_key: Fixed<32>,
-    pub kind: SessionKind,
-    pub expires: Millis,
-}
 
 /// Creates a session bound to `signing_key` and returns its token. The
 /// session lasts `lifetime`, and never past `ends_by`.
@@ -87,15 +46,17 @@ pub async fn create_session(
 ) -> ApiResult<(String, Millis)> {
     let token = b64(&random::<32>());
     let now = state.now();
-    let expires = ends_by.map_or(now + lifetime, |end| end.min(now + lifetime));
-    sqlx::query(state.db.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)"))
-        .bind(sha256(token.as_bytes()).to_vec())
-        .bind(user.map(|user| user.to_string()))
-        .bind(signing_key.0.to_vec())
-        .bind(kind.label())
-        .bind(to_i64(now))
-        .bind(to_i64(expires))
-        .execute(state.db.pool())
+    let expires = session_end(now, lifetime, ends_by);
+    state
+        .db
+        .insert_session(NewSession {
+            token_hash: &sha256(token.as_bytes()),
+            user,
+            signing_key,
+            kind,
+            created: now,
+            expires,
+        })
         .await?;
     Ok((token, expires))
 }
@@ -106,15 +67,7 @@ pub async fn create_session(
 ///
 /// Fails when the database does.
 pub async fn revoke_sessions_of(state: &AppState, user: Id) -> ApiResult<u64> {
-    Ok(sqlx::query(
-        state
-            .db
-            .sql("UPDATE sessions SET revoked = 1 WHERE user_id = $1 AND revoked = 0"),
-    )
-    .bind(user.to_string())
-    .execute(state.db.pool())
-    .await?
-    .rows_affected())
+    Ok(state.db.revoke_sessions_of_user(user).await?)
 }
 
 /// Revokes every session bound to `signing_key`.
@@ -123,58 +76,24 @@ pub async fn revoke_sessions_of(state: &AppState, user: Id) -> ApiResult<u64> {
 ///
 /// Fails when the database does.
 pub async fn revoke_sessions_of_key(state: &AppState, signing_key: &Fixed<32>) -> ApiResult<u64> {
-    Ok(sqlx::query(
-        state
-            .db
-            .sql("UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0"),
-    )
-    .bind(signing_key.0.to_vec())
-    .execute(state.db.pool())
-    .await?
-    .rows_affected())
+    Ok(state.db.revoke_sessions_of_key(signing_key).await?)
 }
 
 async fn load_session(state: &AppState, token: &str) -> ApiResult<Session> {
-    let row = sqlx::query(state.db.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
-        .bind(sha256(token.as_bytes()).to_vec())
-        .fetch_optional(state.db.pool())
+    state
+        .db
+        .session(&sha256(token.as_bytes()))
         .await?
-        .ok_or_else(|| ApiError::unauthorized("unknown session"))?;
-    let expires = db::uint(&row, "expires")?;
-    if db::uint(&row, "revoked")? != 0 || expires <= state.now() {
-        return Err(ApiError::unauthorized("session ended"));
-    }
-    let user = db::optional_id(&row, "user_id")?;
-    if user.is_some() && row.try_get::<Option<i64>, _>("active")? != Some(1) {
-        return Err(ApiError::unauthorized("user suspended"));
-    }
-    let kind: String = row.try_get("kind")?;
-    Ok(Session {
-        token_hash: sha256(token.as_bytes()).to_vec(),
-        user,
-        signing_key: Fixed(db::bytes32(&row, "signing_key")?),
-        kind: SessionKind::parse(&kind).ok_or_else(ApiError::internal)?,
-        expires,
-    })
+        .ok_or_else(|| ApiError::unauthorized("unknown session"))?
+        .check(state.now())
 }
 
 /// Records a request nonce; a nonce seen within the window is refused.
 async fn remember_nonce(state: &AppState, nonce: &str, now: Millis) -> ApiResult<()> {
-    let result = sqlx::query(
-        state
-            .db
-            .sql("INSERT INTO nonces (nonce, expires) VALUES ($1, $2)"),
-    )
-    .bind(nonce.to_owned())
-    .bind(to_i64(now + 2 * MAX_SKEW_MILLIS))
-    .execute(state.db.pool())
-    .await;
-    match result {
-        Ok(_) => Ok(()),
-        Err(error) if is_unique_violation(&error) => {
-            Err(ApiError::new(ErrorCode::InvalidProof, "nonce already used"))
-        }
-        Err(error) => Err(error.into()),
+    if state.db.remember_nonce(nonce, now + NONCE_LIFETIME).await? {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::InvalidProof, "nonce already used"))
     }
 }
 
@@ -414,39 +333,4 @@ pub async fn scim_suspended(state: &AppState, org: Id, user: Id) -> ApiResult<bo
 /// Fails with `bad_request`.
 pub fn id(text: &str) -> ApiResult<Id> {
     Id::from_str(text).map_err(|_| ApiError::bad_request("malformed identifier"))
-}
-
-/// Checks a `token/v1` claim: its signature by the key it names, its
-/// purpose and its freshness.
-///
-/// # Errors
-///
-/// Fails with `bad_request` or `invalid_proof`.
-pub fn check_claim(
-    envelope: &pasejo_protocol::envelope::Envelope,
-    purpose: &str,
-    now: Millis,
-) -> ApiResult<pasejo_protocol::envelope::TokenClaim> {
-    use pasejo_protocol::envelope::{Context, TokenClaim, verify};
-    let claim: TokenClaim = envelope.open()?;
-    let signature = envelope
-        .signatures
-        .first()
-        .ok_or_else(|| ApiError::new(ErrorCode::InvalidProof, "unsigned claim"))?;
-    verify(
-        Context::Token,
-        &envelope.payload.0,
-        &claim.signing_key.0,
-        &signature.signature.0,
-    )
-    .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
-    if claim.purpose != purpose {
-        return Err(ApiError::bad_request("claim has another purpose"));
-    }
-    if claim.time.abs_diff(now) > MAX_SKEW_MILLIS {
-        return Err(ApiError::new(ErrorCode::InvalidProof, "claim is stale"));
-    }
-    ed25519_dalek::VerifyingKey::from_bytes(&claim.signing_key.0)
-        .map_err(|_| ApiError::bad_request("invalid signing key"))?;
-    Ok(claim)
 }

@@ -3933,7 +3933,6 @@ dependencies = [
  "bech32",
  "clap",
  "ed25519-dalek",
- "hkdf",
  "hmac",
  "jsonwebtoken",
  "p256",
