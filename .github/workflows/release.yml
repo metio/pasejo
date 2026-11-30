@@ -124,8 +124,9 @@ jobs:
           fi
         env:
           CROSS: ${{ matrix.cross }}
-      # Windows archives are zip files, which Explorer opens without extra
-      # tools and winget installs as a portable package.
+      # Windows binaries leave this job unsigned: the sign-windows job signs
+      # and zips them, so the signing credentials never reach a job that runs
+      # dependency build scripts.
       - id: archive
         name: Archive
         shell: bash
@@ -133,20 +134,161 @@ jobs:
           case "$TARGET" in
             *windows*)
               mv "target/$TARGET/release/pasejo.exe" ./pasejo.exe
-              archive="pasejo-$TARGET.zip"
-              pwsh -NoProfile -Command "Compress-Archive -Path pasejo.exe, LICENSE, README.md -DestinationPath $archive"
+              echo "file=pasejo.exe" >> "$GITHUB_OUTPUT"
+              echo "name=unsigned-pasejo-$TARGET" >> "$GITHUB_OUTPUT"
               ;;
             *)
               mv "target/$TARGET/release/pasejo" ./pasejo
               archive="pasejo-$TARGET.tar.gz"
               tar --create --gzip --file "$archive" pasejo LICENSE README.md
+              echo "file=$archive" >> "$GITHUB_OUTPUT"
+              echo "name=pasejo-$TARGET" >> "$GITHUB_OUTPUT"
               ;;
           esac
-          echo "file=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: pasejo-${{ matrix.target }}
+          name: ${{ steps.archive.outputs.name }}
           path: ${{ steps.archive.outputs.file }}
+          if-no-files-found: error
+  # Signs pasejo.exe of every Windows target with Authenticode, then zips it;
+  # Explorer opens zip files without extra tools and winget installs them as
+  # a portable package. The secrets that exist choose the signer:
+  #
+  # - Azure Artifact Signing (formerly Trusted Signing): AZURE_TENANT_ID,
+  #   AZURE_CLIENT_ID, TRUSTED_SIGNING_ENDPOINT, TRUSTED_SIGNING_ACCOUNT and
+  #   TRUSTED_SIGNING_PROFILE, plus the optional AZURE_SUBSCRIPTION_ID. The
+  #   login is OIDC against a federated credential of the app registration.
+  # - A code-signing certificate: AUTHENTICODE_PFX_BASE64 (the PFX file in
+  #   base64) and AUTHENTICODE_PFX_PASSWORD. The repository variable
+  #   AUTHENTICODE_TIMESTAMP_URL overrides the RFC 3161 timestamp server.
+  #
+  # Artifact Signing wins when both are complete. With neither, the binaries
+  # ship unsigned and the job reports it as a notice. The job runs in the
+  # authenticode environment, which holds the secrets and names the subject
+  # of the federated credential (repo:<owner>/<repo>:environment:authenticode).
+  sign-windows:
+    name: Sign Windows binaries
+    needs: [prepare, build]
+    if: needs.prepare.outputs.release_version != ''
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: authenticode
+    permissions:
+      contents: read
+      id-token: write # OIDC login to Azure for Artifact Signing
+    env:
+      HAS_ARTIFACT_SIGNING: ${{ secrets.AZURE_TENANT_ID != '' && secrets.AZURE_CLIENT_ID != '' && secrets.TRUSTED_SIGNING_ENDPOINT != '' && secrets.TRUSTED_SIGNING_ACCOUNT != '' && secrets.TRUSTED_SIGNING_PROFILE != '' }}
+      HAS_PFX: ${{ secrets.AUTHENTICODE_PFX_BASE64 != '' && secrets.AUTHENTICODE_PFX_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: unsigned
+          pattern: unsigned-pasejo-*
+      - id: signer
+        name: Choose the signer
+        shell: pwsh
+        run: |
+          if ($env:HAS_ARTIFACT_SIGNING -eq 'true') {
+            $method = 'artifact-signing'
+          } elseif ($env:HAS_PFX -eq 'true') {
+            $method = 'pfx'
+          } else {
+            $method = 'none'
+            Write-Output '::notice::No Authenticode signer is configured, so the Windows binaries ship unsigned'
+          }
+          Write-Output "Signing with: $method"
+          "method=$method" >> $env:GITHUB_OUTPUT
+      - name: Locate signtool
+        if: steps.signer.outputs.method != 'none'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Where-Object { $_.Directory.Parent.Name -as [version] } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (-not $signtool) { throw 'signtool.exe not found in the Windows SDK' }
+          Write-Output "Using $($signtool.FullName)"
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+      - name: Log in to Azure
+        if: steps.signer.outputs.method == 'artifact-signing'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          allow-no-subscriptions: true
+      - name: Sign with Artifact Signing
+        if: steps.signer.outputs.method == 'artifact-signing'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\unsigned
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: pasejo
+          description-url: https://github.com/${{ github.repository }}
+      # The certificate goes into the user's store for the duration of the
+      # step, so signtool selects it by thumbprint and the password never
+      # appears on a command line.
+      - name: Sign with the certificate
+        if: steps.signer.outputs.method == 'pfx'
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.AUTHENTICODE_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.AUTHENTICODE_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.AUTHENTICODE_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'authenticode.pfx'
+          $imported = $null
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+            $password = ConvertTo-SecureString -String $env:PFX_PASSWORD -AsPlainText -Force
+            $imported = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            $certificate = $imported | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+            if (-not $certificate) { throw 'the PFX holds no certificate with a private key' }
+            $files = Get-ChildItem -Path unsigned -Recurse -Filter pasejo.exe | ForEach-Object FullName
+            & $env:SIGNTOOL sign /sha1 $certificate.Thumbprint /s My /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /d pasejo $files
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign exited with $LASTEXITCODE" }
+          } finally {
+            $imported | ForEach-Object { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($_.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+          }
+      - name: Verify the signatures
+        if: steps.signer.outputs.method != 'none'
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path unsigned -Recurse -Filter pasejo.exe
+          if ($files.Count -ne 3) { throw "expected 3 Windows binaries, found $($files.Count)" }
+          foreach ($file in $files) {
+            & $env:SIGNTOOL verify /pa /v $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify rejected $($file.FullName)" }
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.Status -ne 'Valid') { throw "$($file.FullName): signature status $($signature.Status)" }
+            if (-not $signature.TimeStamperCertificate) { throw "$($file.FullName): signature carries no timestamp" }
+            Write-Output "$($file.FullName): signed by $($signature.SignerCertificate.Subject)"
+          }
+      - name: Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path archives | Out-Null
+          foreach ($directory in Get-ChildItem -Path unsigned -Directory) {
+            $target = $directory.Name -replace '^unsigned-pasejo-', ''
+            Copy-Item -LiteralPath (Join-Path $directory.FullName 'pasejo.exe') -Destination pasejo.exe -Force
+            Compress-Archive -Path pasejo.exe, LICENSE, README.md -DestinationPath "archives/pasejo-$target.zip"
+          }
+          Get-ChildItem archives
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pasejo-windows
+          path: archives/*.zip
           if-no-files-found: error
   container:
     name: Container ${{ matrix.image }}
@@ -249,7 +391,7 @@ jobs:
           path: ${{ matrix.image }}-*.tar.gz
   release:
     name: GitHub Release
-    needs: [prepare, build, container]
+    needs: [prepare, build, sign-windows, container]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
