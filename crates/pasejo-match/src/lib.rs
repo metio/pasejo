@@ -5,6 +5,9 @@
 //! for. A query returns metadata only; [`matcher::reveal`] releases a
 //! credential only for a secret the query returns for the same domain.
 
+pub mod entry;
+pub mod formats;
+pub mod import;
 pub mod lookalike;
 pub mod matcher;
 pub mod parser;

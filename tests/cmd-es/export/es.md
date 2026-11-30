@@ -20,4 +20,13 @@ Advertencia: Bitwarden no puede almacenar contraseñas de un solo uso HOTP, por 
 Advertencia: estas contraseñas de un solo uso no tienen un secreto con el mismo nombre y no forman parte de la exportación: orphan
 Exportación escrita en 'backup.json'
 
+$ pasejo secret generate github
+[..]
+
+$ pasejo export google-csv --out google.csv
+Advertencia: la exportación contiene todos los secretos en texto plano.
+Advertencia: estos secretos no tienen URL, y el Gestor de contraseñas de Google omite esas filas al importar el archivo: github
+Advertencia: el Gestor de contraseñas de Google no puede guardar contraseñas de un solo uso, por lo que estas no forman parte de la exportación: bank, orphan
+Exportación escrita en 'google.csv'
+
 ```

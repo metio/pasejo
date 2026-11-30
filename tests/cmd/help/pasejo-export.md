@@ -5,8 +5,9 @@ Export passwords
 Usage: pasejo export [OPTIONS] <COMMAND>
 
 Commands:
-  bitwarden  Export all passwords of a store in Bitwarden JSON format
-  help       Print this message or the help of the given subcommand(s)
+  bitwarden   Export all passwords of a store in Bitwarden JSON format
+  google-csv  Export all passwords of a store as a Google Password Manager CSV file
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -22,8 +23,9 @@ Export passwords
 Usage: pasejo export [OPTIONS] <COMMAND>
 
 Commands:
-  bitwarden  Export all passwords of a store in Bitwarden JSON format
-  help       Print this message or the help of the given subcommand(s)
+  bitwarden   Export all passwords of a store in Bitwarden JSON format
+  google-csv  Export all passwords of a store as a Google Password Manager CSV file
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -39,8 +41,9 @@ Export passwords
 Usage: pasejo export [OPTIONS] <COMMAND>
 
 Commands:
-  bitwarden  Export all passwords of a store in Bitwarden JSON format
-  help       Print this message or the help of the given subcommand(s)
+  bitwarden   Export all passwords of a store in Bitwarden JSON format
+  google-csv  Export all passwords of a store as a Google Password Manager CSV file
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity

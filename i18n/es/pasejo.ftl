@@ -51,6 +51,11 @@ export-plaintext-warning = Advertencia: la exportación contiene todos los secre
 export-hotp-omitted = Advertencia: Bitwarden no puede almacenar contraseñas de un solo uso HOTP, por lo que estas no forman parte de la exportación: { $names }
 export-orphaned-otp-omitted = Advertencia: estas contraseñas de un solo uso no tienen un secreto con el mismo nombre y no forman parte de la exportación: { $names }
 export-written-to-file = Exportación escrita en '{ $path }'
+export-google-csv-no-password-omitted = Advertencia: estos secretos no tienen contraseña y no forman parte de la exportación: { $names }
+export-google-csv-no-url = Advertencia: estos secretos no tienen URL, y el Gestor de contraseñas de Google omite esas filas al importar el archivo: { $names }
+export-google-csv-otp-omitted = Advertencia: el Gestor de contraseñas de Google no puede guardar contraseñas de un solo uso, por lo que estas no forman parte de la exportación: { $names }
+import-finished = Secretos importados: { $count }
+import-skipped-existing = Estos secretos ya existen y se han conservado: { $names }
 
 ## Conflictos de fusión
 
@@ -184,6 +189,13 @@ error-cannot-decrypt-common-ancestor-store = No se puede descifrar el almacén a
 error-cannot-decrypt-current-version-store = No se puede descifrar el almacén de la versión actual
 error-cannot-decrypt-other-version-store = No se puede descifrar el almacén de la otra versión
 error-cannot-read-file = No se puede leer el archivo en '{ $path }'
+error-import-csv-unreadable = El archivo no es un archivo CSV legible.
+error-import-csv-missing-column = El archivo no tiene una columna { $column }.
+error-import-csv-duplicate-column = El archivo tiene más de una columna { $column }.
+error-import-csv-missing-password = Estas filas no tienen contraseña (líneas { $lines }). No se ha importado nada.
+error-import-csv-line-break = Estas filas tienen un salto de línea en el nombre, la URL, el usuario o la contraseña (líneas { $lines }). No se ha importado nada.
+error-import-csv-missing-name = Estas filas no tienen ni nombre ni una URL con host (líneas { $lines }). No se ha importado nada.
+error-import-secrets-exist = Estos secretos ya existen: { $names }. Use --force para sobrescribirlos o --skip-existing para conservarlos. No se ha importado nada.
 error-downloading-public-key-failed = Falló la descarga de la clave pública desde { $provider }
 error-download-user-not-found = { $provider } no tiene ningún usuario '{ $username }'
 error-download-rate-limited = { $provider } limitó la frecuencia de la solicitud; espera un momento e inténtalo de nuevo

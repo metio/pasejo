@@ -12,6 +12,7 @@ Commands:
   export     Export passwords
   hook       Manage hooks
   identity   Manage identities
+  import     Import passwords
   org        Manage organizations on a pasejo server
   otp        Manage one-time passwords
   recipient  Manage recipients
@@ -43,6 +44,7 @@ Commands:
   export     Export passwords
   hook       Manage hooks
   identity   Manage identities
+  import     Import passwords
   org        Manage organizations on a pasejo server
   otp        Manage one-time passwords
   recipient  Manage recipients
@@ -74,6 +76,7 @@ Commands:
   export     Export passwords
   hook       Manage hooks
   identity   Manage identities
+  import     Import passwords
   org        Manage organizations on a pasejo server
   otp        Manage one-time passwords
   recipient  Manage recipients

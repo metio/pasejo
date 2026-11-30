@@ -121,6 +121,12 @@ fn cli_tests_identity() {
 
 #[test]
 #[cfg(not(windows))]
+fn cli_tests_import() {
+    english_test_cases().case("tests/cmd/import/*/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
 fn cli_tests_otp() {
     english_test_cases().case("tests/cmd/otp/*/*.md");
 }

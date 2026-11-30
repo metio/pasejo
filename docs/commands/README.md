@@ -11,6 +11,7 @@ The following commands are available in `pasejo`:
 - [export](./pasejo-cmd-export.md): Export passwords to another password manager
 - [hook](./pasejo-cmd-hook.md): Manage synchronization hooks
 - [identity](./pasejo-cmd-identity.md): Manage identities
+- [import](./pasejo-cmd-import.md): Import passwords from another password manager
 - [org](./pasejo-cmd-org.md): Manage organizations on a pasejo server
 - [otp](./pasejo-cmd-otp.md): Manage one-time passwords
 - [recipient](./pasejo-cmd-recipient.md): Manage recipients

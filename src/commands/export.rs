@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use pasejo_match::entry;
+use pasejo_match::formats::google_csv;
 use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, i18n};
 use crate::commands::store_op::open_store_fetching;
 use crate::exporters;
-use crate::models::cli::{BitwardenArgs, ExportCommands};
+use crate::models::cli::{BitwardenArgs, ExportCommands, GoogleCsvExportArgs};
 use crate::models::configuration::Configuration;
 use crate::remote::funnel::Fetch;
 
@@ -18,6 +20,7 @@ pub fn dispatch(
 ) -> anyhow::Result<()> {
     match command {
         ExportCommands::Bitwarden(args) => export_as_json(configuration, args, offline),
+        ExportCommands::GoogleCsv(args) => export_as_google_csv(configuration, args, offline),
     }
 }
 
@@ -68,6 +71,52 @@ fn export_as_json(
         i18n::export_written_to_file(out_path);
     } else {
         println!("{}", *json);
+    }
+
+    Ok(())
+}
+
+fn export_as_google_csv(
+    configuration: &Configuration,
+    args: &GoogleCsvExportArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let store = open_store_fetching(
+        configuration,
+        args.store_selection.store.as_ref(),
+        offline,
+        &Fetch::Everything,
+        Some(Action::Export),
+    )?
+    .store;
+
+    let (entries, without_password) = entry::from_secrets(
+        store
+            .secrets
+            .iter()
+            .map(|(name, secret)| (name.as_str(), secret.as_str())),
+        args.username_keys.as_ref(),
+        args.uri_keys.as_ref(),
+    );
+    let (csv, without_url) = google_csv::write(&entries);
+    drop(entries);
+    let one_time_passwords: Vec<&str> = store.otp.keys().map(String::as_str).collect();
+
+    i18n::export_plaintext_warning();
+    if !without_password.is_empty() {
+        i18n::export_google_csv_no_password_omitted(&without_password.join(", "));
+    }
+    if !without_url.is_empty() {
+        i18n::export_google_csv_no_url(&without_url.join(", "));
+    }
+    if !one_time_passwords.is_empty() {
+        i18n::export_google_csv_otp_omitted(&one_time_passwords.join(", "));
+    }
+    if let Some(out_path) = args.out.as_ref() {
+        atomic_write::write(out_path, csv.as_bytes())?;
+        i18n::export_written_to_file(out_path);
+    } else {
+        print!("{}", *csv);
     }
 
     Ok(())

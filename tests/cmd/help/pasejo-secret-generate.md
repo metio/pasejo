@@ -22,10 +22,10 @@ Options:
   -w, --spaces                         Passwords are allowed to, or must if the strict is true, contain a space
   -e, --exclude-similar-characters     Whether to exclude similar characters, iI1loO0"'`|`
       --no-exclude-similar-characters  Allow similar characters, iI1loO0"'`|`
-  -v, --verbose...                     Increase logging verbosity
-  -q, --quiet...                       Decrease logging verbosity
   -t, --strict                         Whether the password rules are strict
+  -v, --verbose...                     Increase logging verbosity
       --no-strict                      Passwords are allowed to, but do not have to, contain every enabled kind of character
+  -q, --quiet...                       Decrease logging verbosity
   -h, --help                           Print help
 
 ```
@@ -54,10 +54,10 @@ Options:
   -w, --spaces                         Passwords are allowed to, or must if the strict is true, contain a space
   -e, --exclude-similar-characters     Whether to exclude similar characters, iI1loO0"'`|`
       --no-exclude-similar-characters  Allow similar characters, iI1loO0"'`|`
-  -v, --verbose...                     Increase logging verbosity
-  -q, --quiet...                       Decrease logging verbosity
   -t, --strict                         Whether the password rules are strict
+  -v, --verbose...                     Increase logging verbosity
       --no-strict                      Passwords are allowed to, but do not have to, contain every enabled kind of character
+  -q, --quiet...                       Decrease logging verbosity
   -h, --help                           Print help
 
 ```
@@ -86,10 +86,10 @@ Options:
   -w, --spaces                         Passwords are allowed to, or must if the strict is true, contain a space
   -e, --exclude-similar-characters     Whether to exclude similar characters, iI1loO0"'`|`
       --no-exclude-similar-characters  Allow similar characters, iI1loO0"'`|`
-  -v, --verbose...                     Increase logging verbosity
-  -q, --quiet...                       Decrease logging verbosity
   -t, --strict                         Whether the password rules are strict
+  -v, --verbose...                     Increase logging verbosity
       --no-strict                      Passwords are allowed to, but do not have to, contain every enabled kind of character
+  -q, --quiet...                       Decrease logging verbosity
   -h, --help                           Print help
 
 ```

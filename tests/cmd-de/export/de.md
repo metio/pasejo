@@ -20,4 +20,13 @@ Warnung: Bitwarden kann keine HOTP-Einmalpasswörter speichern, daher sind diese
 Warnung: Diese Einmalpasswörter haben kein gleichnamiges Geheimnis und sind nicht Teil des Exports: orphan
 Export nach 'backup.json' geschrieben
 
+$ pasejo secret generate github
+[..]
+
+$ pasejo export google-csv --out google.csv
+Warnung: Der Export enthält jedes Geheimnis im Klartext.
+Warnung: Diese Geheimnisse haben keine URL, und der Google Passwortmanager überspringt solche Zeilen beim Importieren der Datei: github
+Warnung: Der Google Passwortmanager kann keine Einmalpasswörter speichern, daher sind diese nicht Teil des Exports: bank, orphan
+Export nach 'google.csv' geschrieben
+
 ```

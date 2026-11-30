@@ -65,6 +65,9 @@ fn main() -> Result<()> {
         }
         Commands::Hook { command } => commands::hooks::dispatch(command, configuration),
         Commands::Identity { command } => commands::identities::dispatch(command, configuration),
+        Commands::Import { command } => {
+            commands::import::dispatch(command, configuration, cli.offline)
+        }
         Commands::Org { command } => commands::org::dispatch(command, configuration),
         Commands::Otp { command } => {
             commands::one_time_passwords::dispatch(command, &cli, configuration)

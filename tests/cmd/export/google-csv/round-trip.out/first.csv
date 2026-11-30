@@ -1,0 +1,6 @@
+name,url,username,password,note
+My App,android://hash@com.example.app/,carol,s3cret,
+example.com/alice,https://example.com/,alice,hunter2,
+example.com/bob,https://example.com/,bob,"pa,ss""word","first line
+second line"
+login.example.org,https://login.example.org/path,,only-password,

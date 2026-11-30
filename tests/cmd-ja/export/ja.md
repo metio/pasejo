@@ -20,4 +20,13 @@ $ pasejo export bitwarden --out backup.json
 警告: 次のワンタイムパスワードには同名のシークレットがないため、エクスポートに含まれません: orphan
 エクスポートを 'backup.json' に書き込みました
 
+$ pasejo secret generate github
+[..]
+
+$ pasejo export google-csv --out google.csv
+警告: エクスポートにはすべてのシークレットが平文で含まれます。
+警告: これらのシークレットには URL がなく、Google パスワード マネージャーはファイルのインポート時にそのような行をスキップします: github
+警告: Google パスワード マネージャーはワンタイムパスワードを保存できないため、これらはエクスポートに含まれません: bank, orphan
+エクスポートを 'google.csv' に書き込みました
+
 ```
