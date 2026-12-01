@@ -11,7 +11,7 @@ $ pasejo server login https://new.example --workload-token token --workload-toke
 ? 2
 error: the argument '--workload-token <WORKLOAD_TOKEN>' cannot be used with '--workload-token-command <COMMAND>'
 
-Usage: pasejo server login --workload-token <WORKLOAD_TOKEN> <URL>
+Usage: pasejo[EXE] server login --workload-token <WORKLOAD_TOKEN> <URL>
 
 For more information, try '--help'.
 
