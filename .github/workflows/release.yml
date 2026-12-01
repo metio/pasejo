@@ -266,8 +266,34 @@ jobs:
           path: dist
           pattern: pasejo-*
           merge-multiple: true
+      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        with:
+          registries: github:metio/toolchains
+          # A release job restores no cache, so nothing another run saved
+          # reaches the published artifacts.
+          cache: "false"
+      # One CycloneDX SBOM per archive, named after it, for the package and
+      # target the archive was built from; SHA256SUMS covers them, so the
+      # signature does too.
+      - name: Write the SBOMs
+        run: |
+          dev/set-version.sh "$VERSION"
+          for archive in dist/*.tar.gz dist/*.zip; do
+            name="$(basename "$archive")"
+            name="${name%.tar.gz}"
+            name="${name%.zip}"
+            case "$name" in
+              pasejo-server-*) package=pasejo-server target="${name#pasejo-server-}" ;;
+              pasejo-bridge-*) package=pasejo-bridge target="${name#pasejo-bridge-}" ;;
+              pasejo-*) package=pasejo target="${name#pasejo-}" ;;
+              *) echo "::error::no package builds ${archive}"; exit 1 ;;
+            esac
+            dev/sbom.sh "$package" "$target" "dist/${name}.cdx.json"
+            cyclonedx validate --input-file "dist/${name}.cdx.json" \
+              --input-format json --input-version v1_6 --fail-on-errors
+          done
       - name: Calculate Checksums
-        run: sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+        run: sha256sum ./*.tar.gz ./*.zip ./*.cdx.json > SHA256SUMS
         working-directory: dist
       - uses: metio/ci/cosign-sign-blob@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
         with:

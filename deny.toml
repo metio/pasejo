@@ -21,3 +21,32 @@ allow = [
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
+
+# Every advisory of the RustSec database fails the check unless it is listed
+# here with the reason it does not apply. An ignored advisory stays listed
+# until the dependency that carries it can be updated past it.
+[advisories]
+yanked = "deny"
+ignore = [
+    # rsa 0.9 is not constant-time for private-key operations. age decrypts
+    # with an ssh-rsa identity on the user's own machine, where no remote
+    # party can time the decryption, and pasejo-protocol only verifies RSA
+    # signatures of attestation certificates with public keys. age, ssh-key
+    # and the fixed rsa 0.10 are not compatible yet.
+    { id = "RUSTSEC-2023-0071", reason = "no remote timing oracle on private RSA keys; no compatible fixed release" },
+    # crypto-bigint 0.5 comes through elliptic-curve 0.13 (p256, p384), which
+    # requires it; the fix is in 0.7. Secret scalars are used only for the
+    # ephemeral P-256 key agreement when encrypting to a YubiKey recipient,
+    # on the user's own machine; the server and the attestation checks use
+    # public keys only.
+    { id = "RUSTSEC-2026-0387", reason = "secret P-256 scalars are ephemeral and local; no compatible fixed release" },
+    # curve25519-dalek 4.1.3 selects the affected AVX-512 backend only when
+    # compiled with a nightly compiler. Every artifact builds with the stable
+    # toolchain that rust-toolchain.toml pins.
+    { id = "RUSTSEC-2026-0620", reason = "the AVX-512 backend of 4.x needs a nightly compiler, releases build on stable" },
+]
+
+# Dependencies come from crates.io only.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
