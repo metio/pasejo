@@ -10,6 +10,7 @@ Commands:
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
+  invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
@@ -45,6 +46,7 @@ Commands:
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
+  invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
@@ -80,6 +82,7 @@ Commands:
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
+  invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them

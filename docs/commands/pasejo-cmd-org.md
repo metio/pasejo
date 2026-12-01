@@ -14,6 +14,7 @@ Commands:
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
+  invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
@@ -44,6 +45,16 @@ Commands that act on one organization take `--org NAME_OR_ID`, which may be left
 `org create NAME` creates an organization with this device as its founding device and you as its first admin. It prints the organization's identifier and fingerprint. Give both to the people who will join, over a channel other than the server.
 
 `org join URL ORG --fingerprint F` asks to join. Sign in to the server first. pasejo enrolls the device, fetches the membership log and compares the fingerprint of its first entry with `F`; without `--fingerprint`, it asks interactively. When they match, the organization is registered locally and every later replay starts from that entry. A device whose fingerprint check fails is never registered, so its enrollment stays unused. Running `org join` again after approval reports that the device is active.
+
+`org join URL ORG --fingerprint F --invitation TOKEN` redeems an invitation first, which asks an admin to add you as a member, so the join appears among the pending actions even when the organization does not join people automatically.
+
+## Invitations
+
+`org invitation create` creates an invitation that one person redeems within seven days. Its token goes to standard output and is shown only this once; the server keeps its hash and sends no mail, so you pass the token on yourself. pasejo prints how to use it: someone without an account on a server that takes sign-ups by invitation signs up with a passkey at `URL/auth/signup?invitation=TOKEN`, and everyone invited then runs `org join URL ORG --fingerprint F --invitation TOKEN`. Redeeming an invitation does not make anyone a member: an admin still gives the person a role and approves their device. `org invitation list` lists the invitations with their creation and expiry times and whether each is open, used, revoked or expired, and `org invitation revoke INVITATION` revokes an open one. Only admins manage invitations, and the organization's plan refuses new ones while its seats are taken.
+
+## Plans
+
+A server that holds organizations to plans refuses what a plan does not allow. pasejo names the reason: the plan's limit on seats, devices per person, stores or storage is reached; the subscription lapsed, which leaves the organization read-only apart from revoking devices, removing members, taking access away and rotating store keys; or the organization is disabled a week after the lapse, which leaves only its export through `org recover`. A payment returns the organization to normal.
 
 ## Devices and members
 

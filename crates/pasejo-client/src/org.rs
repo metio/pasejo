@@ -7,8 +7,9 @@
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Action, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
-    Enrollments, LogPage, OrgSummary, Proposal, Proposals, ScimTokenCreated, ScimTokenInfo,
-    ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
+    Enrollments, InvitationCreated, InvitationInfo, Invitations, LogPage, OrgSummary, Proposal,
+    Proposals, RedeemInvitation, Redeemed, ScimTokenCreated, ScimTokenInfo, ScimTokens,
+    UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
 };
 use pasejo_protocol::encoding::{Fixed, Hash};
 use pasejo_protocol::envelope::{Context, Signature, try_sign};
@@ -337,6 +338,59 @@ impl Client {
     /// Fails for non-admins or when the organization has no webhook.
     pub fn remove_org_webhook(&self, org: Id) -> Result<()> {
         self.call_empty::<()>("DELETE", &format!("/v1/orgs/{org}/webhook"), None)
+    }
+
+    /// Creates an invitation; its token is returned only now.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins, and with `plan_limit` or `plan_lapsed` when
+    /// the organization's plan takes no more members.
+    pub fn create_invitation(&self, org: Id) -> Result<InvitationCreated> {
+        self.call("POST", &format!("/v1/orgs/{org}/invitations"), &())
+    }
+
+    /// The organization's invitations, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins.
+    pub fn invitations(&self, org: Id) -> Result<Vec<InvitationInfo>> {
+        Ok(self
+            .get::<Invitations>(&format!("/v1/orgs/{org}/invitations"))?
+            .invitations)
+    }
+
+    /// Revokes an open invitation.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins, and for invitations that are unknown, used or
+    /// revoked.
+    pub fn revoke_invitation(&self, org: Id, invitation: Id) -> Result<()> {
+        self.call_empty::<()>(
+            "DELETE",
+            &format!("/v1/orgs/{org}/invitations/{invitation}"),
+            None,
+        )
+    }
+
+    /// Redeems an invitation, which asks to join its organization; answers
+    /// the organization.
+    ///
+    /// # Errors
+    ///
+    /// Fails for invitations that are unknown, used, revoked or expired.
+    pub fn redeem_invitation(&self, token: &str) -> Result<Id> {
+        Ok(self
+            .call::<_, Redeemed>(
+                "POST",
+                "/v1/invitations/redeem",
+                &RedeemInvitation {
+                    token: token.to_owned(),
+                },
+            )?
+            .org)
     }
 }
 

@@ -1521,6 +1521,12 @@ fl_string!(error_remote_policy, "error-remote-policy", policy);
 fl_string!(error_remote_plan_limit, "error-remote-plan-limit");
 fl_string!(error_remote_plan_lapsed, "error-remote-plan-lapsed");
 fl_string!(error_remote_plan_disabled, "error-remote-plan-disabled");
+fl_string!(
+    error_remote_invitation_other_org,
+    "error-remote-invitation-other-org",
+    invited,
+    org
+);
 fl_string!(error_policy_device_file, "error-policy-device-file", path);
 fl_string!(
     error_policy_unsupported,
@@ -2096,6 +2102,49 @@ fl_println!(
 fl_log!(info, remote_no_webhook, "remote-no-webhook");
 fl_log!(info, remote_webhook_removed, "remote-webhook-removed");
 fl_log!(info, remote_webhook_rotated, "remote-webhook-rotated");
+fl_log!(
+    info,
+    remote_invitation_created,
+    "remote-invitation-created",
+    id,
+    expires
+);
+fl_log!(
+    info,
+    remote_invitation_usage,
+    "remote-invitation-usage",
+    url,
+    org,
+    fingerprint
+);
+fl_println!(
+    remote_invitation_line,
+    "remote-invitation-line",
+    id,
+    created,
+    expires,
+    state
+);
+fl_log!(info, remote_no_invitations, "remote-no-invitations");
+fl_log!(
+    info,
+    remote_invitation_revoked,
+    "remote-invitation-revoked",
+    id
+);
+fl_string!(remote_invitation_open, "remote-invitation-open");
+fl_string!(remote_invitation_used, "remote-invitation-used");
+fl_string!(
+    remote_invitation_revoked_state,
+    "remote-invitation-revoked-state"
+);
+fl_string!(remote_invitation_expired, "remote-invitation-expired");
+fl_log!(
+    info,
+    remote_invitation_redeemed,
+    "remote-invitation-redeemed",
+    org
+);
 fl_log!(
     info,
     remote_review_opened,
