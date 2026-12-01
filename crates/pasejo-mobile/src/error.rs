@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use pasejo_protocol::api::ErrorCode;
+
 /// Why a call failed. `Verification` means something the server returned
 /// did not verify and must never be retried silently or shown as an outage.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -155,8 +157,13 @@ pub enum WriteRefusal {
 pub enum PlanRefusal {
     /// The plan allows no more seats, devices, stores or storage.
     Limit,
-    /// The subscription lapsed; the organization is read-only.
+    /// The subscription lapsed; the organization is read-only, apart from
+    /// revoking and removing access and updating existing entries one at
+    /// a time.
     Lapsed,
+    /// The subscription lapsed and the organization updated as many
+    /// existing entries today as a lapsed organization may.
+    LapsedLimit,
     /// The organization is disabled; only its data export remains.
     Disabled,
     /// A plan answer this release does not know.
@@ -164,19 +171,15 @@ pub enum PlanRefusal {
 }
 
 impl PlanRefusal {
-    /// The refusal of a `402` answer. The protocol of this release has no
-    /// error codes for plans, so the answer's body does not parse as an
-    /// error body and arrives as its raw text, which names the code.
-    fn of(message: &str) -> Self {
-        let code = |code: &str| message.contains(&format!("\"code\":\"{code}\""));
-        if code("plan_limit") {
-            Self::Limit
-        } else if code("plan_lapsed") {
-            Self::Lapsed
-        } else if code("plan_disabled") {
-            Self::Disabled
-        } else {
-            Self::Other
+    /// The refusal of a `402` answer carrying `code`; `Other` for an answer
+    /// without a plan code this release knows.
+    const fn of(code: Option<ErrorCode>) -> Self {
+        match code {
+            Some(ErrorCode::PlanLimit) => Self::Limit,
+            Some(ErrorCode::PlanLapsed) => Self::Lapsed,
+            Some(ErrorCode::PlanLapsedLimit) => Self::LapsedLimit,
+            Some(ErrorCode::PlanDisabled) => Self::Disabled,
+            _ => Self::Other,
         }
     }
 }
@@ -334,7 +337,6 @@ impl MobileError {
 impl From<pasejo_client::Error> for MobileError {
     fn from(error: pasejo_client::Error) -> Self {
         use pasejo_client::Error;
-        use pasejo_protocol::api::ErrorCode;
         match error {
             Error::Transport(reason) => Self::Network { reason },
             Error::Api {
@@ -358,11 +360,9 @@ impl From<pasejo_client::Error> for MobileError {
                 },
             },
             Error::Api {
-                status: 402,
-                ref message,
-                ..
+                status: 402, code, ..
             } => Self::Plan {
-                refusal: PlanRefusal::of(message),
+                refusal: PlanRefusal::of(code),
             },
             Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
                 reason: error.to_string(),
@@ -418,14 +418,15 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for MobileError {
 mod tests {
     use pasejo_client::Unavailable;
     use pasejo_protocol::Id;
+    use pasejo_protocol::api::ErrorCode;
 
     use super::{InvalidReason, MobileError, PlanRefusal};
 
-    fn answer(status: u16, body: &str) -> MobileError {
+    fn answer(status: u16, code: Option<ErrorCode>) -> MobileError {
         pasejo_client::Error::Api {
             status,
-            code: None,
-            message: body.into(),
+            code,
+            message: "the plan allows 3 stores".into(),
             current_version: None,
             policy: None,
         }
@@ -435,22 +436,26 @@ mod tests {
     #[test]
     fn plan_answers_reach_the_app_as_a_refusal_it_words() {
         for (code, refusal) in [
-            ("plan_limit", PlanRefusal::Limit),
-            ("plan_lapsed", PlanRefusal::Lapsed),
-            ("plan_disabled", PlanRefusal::Disabled),
-            ("plan_future", PlanRefusal::Other),
+            (ErrorCode::PlanLimit, PlanRefusal::Limit),
+            (ErrorCode::PlanLapsed, PlanRefusal::Lapsed),
+            (ErrorCode::PlanLapsedLimit, PlanRefusal::LapsedLimit),
+            (ErrorCode::PlanDisabled, PlanRefusal::Disabled),
         ] {
-            let body = format!(r#"{{"code":"{code}","message":"the plan allows 3 stores"}}"#);
-            assert_eq!(answer(402, &body), MobileError::Plan { refusal }, "{code}");
+            assert_eq!(
+                answer(402, Some(code)),
+                MobileError::Plan { refusal },
+                "{code:?}"
+            );
         }
+        // A 402 whose body names no code this release parses.
         assert_eq!(
-            answer(402, "Payment Required"),
+            answer(402, None),
             MobileError::Plan {
                 refusal: PlanRefusal::Other
             }
         );
         assert!(matches!(
-            answer(400, r#"{"code":"plan_limit"}"#),
+            answer(400, Some(ErrorCode::BadRequest)),
             MobileError::Refused { .. }
         ));
     }
