@@ -144,6 +144,20 @@ impl ScimStorage for Db {
             .transpose()?)
     }
 
+    async fn scim_suspended(&self, org: Id, user_id: Id) -> StorageResult<bool> {
+        let row = sqlx::query(
+            self.sql("SELECT active, deleted FROM scim_users WHERE org = $1 AND user_id = $2"),
+        )
+        .bind(org.to_string())
+        .bind(user_id.to_string())
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(match row {
+            Some(row) => db::uint(&row, "active")? == 0 || db::uint(&row, "deleted")? != 0,
+            None => false,
+        })
+    }
+
     async fn create_scim_user(
         &self,
         org: Id,

@@ -24,10 +24,9 @@ pub use pasejo_server_core::auth::{
     BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PERSON_LIFETIME, Session, SessionKind, check_claim,
 };
 use pasejo_server_core::auth::{NONCE_LIFETIME, session_end};
-use pasejo_server_core::storage::{AccountStorage, NewSession};
+use pasejo_server_core::storage::{AccountStorage, NewSession, ScimStorage};
 use serde::de::DeserializeOwned;
 
-use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
 
@@ -312,19 +311,7 @@ impl OrgAccess {
 ///
 /// Fails when the database does.
 pub async fn scim_suspended(state: &AppState, org: Id, user: Id) -> ApiResult<bool> {
-    let row = sqlx::query(
-        state
-            .db
-            .sql("SELECT active, deleted FROM scim_users WHERE org = $1 AND user_id = $2"),
-    )
-    .bind(org.to_string())
-    .bind(user.to_string())
-    .fetch_optional(state.db.pool())
-    .await?;
-    Ok(match row {
-        Some(row) => db::uint(&row, "active")? == 0 || db::uint(&row, "deleted")? != 0,
-        None => false,
-    })
+    Ok(state.db.scim_suspended(org, user).await?)
 }
 
 /// Parses an identifier.
