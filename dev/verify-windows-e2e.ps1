@@ -45,6 +45,10 @@ $RegistrySubkeys = @{
     firefox = 'Software\Mozilla\NativeMessagingHosts'
 }
 $HostTimeoutMs = 20000
+# The host must speak the protocol version of the checkout it was built from.
+$ProtocolVersion = [int] [regex]::Match(
+    (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\browser\protocol.rs') -Raw),
+    'PROTOCOL_VERSION: u32 = (\d+)').Groups[1].Value
 
 function Assert-Equal($Actual, $Expected, [string] $What) {
     if ($Actual -cne $Expected) {
@@ -197,10 +201,11 @@ try {
 
     Write-Host '==> reading secrets'
     $shown = Invoke-Pasejo -Arguments @('secret', 'show', 'alice')
-    Assert-Equal ($shown -replace "`r", '') "hunter2`nurl: https://example.com`nlogin: alice@example.com" 'secret show prints the secret'
+    # The piped input ends with a line break, which the secret keeps.
+    Assert-Equal ($shown -replace "`r", '').TrimEnd("`n") "hunter2`nurl: https://example.com`nlogin: alice@example.com" 'secret show prints the secret'
     Assert-Equal (Invoke-Pasejo -Arguments @('secret', 'show', '--line', '1', 'alice')) 'hunter2' 'secret show --line 1'
     Assert-Equal (Invoke-Pasejo -Arguments @('secret', 'show', '--field', 'login', 'alice')) 'alice@example.com' 'secret show --field login'
-    Assert-Equal (Invoke-Pasejo -Arguments @('secret', 'show', '--store', 'work', 'build/token')) 's3cr3t-token' 'secret show in a second store'
+    Assert-Equal (Invoke-Pasejo -Arguments @('secret', 'show', '--store', 'work', '--line', '1', 'build/token')) 's3cr3t-token' 'secret show in a second store'
     $list = Invoke-Pasejo -Arguments @('secret', 'list')
     Assert-True ($list -match 'alice') 'secret list names alice'
     $code = Invoke-Pasejo -Arguments @('otp', 'show', 'alice')
@@ -264,7 +269,7 @@ try {
         )
         Assert-Equal $replies.Count 4 "$browser host answered every request"
         Assert-Equal $replies[0].request_id 1 "$browser list_stores echoes request_id"
-        Assert-Equal $replies[0].protocol_version 2 "$browser host speaks protocol version 2"
+        Assert-Equal $replies[0].protocol_version $ProtocolVersion "$browser host speaks protocol version $ProtocolVersion"
         Assert-Equal (($replies[0].stores | ForEach-Object name) -join ',') 'personal,work' "$browser host lists both stores"
         Assert-Equal (@($replies[0].stores | Where-Object default).name) 'personal' "$browser host marks the default store"
         Assert-Equal $replies[1].results[0].name 'alice' "$browser query finds alice"
@@ -301,6 +306,8 @@ try {
         Set-Clipboard -Value 'placeholder'
         $clip = Start-Process -FilePath (Join-Path $bin 'pasejo.exe') -ArgumentList 'secret', 'show', '--clip', '--line', '1', 'alice' `
             -NoNewWindow -PassThru
+        # Reading the handle now keeps the exit code available after exit.
+        $null = $clip.Handle
         $deadline = (Get-Date).AddSeconds(4)
         $copied = $null
         while ((Get-Date) -lt $deadline) {
