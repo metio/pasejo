@@ -7,9 +7,11 @@
 //! An organization without a plan record is unlimited. With one, its
 //! status and the time it lapsed decide its [`Phase`] at any moment: a
 //! lapsed organization is read-only except for writes that protect what it
-//! holds, seven days later it is disabled except for its data export, and
-//! thirty days after lapsing its data may be deleted. A `past_due`
-//! subscription has not lapsed; the payment provider is still retrying.
+//! holds and a limited number of commits a day that each replace one
+//! existing object, which keeps HOTP counters advancing, seven days later it is
+//! disabled except for its data export, and thirty days after lapsing its data
+//! may be deleted. A `past_due` subscription has not lapsed; the payment
+//! provider is still retrying.
 //!
 //! Every rule takes the time as an input, so the rules run anywhere,
 //! `wasm32-unknown-unknown` included, and tests drive them with any clock.
@@ -32,6 +34,15 @@ pub const READ_ONLY_FOR: Millis = 7 * DAY;
 
 /// How long after lapsing an organization's data may be deleted.
 pub const DELETE_AFTER: Millis = 30 * DAY;
+
+/// How many commits replacing one existing object a lapsed organization
+/// may make on one day, unless the server configures another number.
+///
+/// Showing an HOTP code is such a commit, since it advances the counter.
+/// A hundred covers about 25 people signing in with HOTP codes four times
+/// a day, while rewriting a store of a few hundred entries takes longer
+/// than the seven days before the organization is disabled.
+pub const LAPSED_REPLACEMENTS_PER_DAY: u64 = 100;
 
 /// The subscription status a plan record stores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,13 +279,56 @@ pub fn entry_gate(body: &Body, state: &OrgState) -> Gate {
 ///
 /// A commit that changes and deletes no object and moves the index to a
 /// newer epoch re-encrypts the index after a rotation, which completes a
-/// revocation. Every other commit changes the store's contents.
+/// revocation. Every other commit changes the store's contents; a lapsed
+/// organization may still make some of those, see
+/// [`admit_lapsed_replacement`].
 #[must_use]
 pub fn commit_gate(payload: &IndexPayload, current_epoch: Option<u64>) -> Gate {
     let reseal = payload.changed.is_empty()
         && payload.deleted.is_empty()
         && current_epoch.is_some_and(|epoch| payload.epoch > epoch);
     if reseal { Gate::Protect } else { Gate::Change }
+}
+
+/// The object a commit replaces when it uploads exactly one object and
+/// deletes none; `None` for every other shape.
+#[must_use]
+pub const fn replaced_object(payload: &IndexPayload) -> Option<Id> {
+    match (payload.changed.as_slice(), payload.deleted.is_empty()) {
+        ([id], true) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Admits a lapsed organization's commit that replaces one object the store
+/// holds now (`existing`) under the same identifier, while `limit`
+/// replacements a day are allowed.
+///
+/// The server sees identifiers only, so this is the commit's shape: an
+/// addition uploads an identifier the store does not hold, a removal lists
+/// a deleted one, and a rename on its own uploads nothing. Names live in the
+/// encrypted index, so a rename made in the same commit as the replacement
+/// of the renamed entry looks like the replacement alone.
+///
+/// # Errors
+///
+/// Fails with `plan_lapsed` for every other shape, and for every commit
+/// when `limit` is zero.
+pub fn admit_lapsed_replacement(
+    payload: &IndexPayload,
+    existing: &BTreeSet<Id>,
+    limit: u64,
+) -> ApiResult<Id> {
+    replaced_object(payload)
+        .filter(|id| limit > 0 && existing.contains(id))
+        .ok_or_else(ApiError::plan_lapsed)
+}
+
+/// The day of `now`, in whole days since the Unix epoch in UTC, which a
+/// daily allowance counts in.
+#[must_use]
+pub const fn day_of(now: Millis) -> u64 {
+    now / DAY
 }
 
 /// What a plan allows. An unset limit is unlimited.
@@ -420,6 +474,18 @@ impl ApiError {
         Self::new(
             ErrorCode::PlanLapsed,
             "the subscription lapsed; the organization is read-only",
+        )
+    }
+
+    /// A refusal because a lapsed organization replaced `limit` objects
+    /// today.
+    #[must_use]
+    pub fn plan_lapsed_limit(limit: u64) -> Self {
+        Self::new(
+            ErrorCode::PlanLapsedLimit,
+            format!(
+                "the subscription lapsed and today's {limit} replacements of existing objects are used"
+            ),
         )
     }
 
@@ -724,6 +790,43 @@ mod tests {
         assert_eq!(
             commit_gate(&payload(vec![], vec![Id::random()], 2), Some(1)),
             Gate::Change
+        );
+    }
+
+    #[test]
+    fn a_lapsed_organization_replaces_one_existing_object_at_a_time() {
+        let (held, other) = (Id::random(), Id::random());
+        let existing = BTreeSet::from([held, other]);
+        let lapsed = |payload: IndexPayload, limit: u64| {
+            admit_lapsed_replacement(&payload, &existing, limit).map_err(|error| error.code)
+        };
+        assert_eq!(lapsed(payload(vec![held], vec![], 1), 100), Ok(held));
+        assert_eq!(lapsed(payload(vec![held], vec![], 1), 1), Ok(held));
+        for refused in [
+            payload(vec![Id::random()], vec![], 1),
+            payload(vec![held, other], vec![], 1),
+            payload(vec![held], vec![other], 1),
+            payload(vec![], vec![other], 1),
+            payload(vec![], vec![], 1),
+        ] {
+            assert_eq!(lapsed(refused, 100), Err(ErrorCode::PlanLapsed));
+        }
+        assert_eq!(
+            lapsed(payload(vec![held], vec![], 1), 0),
+            Err(ErrorCode::PlanLapsed)
+        );
+        assert_eq!(replaced_object(&payload(vec![held], vec![], 1)), Some(held));
+        assert_eq!(replaced_object(&payload(vec![held], vec![other], 1)), None);
+    }
+
+    #[test]
+    fn days_start_at_midnight_utc() {
+        assert_eq!(day_of(0), 0);
+        assert_eq!(day_of(DAY - 1), 0);
+        assert_eq!(day_of(DAY), 1);
+        assert_eq!(
+            ApiError::plan_lapsed_limit(3).code,
+            ErrorCode::PlanLapsedLimit
         );
     }
 

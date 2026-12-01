@@ -18,7 +18,9 @@ use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::{Recipients, Role};
 use pasejo_protocol::store::IndexPayload;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::storage::{CommitOutcome, CommitPlan, OrgStorage, StoreHead};
+use pasejo_server_core::storage::{
+    CommitOutcome, CommitPlan, DailyAllowance, OrgStorage, StoreHead,
+};
 use pasejo_server_core::stores::{self as rules, unknown_store};
 
 use crate::audit::{self, Event};
@@ -479,7 +481,8 @@ pub async fn commit(
         .iter()
         .map(|object| u64::try_from(object.ciphertext.0.len()).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add);
-    crate::plans::admit_commit(&state, org, &payload, current_epoch, added).await?;
+    let allowance =
+        crate::plans::admit_commit(&state, org, store, &payload, current_epoch, added).await?;
     let plan = CommitPlan {
         store,
         device,
@@ -487,6 +490,7 @@ pub async fn commit(
         version: payload.version,
         commit: &request,
         now,
+        allowance,
     };
     match state.db.commit(plan).await? {
         CommitOutcome::Written => {}
@@ -497,6 +501,9 @@ pub async fn commit(
             return Err(ApiError::conflict(
                 store_head(&state, org, store).await?.version,
             ));
+        }
+        CommitOutcome::AllowanceSpent => {
+            return Err(allowance_spent(&state, &authed, org, store, allowance).await?);
         }
     }
     state.metrics.commits.fetch_add(1, Ordering::Relaxed);
@@ -522,12 +529,38 @@ pub async fn commit(
         Event::ok("commit")
             .org(org)
             .store(store)
-            .detail(format!("version {}", payload.version)),
+            .detail(if allowance.is_some() {
+                format!("version {}, lapsed replacement", payload.version)
+            } else {
+                format!("version {}", payload.version)
+            }),
     )
     .await?;
     Ok(Json(Committed {
         version: payload.version,
     }))
+}
+
+/// Records that a lapsed organization's commit found its daily
+/// `allowance` used, and answers the refusal.
+async fn allowance_spent(
+    state: &AppState,
+    authed: &Authed,
+    org: Id,
+    store: Id,
+    allowance: Option<DailyAllowance>,
+) -> ApiResult<ApiError> {
+    let limit = allowance.map_or(0, |allowance| allowance.limit);
+    audit::record(
+        state,
+        Some(&authed.ctx),
+        Event::denied("commit")
+            .org(org)
+            .store(store)
+            .detail(format!("lapsed: {limit} replacements today")),
+    )
+    .await?;
+    Ok(ApiError::plan_lapsed_limit(limit))
 }
 
 /// `GET /v1/orgs/{org}/stores/{store}/rotation?user=`

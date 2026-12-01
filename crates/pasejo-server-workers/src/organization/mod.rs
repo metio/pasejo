@@ -82,6 +82,7 @@ impl<C: Connection> OrganizationDatabase<C> {
             version,
             commit,
             now,
+            allowance,
         } = plan;
         let moved = self.db.exists(
             "UPDATE stores SET version = $1, index_hash = $2, lookup = $3 WHERE id = $4 AND version = $5 RETURNING id",
@@ -95,6 +96,20 @@ impl<C: Connection> OrganizationDatabase<C> {
         )?;
         if !moved {
             return Ok(CommitOutcome::VersionMoved);
+        }
+        if let Some(allowance) = allowance {
+            // Only the current day's count matters, so earlier days go.
+            self.db.run(
+                "DELETE FROM daily_allowances WHERE org = $1 AND day < $2",
+                params![allowance.org, allowance.day],
+            )?;
+            let counted = self.db.exists(
+                "INSERT INTO daily_allowances (org, day, used) VALUES ($1, $2, 1) ON CONFLICT (org, day) DO UPDATE SET used = daily_allowances.used + 1 WHERE daily_allowances.used < $3 RETURNING used",
+                params![allowance.org, allowance.day, allowance.limit],
+            )?;
+            if !counted {
+                return Ok(CommitOutcome::AllowanceSpent);
+            }
         }
         for object in &commit.objects {
             let latest = self

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Plans: the limits of the refusal table, the lapsed organization's
-//! protective writes, the move to disabled and to deletion against the
-//! test clock, and the admin command's rules.
+//! protective writes and daily replacements of one object, the move to
+//! disabled and to deletion against the test clock, and the admin
+//! command's rules.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 
@@ -14,6 +15,7 @@ use common::{Harness, Member, Options};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Committed, CreateOrg, InvitationCreated, Stores};
 use pasejo_protocol::crypto::EpochKeys;
+use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRoleChange, genesis};
 use pasejo_protocol::store::IndexPlain;
 use pasejo_server::auth::{SessionKind, create_session};
@@ -409,6 +411,297 @@ async fn a_lapsed_organization_refuses_growth_and_changes() {
     )
     .await;
     refused(commit(&alice, org, store, &delete.sign(&alice)).await);
+}
+
+/// A store's head, for committing on top of it.
+struct Head {
+    version: u64,
+    prev: Hash,
+    plain: IndexPlain,
+}
+
+impl Head {
+    fn of(first: &pasejo_protocol::api::Commit, plain: IndexPlain) -> Self {
+        Self {
+            version: 1,
+            prev: first.index.hash(),
+            plain,
+        }
+    }
+
+    fn id(&self, name: &str) -> Id {
+        self.plain.secrets[name].id
+    }
+
+    /// Commits `writes` and `deleted` in epoch 0 on top of the head, and
+    /// moves the head when the server accepts the commit.
+    async fn commit(
+        &mut self,
+        author: &Member,
+        org: Id,
+        store: Id,
+        keys: &EpochKeys,
+        writes: &[Write<'_>],
+        deleted: &[&str],
+    ) -> common::Reply {
+        let base = self.plain.clone();
+        self.commit_on(author, org, store, keys, &base, writes, deleted)
+            .await
+    }
+
+    /// Like [`Head::commit`], with `base` as the index the commit starts
+    /// from.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_on(
+        &mut self,
+        author: &Member,
+        org: Id,
+        store: Id,
+        keys: &EpochKeys,
+        base: &IndexPlain,
+        writes: &[Write<'_>],
+        deleted: &[&str],
+    ) -> common::Reply {
+        let next = draft(
+            author,
+            org,
+            store,
+            0,
+            keys,
+            self.version + 1,
+            Some(self.prev),
+            base,
+            writes,
+            deleted,
+        )
+        .await;
+        let signed = next.sign(author);
+        let reply = commit(author, org, store, &signed).await;
+        if reply.status.is_success() {
+            self.version += 1;
+            self.prev = signed.index.hash();
+            self.plain = next.plain;
+        }
+        reply
+    }
+
+    /// Replaces the secret `name` with its next version.
+    async fn replace(
+        &mut self,
+        author: &Member,
+        org: Id,
+        store: Id,
+        keys: &EpochKeys,
+        name: &str,
+    ) -> common::Reply {
+        let id = self.id(name);
+        let version = self.plain.secrets[name].version + 1;
+        self.commit(
+            author,
+            org,
+            store,
+            keys,
+            &[Write {
+                name,
+                id,
+                version,
+                value: "next",
+            }],
+            &[],
+        )
+        .await
+    }
+}
+
+/// A lapsed organization on the "big" plan with one store holding `db`,
+/// and the store's keys and head.
+async fn lapsed_store(harness: &Harness, admin: &Member) -> (Id, Id, EpochKeys, Head) {
+    let org = harness.org(admin, Settings::default()).await;
+    set_plan(&harness.state, org, Some("big"), None)
+        .await
+        .unwrap();
+    let (store, keys, first, plain) = store_with_secret(admin, org).await;
+    lapse(harness, org).await;
+    (org, store, keys, Head::of(&first, plain))
+}
+
+#[tokio::test]
+async fn a_lapsed_organization_replaces_one_existing_object_per_commit() {
+    let harness = start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    set_plan(&harness.state, org, Some("big"), None)
+        .await
+        .unwrap();
+    let (store, keys, first, plain) = store_with_secret(&alice, org).await;
+    let mut head = Head::of(&first, plain);
+    let (web, old) = (Id::random(), Id::random());
+    head.commit(
+        &alice,
+        org,
+        store,
+        &keys,
+        &[
+            Write {
+                name: "web",
+                id: web,
+                version: 1,
+                value: "w",
+            },
+            Write {
+                name: "old",
+                id: old,
+                version: 1,
+                value: "o",
+            },
+        ],
+        &[],
+    )
+    .await
+    .ok::<Committed>();
+    head.commit(&alice, org, store, &keys, &[], &["old"])
+        .await
+        .ok::<Committed>();
+    lapse(&harness, org).await;
+
+    // One existing object under its identifier, as an HOTP code advances
+    // its counter.
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .ok::<Committed>();
+    head.replace(&alice, org, store, &keys, "web")
+        .await
+        .ok::<Committed>();
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .ok::<Committed>();
+
+    let refused = |reply: common::Reply| reply.expect(StatusCode::PAYMENT_REQUIRED, "plan_lapsed");
+    let db = head.id("db");
+    let next = |name, id, version| Write {
+        name,
+        id,
+        version,
+        value: "x",
+    };
+    // An addition.
+    refused(
+        head.commit(
+            &alice,
+            org,
+            store,
+            &keys,
+            &[next("new", Id::random(), 1)],
+            &[],
+        )
+        .await,
+    );
+    // A removal, alone and beside a replacement.
+    refused(head.commit(&alice, org, store, &keys, &[], &["web"]).await);
+    refused(
+        head.commit(&alice, org, store, &keys, &[next("db", db, 4)], &["web"])
+            .await,
+    );
+    // A rename, which keeps the identifier and uploads no object.
+    let mut renamed = head.plain.clone();
+    let entry = renamed.secrets.remove("db").unwrap();
+    renamed.secrets.insert("database".into(), entry);
+    refused(
+        head.commit_on(&alice, org, store, &keys, &renamed, &[], &[])
+            .await,
+    );
+    // Two objects at once.
+    refused(
+        head.commit(
+            &alice,
+            org,
+            store,
+            &keys,
+            &[next("db", db, 4), next("web", web, 3)],
+            &[],
+        )
+        .await,
+    );
+    // An identifier the store held before it was removed.
+    refused(
+        head.commit(&alice, org, store, &keys, &[next("old", old, 2)], &[])
+            .await,
+    );
+    // The refusals wrote nothing; the store moves on from its last
+    // replacement.
+    assert_eq!(head.version, 6);
+    head.replace(&alice, org, store, &keys, "web")
+        .await
+        .ok::<Committed>();
+}
+
+#[tokio::test]
+async fn a_lapsed_organization_replaces_objects_up_to_its_daily_allowance() {
+    let harness = start_with("lapsed_replacements_per_day = 2\n").await;
+    let mut alice = harness.member("alice").await;
+    let mut bob = harness.member("bob").await;
+    let (org, store, keys, mut head) = lapsed_store(&harness, &alice).await;
+    let (other, other_store, other_keys, mut other_head) = lapsed_store(&harness, &bob).await;
+    // A minute after midnight UTC, so the day does not end mid-test.
+    let now = harness.state.now();
+    harness.advance(i64::try_from(DAY - now % DAY + 60_000).unwrap());
+    refresh(&harness, &mut alice).await;
+    refresh(&harness, &mut bob).await;
+    for _ in 0..2 {
+        head.replace(&alice, org, store, &keys, "db")
+            .await
+            .ok::<Committed>();
+    }
+    let spent = head.replace(&alice, org, store, &keys, "db").await;
+    spent.expect(StatusCode::PAYMENT_REQUIRED, "plan_lapsed_limit");
+    assert_eq!(head.version, 3);
+    // The allowance belongs to one organization.
+    other_head
+        .replace(&bob, other, other_store, &other_keys, "db")
+        .await
+        .ok::<Committed>();
+    // The next day starts a new allowance.
+    harness.advance(i64::try_from(DAY).unwrap());
+    refresh(&harness, &mut alice).await;
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .ok::<Committed>();
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .ok::<Committed>();
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_lapsed_limit");
+    let audit: Value = alice
+        .client
+        .get(&format!("/v1/orgs/{org}/audit"))
+        .await
+        .ok();
+    let text = audit.to_string();
+    assert!(text.contains("lapsed replacement"), "{text}");
+    assert!(text.contains("lapsed: 2 replacements today"), "{text}");
+}
+
+#[tokio::test]
+async fn a_lapsed_organization_without_an_allowance_replaces_nothing() {
+    let harness = start_with("lapsed_replacements_per_day = 0\n").await;
+    let alice = harness.member("alice").await;
+    let (org, store, keys, mut head) = lapsed_store(&harness, &alice).await;
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_lapsed");
+}
+
+#[tokio::test]
+async fn a_disabled_organization_replaces_nothing() {
+    let harness = start().await;
+    let mut alice = harness.member("alice").await;
+    let (org, store, keys, mut head) = lapsed_store(&harness, &alice).await;
+    harness.advance(i64::try_from(7 * DAY).unwrap());
+    refresh(&harness, &mut alice).await;
+    head.replace(&alice, org, store, &keys, "db")
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_disabled");
 }
 
 #[tokio::test]

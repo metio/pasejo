@@ -167,6 +167,7 @@ export default {
   "forbidden": "Das darfst du nicht sehen.",
   "plan-limit": "Der Tarif der Organisation lässt nicht mehr davon zu. Ein Admin kann den Tarif ändern.",
   "plan-lapsed": "Das Abonnement der Organisation ist abgelaufen. Sie ist schreibgeschützt, bis es wieder bezahlt ist.",
+  "plan-lapsed-limit": "Das Abonnement der Organisation ist abgelaufen, und die heutigen Änderungen bestehender Einträge sind aufgebraucht. Morgen sind wieder welche möglich, oder sobald es wieder bezahlt ist.",
   "plan-disabled": "Die Organisation ist deaktiviert, weil ihr Abonnement abgelaufen ist. Nur der Datenexport ist noch möglich.",
   "bg-title": "Notfallzugang",
   "bg-intro": "Für Serverbetreiber, solange Single Sign-on nicht verfügbar ist. Das Konto kann Benutzer sperren, Sitzungen beenden und ein Notfall-Anmeldefenster öffnen, aber weder Geheimnisse noch Namen noch das Mitgliederprotokoll lesen. Jede Verwendung wird protokolliert.",

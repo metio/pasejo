@@ -65,6 +65,7 @@ pub const fn code_label(code: ErrorCode) -> &'static str {
         ErrorCode::PlanLimit => "plan_limit",
         ErrorCode::PlanLapsed => "plan_lapsed",
         ErrorCode::PlanDisabled => "plan_disabled",
+        ErrorCode::PlanLapsedLimit => "plan_lapsed_limit",
     }
 }
 
@@ -147,6 +148,7 @@ mod tests {
             ErrorCode::PlanLimit,
             ErrorCode::PlanLapsed,
             ErrorCode::PlanDisabled,
+            ErrorCode::PlanLapsedLimit,
         ] {
             assert_eq!(
                 serde_json::to_value(code).unwrap(),

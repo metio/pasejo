@@ -275,8 +275,12 @@ pub struct Passkeys {
     pub registration: RegistrationPolicy,
 }
 
+const fn default_lapsed_replacements_per_day() -> u64 {
+    pasejo_server_core::plans::LAPSED_REPLACEMENTS_PER_DAY
+}
+
 /// The plans organizations are held to.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plans {
     /// The plan a new organization gets. Unset, a new organization gets no
@@ -290,9 +294,26 @@ pub struct Plans {
     /// days ago is deleted. Off unless set: deletion cannot be undone.
     #[serde(default)]
     pub delete_lapsed: bool,
+    /// How many commits a lapsed organization may make a day that each
+    /// replace one existing object, which keeps HOTP codes working; `0`
+    /// leaves a lapsed organization without them.
+    #[serde(default = "default_lapsed_replacements_per_day")]
+    pub lapsed_replacements_per_day: u64,
     /// The limits of each plan, by name.
     #[serde(default)]
     pub catalog: std::collections::BTreeMap<String, PlanLimits>,
+}
+
+impl Default for Plans {
+    fn default() -> Self {
+        Self {
+            default: None,
+            orgs_per_account: None,
+            delete_lapsed: false,
+            lapsed_replacements_per_day: default_lapsed_replacements_per_day(),
+            catalog: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 impl Plans {
@@ -558,10 +579,12 @@ master_key_file = "k""#
         let config = Config::parse(MINIMAL).unwrap();
         assert_eq!(config.plans.default, None);
         assert!(!config.plans.delete_lapsed);
+        assert_eq!(config.plans.lapsed_replacements_per_day, 100);
         let plans = Config::parse(&format!(
-            "{MINIMAL}\n[plans]\ndefault = \"team\"\norgs_per_account = 2\n[plans.catalog.team]\nseats = 5\nstores = 3"
+            "{MINIMAL}\n[plans]\ndefault = \"team\"\norgs_per_account = 2\nlapsed_replacements_per_day = 0\n[plans.catalog.team]\nseats = 5\nstores = 3"
         ))
         .unwrap();
+        assert_eq!(plans.plans.lapsed_replacements_per_day, 0);
         assert_eq!(plans.plans.limits("team").seats, Some(5));
         assert_eq!(plans.plans.limits("team").devices_per_person, None);
         assert_eq!(plans.plans.limits("gone"), PlanLimits::none());

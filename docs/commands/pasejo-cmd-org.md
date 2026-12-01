@@ -54,7 +54,7 @@ Commands that act on one organization take `--org NAME_OR_ID`, which may be left
 
 ## Plans
 
-A server that holds organizations to plans refuses what a plan does not allow. pasejo names the reason: the plan's limit on seats, devices per person, stores or storage is reached; the subscription lapsed, which leaves the organization read-only apart from revoking devices, removing members, taking access away and rotating store keys; or the organization is disabled a week after the lapse, which leaves only its export through `org recover`. A payment returns the organization to normal.
+A server that holds organizations to plans refuses what a plan does not allow. pasejo names the reason: the plan's limit on seats, devices per person, stores or storage is reached; the subscription lapsed, which leaves the organization read-only apart from revoking devices, removing members, taking access away, rotating store keys and updating existing entries one at a time, up to a number of updates a day the server sets, so HOTP codes keep working; once those are used up, pasejo says so; or the organization is disabled a week after the lapse, which leaves only its export through `org recover`. A payment returns the organization to normal.
 
 ## Devices and members
 

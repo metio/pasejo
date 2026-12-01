@@ -39,9 +39,9 @@ describe("errorText", () => {
   });
 
   test("plan refusals have messages of their own in every language", () => {
-    for (const code of ["plan_limit", "plan_lapsed", "plan_disabled"]) {
+    for (const code of ["plan_limit", "plan_lapsed", "plan_disabled", "plan_lapsed_limit"]) {
       const refusal = new ApiError(402, code, "detail");
-      const key = code.replace("_", "-");
+      const key = code.replaceAll("_", "-");
       for (const language of ["en", "de", "es", "fr", "it", "ja", "ko", "zh"]) {
         const t = translator(language);
         assert.equal(errorText(t, refusal), t(key));
@@ -50,5 +50,6 @@ describe("errorText", () => {
     }
     assert.match(errorText(translator("en"), new ApiError(402, "plan_lapsed", "x")), /read-only/);
     assert.match(errorText(translator("de"), new ApiError(402, "plan_disabled", "x")), /deaktiviert/);
+    assert.match(errorText(translator("en"), new ApiError(402, "plan_lapsed_limit", "x")), /tomorrow/);
   });
 });

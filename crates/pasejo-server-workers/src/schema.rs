@@ -72,6 +72,12 @@ pub const ORGANIZATION: &[Version] = &[
             "CREATE TABLE audit_tree_leaves (tree INTEGER NOT NULL, position INTEGER NOT NULL, chain TEXT NOT NULL, seq INTEGER NOT NULL, hash BLOB NOT NULL, PRIMARY KEY (tree, position))",
         ],
     ),
+    (
+        6,
+        &[
+            "CREATE TABLE daily_allowances (org TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (org, day))",
+        ],
+    ),
 ];
 
 /// The account object: the person, their sessions and request nonces

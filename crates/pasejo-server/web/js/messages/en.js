@@ -167,6 +167,7 @@ export default {
   "forbidden": "You may not see this.",
   "plan-limit": "The organization's plan allows no more of this. An admin can change the plan.",
   "plan-lapsed": "The organization's subscription lapsed. It is read-only until it is paid again.",
+  "plan-lapsed-limit": "The organization's subscription lapsed, and today's updates of existing entries are used up. More are possible tomorrow, or as soon as it is paid again.",
   "plan-disabled": "The organization is disabled because its subscription lapsed. Only its data export remains.",
   "bg-title": "Break-glass access",
   "bg-intro": "For server operators while single sign-on is unavailable. The account can suspend users, end sessions and open an emergency sign-in window, but it cannot read secrets, names or the membership log. Every use is audited.",

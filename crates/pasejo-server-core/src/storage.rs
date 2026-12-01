@@ -96,6 +96,20 @@ pub struct CommitPlan<'a> {
     pub version: u64,
     pub commit: &'a Commit,
     pub now: Millis,
+    /// The daily allowance the commit draws on, for a lapsed
+    /// organization's replacement of one object.
+    pub allowance: Option<DailyAllowance>,
+}
+
+/// How many commits an organization may make on one day. The count and
+/// the commit are written together, so concurrent commits cannot exceed
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DailyAllowance {
+    pub org: Id,
+    /// The day, counted in whole days since the Unix epoch in UTC.
+    pub day: u64,
+    pub limit: u64,
 }
 
 /// How a commit ended. Only `Written` changed anything.
@@ -107,6 +121,8 @@ pub enum CommitOutcome {
     /// An uploaded object does not exceed the version stored for its
     /// identifier.
     StaleObjectVersion,
+    /// The commit's daily allowance is used up.
+    AllowanceSpent,
 }
 
 /// The storage of one organization's stores.
