@@ -237,8 +237,11 @@ try {
     Write-Host '==> browser install-manifest'
     $pinned = @('--host-name', $HostName,
         '--env', "PASEJO_CONFIG=$env:PASEJO_CONFIG", '--env', "PASEJO_DATA_DIR=$env:PASEJO_DATA_DIR")
-    Invoke-Pasejo -Arguments (@('browser', 'install-manifest', '--browser', 'chrome', '--browser', 'edge',
-        '--extension-id', $ChromiumId) + $pinned) | Out-Null
+    # An extension id belongs to one browser, so each browser gets its own run.
+    foreach ($browser in 'chrome', 'edge') {
+        Invoke-Pasejo -Arguments (@('browser', 'install-manifest', '--browser', $browser,
+            '--extension-id', $ChromiumId) + $pinned) | Out-Null
+    }
     # Firefox falls back to the bundled add-on's id.
     Invoke-Pasejo -Arguments (@('browser', 'install-manifest', '--browser', 'firefox') + $pinned) | Out-Null
 
