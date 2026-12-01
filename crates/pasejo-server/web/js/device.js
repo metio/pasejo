@@ -109,7 +109,7 @@ function attestation(value) {
  * The protections a device declares when it enrolls. A record declaring
  * none, or one this console does not know, counts as the weakest.
  */
-export const PROTECTIONS = new Set(["file", "passphrase", "sealed", "hardware", "browser", "machine"]);
+export const PROTECTIONS = new Set(["file", "passphrase", "sealed", "hardware", "browser", "machine", "paper"]);
 
 function groups(hash) {
   const text = hex(hash.subarray(0, 20));

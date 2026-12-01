@@ -583,6 +583,9 @@ impl OrgLog {
             return Err(Rejection::Genesis);
         }
         device.validate().map_err(|_| Rejection::InvalidDevice)?;
+        if device.is_paper() {
+            return Err(Rejection::Genesis);
+        }
         if name.trim().is_empty() || name.len() > 200 {
             return Err(Rejection::InvalidName);
         }
@@ -792,6 +795,7 @@ impl OrgLog {
         if let Body::OrgPolicy { set, unset } = &entry.body {
             check_policy_patch(set, unset, envelope.payload.0.len())?;
         }
+        check_paper(state, &entry.body, &signers)?;
         let mut next = state.clone();
         apply(&mut next, &entry, &signers)?;
         let hash = envelope.hash();
@@ -905,6 +909,51 @@ fn require_two(signers: &[(Id, Id)], qualifies: impl Fn(Id) -> bool) -> Result<(
     } else {
         Err(Rejection::SecondAdminRequired)
     }
+}
+
+/// The rules of paper devices. A paper device signs only as the author of
+/// a `device.add` of a device of its own user that is no paper device, or
+/// of a `device.revoke` of a device of its own user: its keys exist to let
+/// a person who lost every other device get a new one approved, and every
+/// client refuses anything else it signs, whatever the server lets through.
+/// A paper device is an age device of an admin.
+fn check_paper(state: &OrgState, body: &Body, signers: &[(Id, Id)]) -> Result<(), Rejection> {
+    for (index, (device, user)) in signers.iter().enumerate() {
+        if !state
+            .active_device(*device)
+            .is_some_and(DeviceRecord::is_paper)
+        {
+            continue;
+        }
+        if index > 0 {
+            return Err(Rejection::Unauthorized("co-sign with a paper device"));
+        }
+        let allowed = match body {
+            Body::DeviceAdd { device } => device.user == *user && !device.is_paper(),
+            Body::DeviceRevoke { device } => state
+                .active_device(*device)
+                .is_some_and(|target| target.user == *user),
+            _ => false,
+        };
+        if !allowed {
+            return Err(Rejection::Unauthorized(
+                "make this change with a paper device",
+            ));
+        }
+    }
+    if let Body::DeviceAdd { device } = body
+        && device.is_paper()
+    {
+        if device.kind != DeviceKind::Age {
+            return Err(Rejection::InvalidDevice);
+        }
+        if state.members.get(&device.user) != Some(&Role::Admin) {
+            return Err(Rejection::Unauthorized(
+                "add a paper device for a non-admin",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn require_member(state: &OrgState, user: Id) -> Result<(), Rejection> {

@@ -70,6 +70,14 @@ fn known_protection<'de, D: serde::Deserializer<'de>>(
 }
 
 impl DeviceRecord {
+    /// Whether the record declares a paper device, whose keys were
+    /// generated offline and which the log lets approve and revoke only
+    /// devices of its own user.
+    #[must_use]
+    pub fn is_paper(&self) -> bool {
+        self.protection == Some(Protection::Paper)
+    }
+
     /// The declared protection, or what a device of this kind that declared
     /// nothing gets: a plain file for age devices, browser for HPKE ones.
     #[must_use]

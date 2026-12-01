@@ -628,6 +628,17 @@ pub mod purpose {
     pub const WORKLOAD: &str = "workload";
     pub const EMERGENCY: &str = "emergency";
     pub const BREAK_GLASS: &str = "break-glass";
+    /// A paper device's sign-in; the claim's value is the server's
+    /// challenge.
+    pub const PAPER: &str = "paper";
+}
+
+/// A challenge a paper device signs to sign in: it is valid until
+/// `expires` and answers once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperChallenge {
+    pub challenge: String,
+    pub expires: Millis,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -691,6 +691,41 @@ async function checkSignatures(state, envelope, author) {
   return signers;
 }
 
+/**
+ * The rules of paper devices. A paper device signs only as the author of a
+ * device.add of a device of its own user that is no paper device, or of a
+ * device.revoke of a device of its own user. A paper device is an age device
+ * of an admin.
+ */
+function checkPaper(state, entry, signers) {
+  const body = entry.body;
+  signers.forEach(([device, user], index) => {
+    if (activeDevice(state, device)?.protection !== "paper") {
+      return;
+    }
+    if (index > 0) {
+      throw new Rejection("Unauthorized", "co-sign with a paper device");
+    }
+    let allowed = false;
+    if (entry.kind === "device.add") {
+      allowed = body.device.user === user && body.device.protection !== "paper";
+    } else if (entry.kind === "device.revoke") {
+      allowed = activeDevice(state, body.device)?.user === user;
+    }
+    if (!allowed) {
+      throw new Rejection("Unauthorized", "make this change with a paper device");
+    }
+  });
+  if (entry.kind === "device.add" && body.device.protection === "paper") {
+    if (body.device.kind !== "age") {
+      throw new Rejection("InvalidDevice");
+    }
+    if (state.members.get(body.device.user) !== "admin") {
+      throw new Rejection("Unauthorized", "add a paper device for a non-admin");
+    }
+  }
+}
+
 function genesisState(entry, hash) {
   const { name, founder, device, settings: orgSettings } = entry.body;
   return {
@@ -745,6 +780,9 @@ export class OrgLog {
     }
     if (!validRecord(device)) {
       throw new Rejection("InvalidDevice");
+    }
+    if (device.protection === "paper") {
+      throw new Rejection("Genesis");
     }
     if (blank(name) || byteLength(name) > 200) {
       throw new Rejection("InvalidName");
@@ -889,6 +927,7 @@ export class OrgLog {
     if (entry.kind === "org.policy") {
       checkPolicyPatch(entry.body, envelope.payload.length);
     }
+    checkPaper(state, entry, signers);
     const recovery =
       entry.kind === "recovery.set" && entry.body.recipient !== null
         ? await recoveryId(entry.body.recipient)

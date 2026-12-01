@@ -2221,3 +2221,227 @@ fn the_policy_history_says_how_each_change_moved_each_key() {
         ]
     );
 }
+
+// Paper devices
+
+fn paper(user: Id) -> Dev {
+    let mut device = Dev::new(user, DeviceKind::Age);
+    device.record.protection = Some(pasejo_protocol::policy::Protection::Paper);
+    device.record.label = "paper".into();
+    device
+}
+
+/// An organization whose founder holds a paper device, plus a second admin
+/// and a member.
+fn with_paper() -> (Org, Dev, Dev, Dev, Dev) {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let sheet = paper(admin.user());
+    org.append(
+        &admin,
+        Body::DeviceAdd {
+            device: sheet.record.clone(),
+        },
+    );
+    let second = org.member(&admin, RoleChange::Admin);
+    let member = org.member(&admin, RoleChange::Member);
+    (org, admin, sheet, second, member)
+}
+
+#[test]
+fn a_paper_device_approves_and_revokes_devices_of_its_own_user() {
+    let (mut org, admin, sheet, _, _) = with_paper();
+    assert!(org.log.state().devices[&sheet.id()].record.is_paper());
+    let phone = Dev::new(admin.user(), DeviceKind::Age);
+    org.append(
+        &sheet,
+        Body::DeviceAdd {
+            device: phone.record.clone(),
+        },
+    );
+    org.append(&sheet, Body::DeviceRevoke { device: admin.id() });
+    assert!(org.log.state().active_device(admin.id()).is_none());
+    assert!(org.log.state().active_device(phone.id()).is_some());
+    org.append(&sheet, Body::DeviceRevoke { device: sheet.id() });
+    assert!(org.log.state().active_device(sheet.id()).is_none());
+}
+
+#[test]
+fn a_paper_device_cannot_touch_devices_of_other_users() {
+    let (mut org, _, sheet, second, member) = with_paper();
+    let foreign = Dev::new(member.user(), DeviceKind::Age);
+    assert_eq!(
+        org.try_append(
+            &sheet,
+            Body::DeviceAdd {
+                device: foreign.record
+            }
+        ),
+        Err(Rejection::Unauthorized(
+            "make this change with a paper device"
+        ))
+    );
+    for device in [second.id(), member.id()] {
+        assert_eq!(
+            org.try_append(&sheet, Body::DeviceRevoke { device }),
+            Err(Rejection::Unauthorized(
+                "make this change with a paper device"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_paper_device_makes_no_other_change_although_its_user_is_admin() {
+    let (mut org, admin, sheet, _, member) = with_paper();
+    let store = org.store(&admin);
+    let bodies = [
+        Body::MemberRole {
+            user: member.user(),
+            role: RoleChange::Admin,
+        },
+        Body::OrgSettings {
+            settings: Settings {
+                device_approval: Approval::Automatic,
+                ..Settings::default()
+            },
+        },
+        Body::RecoverySet {
+            recipient: Some(AGE.into()),
+        },
+        Body::StoreCreate {
+            store: Id::random(),
+        },
+        Body::StoreGrant {
+            store,
+            principal: Principal::User(member.user()),
+            role: StoreRoleChange::Admin,
+            expires: None,
+        },
+        Body::TeamCreate {
+            team: Id::random(),
+            name: "ops".into(),
+        },
+    ];
+    for body in bodies {
+        let kind = body.kind();
+        assert_eq!(
+            org.try_append(&sheet, body),
+            Err(Rejection::Unauthorized(
+                "make this change with a paper device"
+            )),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_paper_device_adds_no_further_paper_device_and_co_signs_nothing() {
+    let (mut org, admin, sheet, second, _) = with_paper();
+    assert_eq!(
+        org.try_append(
+            &sheet,
+            Body::DeviceAdd {
+                device: paper(admin.user()).record
+            }
+        ),
+        Err(Rejection::Unauthorized(
+            "make this change with a paper device"
+        ))
+    );
+    let phone = Dev::new(second.user(), DeviceKind::Age);
+    assert_eq!(
+        org.try_append_cosigned(
+            &second,
+            &[&sheet],
+            Body::DeviceAdd {
+                device: phone.record
+            }
+        ),
+        Err(Rejection::Unauthorized("co-sign with a paper device"))
+    );
+}
+
+#[test]
+fn only_admins_hold_paper_devices_and_only_as_age_devices() {
+    let (mut org, admin, _, second, member) = with_paper();
+    assert_eq!(
+        org.try_append(
+            &member,
+            Body::DeviceAdd {
+                device: paper(member.user()).record
+            }
+        ),
+        Err(Rejection::Unauthorized(
+            "add a paper device for a non-admin"
+        ))
+    );
+    assert_eq!(
+        org.try_append(
+            &admin,
+            Body::DeviceAdd {
+                device: paper(member.user()).record
+            }
+        ),
+        Err(Rejection::Unauthorized(
+            "add a paper device for a non-admin"
+        ))
+    );
+    let mut browser = paper(second.user());
+    browser.record.kind = DeviceKind::Hpke;
+    browser.record.recipient = b64(&[9; 32]);
+    assert_eq!(
+        org.try_append(
+            &second,
+            Body::DeviceAdd {
+                device: browser.record
+            }
+        ),
+        Err(Rejection::InvalidDevice)
+    );
+    org.append(
+        &admin,
+        Body::DeviceAdd {
+            device: paper(second.user()).record,
+        },
+    );
+}
+
+#[test]
+fn a_revoked_paper_device_signs_nothing() {
+    let (mut org, admin, sheet, _, _) = with_paper();
+    org.append(&admin, Body::DeviceRevoke { device: sheet.id() });
+    let phone = Dev::new(admin.user(), DeviceKind::Age);
+    assert_eq!(
+        org.try_append(
+            &sheet,
+            Body::DeviceAdd {
+                device: phone.record
+            }
+        ),
+        Err(Rejection::InactiveSigner)
+    );
+}
+
+#[test]
+fn a_genesis_cannot_found_an_organization_with_a_paper_device() {
+    let sheet = paper(Id::random());
+    let envelope = genesis(
+        Id::random(),
+        "Example",
+        sheet.record.clone(),
+        Settings::default(),
+        1_000,
+        &sheet.key,
+    )
+    .unwrap();
+    assert_eq!(OrgLog::genesis(envelope).err(), Some(Rejection::Genesis));
+}
+
+#[test]
+fn paper_devices_receive_keys_like_other_age_devices() {
+    let (mut org, admin, sheet, _, _) = with_paper();
+    let store = org.store(&admin);
+    let entitled = org.log.state().entitled(store, org.time);
+    assert!(entitled.full.contains(&sheet.id()));
+}
