@@ -95,6 +95,10 @@ pub struct StoreView {
     pub label: String,
     pub secrets: Vec<String>,
     pub otp: Vec<String>,
+    /// Whether a write to the store would be attempted now: the same check
+    /// every write runs before it sends anything, so a store shown as
+    /// writable is refused only by the server or a concurrent change.
+    pub writable: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -297,17 +301,21 @@ impl Inner {
             })
     }
 
+    /// Whether the stores have been open longer than `unlock_max_seconds`
+    /// allows.
+    fn expired(&self) -> bool {
+        let now = (self.clock)();
+        if let (Some(at), Some(max)) = (self.unlocked_at, self.policy().unlock_max_seconds) {
+            now.saturating_sub(at) > Millis::from(max) * 1000
+        } else {
+            false
+        }
+    }
+
     /// Locks the stores once they have been open longer than
     /// `unlock_max_seconds` allows.
     fn expire(&mut self) -> Result<(), MobileError> {
-        let now = (self.clock)();
-        let expired =
-            if let (Some(at), Some(max)) = (self.unlocked_at, self.policy().unlock_max_seconds) {
-                now.saturating_sub(at) > Millis::from(max) * 1000
-            } else {
-                false
-            };
-        if expired {
+        if self.expired() {
             self.stores.clear();
             self.offline = None;
             self.unlocked_at = None;
@@ -689,13 +697,24 @@ impl Inner {
         }
     }
 
+    /// Locks the stores once the unlock period ended, then refuses a write
+    /// to `store` as [`Self::may_write`] does.
+    fn writable(&mut self, store: Id) -> Result<(), MobileError> {
+        self.expire()?;
+        self.may_write(store)
+    }
+
     /// Refuses a write to `store` while locked, after the unlock period
     /// ended, while the stores are open from the offline copy, from a
     /// release older than the policy requires, and unless the verified log
     /// gives the person a writer grant on the store. The server checks the
     /// grant again, so the local check only spares a request it refuses.
-    fn writable(&mut self, store: Id) -> Result<(), MobileError> {
-        self.expire()?;
+    /// It is the only write check, behind both every write and
+    /// [`StoreView::writable`], so the two cannot disagree.
+    fn may_write(&self, store: Id) -> Result<(), MobileError> {
+        if self.expired() {
+            return Err(MobileError::Locked);
+        }
         if self.offline.is_some() {
             return Err(WriteRefusal::Offline.into());
         }
@@ -841,6 +860,7 @@ impl Inner {
                         label: opened.snapshot.plain.label.clone(),
                         secrets: opened.snapshot.plain.secrets.keys().cloned().collect(),
                         otp: opened.snapshot.plain.otp.keys().cloned().collect(),
+                        writable: self.may_write(*id).is_ok(),
                     })
                     .collect()
             },
@@ -853,6 +873,7 @@ impl Inner {
                         label: copy.label.clone(),
                         secrets: copy.secrets.keys().cloned().collect(),
                         otp: copy.otp.keys().cloned().collect(),
+                        writable: self.may_write(*id).is_ok(),
                     })
                     .collect()
             },

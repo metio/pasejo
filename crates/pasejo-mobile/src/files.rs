@@ -86,7 +86,20 @@ impl OpenFile {
             label: self.label.clone(),
             secrets: self.store.secrets.keys().cloned().collect(),
             otp: self.store.otp.keys().cloned().collect(),
+            writable: unwritable(&self.store).is_none(),
         }
+    }
+
+    /// The store for an edit of its entries, refused while it lists a
+    /// recipient this device cannot encrypt to: no save of the edit could
+    /// be written. [`StoreView::writable`] reads the same check. Recipient
+    /// edits go through [`Self::edit`] alone, since removing the
+    /// unsupported recipient is what makes the store writable again.
+    fn edit_entries(&mut self) -> Result<&mut PasswordStore, MobileError> {
+        if unwritable(&self.store).is_some() {
+            return Err(FileRefusal::ReadOnly.into());
+        }
+        self.edit()
     }
 
     fn edit(&mut self) -> Result<&mut PasswordStore, MobileError> {
@@ -585,7 +598,8 @@ impl FileStores {
     /// # Errors
     ///
     /// Fails while locked, for unknown names, for TOTP entries, for a
-    /// counter at its maximum and while a save is not written.
+    /// counter at its maximum, while a save is not written and while the
+    /// store lists a recipient this device cannot encrypt to.
     pub fn advance_hotp(&self, id: String, name: String) -> Result<(), MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
@@ -598,7 +612,7 @@ impl FileStores {
             .generate()
             .map_err(|_| MobileError::from(FileRefusal::OneTimePasswordInvalid))?;
         let digits = usize::from(next.digits);
-        opened.edit()?.otp.insert(name.clone(), next);
+        opened.edit_entries()?.otp.insert(name.clone(), next);
         opened.released.remove(&name);
         opened
             .held
@@ -631,32 +645,37 @@ impl FileStores {
     ///
     /// # Errors
     ///
-    /// Fails while locked and while a save is not written.
+    /// Fails while locked, while a save is not written and while the store
+    /// lists a recipient this device cannot encrypt to.
     pub fn set_secret(&self, id: String, name: String, value: String) -> Result<(), MobileError> {
         if name.trim().is_empty() {
             return Err(FileRefusal::NameMissing.into());
         }
         let mut files = self.lock_files();
-        file(&mut files, &id)?.edit()?.secrets.insert(name, value);
+        file(&mut files, &id)?
+            .edit_entries()?
+            .secrets
+            .insert(name, value);
         Ok(())
     }
 
     /// # Errors
     ///
-    /// Fails while locked, for unknown names and while a save is not
-    /// written.
+    /// Fails while locked, for unknown names, while a save is not written
+    /// and while the store lists a recipient this device cannot encrypt to.
     pub fn remove_secret(&self, id: String, name: String) -> Result<(), MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         opened.secret(&name)?;
-        opened.edit()?.secrets.remove(&name);
+        opened.edit_entries()?.secrets.remove(&name);
         Ok(())
     }
 
     /// # Errors
     ///
-    /// Fails while locked, for unknown names, when `to` exists and while a
-    /// save is not written.
+    /// Fails while locked, for unknown names, when `to` exists, while a
+    /// save is not written and while the store lists a recipient this
+    /// device cannot encrypt to.
     pub fn rename_secret(&self, id: String, from: String, to: String) -> Result<(), MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
@@ -664,7 +683,7 @@ impl FileStores {
         if opened.store.secrets.contains_key(&to) || to.trim().is_empty() {
             return Err(FileRefusal::NameTaken.into());
         }
-        let store = opened.edit()?;
+        let store = opened.edit_entries()?;
         if let Some(value) = store.secrets.remove(&from) {
             store.secrets.insert(to, value);
         }
@@ -1097,15 +1116,34 @@ mod tests {
             name: "token".into(),
             public_key: plugin.clone(),
         });
-        files.lock_files().get_mut("f").unwrap().store.recipients = file.recipients.clone();
-        assert_eq!(files.unwritable("f".into()).unwrap(), Some(plugin.clone()));
+        assert!(files.stores()[0].writable);
         files
             .set_secret("f".into(), "mail".into(), "y".into())
             .unwrap();
+        files.lock_files().get_mut("f").unwrap().store.recipients = file.recipients.clone();
+        assert_eq!(files.unwritable("f".into()).unwrap(), Some(plugin.clone()));
+        assert!(!files.stores()[0].writable);
         assert_eq!(
             files.save("f".into(), bytes, None).unwrap(),
-            SaveOutcome::Unwritable { recipient: plugin }
+            SaveOutcome::Unwritable {
+                recipient: plugin.clone()
+            }
         );
+        let refused = Err(MobileError::from(FileRefusal::ReadOnly));
+        assert_eq!(
+            files.set_secret("f".into(), "mail".into(), "z".into()),
+            refused
+        );
+        assert_eq!(files.remove_secret("f".into(), "mail".into()), refused);
+        assert_eq!(
+            files.rename_secret("f".into(), "mail".into(), "post".into()),
+            refused
+        );
+        files.remove_recipient("f".into(), plugin).unwrap();
+        assert!(files.stores()[0].writable);
+        files
+            .set_secret("f".into(), "mail".into(), "z".into())
+            .unwrap();
     }
 
     #[test]

@@ -179,6 +179,9 @@ pub enum InvalidReason {
 pub enum FileRefusal {
     /// The last save is not written yet.
     SaveNotWritten,
+    /// The store lists a recipient this device cannot encrypt to, which
+    /// `FileStores::unwritable` names, so its entries cannot be edited.
+    ReadOnly,
     /// A secret or recipient needs a name.
     NameMissing,
     /// The new name is taken or empty.

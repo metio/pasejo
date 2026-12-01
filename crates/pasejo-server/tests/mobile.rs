@@ -1706,3 +1706,96 @@ async fn writes_keep_the_offline_copy_current_and_need_the_server() {
     assert_eq!(journal_len(&back), 0);
     assert_eq!(audited(&w, "object.read.offline"), 2);
 }
+
+/// Asserts that every store `device` shows agrees with a write to it: a
+/// store shown as writable takes a new secret named `probe`, and any other
+/// is refused. Returns the flags by store label.
+fn writable_agrees(device: &Device, probe: &str) -> Vec<(String, bool)> {
+    device
+        .stores()
+        .into_iter()
+        .map(|view| {
+            let written = sync(|| device.set_secret(view.id.clone(), probe.into(), "x".into()));
+            assert_eq!(
+                written.is_ok(),
+                view.writable,
+                "{}: writable is {} but the write answered {written:?}",
+                view.label,
+                view.writable
+            );
+            (view.label, view.writable)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stores_say_whether_a_write_is_accepted() {
+    let mut w = world().await;
+    set_offline_reads(&mut w, true);
+    let phone = Arc::clone(&w.phone.device);
+    let views = sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    assert!(views[0].writable);
+    assert_eq!(writable_agrees(&phone, "writer"), [("Work".into(), true)]);
+
+    let reader = bobs_phone(&mut w, StoreRoleChange::Reader).await;
+    let views = sync(|| reader.device.unlock(Arc::clone(&reader.agreement))).unwrap();
+    assert!(!views[0].writable);
+    assert_eq!(
+        writable_agrees(&reader.device, "reader"),
+        [("Work".into(), false)]
+    );
+    assert_eq!(
+        sync(|| reader
+            .device
+            .set_secret(w.store.to_string(), "reader".into(), "x".into()))
+        .err(),
+        Some(refused(WriteRefusal::ReadOnly))
+    );
+
+    // Promoted to writer, the flag follows once the device fetched the log
+    // that says so.
+    let user = w
+        .log
+        .state()
+        .active_device(reader.device.device_id().parse().unwrap())
+        .unwrap()
+        .user;
+    sync(|| {
+        w.alice.client.grant(
+            &mut w.log,
+            w.store,
+            Principal::User(user),
+            StoreRoleChange::Writer,
+            None,
+        )
+    })
+    .unwrap();
+    assert!(!reader.device.stores()[0].writable);
+    sync(|| reader.device.refresh()).unwrap();
+    assert!(reader.device.stores()[0].writable);
+    assert_eq!(
+        writable_agrees(&reader.device, "promoted"),
+        [("Work".into(), true)]
+    );
+
+    // The offline copy takes no writes.
+    sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
+    let away = without_network(&phone, &w.phone.signer);
+    let views = sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    assert!(away.offline());
+    assert!(!views[0].writable);
+    assert_eq!(writable_agrees(&away, "offline"), [("Work".into(), false)]);
+
+    // Neither does a release older than the organization requires.
+    set_policy(&mut w, "min_client_version", serde_json::json!("9999.1.1"));
+    sync(|| phone.refresh()).unwrap();
+    assert!(!phone.stores()[0].writable);
+    assert_eq!(
+        writable_agrees(&phone, "outdated"),
+        [("Work".into(), false)]
+    );
+
+    // Locked stores show nothing, so nothing is shown as writable.
+    phone.lock();
+    assert!(phone.stores().is_empty());
+}
