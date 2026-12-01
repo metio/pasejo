@@ -774,10 +774,7 @@ async fn a_stolen_token_is_useless_without_its_key() {
 async fn sign_ins_are_audited() {
     let harness = Harness::start().await;
     harness.sign_in("alice").await;
-    let events =
-        pasejo_server::audit::events(&harness.state, pasejo_server::audit::SERVER_CHAIN, 0, 100)
-            .await
-            .unwrap();
+    let events = common::events_outside_orgs(&harness).await;
     let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
     for expected in [
         "auth.device",
@@ -796,7 +793,16 @@ async fn sign_ins_are_audited() {
         .unwrap();
     assert_eq!(session.session_kind.as_deref(), Some("person"));
     assert_eq!(session.ip.as_deref(), Some("127.0.0.1"));
-    pasejo_protocol::checkpoint::verify_chain(events[0].prev_hash, events[0].seq, &events).unwrap();
+    // The operator's chain and the account's each verify on their own.
+    for account in [None, session.actor_user] {
+        let chain: Vec<_> = events
+            .iter()
+            .filter(|event| event.actor_user == account)
+            .cloned()
+            .collect();
+        pasejo_protocol::checkpoint::verify_chain(chain[0].prev_hash, chain[0].seq, &chain)
+            .unwrap();
+    }
 }
 
 const APP_REDIRECT: &str = "wtf.metio.pasejo%3A%2Fauth";
@@ -878,10 +884,7 @@ async fn an_app_sign_in_returns_a_single_use_code_bound_to_its_verifier() {
     exchange_app(&harness, &key, "app", &code, &verifier)
         .await
         .expect(StatusCode::UNAUTHORIZED, "unauthorized");
-    let events =
-        pasejo_server::audit::events(&harness.state, pasejo_server::audit::SERVER_CHAIN, 0, 1000)
-            .await
-            .unwrap();
+    let events = common::events_outside_orgs(&harness).await;
     assert!(
         events
             .iter()

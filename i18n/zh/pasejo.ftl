@@ -410,6 +410,8 @@ remote-status-server = { $url }：设备 { $device }（{ $label }），指纹 { 
 }
 remote-status-org = - 组织 { $name }（{ $org }），指纹 { $fingerprint }
 remote-audit-verified = 已验证 { $events } 条审计事件和 { $checkpoints } 个检查点。
+remote-audit-anchored = 截至事件 { $seq } 的链包含在审计树头 { $tree } 中。
+remote-audit-not-anchored = 服务器尚未签署包含此链的审计树头。
 remote-change-proposed = 更改 { $kind } 需要第二位管理员。提案 { $proposal } 正在等待 'pasejo org cosign'。
 remote-change-recorded = 已在成员日志中记录 { $kind }。
 remote-device-active = 此设备在 { $org } 中已启用。

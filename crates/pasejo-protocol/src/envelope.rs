@@ -23,6 +23,7 @@ pub enum Context {
     Checkpoint,
     /// An organization archive signed by the server that exported it.
     Export,
+    TreeHead,
 }
 
 impl Context {
@@ -35,6 +36,7 @@ impl Context {
             Self::Token => "token/v1",
             Self::Checkpoint => "checkpoint/v1",
             Self::Export => "export/v1",
+            Self::TreeHead => "tree-head/v1",
         }
     }
 

@@ -274,7 +274,7 @@ impl Default for Options {
 
 /// A database for one test: a SQLite file, or a fresh PostgreSQL database
 /// when `PASEJO_TEST_POSTGRES` names a server to create it on.
-async fn database(dir: &TempDir) -> String {
+pub async fn database_url(dir: &TempDir) -> String {
     match std::env::var("PASEJO_TEST_POSTGRES") {
         Ok(admin) if !admin.is_empty() => {
             sqlx::any::install_default_drivers();
@@ -330,7 +330,7 @@ impl Harness {
         std::fs::write(dir.path().join("master.key"), b64(&master_key)).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let database_url = database(&dir).await;
+        let database_url = database_url(&dir).await;
         let mut text = format!(
             "listen = \"{address}\"\npublic_url = \"http://{address}\"\ndatabase_url = \"{database_url}\"\nmaster_key_file = \"{}\"\n",
             dir.path().join("master.key").display()
@@ -1093,4 +1093,24 @@ pub mod stores {
             .post(&format!("/v1/orgs/{org}/stores/{store}/commits"), commit)
             .await
     }
+}
+
+/// Every event outside organizations: the operator's chain and every
+/// account chain, in that order.
+pub async fn events_outside_orgs(
+    harness: &Harness,
+) -> Vec<pasejo_protocol::checkpoint::AuditEvent> {
+    use pasejo_server_core::storage::AuditStorage as _;
+    let mut chains = harness.state.db.audit_chains().await.unwrap();
+    chains.retain(|chain| pasejo_server_core::audit::chain_org(chain).is_none());
+    chains.sort_by_key(|chain| chain != pasejo_server::audit::SERVER_CHAIN);
+    let mut events = Vec::new();
+    for chain in chains {
+        events.extend(
+            pasejo_server::audit::events(&harness.state, &chain, 0, 1000)
+                .await
+                .unwrap(),
+        );
+    }
+    events
 }

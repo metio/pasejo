@@ -80,6 +80,7 @@ await click(tree, "Load and verify");
 assert.equal(app.model.audit.state, "done", alerts(tree).join());
 assert.ok(app.model.audit.result.events.length > 0);
 assert.ok(app.model.audit.result.events.some((event) => event.action === "log.append" || event.action.startsWith("log")));
+assert.match(text(tree), /audit tree head/);
 step("verified the audit chain");
 
 await click(tree, "Sign out");
@@ -107,4 +108,5 @@ assert.ok(page.model.audit.events.some((event) => event.action === "break-glass.
 assert.match(text(breakGlassTree), /Verified \d+ events, \d+ checkpoints/);
 assert.ok(text(breakGlassTree).includes("pinned in this browser"));
 assert.ok(await pins.get("server-key"));
+assert.match(text(breakGlassTree), /audit tree head/);
 step("verified the server audit chain");

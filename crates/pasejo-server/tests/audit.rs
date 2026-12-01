@@ -48,7 +48,7 @@ async fn every_chain_verifies_from_its_first_event() {
             .await
             .ok::<Value>();
     }
-    for chain in [SERVER_CHAIN.to_owned(), org.to_string()] {
+    for chain in [audit::account_chain(alice.user()), org.to_string()] {
         let events = audit::events(&harness.state, &chain, 0, 1000)
             .await
             .unwrap();
@@ -130,8 +130,9 @@ async fn idle_chains_get_an_hourly_checkpoint() {
     let org = harness.org(&alice, Settings::default()).await;
     assert_eq!(audit::checkpoint_due(&harness.state).await.unwrap(), 0);
     harness.advance(3_600_001);
-    // The server chain and the organization's chain.
-    assert_eq!(audit::checkpoint_due(&harness.state).await.unwrap(), 2);
+    // The operator's chain, alice's account chain and the organization's
+    // chain.
+    assert_eq!(audit::checkpoint_due(&harness.state).await.unwrap(), 3);
     assert_eq!(audit::checkpoint_due(&harness.state).await.unwrap(), 0);
     let listed: Checkpoints = alice
         .client
@@ -524,10 +525,8 @@ async fn the_webhook_receives_signed_batches_and_keeps_its_position() {
         }
         delivered += count;
     }
-    let total = audit::events(&harness.state, SERVER_CHAIN, 0, 1000)
-        .await
-        .unwrap()
-        .len();
+    // The operator's chain and alice's account chain.
+    let total = common::events_outside_orgs(&harness).await.len();
     assert_eq!(delivered, total);
     let requests = std::mem::take(&mut received.lock().unwrap().requests);
     let mut seen = Vec::new();
@@ -543,15 +542,29 @@ async fn the_webhook_receives_signed_batches_and_keeps_its_position() {
         );
         let batch: Value = serde_json::from_slice(body).unwrap();
         assert!(batch["events"].as_array().unwrap().len() <= 2);
+        let chain = batch["chain"].as_str().unwrap().to_owned();
         seen.extend(
             batch["events"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|event| event["seq"].as_u64().unwrap()),
+                .map(|event| (chain.clone(), event["seq"].as_u64().unwrap())),
         );
     }
-    assert_eq!(seen, (1..=total as u64).collect::<Vec<_>>());
+    // Each chain arrives in order, from its first event, exactly once.
+    seen.sort();
+    let mut expected: Vec<(String, u64)> = common::events_outside_orgs(&harness)
+        .await
+        .into_iter()
+        .map(|event| {
+            let chain = event
+                .actor_user
+                .map_or_else(|| SERVER_CHAIN.to_owned(), audit::account_chain);
+            (chain, event.seq)
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(seen, expected);
     // A failing receiver keeps the position; nothing is skipped.
     audit::record(&harness.state, None, Event::ok("test.event"))
         .await

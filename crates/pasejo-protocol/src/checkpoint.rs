@@ -103,11 +103,16 @@ pub fn verify_chain(start: Hash, first_seq: u64, events: &[AuditEvent]) -> Resul
     Ok(previous)
 }
 
-/// The signed statement that the chain of `org` reached `seq` with `hash`
-/// while its membership log had head `log_head`. The server's own chain,
-/// which records events outside any organization, has no `org`.
+/// The signed statement that a chain reached `seq` with `hash`.
+///
+/// An organization's chain names `org` and the head `log_head` of its
+/// membership log. Account chains and the operator's chain have no `org`;
+/// an account chain's checkpoint names the chain in `chain`, which the other
+/// chains leave out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckpointPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<String>,
     pub org: Option<Id>,
     pub seq: u64,
     pub hash: Hash,
@@ -253,6 +258,7 @@ mod tests {
         let device = SigningKey::generate(&mut OsRng);
         let device_id = Id::random();
         let payload = CheckpointPayload {
+            chain: None,
             org: Some(Id::random()),
             seq: 10,
             hash: Hash::of(b"h"),

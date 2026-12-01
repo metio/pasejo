@@ -1794,6 +1794,14 @@ fl_log!(
 );
 fl_log!(
     info,
+    remote_audit_anchored,
+    "remote-audit-anchored",
+    seq,
+    tree
+);
+fl_log!(info, remote_audit_not_anchored, "remote-audit-not-anchored");
+fl_log!(
+    info,
     remote_change_proposed,
     "remote-change-proposed",
     kind,

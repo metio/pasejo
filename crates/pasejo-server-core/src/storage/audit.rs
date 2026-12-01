@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The storage of the hash-chained audit trail, its checkpoints and the
-//! positions of the sinks that export it.
+//! The storage of the hash-chained audit trail, its checkpoints, the audit
+//! tree over its chains and the positions of the sinks that export it.
 
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
 use pasejo_protocol::envelope::Signature;
+use pasejo_protocol::tree::{TreeHead, TreeLeaf};
 use pasejo_protocol::{Hash, Millis};
 
 use super::StorageResult;
@@ -38,8 +39,8 @@ pub struct SealedEvent {
     pub checkpoint: Option<NewCheckpoint>,
 }
 
-/// The storage of the audit chains: one per organization and the server's
-/// own.
+/// The storage of the audit chains (one per organization, one per account
+/// and the operator's) and of the audit tree over their heads.
 #[allow(async_fn_in_trait)]
 pub trait AuditStorage {
     /// Appends one event atomically: reads the chain's head, hands it to
@@ -89,6 +90,24 @@ pub trait AuditStorage {
     /// checkpoint written before `before`, and the checkpoints before that
     /// one. Answers how many events it removed.
     async fn prune_audit(&self, chain: &str, before: Millis) -> StorageResult<u64>;
+
+    /// Signs the next tree head atomically: reads the latest tree head and
+    /// the head of every chain as a leaf, sorted with
+    /// [`crate::audit::sort_leaves`], hands both to `seal`, and stores the
+    /// tree head it answers together with its leaves, which replace the
+    /// previous tree's. Answers whether it stored one; writes nothing when
+    /// `seal` answers `None` or fails.
+    async fn sign_tree<F>(&self, seal: F) -> StorageResult<bool>
+    where
+        F: FnOnce(Option<TreeHead>, Vec<TreeLeaf>) -> StorageResult<Option<TreeHead>>;
+
+    /// The latest tree head and its leaves in tree order, `None` before
+    /// the first.
+    async fn latest_tree(&self) -> StorageResult<Option<(TreeHead, Vec<TreeLeaf>)>>;
+
+    /// Tree heads numbered after `since` up to `until`, oldest first, at
+    /// most `limit`.
+    async fn tree_heads(&self, since: u64, until: u64, limit: u64) -> StorageResult<Vec<TreeHead>>;
 
     /// The last sequence number of `chain` that `sink` delivered.
     async fn sink_position(&self, sink: &str, chain: &str) -> StorageResult<Option<u64>>;

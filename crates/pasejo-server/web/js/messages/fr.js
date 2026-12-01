@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "Les lectures hors ligne étaient autorisées du {from} au {until}. Les lectures de copies hors ligne pendant cette période n'apparaissent ici que dans la mesure où les appareils les ont signalées.",
   "audit-empty": "Aucun événement.",
   "audit-forbidden": "Seuls les administrateurs et les auditeurs lisent le journal d'audit.",
+  "audit-anchored": "La chaîne jusqu'à l'événement {seq} fait partie de la tête d'arbre d'audit {tree}.",
+  "audit-not-anchored": "Le serveur n'a encore signé aucune tête d'arbre d'audit qui inclut cette chaîne.",
   "forbidden": "Vous n'êtes pas autorisé à voir ceci.",
   "bg-title": "Accès d'urgence",
   "bg-intro": "Pour les exploitants du serveur lorsque l'authentification unique n'est pas disponible. Le compte peut suspendre des utilisateurs, mettre fin à des sessions et ouvrir une fenêtre de connexion d'urgence, mais il ne peut lire ni les secrets, ni les noms, ni le journal des membres. Chaque utilisation est auditée.",

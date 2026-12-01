@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "从 {from} 到 {until} 曾允许离线读取。该期间从离线副本进行的读取仅在设备已报告的范围内显示在此处。",
   "audit-empty": "没有事件。",
   "audit-forbidden": "只有管理员和审计员可以读取审计日志。",
+  "audit-anchored": "截至事件 {seq} 的链包含在审计树头 {tree} 中。",
+  "audit-not-anchored": "服务器尚未签署包含此链的审计树头。",
   "forbidden": "你无权查看此内容。",
   "bg-title": "紧急访问",
   "bg-intro": "供单点登录不可用时的服务器运维人员使用。该账户可以停用用户、结束会话并开启紧急登录窗口，但不能读取机密、名称或成员日志。每次使用都会被审计。",

@@ -410,6 +410,8 @@ remote-status-server = { $url }: dispositivo { $device } ({ $label }), huella { 
 }
 remote-status-org = - organización { $name } ({ $org }), huella { $fingerprint }
 remote-audit-verified = Se verificaron { $events } eventos de auditoría y { $checkpoints } checkpoints.
+remote-audit-anchored = La cadena hasta el evento { $seq } forma parte de la cabeza del árbol de auditoría { $tree }.
+remote-audit-not-anchored = El servidor aún no ha firmado ninguna cabeza del árbol de auditoría que incluya esta cadena.
 remote-change-proposed = El cambio { $kind } necesita un segundo administrador. La propuesta { $proposal } espera 'pasejo org cosign'.
 remote-change-recorded = Se registró { $kind } en el registro de membresía.
 remote-device-active = Este dispositivo está activo en { $org }.

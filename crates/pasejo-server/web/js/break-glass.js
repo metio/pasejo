@@ -9,10 +9,10 @@ import { ApiError } from "./api.js";
 import { b64, unb64Fixed } from "./encoding.js";
 import { verifyTrail } from "./audit.js";
 import { ProtocolError } from "./log.js";
-import { auditEvents, serverKey } from "./session.js";
+import { auditEvents, serverKey, verifyAnchor } from "./session.js";
 import { userDisplay } from "./orgview.js";
 import { fieldValue, h } from "./view.js";
-import { errorText } from "./views.js";
+import { anchorLine, errorText } from "./views.js";
 
 const HOUR = 3_600_000;
 export const MAX_HOURS = 24;
@@ -134,6 +134,7 @@ export function dashboardView(t, model, handlers) {
             {},
             h("p", { class: "ok" }, t("audit-verified", { events: model.audit.events.length, checkpoints: model.audit.checkpoints, cosignatures: 0 })),
             h("p", { class: "muted" }, t(model.audit.pinned ? "bg-audit-key-pinned" : "bg-audit-key-unpinned", { key: model.audit.key })),
+            anchorLine(t, model.audit),
             model.audit.events.length === 0 ? h("p", {}, t("audit-empty")) : null,
             h(
               "table",
@@ -156,9 +157,9 @@ export function dashboardView(t, model, handlers) {
 
 export class BreakGlass {
   /**
-   * `kv` pins the server's checkpoint key next to the console's pins; it is
-   * null when the browser keeps no data, and the page then shows the key for
-   * comparison instead.
+   * `kv` pins the server's checkpoint key and the operator chain's audit
+   * tree head next to the console's pins; it is null when the browser keeps
+   * no data, and the page then shows the key for comparison instead.
    */
   constructor({ t, api, key, kv = null, show, now = () => Date.now() }) {
     this.t = t;
@@ -271,7 +272,8 @@ export class BreakGlass {
         },
         cosigner: () => undefined,
       });
-      this.set({ audit: { events, checkpoints: result.checkpoints, pinned: this.kv !== null, key: b64(key) } });
+      const anchor = await verifyAnchor(this.api, { route: "/v1/audit/tree", chain: "server", key, store: this.kv, events });
+      this.set({ audit: { events, checkpoints: result.checkpoints, pinned: this.kv !== null, key: b64(key), ...anchor } });
       return null;
     });
   }

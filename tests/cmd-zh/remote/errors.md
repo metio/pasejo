@@ -25,6 +25,10 @@ $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example 处没有已注册的服务器。请运行 'pasejo server login https://other.example'。
 
+$ pasejo audit account --server https://other.example
+? 1
+Error: https://other.example 处没有已注册的服务器。请运行 'pasejo server login https://other.example'。
+
 $ pasejo org devices
 ? 1
 Error: 此设备未登录 https://pasejo.example。请运行 'pasejo server login https://pasejo.example'。

@@ -410,6 +410,8 @@ remote-status-server = { $url }: 기기 { $device } ({ $label }), 지문 { $fing
 }
 remote-status-org = - 조직 { $name } ({ $org }), 지문 { $fingerprint }
 remote-audit-verified = 감사 이벤트 { $events }건과 체크포인트 { $checkpoints }건을 검증했습니다.
+remote-audit-anchored = 이벤트 { $seq }까지의 체인은 감사 트리 헤드 { $tree }에 포함되어 있습니다.
+remote-audit-not-anchored = 서버가 이 체인을 포함하는 감사 트리 헤드에 아직 서명하지 않았습니다.
 remote-change-proposed = 변경 { $kind }에는 두 번째 관리자가 필요합니다. 제안 { $proposal }이(가) 'pasejo org cosign'을 기다립니다.
 remote-change-recorded = { $kind }을(를) 구성원 로그에 기록했습니다.
 remote-device-active = 이 기기는 { $org }에서 활성 상태입니다.

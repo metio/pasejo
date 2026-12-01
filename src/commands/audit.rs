@@ -1,29 +1,33 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! `pasejo audit`: printing an organization's audit events and verifying
-//! their chain against the server's signed checkpoints.
+//! `pasejo audit`: printing an organization's audit events, verifying their
+//! chain against the server's signed checkpoints and audit tree, and doing
+//! the same for the signed-in account's chain.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use pasejo_client::audit::Verified;
 use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::tree::TreePin;
 use pasejo_protocol::{Hash, Millis};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{atomic_write, i18n};
 use crate::commands::org::OrgContext;
 use crate::commands::store_op::require_store;
-use crate::models::cli::{AuditCommands, AuditLogArgs};
-use crate::models::configuration::Configuration;
-use crate::remote::connect::parse_id;
+use crate::models::cli::{AuditAccountArgs, AuditCommands, AuditLogArgs};
+use crate::models::configuration::{Configuration, ServerRegistration};
+use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
 
 pub fn dispatch(command: &AuditCommands, configuration: &Configuration) -> Result<()> {
     match command {
         AuditCommands::Log(args) => log(configuration, args),
         AuditCommands::Verify(args) => verify(configuration, args.org.as_deref()),
+        AuditCommands::Account(args) => account(configuration, args),
     }
 }
 
@@ -101,51 +105,126 @@ fn log(configuration: &Configuration, args: &AuditLogArgs) -> Result<()> {
     Ok(())
 }
 
-/// The last event a verification covered, kept so the next one checks only
-/// what came after.
+/// The last event a verification covered and the audit tree head and leaf
+/// it accepted, kept so the next one checks only what came after and holds
+/// the server to them.
 #[derive(Serialize, Deserialize)]
 struct Trusted {
     seq: u64,
     hash: String,
+    #[serde(default)]
+    tree: Option<TreePin>,
 }
 
-fn trusted_path(context: &OrgContext) -> Result<PathBuf> {
+impl Trusted {
+    fn read(path: &Path) -> (Option<(u64, Hash)>, Option<TreePin>) {
+        let Some(trusted) = fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
+        else {
+            return (None, None);
+        };
+        let last = unb64(&trusted.hash)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(|hash| (trusted.seq, Hash(hash)));
+        (last, trusted.tree)
+    }
+
+    fn write(path: &Path, verified: &Verified) -> Result<()> {
+        let (seq, hash) = verified.last.unwrap_or_default();
+        if verified.last.is_none() && verified.pin.is_none() {
+            return Ok(());
+        }
+        let text = serde_json::to_string(&Self {
+            seq,
+            hash: b64(&hash.0),
+            tree: verified.pin.clone(),
+        })?;
+        atomic_write::write(path, text.as_bytes())?;
+        Ok(())
+    }
+}
+
+fn audit_dir(server: &ServerRegistration) -> Result<PathBuf> {
     let base = crate::cli::data_dir::local_data_dir()
         .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_no_data_dir()))?;
-    Ok(base
-        .join("servers")
-        .join(&context.remote.server.device)
-        .join("audit")
-        .join(format!("{}.json", context.id())))
+    Ok(base.join("servers").join(&server.device).join("audit"))
+}
+
+fn report(verified: &Verified) {
+    i18n::remote_audit_verified(
+        &verified.events.to_string(),
+        &verified.checkpoints.to_string(),
+    );
+    match (&verified.tree, &verified.leaf) {
+        (Some(tree), Some(leaf)) => {
+            i18n::remote_audit_anchored(&leaf.seq.to_string(), &tree.to_string());
+        }
+        _ => i18n::remote_audit_not_anchored(),
+    }
+}
+
+fn server_key(server: &ServerRegistration) -> Result<[u8; 32]> {
+    unb64(&server.checkpoint_key)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_invalid_id(&server.checkpoint_key)))
 }
 
 fn verify(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     let context = OrgContext::open(configuration, org)?;
     let key = context.server_key()?;
-    let path = trusted_path(&context)?;
-    let trusted = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Trusted>(&text).ok())
-        .and_then(|trusted| {
-            let hash: [u8; 32] = unb64(&trusted.hash).ok()?.try_into().ok()?;
-            Some((trusted.seq, Hash(hash)))
-        });
+    let path = audit_dir(&context.remote.server)?.join(format!("{}.json", context.id()));
+    let (trusted, pin) = Trusted::read(&path);
     let verified = context
         .remote
         .client
-        .verify_audit(context.id(), &key, Some(&context.log), trusted)
+        .verify_audit(
+            context.id(),
+            &key,
+            Some(&context.log),
+            trusted,
+            pin.as_ref(),
+        )
         .localized()?;
-    if let Some((seq, hash)) = verified.last {
-        let text = serde_json::to_string(&Trusted {
-            seq,
-            hash: b64(&hash.0),
-        })?;
-        atomic_write::write(&path, text.as_bytes())?;
+    Trusted::write(&path, &verified)?;
+    report(&verified);
+    Ok(())
+}
+
+fn account(configuration: &Configuration, args: &AuditAccountArgs) -> Result<()> {
+    let server = connect::server(configuration, args.server.as_deref())?;
+    let remote = Remote::connect(server)?;
+    let key = server_key(server)?;
+    let me = remote.client.me().localized()?;
+    let events = remote.client.account_audit_events(args.since).localized()?;
+    for event in &events {
+        let actor = event.actor_user.map_or_default(|user| {
+            if user == me.user {
+                me.name.clone()
+            } else {
+                user.to_string()
+            }
+        });
+        i18n::remote_audit_line(
+            &event.seq.to_string(),
+            &rfc3339(event.time),
+            &actor,
+            &event.action,
+            &event.outcome,
+            "",
+            event.detail.as_deref().unwrap_or_default(),
+        );
     }
-    i18n::remote_audit_verified(
-        &verified.events.to_string(),
-        &verified.checkpoints.to_string(),
-    );
+    let path = audit_dir(server)?.join("account.json");
+    let (trusted, pin) = Trusted::read(&path);
+    let verified = remote
+        .client
+        .verify_account_audit(me.user, &key, trusted, pin.as_ref())
+        .localized()?;
+    Trusted::write(&path, &verified)?;
+    report(&verified);
     Ok(())
 }
 

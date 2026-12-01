@@ -533,6 +533,23 @@ pub struct Checkpoints {
     pub checkpoints: Vec<CheckpointEntry>,
 }
 
+/// The latest audit tree head and the inclusion proof of one chain's leaf
+/// in it. `head` is `None` while the server has signed no tree head, and
+/// `proof` while the chain is younger than the latest one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAnchor {
+    pub head: Option<crate::tree::TreeHead>,
+    pub proof: Option<crate::tree::InclusionProof>,
+}
+
+/// Signed audit tree heads, oldest first. `next` names the sequence number
+/// to continue after when more follow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeHeads {
+    pub heads: Vec<crate::tree::TreeHead>,
+    pub next: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRequest {
     pub store: Id,

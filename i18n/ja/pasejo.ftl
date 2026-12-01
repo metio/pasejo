@@ -410,6 +410,8 @@ remote-status-server = { $url }: デバイス { $device } ({ $label })、フィ�
 }
 remote-status-org = - 組織 { $name } ({ $org })、フィンガープリント { $fingerprint }
 remote-audit-verified = { $events } 件の監査イベントと { $checkpoints } 件のチェックポイントを検証しました。
+remote-audit-anchored = イベント { $seq } までのチェーンは監査ツリーヘッド { $tree } に含まれています。
+remote-audit-not-anchored = このチェーンを含む監査ツリーヘッドはまだサーバーによって署名されていません。
 remote-change-proposed = 変更 { $kind } には 2 人目の管理者が必要です。提案 { $proposal } は 'pasejo org cosign' を待っています。
 remote-change-recorded = { $kind } をメンバーシップログに記録しました。
 remote-device-active = このデバイスは { $org } で有効です。

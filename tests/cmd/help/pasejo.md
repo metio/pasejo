@@ -5,7 +5,7 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit               Read and verify an organization's audit trail
+  audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment
@@ -40,7 +40,7 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit               Read and verify an organization's audit trail
+  audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment
@@ -75,7 +75,7 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit               Read and verify an organization's audit trail
+  audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment

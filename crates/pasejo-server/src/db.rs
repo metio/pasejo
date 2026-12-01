@@ -28,6 +28,7 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         5,
         include_str!("../migrations/sqlite/0005_founding_grants.sql"),
     ),
+    (6, include_str!("../migrations/sqlite/0006_audit_tree.sql")),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -43,6 +44,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (
         5,
         include_str!("../migrations/postgres/0005_founding_grants.sql"),
+    ),
+    (
+        6,
+        include_str!("../migrations/postgres/0006_audit_tree.sql"),
     ),
 ];
 
@@ -132,6 +137,16 @@ impl Db {
     ///
     /// Fails when a migration does not apply.
     pub async fn migrate(&self) -> anyhow::Result<()> {
+        self.migrate_until(i64::MAX).await
+    }
+
+    /// Applies outstanding migrations up to version `last`, so a test can
+    /// start from an older schema and upgrade it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a migration does not apply.
+    pub async fn migrate_until(&self, last: i64) -> anyhow::Result<()> {
         let mut connection = self.pool.acquire().await?;
         if !self.sqlite {
             connection
@@ -149,7 +164,7 @@ impl Db {
             POSTGRES_MIGRATIONS
         };
         let result = async {
-            for (version, text) in migrations {
+            for (version, text) in migrations.iter().filter(|(version, _)| *version <= last) {
                 let applied = sqlx::query(
                     self.sql("SELECT version FROM schema_migrations WHERE version = $1"),
                 )

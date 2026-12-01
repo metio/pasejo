@@ -8,10 +8,11 @@
 // would refuse.
 
 import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
-import { Context, envelopeJson, open, parseEnvelope, verify } from "../js/envelope.js";
+import { Context, envelopeJson, open, parseEnvelope, sign, verify } from "../js/envelope.js";
 import { importPrivate } from "../js/hpke.js";
 import { OrgLog } from "../js/log.js";
 import { proofMessage } from "../js/request.js";
+import { prove, root, treeDigest } from "../js/tree.js";
 import { errorResponse, fakeFetch, publicKey, signingKey, vectors } from "./helpers.js";
 
 export const ORG = vectors.store.log.state.org;
@@ -20,6 +21,20 @@ export const ADMIN = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 export const WRITER = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2";
 export const READER = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3";
 export const NOW = 1_800_000_000_000;
+
+/** The seed of the server key the audit vectors are signed with. */
+export const SERVER_SEED = new Uint8Array(32).fill(0x5e);
+
+/** The tree leaf of a chain whose last event is `event`. */
+export function leafOf(chain, event) {
+  return { chain, seq: event.seq, hash: event.hash };
+}
+
+/** Leaves of chains other than the ones under test, to fill a tree. */
+export const OTHER_LEAVES = [
+  { chain: `account:${ADMIN}`, seq: 4, hash: b64(new Uint8Array(32).fill(4)) },
+  { chain: `account:${WRITER}`, seq: 2, hash: b64(new Uint8Array(32).fill(2)) },
+];
 
 /** The browser device of the store vectors, as devicekeys.js shapes a device. */
 export async function browserDevice() {
@@ -76,7 +91,10 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
  * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `index`, `forbid` (a set of "METHOD /path"
- * answered with 403) and `conflictOnce` (the next append answers conflict).
+ * answered with 403), `conflictOnce` (the next append answers conflict) and
+ * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
+ * on the returned server signs the next audit tree head over `leaves`, which
+ * it sorts by chain name.
  */
 export async function fakeServer(options = {}) {
   const state = {
@@ -102,8 +120,38 @@ export async function fakeServer(options = {}) {
     orgs: [{ id: ORG, name: "store" }],
     orgCreation: "allowed",
     founded: new Map(),
+    trees: [],
+    tamperProof: (proof) => proof,
     ...options,
   };
+  const treeKey = await signingKey(SERVER_SEED);
+
+  async function signTree(leaves) {
+    const sorted = [...leaves].sort((a, b) => (a.chain < b.chain ? -1 : a.chain > b.chain ? 1 : 0));
+    const previous = state.trees.at(-1);
+    const payload = utf8(
+      JSON.stringify({
+        seq: state.trees.length + 1,
+        time: NOW,
+        size: sorted.length,
+        root: await root(sorted),
+        prev: previous ? await treeDigest(previous.head) : b64(new Uint8Array(32)),
+      }),
+    );
+    const head = { payload: b64(payload), signature: b64(await sign(Context.TreeHead, payload, treeKey)) };
+    state.trees.push({ head, leaves: sorted });
+    return head;
+  }
+
+  async function anchorOf(chain) {
+    const latest = state.trees.at(-1);
+    if (!latest) {
+      return { head: null, proof: null };
+    }
+    const index = latest.leaves.findIndex((leaf) => leaf.chain === chain);
+    const proof = index < 0 ? null : await prove(latest.leaves, index);
+    return { head: latest.head, proof: proof && state.tamperProof(proof) };
+  }
   state.envelopes = logEnvelopes();
   state.log = await OrgLog.replay(state.envelopes.map(parseEnvelope));
 
@@ -271,6 +319,15 @@ export async function fakeServer(options = {}) {
     return { events, next: events.length === limit ? events.at(-1).seq : null };
   });
   route(`GET /v1/orgs/${ORG}/audit/checkpoints`, () => ({ checkpoints: state.checkpoints }));
+  route(`GET /v1/orgs/${ORG}/audit/tree`, () => anchorOf(ORG));
+  route("GET /v1/audit/tree", (request) => anchorOf(new URLSearchParams(request.query).get("chain") ?? "server"));
+  route("GET /v1/audit/trees", (request) => {
+    const params = new URLSearchParams(request.query);
+    const since = Number(params.get("since"));
+    const until = params.has("until") ? Number(params.get("until")) : Number.MAX_SAFE_INTEGER;
+    const heads = state.trees.slice(since, until).map((tree) => tree.head);
+    return { heads, next: null };
+  });
   route("POST /v1/break-glass/login", (request, body) => {
     if (body.password !== "correct horse" || body.totp !== "123456") {
       return errorResponse(401, "unauthorized", "invalid credentials");
@@ -322,6 +379,7 @@ export async function fakeServer(options = {}) {
     ...server,
     state,
     route,
+    signTree,
     /** Adds a route answered by `handler` once authenticated. */
     on: (key, handler) => route(key, handler),
     paths: () => server.requests.map((request) => `${request.method} ${request.path}`),

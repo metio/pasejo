@@ -9,7 +9,7 @@ import { b64, utf8 } from "../js/encoding.js";
 import { Context, sign } from "../js/envelope.js";
 import { translator } from "../js/i18n.js";
 import { memoryStore, signingKey, vectors } from "./helpers.js";
-import { NOW, fakeServer } from "./server.js";
+import { NOW, OTHER_LEAVES, fakeServer, leafOf } from "./server.js";
 import { alerts, click, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -193,6 +193,42 @@ describe("the server audit log", () => {
     const second = await signedIn({ events: EVENTS, kv, serverKey: b64(new Uint8Array(32).fill(1)) });
     await click(second.view(), "Load and verify");
     assert.match(alerts(second.view()).join(), /Verification failed.*differs from the pinned one/);
+  });
+});
+
+describe("the operator chain's audit tree anchor", () => {
+  test("says so while no audit tree head includes the chain", async () => {
+    const { view } = await signedIn({ events: EVENTS });
+    await click(view(), "Load and verify");
+    assert.ok(text(view()).includes("The server has signed no audit tree head that includes this chain yet."));
+  });
+
+  test("anchors the chain and pins the tree head when the browser keeps data", async () => {
+    const kv = memoryStore();
+    const { server, view } = await signedIn({ events: EVENTS, kv });
+    await server.signTree([leafOf("server", EVENTS.at(-1)), ...OTHER_LEAVES]);
+    await click(view(), "Load and verify");
+    assert.ok(text(view()).includes(`The chain up to event ${EVENTS.length} is part of audit tree head 1.`), alerts(view()).join());
+    assert.deepEqual((await kv.get("audit-tree:server")).leaf, [EVENTS.length, EVENTS.at(-1).hash]);
+  });
+
+  test("refuses a rollback against the pinned tree head", async () => {
+    const kv = memoryStore();
+    const { server, view } = await signedIn({ events: EVENTS, kv });
+    await server.signTree([leafOf("server", EVENTS.at(-1)), ...OTHER_LEAVES]);
+    await click(view(), "Load and verify");
+    await server.signTree([leafOf("server", EVENTS[2]), ...OTHER_LEAVES]);
+    await click(view(), "Load and verify");
+    assert.match(alerts(view()).join(), /Verification failed.*rolled the chain back/);
+  });
+
+  test("keeps no pin without browser data, so each load trusts the latest tree head", async () => {
+    const { server, view } = await signedIn({ events: EVENTS });
+    await server.signTree([leafOf("server", EVENTS.at(-1))]);
+    await click(view(), "Load and verify");
+    await server.signTree([leafOf("server", EVENTS[2])]);
+    await click(view(), "Load and verify");
+    assert.ok(text(view()).includes("The chain up to event 3 is part of audit tree head 2."), alerts(view()).join());
   });
 });
 

@@ -524,7 +524,7 @@ export class Console {
     return this.guard(async () => {
       try {
         const log = await this.refreshLog();
-        const result = await verifyAudit(this.api, log, this.serverKey);
+        const result = await verifyAudit(this.api, log, this.serverKey, this.kv);
         this.set({ audit: { state: "done", result } });
       } catch (error) {
         if (unauthorized(error)) {

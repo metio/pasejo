@@ -35,7 +35,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Read and verify an organization's audit trail
+    /// Read and verify the audit trails of an organization and of your account
     Audit {
         #[command(subcommand)]
         command: AuditCommands,
@@ -632,8 +632,24 @@ pub enum AuditCommands {
     /// Print the organization's audit events
     Log(AuditLogArgs),
 
-    /// Verify the audit chain against the server's signed checkpoints
+    /// Verify the audit chain against the server's signed checkpoints and
+    /// audit tree
     Verify(OrgSelectionArgs),
+
+    /// Verify the signed-in account's audit chain, which records its
+    /// sign-ins, and print its events
+    Account(AuditAccountArgs),
+}
+
+#[derive(Args)]
+pub struct AuditAccountArgs {
+    /// The server's base URL. Defaults to the only registered server
+    #[arg(long)]
+    pub server: Option<String>,
+
+    /// Only print events after this sequence number
+    #[arg(long, default_value_t = 0)]
+    pub since: u64,
 }
 
 #[derive(Args)]

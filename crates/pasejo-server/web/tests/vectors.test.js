@@ -18,6 +18,7 @@ import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
 import { eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { proofMessage } from "../js/request.js";
+import { checkAnchor, leafHash, prove, root, verifyInclusion } from "../js/tree.js";
 import { vectors, publicKey, signingKey } from "./helpers.js";
 import { claim } from "../js/devicekeys.js";
 import { decide, fromEntries, fromLog, merge, parseVersion, policySummary } from "../js/policy.js";
@@ -176,6 +177,39 @@ describe("audit", () => {
     assert.equal(payload.hash, end);
     assert.ok(await verifyCosignature(audit.checkpoint, audit.cosigner.device, unb64(audit.cosigner.key)));
   });
+});
+
+describe("tree", () => {
+  const tree = vectors.tree;
+
+  test("leaf hashes and the roots of every prefix match", async () => {
+    assert.deepEqual(await Promise.all(tree.leaves.map(leafHash)), tree.leaf_hashes);
+    for (const entry of tree.roots) {
+      assert.equal(await root(tree.leaves.slice(0, entry.size)), entry.root, String(entry.size));
+    }
+  });
+
+  test("every leaf's proof matches and verifies against the full root", async () => {
+    const top = await root(tree.leaves);
+    for (const [index, proof] of tree.proofs.entries()) {
+      assert.deepEqual(await prove(tree.leaves, index), proof);
+      await verifyInclusion(proof, tree.leaves.length, top);
+    }
+    assert.equal(await prove(tree.leaves, tree.leaves.length), null);
+  });
+
+  for (const vector of tree.anchors) {
+    test(`anchor: ${vector.name}`, async () => {
+      let verdict;
+      try {
+        const anchor = await checkAnchor(tree.chain, unb64(tree.server_key), vector.pin, vector.heads, vector.proof);
+        verdict = { ok: anchor.pin };
+      } catch (error) {
+        verdict = { error: error.message };
+      }
+      assert.deepEqual(verdict, vector.verdict);
+    });
+  }
 });
 
 test("request proofs: the message and signature match", async () => {

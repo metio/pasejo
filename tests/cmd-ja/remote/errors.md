@@ -25,6 +25,10 @@ $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example にはサーバーが登録されていません。'pasejo server login https://other.example' を実行してください。
 
+$ pasejo audit account --server https://other.example
+? 1
+Error: https://other.example にはサーバーが登録されていません。'pasejo server login https://other.example' を実行してください。
+
 $ pasejo org devices
 ? 1
 Error: このデバイスは https://pasejo.example にサインインしていません。'pasejo server login https://pasejo.example' を実行してください。

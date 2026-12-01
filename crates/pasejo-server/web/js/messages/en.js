@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "Offline reads were allowed from {from} until {until}. Reads from offline copies in that time appear here only as far as devices reported them.",
   "audit-empty": "No events.",
   "audit-forbidden": "Only admins and auditors read the audit log.",
+  "audit-anchored": "The chain up to event {seq} is part of audit tree head {tree}.",
+  "audit-not-anchored": "The server has signed no audit tree head that includes this chain yet.",
   "forbidden": "You may not see this.",
   "bg-title": "Break-glass access",
   "bg-intro": "For server operators while single sign-on is unavailable. The account can suspend users, end sessions and open an emergency sign-in window, but it cannot read secrets, names or the membership log. Every use is audited.",

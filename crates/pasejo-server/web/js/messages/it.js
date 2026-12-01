@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "Le letture offline erano consentite dal {from} al {until}. Le letture delle copie offline in quel periodo compaiono qui solo nella misura in cui i dispositivi le hanno segnalate.",
   "audit-empty": "Nessun evento.",
   "audit-forbidden": "Solo amministratori e revisori leggono il registro di audit.",
+  "audit-anchored": "La catena fino all'evento {seq} fa parte della testa dell'albero di audit {tree}.",
+  "audit-not-anchored": "Il server non ha ancora firmato alcuna testa dell'albero di audit che includa questa catena.",
   "forbidden": "Non puoi vedere questo contenuto.",
   "bg-title": "Accesso di emergenza",
   "bg-intro": "Per gli operatori del server quando il single sign-on non è disponibile. L'account può sospendere utenti, terminare sessioni e aprire una finestra di accesso di emergenza, ma non può leggere segreti, nomi né il registro dei membri. Ogni uso viene registrato.",
