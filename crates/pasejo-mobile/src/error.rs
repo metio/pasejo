@@ -40,6 +40,79 @@ pub enum MobileError {
     /// reason.
     #[error("refused: {reason:?}")]
     Invalid { reason: InvalidReason },
+    /// A write to a server store that the core or the server refused; the
+    /// app words the reason.
+    #[error("the write was refused: {refusal:?}")]
+    Write { refusal: WriteRefusal },
+    /// The organization's plan refused the request; the app words the
+    /// reason.
+    #[error("the organization's plan refused: {refusal:?}")]
+    Plan { refusal: PlanRefusal },
+}
+
+/// Why a write to a server store was refused.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum WriteRefusal {
+    /// The person holds no writer grant on the store, or the server says
+    /// so.
+    ReadOnly,
+    /// The stores are open from the offline copy; writes need the server.
+    Offline,
+    /// A secret needs a name.
+    NameMissing,
+    /// The new name is taken.
+    NameTaken,
+    /// A username or password saved from autofill spans several lines,
+    /// which would add fields to the secret.
+    MultilineValue,
+    /// Another device changed, created or removed `name` since this device
+    /// last fetched the store's index; nothing was written.
+    ConcurrentChange { name: String },
+    /// The store kept changing while the write was retried; nothing was
+    /// written.
+    Busy,
+    /// The store's keys were rotated since the unlock; unlocking again
+    /// opens the new keys.
+    Rekeyed,
+    /// The server refused the commit as too large.
+    TooLarge,
+}
+
+/// Why the organization's plan refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PlanRefusal {
+    /// The plan allows no more seats, devices, stores or storage.
+    Limit,
+    /// The subscription lapsed; the organization is read-only.
+    Lapsed,
+    /// The organization is disabled; only its data export remains.
+    Disabled,
+    /// A plan answer this release does not know.
+    Other,
+}
+
+impl PlanRefusal {
+    /// The refusal of a `402` answer. The protocol of this release has no
+    /// error codes for plans, so the answer's body does not parse as an
+    /// error body and arrives as its raw text, which names the code.
+    fn of(message: &str) -> Self {
+        let code = |code: &str| message.contains(&format!("\"code\":\"{code}\""));
+        if code("plan_limit") {
+            Self::Limit
+        } else if code("plan_lapsed") {
+            Self::Lapsed
+        } else if code("plan_disabled") {
+            Self::Disabled
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl From<WriteRefusal> for MobileError {
+    fn from(refusal: WriteRefusal) -> Self {
+        Self::Write { refusal }
+    }
 }
 
 /// Why the core refused a request before doing anything.
@@ -192,6 +265,13 @@ impl From<pasejo_client::Error> for MobileError {
                     source: None,
                 },
             },
+            Error::Api {
+                status: 402,
+                ref message,
+                ..
+            } => Self::Plan {
+                refusal: PlanRefusal::of(message),
+            },
             Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
                 reason: error.to_string(),
             },
@@ -245,7 +325,41 @@ mod tests {
     use pasejo_client::Unavailable;
     use pasejo_protocol::Id;
 
-    use super::{InvalidReason, MobileError};
+    use super::{InvalidReason, MobileError, PlanRefusal};
+
+    fn answer(status: u16, body: &str) -> MobileError {
+        pasejo_client::Error::Api {
+            status,
+            code: None,
+            message: body.into(),
+            current_version: None,
+            policy: None,
+        }
+        .into()
+    }
+
+    #[test]
+    fn plan_answers_reach_the_app_as_a_refusal_it_words() {
+        for (code, refusal) in [
+            ("plan_limit", PlanRefusal::Limit),
+            ("plan_lapsed", PlanRefusal::Lapsed),
+            ("plan_disabled", PlanRefusal::Disabled),
+            ("plan_future", PlanRefusal::Other),
+        ] {
+            let body = format!(r#"{{"code":"{code}","message":"the plan allows 3 stores"}}"#);
+            assert_eq!(answer(402, &body), MobileError::Plan { refusal }, "{code}");
+        }
+        assert_eq!(
+            answer(402, "Payment Required"),
+            MobileError::Plan {
+                refusal: PlanRefusal::Other
+            }
+        );
+        assert!(matches!(
+            answer(400, r#"{"code":"plan_limit"}"#),
+            MobileError::Refused { .. }
+        ));
+    }
 
     #[test]
     fn a_log_of_a_newer_release_asks_the_app_for_an_upgrade() {

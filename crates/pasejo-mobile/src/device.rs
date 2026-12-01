@@ -17,23 +17,24 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use pasejo_client::Unavailable;
 use pasejo_client::keys::KeyRing;
 use pasejo_client::session::AppLogin;
-use pasejo_client::store::{Kind, Snapshot};
+use pasejo_client::store::{Changes, Kind, Snapshot, concurrent_change};
 use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, Signer};
-use pasejo_protocol::log::{OrgLog, PolicySetting};
+use pasejo_protocol::log::{OrgLog, PolicySetting, StoreRole, StoreState};
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
 use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::{InvalidReason, MobileError};
+use crate::error::{InvalidReason, MobileError, WriteRefusal};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
@@ -44,6 +45,8 @@ use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
 
 const STATE_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a write is tried while other writers keep moving the store.
+const WRITE_ATTEMPTS: usize = 3;
 
 /// What the server says about itself.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -671,6 +674,148 @@ impl Inner {
         }
     }
 
+    /// Refuses a write to `store` while locked, after the unlock period
+    /// ended, while the stores are open from the offline copy, from a
+    /// release older than the policy requires, and unless the verified log
+    /// gives the person a writer grant on the store. The server checks the
+    /// grant again, so the local check only spares a request it refuses.
+    fn writable(&mut self, store: Id) -> Result<(), MobileError> {
+        self.expire()?;
+        if self.offline.is_some() {
+            return Err(WriteRefusal::Offline.into());
+        }
+        if let Some(minimum) = self.policy().min_client_version
+            && self.facts().version < minimum
+        {
+            let denial = pasejo_protocol::policy::Denial {
+                key: "min_client_version".to_owned(),
+                reason: pasejo_protocol::policy::DenialReason::Outdated(minimum),
+                source: self.policy().sources.get("min_client_version").copied(),
+            };
+            return Err(MobileError::Policy {
+                denial: crate::policy::denial(denial),
+            });
+        }
+        if !self.stores.contains_key(&store) {
+            return Err(if self.stores.is_empty() {
+                MobileError::Locked
+            } else {
+                MobileError::NotFound
+            });
+        }
+        self.check_role(store)
+    }
+
+    fn check_role(&self, store: Id) -> Result<(), MobileError> {
+        let log = self.log.as_ref().ok_or(MobileError::Locked)?;
+        let state = log.state();
+        let role = state
+            .active_device(self.state.device)
+            .and_then(|device| state.store_role(store, device.user, self.client.now()));
+        match role {
+            Some(StoreRole::Writer | StoreRole::Admin) => Ok(()),
+            _ => Err(WriteRefusal::ReadOnly.into()),
+        }
+    }
+
+    /// The opened store's index as this device last fetched it, the base
+    /// every write builds on.
+    fn snapshot(&self, store: Id) -> Result<&Snapshot, MobileError> {
+        Ok(&self
+            .stores
+            .get(&store)
+            .ok_or(MobileError::NotFound)?
+            .snapshot)
+    }
+
+    /// Commits `changes` on the index this device last fetched. When
+    /// another writer committed in between, the log and the index are
+    /// fetched again and the changes are reapplied on the new index,
+    /// unless that writer changed an entry they touch. Returns the index
+    /// before and after the commit.
+    fn commit(
+        &mut self,
+        store: Id,
+        changes: &Changes,
+    ) -> Result<(Snapshot, Snapshot), MobileError> {
+        for _ in 0..WRITE_ATTEMPTS {
+            let committed = {
+                let log = self.log.as_ref().ok_or(MobileError::Locked)?;
+                let opened = self.stores.get(&store).ok_or(MobileError::NotFound)?;
+                self.client
+                    .commit(log, &opened.ring, &opened.snapshot, changes)
+            };
+            match committed {
+                Ok(next) => {
+                    if let Some(pin) = next.pin() {
+                        self.state.pins.insert(store, pin);
+                    }
+                    let opened = self.stores.get_mut(&store).ok_or(MobileError::NotFound)?;
+                    let base = std::mem::replace(&mut opened.snapshot, next.clone());
+                    return Ok((base, next));
+                }
+                Err(error) if error.is(ErrorCode::Conflict) => self.rebase(store, changes)?,
+                Err(error) if error.is(ErrorCode::Forbidden) => {
+                    return Err(WriteRefusal::ReadOnly.into());
+                }
+                Err(error) if error.is(ErrorCode::TooLarge) => {
+                    return Err(WriteRefusal::TooLarge.into());
+                }
+                Err(pasejo_client::Error::Unavailable(Unavailable::NameTaken(_))) => {
+                    return Err(WriteRefusal::NameTaken.into());
+                }
+                Err(pasejo_client::Error::Unavailable(Unavailable::EpochKeys(_))) => {
+                    return Err(WriteRefusal::Rekeyed.into());
+                }
+                Err(error) => return self.checked(Err(error)),
+            }
+        }
+        Err(WriteRefusal::Busy.into())
+    }
+
+    /// Fetches the log and the store's index after a conflict, refusing
+    /// when the person lost the writer grant, when the store's keys were
+    /// rotated past the unlocked ring, or when another writer changed an
+    /// entry `changes` touch.
+    fn rebase(&mut self, store: Id, changes: &Changes) -> Result<(), MobileError> {
+        self.fetch_log()?;
+        self.check_role(store)?;
+        let log = self.log.as_ref().ok_or(MobileError::Locked)?;
+        let opened = self.stores.get(&store).ok_or(MobileError::NotFound)?;
+        let epoch = log
+            .state()
+            .stores
+            .get(&store)
+            .and_then(StoreState::current_epoch);
+        if epoch != Some(opened.ring.current) {
+            return Err(WriteRefusal::Rekeyed.into());
+        }
+        let base = opened.snapshot.clone();
+        let fetched = self.index(store)?;
+        let fresh = self.checked(fetched)?;
+        if let Some((_, name)) = concurrent_change(&base, &fresh, changes) {
+            return Err(WriteRefusal::ConcurrentChange { name }.into());
+        }
+        if let Some(pin) = fresh.pin() {
+            self.state.pins.insert(store, pin);
+        }
+        self.stores
+            .get_mut(&store)
+            .ok_or(MobileError::NotFound)?
+            .snapshot = fresh;
+        Ok(())
+    }
+
+    /// Drops the offline record of the secret `entry` of the index
+    /// `base` named, whose sealed name no longer holds.
+    fn forget_record(&mut self, store: Id, base: &Snapshot, name: &str) {
+        if let Some(entry) = base.plain.secrets.get(name) {
+            self.state
+                .offline
+                .retain(|record| !(record.store == store && record.id == entry.id));
+        }
+    }
+
     fn views(&self) -> Vec<StoreView> {
         let mut views: Vec<StoreView> = self.offline.as_ref().map_or_else(
             || {
@@ -1251,6 +1396,119 @@ impl Device {
         fill::release(&name, &secret, &label, &settings, &request, totp)
             .ok_or(MobileError::NotFound)
     }
+
+    /// Adds the secret `name` to a server store, or replaces its text.
+    ///
+    /// Every write builds on the store's index as this device last fetched
+    /// it, by an unlock, a read, a query or a write. When another device
+    /// committed since, the write is reapplied on the new index unless that
+    /// device changed, created or removed an entry the write touches; it is
+    /// tried at most three times. While the organization allows offline
+    /// reads, the written text replaces the offline copy of the secret, so
+    /// the copy never fills a password this device replaced.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked or open from the offline copy, for an empty name,
+    /// without a writer grant, when another device changed the secret, and
+    /// when the server refuses.
+    pub fn set_secret(
+        &self,
+        store: String,
+        name: String,
+        value: String,
+    ) -> Result<(), MobileError> {
+        let store = parse_id(&store)?;
+        let value = Zeroizing::new(value);
+        if name.trim().is_empty() {
+            return Err(WriteRefusal::NameMissing.into());
+        }
+        let mut inner = self.lock_inner();
+        inner.writable(store)?;
+        let mut changes = Changes::default();
+        changes
+            .secrets
+            .insert(name.clone(), Some(value.to_string()));
+        let committed = inner.commit(store, &changes);
+        changes
+            .secrets
+            .values_mut()
+            .flatten()
+            .for_each(Zeroize::zeroize);
+        let (_, next) = committed?;
+        let object = ObjectPlain::Secret {
+            secret: value.to_string(),
+        };
+        // The commit stands even when sealing the copy fails, so the stale
+        // record goes instead of the error.
+        if inner.remember(store, Kind::Secret, &name, &object).is_err() {
+            inner.forget_record(store, &next, &name);
+        }
+        Ok(())
+    }
+
+    /// Removes the secret `name` from a server store, and its offline copy.
+    /// Conflicts are handled as [`Device::set_secret`] handles them.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Device::set_secret`], and for an unknown name.
+    pub fn remove_secret(&self, store: String, name: String) -> Result<(), MobileError> {
+        let store = parse_id(&store)?;
+        let mut inner = self.lock_inner();
+        inner.writable(store)?;
+        if !inner.snapshot(store)?.plain.secrets.contains_key(&name) {
+            return Err(MobileError::NotFound);
+        }
+        let mut changes = Changes::default();
+        changes.secrets.insert(name.clone(), None);
+        let (base, _) = inner.commit(store, &changes)?;
+        inner.forget_record(store, &base, &name);
+        Ok(())
+    }
+
+    /// Moves the secret `from` of a server store to `to`, keeping its
+    /// identifier and version, so the server records no new value. The
+    /// offline copy seals the old name with the value and the device cannot
+    /// reseal it without the identity, so the secret's record is dropped
+    /// and the next read adds it again. A one-time password of the same
+    /// name stays where it is. Conflicts are handled as
+    /// [`Device::set_secret`] handles them, for both names.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Device::set_secret`], for an unknown `from` and when
+    /// `to` is taken.
+    pub fn rename_secret(
+        &self,
+        store: String,
+        from: String,
+        to: String,
+    ) -> Result<(), MobileError> {
+        let store = parse_id(&store)?;
+        if to.trim().is_empty() {
+            return Err(WriteRefusal::NameMissing.into());
+        }
+        let mut inner = self.lock_inner();
+        inner.writable(store)?;
+        let secrets = &inner.snapshot(store)?.plain.secrets;
+        if !secrets.contains_key(&from) {
+            return Err(MobileError::NotFound);
+        }
+        if from == to {
+            return Ok(());
+        }
+        if secrets.contains_key(&to) {
+            return Err(WriteRefusal::NameTaken.into());
+        }
+        let changes = Changes {
+            renames: vec![(Kind::Secret, from.clone(), to)],
+            ..Changes::default()
+        };
+        let (base, _) = inner.commit(store, &changes)?;
+        inner.forget_record(store, &base, &from);
+        Ok(())
+    }
 }
 
 impl Device {
@@ -1375,6 +1633,40 @@ mod tests {
             Some(MobileError::Locked)
         );
         assert!(created.stores().is_empty());
+    }
+
+    #[test]
+    fn writes_while_locked_are_refused() {
+        let created = device("https://pasejo.example.com").unwrap();
+        let store = Id::random().to_string();
+        assert_eq!(
+            created
+                .set_secret(store.clone(), "mail".into(), "pw".into())
+                .err(),
+            Some(MobileError::Locked)
+        );
+        assert_eq!(
+            created.remove_secret(store.clone(), "mail".into()).err(),
+            Some(MobileError::Locked)
+        );
+        assert_eq!(
+            created
+                .rename_secret(store.clone(), "mail".into(), "post".into())
+                .err(),
+            Some(MobileError::Locked)
+        );
+        assert_eq!(
+            created.set_secret(store, " ".into(), "pw".into()).err(),
+            Some(MobileError::Write {
+                refusal: WriteRefusal::NameMissing
+            })
+        );
+        assert_eq!(
+            created
+                .set_secret("short".into(), "mail".into(), "pw".into())
+                .err(),
+            Some(MobileError::invalid(InvalidReason::NotAnIdentifier))
+        );
     }
 
     #[test]
