@@ -124,44 +124,6 @@ fn install_interrupt_handler() {
     });
 }
 
-/// Copies `text` to the system clipboard for at most `duration`, then clears
-/// it.
-///
-/// Intended for short-lived secrets (passwords, OTP codes). The function
-/// blocks until either the timer expires or the user presses Ctrl-C, and
-/// only returns once the clear-up step has run.
-///
-/// # Behaviour
-///
-/// - The text is placed on the clipboard with `exclude_from_history` set where
-///   the platform supports it (macOS, Windows, and Linux clipboard managers
-///   that honour the hint — many Linux managers do not).
-/// - A process-wide handler is installed on first call via
-///   `ctrlc::set_handler`. Once installed, SIGINT, SIGTERM and SIGHUP (closing
-///   the terminal) set a flag rather than terminating the process, so the wait
-///   loop can exit cleanly and the clipboard can be cleared. Subsequent calls
-///   reuse the same handler.
-/// - `duration` is clamped to one year so the wait is always bounded.
-/// - On exit, the clipboard is cleared only if it still contains the value we
-///   wrote — if the user copied something else in the meantime, their new
-///   contents are left alone.
-/// - A desktop notification reports the outcome (cleared, untouched, or
-///   failure) when `notify` is `true`. Set `notify` to `false` to silence the
-///   popup — stderr warnings on clear failure are still emitted regardless.
-///   Failure to notify is non-fatal.
-/// - The in-memory copy of the secret is held in `Zeroizing` and wiped on drop.
-///   The caller's `&str` is *not* wiped — that is the caller's responsibility.
-///
-/// # Errors
-///
-/// Returns `Err` if the clipboard handle cannot be opened or the initial
-/// `set` fails. Failures during the wait loop or clear step are logged and
-/// surfaced through the notification / stderr rather than returned.
-pub fn copy_text_to_clipboard(text: &str, duration: Duration, notify: bool) -> anyhow::Result<()> {
-    place_secret_in_clipboard(text)?.hold_until_cleared(duration, notify);
-    Ok(())
-}
-
 /// A secret that has already been placed in the clipboard, paired with
 /// the guard that will clear it. Holds NO store lock — see
 /// [`place_secret_in_clipboard`] for why the placement / hold split
@@ -180,8 +142,26 @@ pub struct ClipboardSession {
 /// `ClipboardSession` as proof of delivery and do that commit *before*
 /// calling [`ClipboardSession::hold_until_cleared`] for the long
 /// auto-clear wait. Splitting the two also lets the caller release any
-/// store lock before the (up to 24h, default 45s) wait so it does not
-/// serialize concurrent operations on the same store.
+/// store lock and run push hooks before the (up to 24h, default 45s)
+/// wait so it does not serialize concurrent operations on the same store.
+///
+/// # Behaviour
+///
+/// - The text is placed on the clipboard with `exclude_from_history` set where
+///   the platform supports it (macOS, Windows, and Linux clipboard managers
+///   that honour the hint — many Linux managers do not).
+/// - A process-wide handler is installed on first call via
+///   `ctrlc::set_handler`. Once installed, SIGINT, SIGTERM and SIGHUP (closing
+///   the terminal) set a flag rather than terminating the process, so the wait
+///   loop of [`ClipboardSession::hold_until_cleared`] can exit cleanly and the
+///   clipboard can be cleared. Subsequent calls reuse the same handler.
+/// - The session holds its copy of the secret in `Zeroizing`, wiped on drop.
+///   The caller's `&str` is *not* wiped — that is the caller's responsibility.
+///
+/// # Errors
+///
+/// Returns `Err` if the clipboard handle cannot be opened or the initial
+/// `set` fails.
 pub fn place_secret_in_clipboard(text: &str) -> anyhow::Result<ClipboardSession> {
     // Install the signal handler before any secret enters the clipboard, so
     // SIGINT, SIGTERM and SIGHUP trigger our handler (which lets the loop exit
@@ -211,6 +191,12 @@ impl ClipboardSession {
     /// run this AFTER releasing any store lock. Clear / notify failures
     /// are logged and surfaced via the notification, not returned — the
     /// secret is already delivered by the time this runs.
+    ///
+    /// The wait ends when `duration` (clamped to one year) expires or the
+    /// user presses Ctrl-C. A desktop notification reports the outcome
+    /// (cleared, untouched, or failure) when `notify` is `true`; stderr
+    /// warnings on clear failure are emitted regardless, and a failure to
+    /// notify is non-fatal.
     pub fn hold_until_cleared(self, duration: Duration, notify: bool) {
         // Poll so we respond to Ctrl-C promptly, clamping each tick so we
         // never oversleep the requested duration. Clamping `duration` to

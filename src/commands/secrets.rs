@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use std::time::Duration;
+
 use pasejo_protocol::policy::Action;
-use pasejo_store::generator::{GeneratorError, PasswordOptions};
+use pasejo_store::generator::GeneratorError;
 use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
 use crate::commands::environment;
 use crate::commands::store_op::{
     OpenStore, StoreMutation, clipboard_duration, open_store_fetching, with_store,
-    with_store_fetching, with_store_for,
+    with_store_fetching, with_store_fetching_then, with_store_for,
 };
-use crate::models::cli::SecretCommands;
+use crate::models::cli::{SecretCommands, SecretGenerateArgs};
 use crate::models::configuration::{Configuration, DEFAULT_CLIPBOARD_NOTIFY};
 use crate::remote::funnel::Fetch;
 use crate::secrets;
@@ -80,15 +82,7 @@ pub fn dispatch(
             &args.secret_path,
             offline,
         ),
-        SecretCommands::Generate(args) => generate(
-            configuration,
-            args.store_selection.store.as_ref(),
-            &args.secret_path,
-            args.force,
-            args.inplace,
-            &args.password_options(),
-            offline,
-        ),
+        SecretCommands::Generate(args) => generate(configuration, args, offline),
         SecretCommands::Edit(args) => edit(
             configuration,
             args.store_selection.store.as_ref(),
@@ -337,11 +331,7 @@ fn show(
         i18n::secret_show_as_qrcode(secret_path);
         qr2term::print_qr(text_to_show.as_str())?;
     } else if clip {
-        let notify = configuration
-            .clipboard_notify
-            .unwrap_or(DEFAULT_CLIPBOARD_NOTIFY);
-        i18n::secret_copy_into_clipboard(secret_path, &duration);
-        clipboard::copy_text_to_clipboard(text_to_show.as_str(), duration, notify)?;
+        place_in_clipboard(configuration, secret_path, text_to_show.as_str(), duration)?();
     } else {
         i18n::secret_show_as_text(secret_path);
         println!("{}", text_to_show.as_str());
@@ -351,18 +341,19 @@ fn show(
 
 fn generate(
     configuration: &Configuration,
-    store_name: Option<&String>,
-    secret_path: &str,
-    force: bool,
-    inplace: bool,
-    options: &PasswordOptions,
+    args: &SecretGenerateArgs,
     offline: bool,
 ) -> anyhow::Result<()> {
-    with_store_fetching(
+    let secret_path = args.secret_path.as_str();
+    let (force, inplace, clip) = (args.force, args.inplace, args.clip);
+    let options = args.password_options();
+    let mut hold = None;
+    let generated = with_store_fetching_then(
         configuration,
-        store_name,
+        args.store_selection.store.as_ref(),
         offline,
         &Fetch::secrets([secret_path]),
+        clip.then_some(Action::Copy),
         |_, store| {
             if store.secrets.contains_key(secret_path)
                 && !force
@@ -403,9 +394,46 @@ fn generate(
             }
 
             i18n::secret_generated(secret_path);
-            Ok(((), StoreMutation::Modified))
+            Ok((secret, StoreMutation::Modified))
         },
-    )
+        |generated, remote| {
+            if clip {
+                let duration = clipboard_duration(configuration, remote);
+                hold = Some(place_in_clipboard(
+                    configuration,
+                    secret_path,
+                    generated.as_str(),
+                    duration,
+                )?);
+            }
+            Ok(())
+        },
+    );
+    // The hold runs after the push hooks, so a sync does not wait for the
+    // clipboard timeout, and also after a failed push, so the password
+    // stays in the clipboard for its full time.
+    if let Some(hold) = hold {
+        hold();
+    }
+    generated.map(drop)
+}
+
+/// Logs the copy of `secret_path` and places `text` in the clipboard. The
+/// returned function holds it there until `duration` expires or the user
+/// presses Ctrl-C, and then clears it; it blocks, so callers run it after
+/// releasing the store lock.
+fn place_in_clipboard(
+    configuration: &Configuration,
+    secret_path: &str,
+    text: &str,
+    duration: Duration,
+) -> anyhow::Result<impl FnOnce() + use<>> {
+    let notify = configuration
+        .clipboard_notify
+        .unwrap_or(DEFAULT_CLIPBOARD_NOTIFY);
+    i18n::secret_copy_into_clipboard(secret_path, &duration);
+    let session = clipboard::place_secret_in_clipboard(text)?;
+    Ok(move || session.hold_until_cleared(duration, notify))
 }
 
 fn localize_generator_error(error: GeneratorError) -> String {

@@ -1457,6 +1457,10 @@ pub struct SecretGenerateArgs {
     #[arg(short, long)]
     pub inplace: bool,
 
+    /// Copy the generated password to the clipboard
+    #[arg(short, long)]
+    pub clip: bool,
+
     /// The path of the secret within the selected store
     pub secret_path: String,
 
@@ -1925,5 +1929,12 @@ mod tests {
         assert_eq!(options.length, 12);
         assert!(options.symbols);
         assert!(options.spaces);
+    }
+
+    #[test]
+    fn generate_copies_to_the_clipboard_only_with_clip() {
+        assert!(!parse_generate(&[]).clip);
+        assert!(parse_generate(&["--clip"]).clip);
+        assert!(parse_generate(&["-c", "--inplace"]).clip);
     }
 }
