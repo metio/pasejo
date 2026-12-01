@@ -250,6 +250,12 @@ pub struct Options {
     /// The anchors device attestations are checked against, in place of
     /// Google's.
     pub attestation: Option<pasejo_protocol::attestation::Anchors>,
+    /// The master key, in place of [`MASTER_KEY`]; it derives the
+    /// checkpoint key.
+    pub master_key: Option<[u8; 32]>,
+    /// An identity provider another harness runs, so both servers sign the
+    /// same people in.
+    pub idp: Option<Arc<Idp>>,
 }
 
 impl Default for Options {
@@ -260,6 +266,8 @@ impl Default for Options {
             extra: String::new(),
             top: String::new(),
             attestation: None,
+            master_key: None,
+            idp: None,
         }
     }
 }
@@ -308,14 +316,18 @@ impl Harness {
             .with_test_writer()
             .try_init();
         let dir = tempfile::tempdir().unwrap();
-        let idp = start_idp().await;
+        let idp = match &options.idp {
+            Some(idp) => Arc::clone(idp),
+            None => start_idp().await,
+        };
+        let master_key = options.master_key.unwrap_or(MASTER_KEY);
         let workload_key = SigningKey::generate(&mut OsRng);
         std::fs::write(
             dir.path().join("workload.json"),
             json!({"keys": [jwk(&workload_key, "w-1")]}).to_string(),
         )
         .unwrap();
-        std::fs::write(dir.path().join("master.key"), b64(&MASTER_KEY)).unwrap();
+        std::fs::write(dir.path().join("master.key"), b64(&master_key)).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let database_url = database(&dir).await;
@@ -347,7 +359,7 @@ impl Harness {
         let mut state = AppState::new(
             config,
             db,
-            ServerKeys::derive(&MASTER_KEY),
+            ServerKeys::derive(&master_key),
             Arc::new(Clock::default()),
         )
         .unwrap();

@@ -9,14 +9,14 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use pasejo_protocol::Id;
-use pasejo_protocol::encoding::{b64, random};
+use pasejo_protocol::encoding::{b64, random, unb64};
 use pasejo_server::audit::{self, Event};
 use pasejo_server::auth::break_glass;
 use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
 use pasejo_server::state::{AppState, load_keys};
-use pasejo_server::{app, founding, time};
+use pasejo_server::{app, founding, import, time};
 
 /// Syncs pasejo remote stores, manages organizations and audits access.
 #[derive(Parser)]
@@ -52,6 +52,16 @@ enum Command {
     /// allows.
     #[command(subcommand)]
     Founding(FoundingCommand),
+    /// Imports an organization archive another server exported.
+    Import {
+        /// The archive, as `GET /v1/orgs/{org}/export` answered it.
+        file: PathBuf,
+        /// The checkpoint key of the server that exported the archive, in
+        /// base64, as clients pinned it. The import refuses an archive that
+        /// key did not sign.
+        #[arg(long)]
+        source_key: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -248,6 +258,23 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             for grant in founding::grants(&state).await? {
                 println!("{}\t{}", grant.account, time::rfc3339(grant.granted));
             }
+        }
+        Command::Import { file, source_key } => {
+            let source_key: [u8; 32] = unb64(source_key.trim())
+                .ok()
+                .and_then(|key| key.try_into().ok())
+                .context("--source-key must be a base64 Ed25519 public key")?;
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("cannot read {}", file.display()))?;
+            let state = open(&cli.config).await?;
+            let imported = import::import(&state, &bytes, &source_key).await?;
+            println!("imported organization {} ({})", imported.org, imported.name);
+            println!("genesis: {}", b64(&imported.genesis.0));
+            println!(
+                "{} stores, {} audit events",
+                imported.stores, imported.events
+            );
+            println!("checkpoint key: {}", b64(&imported.checkpoint_key));
         }
     }
     Ok(())

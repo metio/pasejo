@@ -4,6 +4,7 @@
 //! The sqlx backend of the storage traits, on SQLite or PostgreSQL.
 
 mod accounts;
+mod archive;
 mod audit;
 mod directory;
 mod log;

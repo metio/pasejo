@@ -9,6 +9,7 @@
 //! backend whose futures are `Send` keeps that property for callers that
 //! name the backend's concrete type.
 
+mod archive;
 mod audit;
 mod log;
 mod members;
@@ -24,6 +25,10 @@ use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::store::SealedObject;
 use pasejo_protocol::{Hash, Id, Millis};
 
+pub use self::archive::{
+    ArchiveStorage, ImportOutcome, ImportPlan, ImportedCheckpoint, StoredObject, StoredWrapping,
+    UserRecord,
+};
 pub use self::audit::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
 pub use self::log::{LogStorage, NewOrg};
 pub use self::members::{MemberStorage, StoredEnrollment};
@@ -70,7 +75,7 @@ pub struct StoreLookup {
 }
 
 /// An index version as it was committed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IndexVersion {
     pub envelope: Envelope,
     pub time: Millis,
