@@ -925,6 +925,17 @@ impl Client {
     pub fn recovery_export(&self, org: Id) -> Result<pasejo_protocol::api::RecoveryExport> {
         self.get(&format!("/v1/orgs/{org}/recovery"))
     }
+
+    /// The organization's archive as the server signed it, for
+    /// `pasejo-server import` on another server. The bytes are returned
+    /// unparsed, because the signature covers them exactly.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins, or when the archive exceeds `limit` bytes.
+    pub fn export_org(&self, org: Id, limit: u64) -> Result<Vec<u8>> {
+        self.get_bytes(&format!("/v1/orgs/{org}/export"), limit)
+    }
 }
 
 /// The identifier the log uses for the organization's recovery recipient.

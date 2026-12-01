@@ -21,6 +21,8 @@ pub enum Context {
     Request,
     Token,
     Checkpoint,
+    /// An organization archive signed by the server that exported it.
+    Export,
 }
 
 impl Context {
@@ -32,6 +34,7 @@ impl Context {
             Self::Request => "request/v1",
             Self::Token => "token/v1",
             Self::Checkpoint => "checkpoint/v1",
+            Self::Export => "export/v1",
         }
     }
 

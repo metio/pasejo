@@ -20,7 +20,7 @@ use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
-use crate::api::{audit as audit_api, orgs, reviews, stores};
+use crate::api::{audit as audit_api, export, orgs, reviews, stores};
 use crate::audit::{self, Event};
 use crate::auth::{break_glass, flows, passkeys};
 use crate::state::{AppState, RequestCtx};
@@ -59,6 +59,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orgs/{org}/actions", get(actions::list))
         .route("/orgs/{org}/stores", get(stores::list))
         .route("/orgs/{org}/recovery", get(stores::recovery))
+        .route("/orgs/{org}/export", get(export::export))
         .route("/orgs/{org}/stores/{store}/keys", get(stores::keys))
         .route(
             "/orgs/{org}/stores/{store}/epochs/{epoch}",

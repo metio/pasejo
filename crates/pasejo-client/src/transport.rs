@@ -256,6 +256,18 @@ impl Client {
         body: Option<Vec<u8>>,
         authenticated: bool,
     ) -> Result<(u16, Vec<u8>)> {
+        self.send_limited(method, path, body, authenticated, ANSWER_LIMIT)
+    }
+
+    /// [`Client::send`] for answers up to `limit` bytes.
+    fn send_limited(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        authenticated: bool,
+        limit: u64,
+    ) -> Result<(u16, Vec<u8>)> {
         let url = format!("{}{path}", self.base);
         let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
         if authenticated {
@@ -305,7 +317,7 @@ impl Client {
         let bytes = response
             .body_mut()
             .with_config()
-            .limit(64 * 1024 * 1024)
+            .limit(limit)
             .read_to_vec()
             .map_err(|error| Error::Transport(error.to_string()))?;
         Ok((status, bytes))
@@ -332,6 +344,21 @@ impl Client {
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let (status, bytes) = self.send("GET", path, None, true)?;
         Self::decode(status, &bytes)
+    }
+
+    /// An authenticated `GET` whose answer, up to `limit` bytes, is
+    /// returned as it came.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses.
+    pub fn get_bytes(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let (status, bytes) = self.send_limited("GET", path, None, true, limit)?;
+        if (200..300).contains(&status) {
+            Ok(bytes)
+        } else {
+            Err(api_error(status, &bytes))
+        }
     }
 
     /// An authenticated request with a JSON body and a JSON answer.
@@ -385,6 +412,10 @@ impl Client {
         Self::decode(status, &bytes)
     }
 }
+
+/// The largest answer a request reads, except where a caller names another
+/// limit.
+const ANSWER_LIMIT: u64 = 64 * 1024 * 1024;
 
 fn api_error(status: u16, bytes: &[u8]) -> Error {
     match serde_json::from_slice::<ErrorBody>(bytes) {

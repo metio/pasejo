@@ -14,6 +14,7 @@ pub mod audit;
 pub mod auth;
 pub mod clock;
 pub mod error;
+pub mod export;
 #[cfg(test)]
 mod fixtures;
 pub mod flows;

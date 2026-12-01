@@ -123,26 +123,32 @@ pub async fn checkpoint_due(state: &AppState) -> ApiResult<usize> {
     let interval = state.config.audit.checkpoint_interval_seconds * 1_000;
     let mut written = 0;
     for chain in state.db.chains_due(now.saturating_sub(interval)).await? {
-        let org = chain_org(&chain);
-        let log_head = log_head(state, org).await;
-        let _guard = state.audit.lock.lock().await;
-        let sealer = Sealer {
-            now,
-            ..sealer(state, log_head)
-        };
-        let wrote = state
-            .db
-            .checkpoint_head(&chain, |head| {
-                sealer
-                    .checkpoint_head(org, head)
-                    .map_err(|error| StorageError::from(anyhow::Error::from(error)))
-            })
-            .await?;
-        if wrote {
+        if checkpoint_chain(state, &chain).await? {
             written += 1;
         }
     }
     Ok(written)
+}
+
+/// Writes a checkpoint of `chain`'s head when events follow its last
+/// checkpoint; answers whether it wrote one.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn checkpoint_chain(state: &AppState, chain: &str) -> ApiResult<bool> {
+    let org = chain_org(chain);
+    let log_head = log_head(state, org).await;
+    let _guard = state.audit.lock.lock().await;
+    let sealer = sealer(state, log_head);
+    Ok(state
+        .db
+        .checkpoint_head(chain, |head| {
+            sealer
+                .checkpoint_head(org, head)
+                .map_err(|error| StorageError::from(anyhow::Error::from(error)))
+        })
+        .await?)
 }
 
 /// Events of a chain after `since`, at most `limit`.
