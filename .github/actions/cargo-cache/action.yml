@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+
+name: cargo-cache
+description: >
+  Restore and save the cargo registry, the git checkouts and a target
+  directory under a key of the job's name and the hash of its lock files.
+  The Verify jobs and the Warm cache workflow both key their caches here, so
+  the caches warmed on main carry the keys the pull request runs look up.
+
+inputs:
+  name:
+    description: The prefix of the key, one per job whose target directory differs.
+    required: true
+  target-dir:
+    description: The target directory to keep.
+    default: target
+  lockfiles:
+    description: The pattern of the lock files whose hash completes the key.
+    default: "**/Cargo.lock"
+  lookup-only:
+    description: Whether to only look the key up without downloading the cache.
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: Whether a cache of the exact key exists.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # Run this before checking anything else out into the workspace: the
+    # hash covers every lock file the pattern matches when the step runs.
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ${{ inputs.target-dir }}
+        key: ${{ inputs.name }}-cargo-${{ hashFiles(inputs.lockfiles) }}
+        lookup-only: ${{ inputs.lookup-only }}

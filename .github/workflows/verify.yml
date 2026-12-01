@@ -28,15 +28,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          name: ${{ matrix.target }}
       - name: Set up Rust Target
-        run: rustup target add ${{ matrix.target }}
+        uses: ./.github/actions/rust-target # zizmor: ignore[self-repository] this commit's own action
+        with:
+          target: ${{ matrix.target }}
       - name: Check Code
         run: cargo check --workspace --release --target ${{ matrix.target }}
       - name: Test Code
@@ -84,13 +82,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: server-cargo-${{ hashFiles('**/Cargo.lock') }}
+          name: server
       # Node from the @lint group runs the console's tests and its end-to-end
       # test in tests/console.rs, which fails without Node because CI is set.
       - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
@@ -115,13 +109,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: wasm32-cargo-${{ hashFiles('**/Cargo.lock') }}
+          name: wasm32
       - name: Set up Rust Target
         run: rustup target add wasm32-unknown-unknown
       - name: Build the server core and the protocol
@@ -134,68 +124,23 @@ jobs:
     name: Mobile core models
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # quint looks for its Rust evaluator in
-    # ~/.quint/rust-evaluator-<version> and only fetches it from the GitHub
-    # API, without a token, when it is missing there. The job keeps that
-    # directory in the cache and fills a miss with the release asset of the
-    # version below, downloaded with the job token and checked against its
-    # SHA-256. A quint upgrade that needs another evaluator fails the
-    # install step until both values follow it.
-    env:
-      QUINT_EVALUATOR_VERSION: v0.8.0
-      QUINT_EVALUATOR_SHA256: 774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: model-cargo-${{ hashFiles('**/Cargo.lock') }}
+          name: model
       - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
         with:
           registries: github:metio/toolchains
       - name: Install Quint
         working-directory: crates/pasejo-mobile/model
         run: npm ci
-      - name: Cache the Quint Rust evaluator
-        id: quint-evaluator
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.quint/rust-evaluator-${{ env.QUINT_EVALUATOR_VERSION }}
-          key: quint-evaluator-${{ env.QUINT_EVALUATOR_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install the Quint Rust evaluator
-        working-directory: crates/pasejo-mobile/model
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CACHED: ${{ steps.quint-evaluator.outputs.cache-hit }}
-        run: |
-          set -eu
-          wanted="$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")"
-          if [ "${wanted}" != "${QUINT_EVALUATOR_VERSION}" ]; then
-            echo "quint needs evaluator ${wanted}; set QUINT_EVALUATOR_VERSION and QUINT_EVALUATOR_SHA256 of the model job to it" >&2
-            exit 1
-          fi
-          dir="${HOME}/.quint/rust-evaluator-${QUINT_EVALUATOR_VERSION}"
-          if [ "${CACHED}" = "true" ] && [ -x "${dir}/quint_evaluator" ]; then
-            echo "Using the cached evaluator in ${dir}"
-            exit 0
-          fi
-          asset="quint_evaluator-x86_64-unknown-linux-gnu.tar.gz"
-          gh release download "evaluator/${QUINT_EVALUATOR_VERSION}" \
-            --repo quint-co/quint \
-            --pattern "${asset}" \
-            --dir "${RUNNER_TEMP}"
-          echo "${QUINT_EVALUATOR_SHA256}  ${RUNNER_TEMP}/${asset}" | sha256sum --check --strict
-          mkdir -p "${dir}"
-          tar -xzf "${RUNNER_TEMP}/${asset}" -C "${dir}" quint_evaluator
-          chmod +x "${dir}/quint_evaluator"
-          echo "Installed the evaluator in ${dir}"
+        uses: ./.github/actions/quint-evaluator # zizmor: ignore[self-repository] this commit's own action
       - name: Type-check the model
         working-directory: crates/pasejo-mobile/model
         run: npm run typecheck
@@ -251,13 +196,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/pasejo-git/target
-          key: git-cargo-${{ hashFiles('crates/pasejo-git/Cargo.lock') }}
+          name: git
+          target-dir: crates/pasejo-git/target
+          lockfiles: crates/pasejo-git/Cargo.lock
       - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
         with:
           registries: github:metio/toolchains
@@ -325,30 +268,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-      - name: Install prerequisites
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          case ${{ matrix.target }} in
-            aarch64-unknown-linux-gnu)  sudo apt-get -y update ; sudo apt-get -y install gcc-aarch64-linux-gnu ;;
-            aarch64-unknown-linux-musl) sudo apt-get -y update ; sudo apt-get -y install gcc-aarch64-linux-gnu musl-tools ;;
-            x86_64-unknown-linux-musl)  sudo apt-get -y update ; sudo apt-get -y install musl-tools ;;
-          esac
-      - name: Set up env variables
-        if: startsWith(matrix.os, 'ubuntu')
-        run: |
-          case ${{ matrix.target }} in
-            aarch64-unknown-linux-gnu) echo JEMALLOC_SYS_WITH_LG_PAGE=16 >> $GITHUB_ENV ;;
-            aarch64-unknown-linux-musl) echo CC=aarch64-linux-gnu-gcc >> $GITHUB_ENV; echo CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc >> $GITHUB_ENV ; echo CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Clinker=rust-lld" >> $GITHUB_ENV; echo JEMALLOC_SYS_WITH_LG_PAGE=16 >> $GITHUB_ENV ;;
-          esac
+          name: ${{ matrix.target }}
       - name: Set up Rust Target
-        run: rustup target add ${{ matrix.target }}
+        uses: ./.github/actions/rust-target # zizmor: ignore[self-repository] this commit's own action
+        with:
+          target: ${{ matrix.target }}
       - name: Build Code
         run: cargo build --release --target ${{ matrix.target }}
       - name: Upload the Windows binary
@@ -406,13 +332,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: web-extension-e2e-cargo-${{ hashFiles('**/Cargo.lock') }}
+          name: web-extension-e2e
       - name: Build the host
         run: cargo build --release --bin pasejo
       - name: Checkout the web extension
