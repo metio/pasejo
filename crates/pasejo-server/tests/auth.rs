@@ -944,6 +944,29 @@ async fn app_codes_expire_after_ten_minutes() {
 }
 
 #[tokio::test]
+async fn pruning_deletes_expired_app_sign_ins_and_keeps_pending_ones() {
+    let harness = Harness::start().await;
+    harness.idp.set_user("alice", "alice@example.com", "Alice");
+    let (_, expired) = pkce();
+    app_redirect(&harness, &expired, APP_REDIRECT, "s1").await;
+    harness.advance(601_000);
+    let (verifier, challenge) = pkce();
+    let reply = app_redirect(&harness, &challenge, APP_REDIRECT, "s2").await;
+    let code = code_of(&reply.location().unwrap());
+    pasejo_server::app::prune_expired(&harness.state)
+        .await
+        .unwrap();
+    let challenges: Vec<(String,)> = sqlx::query_as("SELECT challenge FROM app_logins")
+        .fetch_all(harness.state.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(challenges, vec![(challenge,)]);
+    let _: TokenResponse = exchange_app(&harness, &key(), "app", &code, &verifier)
+        .await
+        .ok();
+}
+
+#[tokio::test]
 async fn an_app_sign_in_refuses_unlisted_redirects_and_malformed_parameters() {
     let harness = Harness::start().await;
     let (_, challenge) = pkce();
