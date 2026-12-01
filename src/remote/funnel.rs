@@ -460,32 +460,6 @@ fn diff_map<V: Clone + PartialEq>(
     MapDiff { renames, writes }
 }
 
-/// Every entry `changes` touches, under the name it has before them.
-fn touched(changes: &Changes) -> Vec<(Kind, String)> {
-    let mut names: Vec<(Kind, String)> = changes
-        .secrets
-        .keys()
-        .map(|name| (Kind::Secret, name.clone()))
-        .chain(changes.otp.keys().map(|name| (Kind::Otp, name.clone())))
-        .collect();
-    for (kind, from, to) in &changes.renames {
-        names.push((*kind, from.clone()));
-        names.push((*kind, to.clone()));
-    }
-    names
-}
-
-fn entry(
-    snapshot: &Snapshot,
-    kind: Kind,
-    name: &str,
-) -> Option<pasejo_protocol::store::IndexEntry> {
-    match kind {
-        Kind::Secret => snapshot.plain.secrets.get(name).cloned(),
-        Kind::Otp => snapshot.plain.otp.get(name).cloned(),
-    }
-}
-
 /// Refuses to reapply `changes` on `fresh` when another writer changed an
 /// entry they touch since `old`.
 ///
@@ -493,10 +467,8 @@ fn entry(
 ///
 /// Fails naming the first such entry.
 pub fn check_conflicts(old: &Snapshot, fresh: &Snapshot, changes: &Changes) -> Result<()> {
-    for (kind, name) in touched(changes) {
-        if entry(old, kind, &name) != entry(fresh, kind, &name) {
-            anyhow::bail!(i18n::error_remote_concurrent_change(&name));
-        }
+    if let Some((_, name)) = pasejo_client::store::concurrent_change(old, fresh, changes) {
+        anyhow::bail!(i18n::error_remote_concurrent_change(&name));
     }
     Ok(())
 }
