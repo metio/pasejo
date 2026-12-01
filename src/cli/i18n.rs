@@ -1518,6 +1518,9 @@ fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
 fl_string!(error_remote_outdated, "error-remote-outdated");
 fl_string!(error_remote_policy, "error-remote-policy", policy);
+fl_string!(error_remote_plan_limit, "error-remote-plan-limit");
+fl_string!(error_remote_plan_lapsed, "error-remote-plan-lapsed");
+fl_string!(error_remote_plan_disabled, "error-remote-plan-disabled");
 fl_string!(error_policy_device_file, "error-policy-device-file", path);
 fl_string!(
     error_policy_unsupported,

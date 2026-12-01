@@ -1,0 +1,869 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Plans: what an organization's subscription allows, and how a lapsed
+//! subscription winds down.
+//!
+//! An organization without a plan record is unlimited. With one, its
+//! status and the time it lapsed decide its [`Phase`] at any moment: a
+//! lapsed organization is read-only except for writes that protect what it
+//! holds, seven days later it is disabled except for its data export, and
+//! thirty days after lapsing its data may be deleted. A `past_due`
+//! subscription has not lapsed; the payment provider is still retrying.
+//!
+//! Every rule takes the time as an input, so the rules run anywhere,
+//! `wasm32-unknown-unknown` included, and tests drive them with any clock.
+
+use std::collections::BTreeSet;
+
+use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::log::{Body, OrgState, StoreRoleChange};
+use pasejo_protocol::store::IndexPayload;
+use pasejo_protocol::{Id, Millis};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ApiError, ApiResult};
+
+/// One day in milliseconds.
+pub const DAY: Millis = 86_400_000;
+
+/// How long a lapsed organization stays read-only before it is disabled.
+pub const READ_ONLY_FOR: Millis = 7 * DAY;
+
+/// How long after lapsing an organization's data may be deleted.
+pub const DELETE_AFTER: Millis = 30 * DAY;
+
+/// The subscription status a plan record stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Paid, or a payment succeeded.
+    Active,
+    /// A renewal payment failed and the payment provider is still retrying.
+    PastDue,
+    /// The subscription was cancelled, or the payment retries ran out.
+    Lapsed,
+}
+
+impl Status {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::PastDue => "past_due",
+            Self::Lapsed => "lapsed",
+        }
+    }
+
+    /// Parses the stored form; the hyphenated `past-due` is accepted too.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "active" => Some(Self::Active),
+            "past_due" | "past-due" => Some(Self::PastDue),
+            "lapsed" => Some(Self::Lapsed),
+            _ => None,
+        }
+    }
+}
+
+/// An organization's plan record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRecord {
+    /// The name of the plan in the operator's catalog.
+    pub plan: String,
+    pub status: Status,
+    /// When the subscription lapsed; set exactly while `status` is
+    /// `lapsed`.
+    pub lapsed_at: Option<Millis>,
+    pub updated: Millis,
+}
+
+impl PlanRecord {
+    /// A new active record of `plan`.
+    #[must_use]
+    pub fn active(plan: impl Into<String>, now: Millis) -> Self {
+        Self {
+            plan: plan.into(),
+            status: Status::Active,
+            lapsed_at: None,
+            updated: now,
+        }
+    }
+
+    /// The record after a move to `status` at `now`. The lapse clock starts
+    /// when the record enters `lapsed` and keeps running while it stays
+    /// there; any other status stops it.
+    #[must_use]
+    pub fn with_status(&self, status: Status, now: Millis) -> Self {
+        let lapsed_at = match status {
+            Status::Lapsed => Some(self.lapsed_at.unwrap_or(now)),
+            Status::Active | Status::PastDue => None,
+        };
+        Self {
+            plan: self.plan.clone(),
+            status,
+            lapsed_at,
+            updated: now,
+        }
+    }
+
+    /// The phase the organization is in at `now`.
+    #[must_use]
+    pub fn phase(&self, now: Millis) -> Phase {
+        match (self.status, self.lapsed_at) {
+            (Status::Active, _) => Phase::Active,
+            (Status::PastDue, _) => Phase::PastDue,
+            (Status::Lapsed, at) => {
+                let at = at.unwrap_or(self.updated);
+                if now < at.saturating_add(READ_ONLY_FOR) {
+                    Phase::Lapsed
+                } else {
+                    Phase::Disabled
+                }
+            }
+        }
+    }
+
+    /// When a lapsed organization becomes disabled.
+    #[must_use]
+    pub fn disabled_from(&self) -> Option<Millis> {
+        self.lapsed_since()
+            .map(|at| at.saturating_add(READ_ONLY_FOR))
+    }
+
+    /// From when a lapsed organization's data may be deleted.
+    #[must_use]
+    pub fn deletable_from(&self) -> Option<Millis> {
+        self.lapsed_since()
+            .map(|at| at.saturating_add(DELETE_AFTER))
+    }
+
+    /// Whether the organization's data may be deleted at `now`.
+    #[must_use]
+    pub fn due_for_deletion(&self, now: Millis) -> bool {
+        self.deletable_from().is_some_and(|from| now >= from)
+    }
+
+    fn lapsed_since(&self) -> Option<Millis> {
+        match self.status {
+            Status::Lapsed => Some(self.lapsed_at.unwrap_or(self.updated)),
+            Status::Active | Status::PastDue => None,
+        }
+    }
+}
+
+/// Where an organization stands at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Active,
+    PastDue,
+    /// Read-only, except for protective writes.
+    Lapsed,
+    /// Every request is refused except the data export.
+    Disabled,
+}
+
+impl Phase {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::PastDue => "past_due",
+            Self::Lapsed => "lapsed",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Refuses a request of `gate` that the phase does not allow.
+    pub fn admit(self, gate: Gate) -> ApiResult<()> {
+        match (self, gate) {
+            (Self::Active | Self::PastDue, _)
+            | (Self::Lapsed, Gate::Read | Gate::Export | Gate::Protect | Gate::Inspect)
+            | (Self::Disabled, Gate::Export) => Ok(()),
+            (Self::Lapsed, Gate::Grow | Gate::Change) => Err(ApiError::plan_lapsed()),
+            (Self::Disabled, _) => Err(ApiError::plan_disabled()),
+        }
+    }
+}
+
+/// What a request does to an organization, as far as plans care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// Reads what the organization holds.
+    Read,
+    /// Exports the organization's data.
+    Export,
+    /// Protects what the organization holds: revocations, removals, key
+    /// rotation and the uploads that complete them.
+    Protect,
+    /// Adds members, devices, stores or invitations.
+    Grow,
+    /// Any other write.
+    Change,
+    /// Decided by the handler from the request body: log entries and
+    /// commits.
+    Inspect,
+}
+
+/// The gate of a request to `/v1/orgs/{org}/…` by `method`, where `rest`
+/// holds the path segments after the organization.
+///
+/// Writes a handler does not decide from its body default to
+/// [`Gate::Change`], so an endpoint added without a rule here is refused
+/// while an organization is lapsed.
+#[must_use]
+pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
+    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+        return match rest {
+            ["log" | "recovery"] => Gate::Export,
+            _ => Gate::Read,
+        };
+    }
+    match rest {
+        ["stores", _, "objects" | "offline-reads"] => Gate::Read,
+        ["log"]
+        | ["log", "proposals"]
+        | ["log", "proposals", _, "cosign"]
+        | ["stores", _, "commits"] => Gate::Inspect,
+        ["stores", _, "epochs", _]
+        | ["stores", _, "wrappings"]
+        | ["audit", "checkpoints", _, "cosign"]
+        | ["reviews", _, "decisions"]
+        | ["invitations" | "scim-tokens", _] => Gate::Protect,
+        ["enrollments" | "invitations"] => Gate::Grow,
+        _ => Gate::Change,
+    }
+}
+
+/// Whether an entry protects what the organization holds: it revokes a
+/// device, removes a member, takes access to a store or a team away, or
+/// rotates a store's keys.
+const fn protects(body: &Body) -> bool {
+    match body {
+        Body::DeviceRevoke { .. } | Body::StoreEpoch { .. } => true,
+        Body::MemberRole { role, .. } => role.role().is_none(),
+        Body::StoreGrant { role, .. } => matches!(role, StoreRoleChange::None),
+        Body::TeamMember { member, .. } => !*member,
+        _ => false,
+    }
+}
+
+/// The gate of a log entry appended to an organization in `state`.
+#[must_use]
+pub fn entry_gate(body: &Body, state: &OrgState) -> Gate {
+    if protects(body) {
+        return Gate::Protect;
+    }
+    match body {
+        Body::MemberRole { user, .. } if !state.members.contains_key(user) => Gate::Grow,
+        Body::Genesis { .. } | Body::DeviceAdd { .. } | Body::StoreCreate { .. } => Gate::Grow,
+        _ => Gate::Change,
+    }
+}
+
+/// The gate of a commit whose index is `payload`, over a store whose
+/// current index uses `current_epoch` (`None` before the first commit).
+///
+/// A commit that changes and deletes no object and moves the index to a
+/// newer epoch re-encrypts the index after a rotation, which completes a
+/// revocation. Every other commit changes the store's contents.
+#[must_use]
+pub fn commit_gate(payload: &IndexPayload, current_epoch: Option<u64>) -> Gate {
+    let reseal = payload.changed.is_empty()
+        && payload.deleted.is_empty()
+        && current_epoch.is_some_and(|epoch| payload.epoch > epoch);
+    if reseal { Gate::Protect } else { Gate::Change }
+}
+
+/// What a plan allows. An unset limit is unlimited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Members with a role who are not machine users.
+    #[serde(default)]
+    pub seats: Option<u64>,
+    /// Active devices of one user.
+    #[serde(default)]
+    pub devices_per_person: Option<u64>,
+    /// Stores that are not deleted.
+    #[serde(default)]
+    pub stores: Option<u64>,
+    /// Bytes of stored objects, every kept version included.
+    #[serde(default)]
+    pub storage_bytes: Option<u64>,
+}
+
+impl Limits {
+    /// Limits that allow nothing to grow, for a plan the catalog does not
+    /// name.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            seats: Some(0),
+            devices_per_person: Some(0),
+            stores: Some(0),
+            storage_bytes: Some(0),
+        }
+    }
+}
+
+fn count(items: usize) -> u64 {
+    u64::try_from(items).unwrap_or(u64::MAX)
+}
+
+/// The seats an organization uses: members with a role who are not among
+/// `machines`.
+#[must_use]
+pub fn seats(state: &OrgState, machines: &BTreeSet<Id>) -> u64 {
+    count(
+        state
+            .members
+            .keys()
+            .filter(|user| !machines.contains(user))
+            .count(),
+    )
+}
+
+/// The stores an organization holds that are not deleted.
+#[must_use]
+pub fn stores(state: &OrgState) -> u64 {
+    count(state.stores.values().filter(|store| !store.deleted).count())
+}
+
+/// Refuses taking another seat when `used` seats fill the plan.
+pub fn require_free_seat(limits: &Limits, used: u64) -> ApiResult<()> {
+    match limits.seats {
+        Some(limit) if used >= limit => Err(ApiError::plan_limit(format!(
+            "the plan's {limit} seats are taken"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a commit that would hold more than the plan's storage once
+/// `added` bytes join the `used` ones.
+pub fn require_storage(limits: &Limits, used: u64, added: u64) -> ApiResult<()> {
+    match limits.storage_bytes {
+        Some(limit) if added > 0 && used.saturating_add(added) > limit => Err(
+            ApiError::plan_limit(format!("the plan's {limit} bytes of storage are used")),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses creating another organization when `owned` ones reach `limit`.
+pub fn require_org_slot(limit: Option<u64>, owned: u64) -> ApiResult<()> {
+    match limit {
+        Some(limit) if owned >= limit => Err(ApiError::plan_limit(format!(
+            "an account founds at most {limit} organizations"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an entry that the plan's limits do not allow, for an
+/// organization in `state` whose machine users are `machines`.
+pub fn require_entry_within(
+    limits: &Limits,
+    body: &Body,
+    state: &OrgState,
+    machines: &BTreeSet<Id>,
+) -> ApiResult<()> {
+    match body {
+        Body::MemberRole { user, role }
+            if role.role().is_some()
+                && !state.members.contains_key(user)
+                && !machines.contains(user) =>
+        {
+            require_free_seat(limits, seats(state, machines))
+        }
+        Body::DeviceAdd { device } => match limits.devices_per_person {
+            Some(limit) if count(state.devices_of(device.user).count()) >= limit => Err(
+                ApiError::plan_limit(format!("a person holds at most {limit} devices")),
+            ),
+            _ => Ok(()),
+        },
+        Body::StoreCreate { .. } => match limits.stores {
+            Some(limit) if stores(state) >= limit => Err(ApiError::plan_limit(format!(
+                "the plan holds at most {limit} stores"
+            ))),
+            _ => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an entry in `phase` under `limits`: the phase's gate first, then
+/// the limits.
+pub fn admit_entry(
+    phase: Phase,
+    limits: &Limits,
+    body: &Body,
+    state: &OrgState,
+    machines: &BTreeSet<Id>,
+) -> ApiResult<()> {
+    phase.admit(entry_gate(body, state))?;
+    require_entry_within(limits, body, state, machines)
+}
+
+impl ApiError {
+    /// A refusal because the plan's limit is reached.
+    pub fn plan_limit(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PlanLimit, message)
+    }
+
+    /// A refusal because the subscription lapsed.
+    #[must_use]
+    pub fn plan_lapsed() -> Self {
+        Self::new(
+            ErrorCode::PlanLapsed,
+            "the subscription lapsed; the organization is read-only",
+        )
+    }
+
+    /// A refusal because the organization is disabled.
+    #[must_use]
+    pub fn plan_disabled() -> Self {
+        Self::new(
+            ErrorCode::PlanDisabled,
+            "the organization is disabled; only its data export remains",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+    use pasejo_protocol::encoding::{Bytes, Fixed, Hash};
+    use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, genesis};
+
+    use super::*;
+
+    const NOW: Millis = 1_800_000_000_000;
+
+    fn record(user: Id) -> DeviceRecord {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        DeviceRecord {
+            id: Id::random(),
+            user,
+            kind: DeviceKind::Age,
+            recipient: "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq".into(),
+            signing_key: Fixed(key.verifying_key().to_bytes()),
+            label: "laptop".into(),
+            protection: None,
+            attestation: None,
+        }
+    }
+
+    fn state() -> (OrgState, Id) {
+        let founder = Id::random();
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let envelope = genesis(
+            Id::random(),
+            "Acme",
+            record(founder),
+            Settings::default(),
+            NOW,
+            &key,
+        )
+        .unwrap();
+        (OrgLog::genesis(envelope).unwrap().state().clone(), founder)
+    }
+
+    fn lapsed(at: Millis) -> PlanRecord {
+        PlanRecord::active("team", at - 1).with_status(Status::Lapsed, at)
+    }
+
+    fn payload(changed: Vec<Id>, deleted: Vec<Id>, epoch: u64) -> IndexPayload {
+        IndexPayload {
+            store: Id::random(),
+            version: 2,
+            prev: None,
+            epoch,
+            log_head: Hash::of(b"head"),
+            time: NOW,
+            index: Bytes(vec![1]),
+            lookup_hash: None,
+            changed,
+            deleted,
+        }
+    }
+
+    #[test]
+    fn statuses_parse_their_stored_and_hyphenated_forms() {
+        for status in [Status::Active, Status::PastDue, Status::Lapsed] {
+            assert_eq!(Status::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(Status::parse("past-due"), Some(Status::PastDue));
+        assert_eq!(Status::parse("trial"), None);
+    }
+
+    #[test]
+    fn active_and_past_due_organizations_are_not_lapsed() {
+        let record = PlanRecord::active("team", NOW);
+        assert_eq!(record.phase(NOW + 365 * DAY), Phase::Active);
+        let past_due = record.with_status(Status::PastDue, NOW);
+        assert_eq!(past_due.phase(NOW + 365 * DAY), Phase::PastDue);
+        assert_eq!(past_due.lapsed_at, None);
+        assert!(!past_due.due_for_deletion(NOW + 365 * DAY));
+    }
+
+    #[test]
+    fn a_lapsed_organization_is_read_only_for_seven_days_then_disabled() {
+        let record = lapsed(NOW);
+        assert_eq!(record.lapsed_at, Some(NOW));
+        assert_eq!(record.phase(NOW), Phase::Lapsed);
+        assert_eq!(record.phase(NOW + READ_ONLY_FOR - 1), Phase::Lapsed);
+        assert_eq!(record.phase(NOW + READ_ONLY_FOR), Phase::Disabled);
+        assert_eq!(record.phase(NOW + DELETE_AFTER * 2), Phase::Disabled);
+        assert_eq!(record.disabled_from(), Some(NOW + READ_ONLY_FOR));
+    }
+
+    #[test]
+    fn data_is_due_for_deletion_thirty_days_after_the_lapse() {
+        let record = lapsed(NOW);
+        assert!(!record.due_for_deletion(NOW + DELETE_AFTER - 1));
+        assert!(record.due_for_deletion(NOW + DELETE_AFTER));
+        assert_eq!(record.deletable_from(), Some(NOW + DELETE_AFTER));
+    }
+
+    #[test]
+    fn the_lapse_clock_keeps_running_and_stops_on_payment() {
+        let record = lapsed(NOW);
+        let again = record.with_status(Status::Lapsed, NOW + DAY);
+        assert_eq!(again.lapsed_at, Some(NOW));
+        let paid = again.with_status(Status::Active, NOW + 2 * DAY);
+        assert_eq!(paid.lapsed_at, None);
+        assert_eq!(paid.phase(NOW + 40 * DAY), Phase::Active);
+        let lapsed_again = paid.with_status(Status::Lapsed, NOW + 3 * DAY);
+        assert_eq!(lapsed_again.lapsed_at, Some(NOW + 3 * DAY));
+    }
+
+    #[test]
+    fn phases_admit_their_gates() {
+        let all = [
+            Gate::Read,
+            Gate::Export,
+            Gate::Protect,
+            Gate::Grow,
+            Gate::Change,
+            Gate::Inspect,
+        ];
+        for gate in all {
+            assert!(Phase::Active.admit(gate).is_ok());
+            assert!(Phase::PastDue.admit(gate).is_ok());
+        }
+        for gate in [Gate::Read, Gate::Export, Gate::Protect, Gate::Inspect] {
+            assert!(Phase::Lapsed.admit(gate).is_ok());
+        }
+        for gate in [Gate::Grow, Gate::Change] {
+            assert_eq!(
+                Phase::Lapsed.admit(gate).unwrap_err().code,
+                ErrorCode::PlanLapsed
+            );
+        }
+        assert!(Phase::Disabled.admit(Gate::Export).is_ok());
+        for gate in all.into_iter().filter(|gate| *gate != Gate::Export) {
+            assert_eq!(
+                Phase::Disabled.admit(gate).unwrap_err().code,
+                ErrorCode::PlanDisabled
+            );
+        }
+    }
+
+    #[test]
+    fn routes_map_to_gates() {
+        assert_eq!(route_gate("GET", &["log"]), Gate::Export);
+        assert_eq!(route_gate("GET", &["recovery"]), Gate::Export);
+        assert_eq!(route_gate("GET", &["audit"]), Gate::Read);
+        assert_eq!(route_gate("GET", &["stores", "s", "keys"]), Gate::Read);
+        assert_eq!(route_gate("POST", &["stores", "s", "objects"]), Gate::Read);
+        assert_eq!(
+            route_gate("POST", &["stores", "s", "offline-reads"]),
+            Gate::Read
+        );
+        for rest in [
+            &["log"][..],
+            &["log", "proposals"],
+            &["log", "proposals", "p", "cosign"],
+            &["stores", "s", "commits"],
+        ] {
+            assert_eq!(route_gate("POST", rest), Gate::Inspect);
+        }
+        assert_eq!(
+            route_gate("PUT", &["stores", "s", "epochs", "1"]),
+            Gate::Protect
+        );
+        assert_eq!(
+            route_gate("POST", &["stores", "s", "wrappings"]),
+            Gate::Protect
+        );
+        assert_eq!(
+            route_gate("POST", &["audit", "checkpoints", "3", "cosign"]),
+            Gate::Protect
+        );
+        assert_eq!(
+            route_gate("POST", &["reviews", "r", "decisions"]),
+            Gate::Protect
+        );
+        assert_eq!(route_gate("DELETE", &["invitations", "i"]), Gate::Protect);
+        assert_eq!(route_gate("DELETE", &["scim-tokens", "t"]), Gate::Protect);
+        assert_eq!(route_gate("POST", &["enrollments"]), Gate::Grow);
+        assert_eq!(route_gate("POST", &["invitations"]), Gate::Grow);
+        assert_eq!(route_gate("POST", &["reviews"]), Gate::Change);
+        assert_eq!(route_gate("POST", &["scim-tokens"]), Gate::Change);
+        assert_eq!(route_gate("POST", &["something", "new"]), Gate::Change);
+    }
+
+    #[test]
+    fn entries_map_to_gates() {
+        let (state, founder) = state();
+        let stranger = Id::random();
+        let store = Id::random();
+        let gate = |body: Body| entry_gate(&body, &state);
+        assert_eq!(
+            gate(Body::DeviceRevoke {
+                device: Id::random()
+            }),
+            Gate::Protect
+        );
+        assert_eq!(
+            gate(Body::MemberRole {
+                user: founder,
+                role: RoleChange::None
+            }),
+            Gate::Protect
+        );
+        assert_eq!(
+            gate(Body::MemberRole {
+                user: founder,
+                role: RoleChange::Member
+            }),
+            Gate::Change
+        );
+        assert_eq!(
+            gate(Body::MemberRole {
+                user: stranger,
+                role: RoleChange::Member
+            }),
+            Gate::Grow
+        );
+        assert_eq!(
+            gate(Body::StoreGrant {
+                store,
+                principal: Principal::User(founder),
+                role: StoreRoleChange::None,
+                expires: None
+            }),
+            Gate::Protect
+        );
+        assert_eq!(
+            gate(Body::StoreGrant {
+                store,
+                principal: Principal::User(founder),
+                role: StoreRoleChange::Reader,
+                expires: None
+            }),
+            Gate::Change
+        );
+        assert_eq!(
+            gate(Body::TeamMember {
+                team: store,
+                user: founder,
+                member: false
+            }),
+            Gate::Protect
+        );
+        assert_eq!(
+            gate(Body::TeamMember {
+                team: store,
+                user: founder,
+                member: true
+            }),
+            Gate::Change
+        );
+        assert_eq!(
+            gate(Body::StoreEpoch {
+                store,
+                epoch: 1,
+                names_commit: Hash::of(b"n"),
+                data_commit: Hash::of(b"d"),
+                full: vec![],
+                names_only: vec![],
+            }),
+            Gate::Protect
+        );
+        assert_eq!(gate(Body::StoreCreate { store }), Gate::Grow);
+        assert_eq!(
+            gate(Body::DeviceAdd {
+                device: record(founder)
+            }),
+            Gate::Grow
+        );
+        assert_eq!(gate(Body::StoreDelete { store }), Gate::Change);
+        assert_eq!(gate(Body::RecoverySet { recipient: None }), Gate::Change);
+    }
+
+    #[test]
+    fn only_a_reseal_under_a_newer_epoch_is_a_protective_commit() {
+        assert_eq!(
+            commit_gate(&payload(vec![], vec![], 2), Some(1)),
+            Gate::Protect
+        );
+        assert_eq!(
+            commit_gate(&payload(vec![], vec![], 1), Some(1)),
+            Gate::Change
+        );
+        assert_eq!(commit_gate(&payload(vec![], vec![], 1), None), Gate::Change);
+        assert_eq!(
+            commit_gate(&payload(vec![Id::random()], vec![], 2), Some(1)),
+            Gate::Change
+        );
+        assert_eq!(
+            commit_gate(&payload(vec![], vec![Id::random()], 2), Some(1)),
+            Gate::Change
+        );
+    }
+
+    #[test]
+    fn seats_leave_out_machine_users() {
+        let (mut state, founder) = state();
+        let machine = Id::random();
+        state
+            .members
+            .insert(machine, pasejo_protocol::log::Role::Member);
+        assert_eq!(seats(&state, &BTreeSet::new()), 2);
+        assert_eq!(seats(&state, &BTreeSet::from([machine])), 1);
+        assert!(state.members.contains_key(&founder));
+    }
+
+    #[test]
+    fn a_full_plan_refuses_new_members_but_not_machines_or_role_changes() {
+        let (state, founder) = state();
+        let limits = Limits {
+            seats: Some(1),
+            ..Limits::default()
+        };
+        let none = BTreeSet::new();
+        let stranger = Id::random();
+        let join = Body::MemberRole {
+            user: stranger,
+            role: RoleChange::Member,
+        };
+        assert_eq!(
+            require_entry_within(&limits, &join, &state, &none)
+                .unwrap_err()
+                .code,
+            ErrorCode::PlanLimit
+        );
+        assert!(require_entry_within(&limits, &join, &state, &BTreeSet::from([stranger])).is_ok());
+        let promote = Body::MemberRole {
+            user: founder,
+            role: RoleChange::Approver,
+        };
+        assert!(require_entry_within(&limits, &promote, &state, &none).is_ok());
+        assert!(require_entry_within(&Limits::default(), &join, &state, &none).is_ok());
+    }
+
+    #[test]
+    fn device_and_store_limits_count_what_the_log_holds() {
+        let (state, founder) = state();
+        let none = BTreeSet::new();
+        let one_device = Limits {
+            devices_per_person: Some(1),
+            ..Limits::default()
+        };
+        let add = Body::DeviceAdd {
+            device: record(founder),
+        };
+        assert_eq!(
+            require_entry_within(&one_device, &add, &state, &none)
+                .unwrap_err()
+                .code,
+            ErrorCode::PlanLimit
+        );
+        let other = Body::DeviceAdd {
+            device: record(Id::random()),
+        };
+        assert!(require_entry_within(&one_device, &other, &state, &none).is_ok());
+        let no_stores = Limits {
+            stores: Some(0),
+            ..Limits::default()
+        };
+        let create = Body::StoreCreate {
+            store: Id::random(),
+        };
+        assert_eq!(
+            require_entry_within(&no_stores, &create, &state, &none)
+                .unwrap_err()
+                .code,
+            ErrorCode::PlanLimit
+        );
+    }
+
+    #[test]
+    fn storage_seats_and_organizations_refuse_at_their_limit() {
+        let limits = Limits {
+            seats: Some(2),
+            storage_bytes: Some(100),
+            ..Limits::default()
+        };
+        assert!(require_free_seat(&limits, 1).is_ok());
+        assert_eq!(
+            require_free_seat(&limits, 2).unwrap_err().code,
+            ErrorCode::PlanLimit
+        );
+        assert!(require_storage(&limits, 60, 40).is_ok());
+        assert_eq!(
+            require_storage(&limits, 60, 41).unwrap_err().code,
+            ErrorCode::PlanLimit
+        );
+        assert!(require_storage(&limits, 200, 0).is_ok());
+        assert!(require_org_slot(None, 10).is_ok());
+        assert!(require_org_slot(Some(1), 0).is_ok());
+        assert_eq!(
+            require_org_slot(Some(1), 1).unwrap_err().code,
+            ErrorCode::PlanLimit
+        );
+        assert_eq!(
+            require_free_seat(&Limits::none(), 0).unwrap_err().code,
+            ErrorCode::PlanLimit
+        );
+    }
+
+    #[test]
+    fn a_lapsed_organization_admits_removals_before_limits() {
+        let (state, founder) = state();
+        let removal = Body::MemberRole {
+            user: founder,
+            role: RoleChange::None,
+        };
+        assert!(
+            admit_entry(
+                Phase::Lapsed,
+                &Limits::none(),
+                &removal,
+                &state,
+                &BTreeSet::new()
+            )
+            .is_ok()
+        );
+        let create = Body::StoreCreate {
+            store: Id::random(),
+        };
+        assert_eq!(
+            admit_entry(
+                Phase::Lapsed,
+                &Limits::default(),
+                &create,
+                &state,
+                &BTreeSet::new()
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::PlanLapsed
+        );
+    }
+}

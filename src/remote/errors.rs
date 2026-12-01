@@ -32,6 +32,9 @@ pub fn message(error: &Error) -> String {
             ErrorCode::Rejected => i18n::error_remote_rejected(),
             ErrorCode::RateLimited | ErrorCode::Locked => i18n::error_remote_rate_limited(),
             ErrorCode::TooLarge => i18n::error_remote_too_large(),
+            ErrorCode::PlanLimit => i18n::error_remote_plan_limit(),
+            ErrorCode::PlanLapsed => i18n::error_remote_plan_lapsed(),
+            ErrorCode::PlanDisabled => i18n::error_remote_plan_disabled(),
             ErrorCode::AccessDenied => i18n::error_remote_login_denied(),
             ErrorCode::BadRequest | ErrorCode::AuthorizationPending | ErrorCode::SlowDown => {
                 i18n::error_remote_bad_request()
@@ -122,6 +125,20 @@ mod tests {
             "{}",
             message(&refused)
         );
+        for (code, english) in [
+            (ErrorCode::PlanLimit, "plan allows no more"),
+            (ErrorCode::PlanLapsed, "subscription lapsed"),
+            (ErrorCode::PlanDisabled, "is disabled"),
+        ] {
+            let error = Error::Api {
+                status: 402,
+                code: Some(code),
+                message: "detail".into(),
+                current_version: None,
+                policy: None,
+            };
+            assert!(message(&error).contains(english), "{}", message(&error));
+        }
         let chained = Err::<(), _>(Error::Verification("index hash".into()))
             .localized()
             .unwrap_err();

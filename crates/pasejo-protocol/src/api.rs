@@ -77,6 +77,14 @@ pub enum ErrorCode {
     /// An organization policy forbids the request; `ErrorBody::policy`
     /// names the key.
     Policy,
+    /// The organization's plan does not allow more: seats, devices,
+    /// stores, storage or organizations.
+    PlanLimit,
+    /// The organization's subscription lapsed: it is read-only except for
+    /// writes that protect what it holds.
+    PlanLapsed,
+    /// The organization is disabled: only its data export remains.
+    PlanDisabled,
 }
 
 impl ErrorCode {
@@ -92,6 +100,7 @@ impl ErrorCode {
             Self::Unauthorized | Self::InvalidProof => 401,
             Self::Forbidden | Self::PendingDevice | Self::Policy => 403,
             Self::NotFound | Self::UnknownOrg | Self::UnknownStore => 404,
+            Self::PlanLimit | Self::PlanLapsed | Self::PlanDisabled => 402,
             Self::Conflict => 409,
             Self::TooLarge => 413,
             Self::Locked => 423,
@@ -595,6 +604,46 @@ pub struct ReviewDecision {
     pub decision: Decision,
 }
 
+/// A new invitation; its token is shown only here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationCreated {
+    pub id: Id,
+    pub token: String,
+    pub expires: Millis,
+}
+
+/// An invitation as an organization admin sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvitationInfo {
+    pub id: Id,
+    pub created_by: Id,
+    pub created: Millis,
+    pub expires: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<Id>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitations {
+    pub invitations: Vec<InvitationInfo>,
+}
+
+/// `POST /v1/invitations/redeem`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedeemInvitation {
+    pub token: String,
+}
+
+/// The organization a redeemed invitation asks to join.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redeemed {
+    pub org: Id,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScimTokenCreated {
     pub id: Id,
@@ -708,6 +757,18 @@ mod tests {
         assert_eq!(ErrorCode::InvalidProof.status(), 401);
         assert_eq!(ErrorCode::PendingDevice.status(), 403);
         assert_eq!(ErrorCode::RateLimited.status(), 429);
+    }
+
+    #[test]
+    fn plan_refusals_answer_402_in_snake_case() {
+        for (code, text) in [
+            (ErrorCode::PlanLimit, "plan_limit"),
+            (ErrorCode::PlanLapsed, "plan_lapsed"),
+            (ErrorCode::PlanDisabled, "plan_disabled"),
+        ] {
+            assert_eq!(code.status(), 402);
+            assert_eq!(serde_json::to_value(code).unwrap(), text);
+        }
     }
 
     #[test]

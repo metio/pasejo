@@ -14,6 +14,7 @@ mod audit;
 mod log;
 mod members;
 pub mod passkeys;
+pub mod plans;
 mod reviews;
 mod scim;
 mod webhooks;
