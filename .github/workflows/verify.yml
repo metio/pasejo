@@ -219,6 +219,26 @@ jobs:
           echo "Replaying traces of seed ${seed}"
           crates/pasejo-mobile/model/traces.sh device "${RUNNER_TEMP}/device-traces" "${seed}" 100
           PASEJO_DEVICE_TRACES="${RUNNER_TEMP}/device-traces" cargo test --package pasejo-server --test device_model
+  # RustSec advisories, banned crates, licences and sources, as deny.toml
+  # configures them, for the workspace and for pasejo-git with its own
+  # Cargo.lock. The scheduled Advisories workflow runs the advisory check on
+  # main every day, since new advisories appear without a change here.
+  dependencies:
+    name: Dependency checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        with:
+          registries: github:metio/toolchains
+      - name: Check the workspace
+        run: cargo deny --locked check
+      - name: Check the Git sync library
+        run: cargo deny --manifest-path crates/pasejo-git/Cargo.toml --locked check
   # pasejo-git sits outside the workspace with its own Cargo.lock, so the
   # workspace jobs never build it. Its SSH tests run the runner's git.
   git:
@@ -435,7 +455,7 @@ jobs:
           if-no-files-found: ignore
   verify:
     name: Verify
-    needs: [check, server, wasm, git, container, build, windows-e2e, web-extension-e2e]
+    needs: [check, server, wasm, git, dependencies, container, build, windows-e2e, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+
+# Checks main against the RustSec advisory database every day, so an advisory
+# published for a dependency fails a run even when nothing changed here. Pull
+# requests run the same check in the Verify workflow.
+name: Advisories
+on:
+  schedule:
+    - cron: 17 5 * * *
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+jobs:
+  advisories:
+    name: RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        with:
+          registries: github:metio/toolchains
+      - name: Check the workspace
+        run: cargo deny --locked check advisories
+      - name: Check the Git sync library
+        run: cargo deny --manifest-path crates/pasejo-git/Cargo.toml --locked check advisories
