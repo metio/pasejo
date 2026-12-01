@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "pasejo-server-workers"
+description = "The Cloudflare Workers backend of pasejo-server: the front Worker, the account and organization Durable Objects and the D1 directory"
+version.workspace = true
+authors = ["Sebastian Hoß <seb@xn--ho-hia.de>"]
+license = "AGPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# The cdylib is the Worker that worker-build packages; the rlib lets the
+# storage over SQLite be tested natively.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = { version = "1.0.100" }
+pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
+pasejo-server-core = { path = "../pasejo-server-core" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150" }
+
+# The Workers runtime exists only on wasm32-unknown-unknown; natively the
+# crate builds its storage alone, over any SQLite connection.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { version = "0.3.107" }
+wasm-bindgen = { version = "0.2.130" }
+worker = { version = "0.9.0", features = ["d1"] }
+
+[dev-dependencies]
+futures = { version = "0.3.31", default-features = false, features = ["executor"] }
+pasejo-protocol = { path = "../pasejo-protocol", features = ["testing"] }
+# The same libsqlite3-sys as sqlx, which links SQLite once per build.
+rusqlite = { version = "0.32.1", features = ["bundled"] }
