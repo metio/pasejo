@@ -295,7 +295,7 @@ where
         &Fetch::Everything,
         None,
         f,
-        |_| Ok(()),
+        |_, _| Ok(()),
     )
 }
 
@@ -310,9 +310,15 @@ pub fn with_store_fetching<F, T>(
 where
     F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
 {
-    with_store_fetching_then(configuration, store_name, offline, fetch, None, f, |_| {
-        Ok(())
-    })
+    with_store_fetching_then(
+        configuration,
+        store_name,
+        offline,
+        fetch,
+        None,
+        f,
+        |_, _| Ok(()),
+    )
 }
 
 /// [`with_store_fetching`] for `action`, which the organization's policy
@@ -335,13 +341,15 @@ where
         fetch,
         Some(action),
         f,
-        |_| Ok(()),
+        |_, _| Ok(()),
     )
 }
 
 /// [`with_store_fetching`] with a `then` callback that runs after the store
 /// is written and before the push hooks, so output appears between the
-/// pull-hook and push-hook logs. `then` runs whatever the [`StoreMutation`].
+/// pull-hook and push-hook logs. `then` runs whatever the [`StoreMutation`]
+/// and receives the opened remote store, whose policy caps the clipboard
+/// timeout.
 pub fn with_store_fetching_then<F, P, T>(
     configuration: &Configuration,
     store_name: Option<&String>,
@@ -353,7 +361,7 @@ pub fn with_store_fetching_then<F, P, T>(
 ) -> Result<T>
 where
     F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
-    P: FnOnce(&T) -> Result<()>,
+    P: FnOnce(&T, Option<&Opened>) -> Result<()>,
 {
     // The lock acquired by `open` is held across pull → decrypt → mutate →
     // persist so concurrent invocations cannot both read the same store
@@ -375,7 +383,7 @@ where
         persist(registration, &mut remote, &store)?;
     }
     drop(lock);
-    then(&value)?;
+    then(&value, remote.as_deref())?;
     if matches!(mutation, StoreMutation::Modified) {
         push(hooks.as_ref())?;
     }

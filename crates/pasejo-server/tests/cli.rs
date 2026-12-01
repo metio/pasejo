@@ -1689,6 +1689,18 @@ async fn organization_policies_refuse_copies_and_exports_of_remote_stores_only()
     );
     let otp = alice.fails(&["otp", "show", "missing", "--clip"]);
     assert!(otp.contains("clipboard"), "{otp}");
+    let generated = alice.fails(&["secret", "generate", "web/new", "--clip"]);
+    assert!(
+        generated.contains(
+            "acme does not allow copying secrets to the clipboard. An admin set this in log entry"
+        ),
+        "{generated}"
+    );
+    let unwritten = alice.fails(&["secret", "show", "web/new"]);
+    assert!(
+        unwritten.contains("No secret found at 'web/new'"),
+        "{unwritten}"
+    );
     for args in [
         &["export", "bitwarden"][..],
         &["store", "decrypt", "--yes-i-know"][..],
