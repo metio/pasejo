@@ -12,6 +12,7 @@ mod common;
 use std::sync::Arc;
 
 use common::Harness;
+use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{Laptop, Phone, REDIRECT, approve, laptop, phone, sign_in, sync};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
@@ -489,6 +490,94 @@ async fn a_redirect_of_another_sign_in_is_refused() {
     let error = sync(|| phone.device.finish_sign_in(redirect)).unwrap_err();
     assert!(matches!(error, MobileError::Verification { .. }), "{error}");
     assert!(!phone.device.signed_in());
+}
+
+/// Alice founds an organization from a laptop on a server that signs in
+/// with passkeys only, then signs her phone in through the app flow with
+/// the same passkey, enrolls it and opens the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
+    let harness = Harness::start_with(common::passkeys::options()).await;
+    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let alice = passkey_laptop(&harness, &mut authenticator).await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "Work")).unwrap();
+    let mut changes = Changes::default();
+    changes
+        .secrets
+        .insert("example".into(), Some("hunter2\nuser: alice".into()));
+    sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+
+    let phone = phone(&harness);
+    let info = sync(|| phone.device.connect(None)).unwrap();
+    assert!(info.passkeys && !info.oidc, "{info:?}");
+    let url = phone.device.start_sign_in(REDIRECT.into());
+    let flow = harness.passkey_flow(&url).await;
+    let finished: serde_json::Value = harness
+        .passkey_sign_in(&mut authenticator, Some(&flow))
+        .await
+        .ok();
+    let redirect = finished["next"]["redirect"]["location"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no redirect in {finished}"))
+        .to_owned();
+    assert!(redirect.starts_with(REDIRECT), "{redirect}");
+    sync(|| phone.device.finish_sign_in(redirect)).unwrap();
+    assert!(phone.device.signed_in());
+
+    let genesis = log.genesis_hash().to_string();
+    let enrollment = sync(|| phone.device.join(org.to_string(), genesis)).unwrap();
+    assert!(enrollment.pending && !enrollment.active);
+    approve(&alice, &mut log, &phone);
+    sync(|| phone.device.unlock(Arc::clone(&phone.agreement))).unwrap();
+    let store = phone.device.stores()[0].id.clone();
+    let value = sync(|| phone.device.reveal(store, "example".into())).unwrap();
+    assert!(value.starts_with("hunter2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_provider_server_reports_no_passkeys() {
+    let harness = Harness::start().await;
+    let info = sync(|| phone(&harness).device.connect(None)).unwrap();
+    assert!(info.oidc && !info.passkeys, "{info:?}");
+}
+
+/// A laptop signed in through the device grant, signing up with a new
+/// passkey of `authenticator`.
+async fn passkey_laptop(harness: &Harness, authenticator: &mut Authenticator) -> Laptop {
+    let identity = age::x25519::Identity::generate();
+    let mut client = pasejo_client::Client::new(
+        &harness.url,
+        pasejo_client::DeviceIdentity {
+            id: Id::random(),
+            signer: Arc::new(ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng)),
+            kind: pasejo_protocol::device::DeviceKind::Age,
+            recipient: identity.to_public().to_string(),
+            label: "laptop".into(),
+            protection: None,
+            attestation: None,
+        },
+        common::phones::clock(harness),
+        std::time::Duration::from_secs(20),
+    );
+    let authorization = sync(|| client.start_login()).unwrap();
+    let approval = harness
+        .passkey_approval(
+            authenticator,
+            &authorization.verification_uri_complete,
+            "Alice",
+        )
+        .await;
+    assert_eq!(
+        harness.approve(&approval, "approve").await.status,
+        reqwest::StatusCode::OK
+    );
+    assert!(matches!(
+        sync(|| client.poll_login(&authorization)).unwrap(),
+        pasejo_client::session::Poll::Done(_)
+    ));
+    Laptop { client, identity }
 }
 
 #[tokio::test(flavor = "multi_thread")]
