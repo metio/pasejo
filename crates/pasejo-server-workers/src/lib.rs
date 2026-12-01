@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The Cloudflare Workers backend of the pasejo server.
+//!
+//! Every organization lives in one Durable Object and every account in
+//! another; a D1 database holds the directory of organizations. The
+//! storage of each is written over a synchronous SQLite [`sql::Connection`],
+//! which is a Durable Object's `ctx.storage.sql` inside workerd and an
+//! in-memory SQLite database in the native tests. The Worker and its
+//! objects are built for `wasm32-unknown-unknown` only.
+
+// Storage errors are the documented failures of every trait method.
+#![allow(clippy::missing_errors_doc)]
+// The storage traits are `async`, and these implementations answer
+// synchronously on purpose: a Durable Object's request must not yield
+// between the statements of one call. Their futures hold the connection,
+// which over JavaScript values is not `Send`, and the traits ask for none.
+#![allow(clippy::unused_async_trait_impl, clippy::future_not_send)]
+
+pub mod account;
+pub mod directory;
+#[cfg(test)]
+mod memory;
+pub mod organization;
+pub mod schema;
+pub mod sql;
+
+pub use self::account::AccountDatabase;
+pub use self::directory::DirectoryDatabase;
+pub use self::organization::OrganizationDatabase;
