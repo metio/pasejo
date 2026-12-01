@@ -62,6 +62,9 @@ pub const fn code_label(code: ErrorCode) -> &'static str {
         ErrorCode::Unavailable => "unavailable",
         ErrorCode::Internal => "internal",
         ErrorCode::Policy => "policy",
+        ErrorCode::PlanLimit => "plan_limit",
+        ErrorCode::PlanLapsed => "plan_lapsed",
+        ErrorCode::PlanDisabled => "plan_disabled",
     }
 }
 
@@ -141,6 +144,9 @@ mod tests {
             ErrorCode::Unavailable,
             ErrorCode::Internal,
             ErrorCode::Policy,
+            ErrorCode::PlanLimit,
+            ErrorCode::PlanLapsed,
+            ErrorCode::PlanDisabled,
         ] {
             assert_eq!(
                 serde_json::to_value(code).unwrap(),

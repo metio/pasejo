@@ -491,6 +491,9 @@ pub struct Ceremony {
     /// The browser sign-in the ceremony continues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
+    /// The invitation token a sign-up redeems.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<String>,
     /// The encoded `webauthn_rp` server state.
     pub state: String,
 }
@@ -737,6 +740,7 @@ mod tests {
             user: None,
             name: None,
             flow: None,
+            invitation: None,
             state: b64(b"state"),
         };
         assert_eq!(ceremony.state(CeremonyKind::SignIn, 99).unwrap(), b"state");
