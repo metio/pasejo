@@ -33,7 +33,7 @@ concurrency:
 jobs:
   breto:
     name: Breto
-    uses: metio/ci/.github/workflows/warm-cache.yml@80ff6eac4799dd37597b7c3f94879c0b7c44d53b # unreleased
+    uses: metio/ci/.github/workflows/warm-cache.yml@4c9199e7b8e721e5d3e519c48debc382e5c75cce # 2026.12.1220427
     with:
       # The server, model, dependencies and git jobs, and web-extension-e2e.
       combinations: |
