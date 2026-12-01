@@ -26,6 +26,14 @@ fn write_secret(directory: &Path, name: &str, plaintext: &str) {
     .unwrap();
 }
 
+/// A secret name with quotes, spaces and a leading dash in its last
+/// component. Windows forbids `"` in file names, so a store there cannot hold
+/// a file of that name and the case uses single quotes only.
+#[cfg(not(windows))]
+const ODD_NAME: &str = "work/it's \"quoted\" -now";
+#[cfg(windows)]
+const ODD_NAME: &str = "work/it's 'quoted' -now";
+
 fn scaffold() -> StoreScaffold {
     StoreScaffold::new().store("target").identity().recipient()
 }
@@ -42,7 +50,7 @@ fn imports_a_passage_store_with_its_recipients() {
     )
     .unwrap();
     write_secret(&source, "email", "hunter2\nlogin: alice\n");
-    write_secret(&source, "work/it's \"quoted\" -now", "pw2\n\nnotes\n");
+    write_secret(&source, ODD_NAME, "pw2\n\nnotes\n");
     write_secret(&source, "team/shared", "pw3\n");
     fs::write(source.join("team/.age-recipients"), format!("{other}\n")).unwrap();
     write_secret(&source, ".git/ignored", "never\n");
@@ -67,14 +75,14 @@ fn imports_a_passage_store_with_its_recipients() {
         .args(["secret", "list"])
         .assert()
         .success()
-        .stdout("email\nteam/shared\nwork/it's \"quoted\" -now\n");
+        .stdout(format!("email\nteam/shared\n{ODD_NAME}\n"));
     pasejo(&world.config)
         .args(["secret", "show", "email"])
         .assert()
         .success()
         .stdout("hunter2\nlogin: alice\n");
     pasejo(&world.config)
-        .args(["secret", "show", "work/it's \"quoted\" -now"])
+        .args(["secret", "show", ODD_NAME])
         .assert()
         .success()
         .stdout("pw2\n\nnotes\n");
