@@ -98,6 +98,39 @@ impl Changes {
             && self.settings.is_none()
             && self.rewrite.is_empty()
     }
+
+    /// Every entry the changes touch, under the name it has before them;
+    /// a rename touches both its names.
+    #[must_use]
+    pub fn touched(&self) -> Vec<(Kind, String)> {
+        let mut names: Vec<(Kind, String)> = self
+            .secrets
+            .keys()
+            .map(|name| (Kind::Secret, name.clone()))
+            .chain(self.otp.keys().map(|name| (Kind::Otp, name.clone())))
+            .collect();
+        for (kind, from, to) in &self.renames {
+            names.push((*kind, from.clone()));
+            names.push((*kind, to.clone()));
+        }
+        names
+    }
+}
+
+/// The first entry `changes` touch that changed between `old` and `fresh`.
+///
+/// Reapplying the changes on `fresh` would overwrite that writer's change,
+/// so callers refuse instead. An entry created or removed in between counts
+/// as changed.
+#[must_use]
+pub fn concurrent_change(
+    old: &Snapshot,
+    fresh: &Snapshot,
+    changes: &Changes,
+) -> Option<(Kind, String)> {
+    changes.touched().into_iter().find(|(kind, name)| {
+        entries(&old.plain, *kind).get(name) != entries(&fresh.plain, *kind).get(name)
+    })
 }
 
 /// The lookup text of a secret: its lookup and policy fields, one per line.
