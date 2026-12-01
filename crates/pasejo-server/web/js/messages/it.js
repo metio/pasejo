@@ -167,6 +167,7 @@ export default {
   "forbidden": "Non puoi vedere questo contenuto.",
   "plan-limit": "Il piano dell'organizzazione non consente di più. Un amministratore può cambiare il piano.",
   "plan-lapsed": "L'abbonamento dell'organizzazione è scaduto. È in sola lettura finché non viene pagato di nuovo.",
+  "plan-lapsed-limit": "L'abbonamento dell'organizzazione è scaduto e le modifiche di voci esistenti di oggi sono esaurite. Altre saranno possibili domani, o appena verrà pagato di nuovo.",
   "plan-disabled": "L'organizzazione è disattivata perché il suo abbonamento è scaduto. Resta solo l'esportazione dei dati.",
   "bg-title": "Accesso di emergenza",
   "bg-intro": "Per gli operatori del server quando il single sign-on non è disponibile. L'account può sospendere utenti, terminare sessioni e aprire una finestra di accesso di emergenza, ma non può leggere segreti, nomi né il registro dei membri. Ogni uso viene registrato.",

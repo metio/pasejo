@@ -59,6 +59,7 @@ pub trait PlanStorage {
 
     /// Deletes everything `org` holds: its log, stores, objects,
     /// wrappings, enrollments, join requests, proposals, reviews, SCIM
-    /// state, audit chain, invitations and plan record, atomically.
+    /// state, audit chain, invitations, plan record and daily allowances,
+    /// atomically.
     async fn delete_org(&self, org: Id) -> StorageResult<()>;
 }

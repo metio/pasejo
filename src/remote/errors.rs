@@ -34,6 +34,7 @@ pub fn message(error: &Error) -> String {
             ErrorCode::TooLarge => i18n::error_remote_too_large(),
             ErrorCode::PlanLimit => i18n::error_remote_plan_limit(),
             ErrorCode::PlanLapsed => i18n::error_remote_plan_lapsed(),
+            ErrorCode::PlanLapsedLimit => i18n::error_remote_plan_lapsed_limit(),
             ErrorCode::PlanDisabled => i18n::error_remote_plan_disabled(),
             ErrorCode::AccessDenied => i18n::error_remote_login_denied(),
             ErrorCode::BadRequest | ErrorCode::AuthorizationPending | ErrorCode::SlowDown => {
@@ -129,6 +130,7 @@ mod tests {
             (ErrorCode::PlanLimit, "plan allows no more"),
             (ErrorCode::PlanLapsed, "subscription lapsed"),
             (ErrorCode::PlanDisabled, "is disabled"),
+            (ErrorCode::PlanLapsedLimit, "used up"),
         ] {
             let error = Error::Api {
                 status: 402,

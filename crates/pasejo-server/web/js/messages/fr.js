@@ -167,6 +167,7 @@ export default {
   "forbidden": "Vous n'êtes pas autorisé à voir ceci.",
   "plan-limit": "Le forfait de l'organisation n'en permet pas davantage. Un administrateur peut changer de forfait.",
   "plan-lapsed": "L'abonnement de l'organisation a expiré. Elle est en lecture seule jusqu'à un nouveau paiement.",
+  "plan-lapsed-limit": "L'abonnement de l'organisation a expiré et les modifications d'entrées existantes du jour sont épuisées. D'autres seront possibles demain, ou dès un nouveau paiement.",
   "plan-disabled": "L'organisation est désactivée car son abonnement a expiré. Seule l'exportation de ses données reste possible.",
   "bg-title": "Accès d'urgence",
   "bg-intro": "Pour les exploitants du serveur lorsque l'authentification unique n'est pas disponible. Le compte peut suspendre des utilisateurs, mettre fin à des sessions et ouvrir une fenêtre de connexion d'urgence, mais il ne peut lire ni les secrets, ni les noms, ni le journal des membres. Chaque utilisation est auditée.",

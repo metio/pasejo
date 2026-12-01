@@ -2527,3 +2527,64 @@ async fn invitations_bring_people_in_until_the_plan_is_full_or_lapsed() {
     // Reads go on while the organization is lapsed.
     alice.ok(&["org", "invitation", "list"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hotp_codes_advance_while_lapsed_up_to_the_daily_allowance() {
+    let harness = Harness::start_with(Options {
+        extra:
+            "[plans]\ndefault = \"team\"\nlapsed_replacements_per_day = 2\n[plans.catalog.team]\n"
+                .into(),
+        ..Options::default()
+    })
+    .await;
+    let (alice, org, _) = founder(&harness).await;
+    alice.ok(&[
+        "otp",
+        "add",
+        "bank",
+        "--type",
+        "hotp",
+        "--secret",
+        "JBSWY3DPEHPK3PXP",
+    ]);
+    pasejo_server::plans::set_plan(
+        &harness.state,
+        org.parse().unwrap(),
+        None,
+        Some(pasejo_server_core::plans::Status::Lapsed),
+    )
+    .await
+    .unwrap();
+
+    let first = alice.ok(&["otp", "show", "bank"]).stdout;
+    let second = alice.ok(&["otp", "show", "bank"]).stdout;
+    assert_ne!(first, second, "the counter advanced");
+    let added = alice.fails(&["otp", "add", "mail", "--secret", "JBSWY3DPEHPK3PXP"]);
+    assert!(
+        added.contains("updating existing entries one at a time"),
+        "{added}"
+    );
+    let spent = alice.fails(&["otp", "show", "bank"]);
+    assert!(
+        spent.contains("today's updates of existing entries are used up"),
+        "{spent}"
+    );
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["otp", "show", "bank"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german
+            .all()
+            .contains("die heutigen Änderungen bestehender Einträge sind aufgebraucht"),
+        "{}",
+        german.all()
+    );
+}

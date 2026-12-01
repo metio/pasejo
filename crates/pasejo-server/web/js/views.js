@@ -160,7 +160,7 @@ function tabs(t, current, onSelect) {
   );
 }
 
-const PLAN_ERRORS = new Set(["plan_limit", "plan_lapsed", "plan_disabled"]);
+const PLAN_ERRORS = new Set(["plan_limit", "plan_lapsed", "plan_disabled", "plan_lapsed_limit"]);
 
 const VERIFICATION_ERRORS = new Set(["ProtocolError", "Rejection", "EncodingError", "DecryptionError"]);
 
@@ -173,7 +173,7 @@ export function errorText(t, error) {
     return t("policy-forbidden", { policy: error.policy });
   }
   if (PLAN_ERRORS.has(error.code)) {
-    return t(error.code.replace("_", "-"));
+    return t(error.code.replaceAll("_", "-"));
   }
   if (error.status === 403) {
     return t("forbidden");

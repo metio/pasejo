@@ -3,7 +3,7 @@
 
 use futures::future::join_all;
 use pasejo_protocol::api::Commit;
-use pasejo_server_core::storage::{LogStorage, MemberStorage, NewOrg, NewUser};
+use pasejo_server_core::storage::{DailyAllowance, LogStorage, MemberStorage, NewOrg, NewUser};
 
 use super::*;
 use crate::memory::{Memory, ready};
@@ -64,6 +64,7 @@ fn plan(store: Id, expected: u64, commit: &Commit, now: Millis) -> CommitPlan<'_
         version: expected + 1,
         commit,
         now,
+        allowance: None,
     }
 }
 
@@ -115,6 +116,48 @@ fn concurrent_appends_at_one_sequence_number_admit_exactly_one() {
     assert_eq!(
         ready(db.log_after(org, Some(0))).unwrap(),
         vec![envelope(1)]
+    );
+}
+
+#[test]
+fn a_spent_daily_allowance_refuses_the_commit_and_writes_nothing() {
+    let (db, org, store) = founded();
+    let allowance = Some(DailyAllowance {
+        org,
+        day: 3,
+        limit: 1,
+    });
+    let first = commit(1, vec![object(Id::random(), 1)]);
+    let second = commit(2, vec![object(Id::random(), 1)]);
+    let third = commit(3, vec![object(Id::random(), 1)]);
+    assert_eq!(
+        ready(db.commit(CommitPlan {
+            allowance,
+            ..plan(store, 0, &first, 10)
+        }))
+        .unwrap(),
+        CommitOutcome::Written
+    );
+    assert_eq!(
+        ready(db.commit(CommitPlan {
+            allowance,
+            ..plan(store, 1, &second, 11)
+        }))
+        .unwrap(),
+        CommitOutcome::AllowanceSpent
+    );
+    // The next day counts afresh.
+    assert_eq!(
+        ready(db.commit(CommitPlan {
+            allowance: Some(DailyAllowance {
+                org,
+                day: 4,
+                limit: 1,
+            }),
+            ..plan(store, 1, &third, 12)
+        }))
+        .unwrap(),
+        CommitOutcome::Written
     );
 }
 

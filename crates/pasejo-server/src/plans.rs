@@ -13,9 +13,10 @@ use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::log::{Body, Entry, OrgLog};
 use pasejo_protocol::store::IndexPayload;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::plans::{self, Limits, Phase, PlanRecord};
-use pasejo_server_core::storage::Directory;
+use pasejo_server_core::plans::{self, Gate, Limits, Phase, PlanRecord};
 use pasejo_server_core::storage::plans::PlanStorage;
+use pasejo_server_core::storage::{DailyAllowance, Directory, OrgStorage};
+use pasejo_server_core::stores;
 
 use crate::audit::{self, Event};
 use crate::error::{ApiError, ApiResult};
@@ -136,8 +137,12 @@ pub async fn admit_entry(state: &AppState, log: &OrgLog, body: &Body) -> ApiResu
     )
 }
 
-/// Refuses a commit with index `payload` and `added` bytes of objects to a
-/// store of `org` whose current index uses `current_epoch`.
+/// Refuses a commit with index `payload` and `added` bytes of objects to
+/// `store` of `org` whose current index uses `current_epoch`.
+///
+/// A lapsed organization's commit that replaces one existing object passes
+/// with the daily allowance it draws on, which the commit's transaction
+/// counts; every other admitted commit answers `None`.
 ///
 /// # Errors
 ///
@@ -146,19 +151,36 @@ pub async fn admit_entry(state: &AppState, log: &OrgLog, body: &Body) -> ApiResu
 pub async fn admit_commit(
     state: &AppState,
     org: Id,
+    store: Id,
     payload: &IndexPayload,
     current_epoch: Option<u64>,
     added: u64,
-) -> ApiResult<()> {
+) -> ApiResult<Option<DailyAllowance>> {
     let standing = standing(state, org).await?;
-    standing
-        .phase
-        .admit(plans::commit_gate(payload, current_epoch))?;
+    let gate = plans::commit_gate(payload, current_epoch);
+    let allowance = if standing.phase == Phase::Lapsed && gate == Gate::Change {
+        let limit = state.config.plans.lapsed_replacements_per_day;
+        let existing = match plans::replaced_object(payload) {
+            Some(_) if limit > 0 => {
+                stores::existing_at(&state.db.index_versions(store).await?, Millis::MAX)?
+            }
+            _ => BTreeSet::new(),
+        };
+        plans::admit_lapsed_replacement(payload, &existing, limit)?;
+        Some(DailyAllowance {
+            org,
+            day: plans::day_of(state.now()),
+            limit,
+        })
+    } else {
+        standing.phase.admit(gate)?;
+        None
+    };
     if standing.limits.storage_bytes.is_some() {
         let used = state.db.storage_bytes(org).await?;
         plans::require_storage(&standing.limits, used, added)?;
     }
-    Ok(())
+    Ok(allowance)
 }
 
 /// The user who founded `log`'s organization.

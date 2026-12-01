@@ -167,6 +167,7 @@ export default {
   "forbidden": "No puedes ver esto.",
   "plan-limit": "El plan de la organización no permite más. Un administrador puede cambiar el plan.",
   "plan-lapsed": "La suscripción de la organización ha caducado. Es de solo lectura hasta que se vuelva a pagar.",
+  "plan-lapsed-limit": "La suscripción de la organización ha caducado y se han agotado las modificaciones de entradas existentes de hoy. Mañana habrá más, o en cuanto se vuelva a pagar.",
   "plan-disabled": "La organización está desactivada porque su suscripción caducó. Solo queda la exportación de sus datos.",
   "bg-title": "Acceso de emergencia",
   "bg-intro": "Para los operadores del servidor mientras el inicio de sesión único no está disponible. La cuenta puede suspender usuarios, terminar sesiones y abrir una ventana de inicio de sesión de emergencia, pero no puede leer secretos, nombres ni el registro de miembros. Cada uso queda auditado.",

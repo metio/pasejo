@@ -65,6 +65,7 @@ impl Db {
             version,
             commit,
             now,
+            allowance,
         } = plan;
         let mut transaction = self.begin().await?;
         let moved = sqlx::query(self.sql("UPDATE stores SET version = $1, index_hash = $2, lookup = $3 WHERE id = $4 AND version = $5"))
@@ -78,6 +79,24 @@ impl Db {
             .rows_affected();
         if moved == 0 {
             return Ok(CommitOutcome::VersionMoved);
+        }
+        if let Some(allowance) = allowance {
+            // Only the current day's count matters, so earlier days go.
+            sqlx::query(self.sql("DELETE FROM daily_allowances WHERE org = $1 AND day < $2"))
+                .bind(allowance.org.to_string())
+                .bind(to_i64(allowance.day))
+                .execute(&mut *transaction)
+                .await?;
+            let counted = sqlx::query(self.sql("INSERT INTO daily_allowances (org, day, used) VALUES ($1, $2, 1) ON CONFLICT (org, day) DO UPDATE SET used = daily_allowances.used + 1 WHERE daily_allowances.used < $3"))
+                .bind(allowance.org.to_string())
+                .bind(to_i64(allowance.day))
+                .bind(to_i64(allowance.limit))
+                .execute(&mut *transaction)
+                .await?
+                .rows_affected();
+            if counted == 0 {
+                return Ok(CommitOutcome::AllowanceSpent);
+            }
         }
         for object in &commit.objects {
             let latest =

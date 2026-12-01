@@ -58,6 +58,7 @@ const DELETE_ORG: &[&str] = &[
     "DELETE FROM scim_groups WHERE org = $1",
     "DELETE FROM invitations WHERE org = $1",
     "DELETE FROM plans WHERE org = $1",
+    "DELETE FROM daily_allowances WHERE org = $1",
     "DELETE FROM audit_events WHERE chain = $1",
     "DELETE FROM audit_heads WHERE chain = $1",
     "DELETE FROM checkpoints WHERE chain = $1",

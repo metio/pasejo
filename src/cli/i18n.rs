@@ -1542,6 +1542,10 @@ fl_string!(error_remote_outdated, "error-remote-outdated");
 fl_string!(error_remote_policy, "error-remote-policy", policy);
 fl_string!(error_remote_plan_limit, "error-remote-plan-limit");
 fl_string!(error_remote_plan_lapsed, "error-remote-plan-lapsed");
+fl_string!(
+    error_remote_plan_lapsed_limit,
+    "error-remote-plan-lapsed-limit"
+);
 fl_string!(error_remote_plan_disabled, "error-remote-plan-disabled");
 fl_string!(
     error_remote_invitation_other_org,
