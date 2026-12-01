@@ -288,6 +288,7 @@ pub struct ExpiryCutoffs {
     pub device_grants: Millis,
     pub flows: Millis,
     pub web_logins: Millis,
+    pub app_logins: Millis,
     pub sessions: Millis,
 }
 
@@ -301,6 +302,7 @@ impl ExpiryCutoffs {
             device_grants: now.saturating_sub(3_600_000),
             flows: now.saturating_sub(3_600_000),
             web_logins: now,
+            app_logins: now,
             sessions: now.saturating_sub(86_400_000),
         }
     }
@@ -470,6 +472,7 @@ mod tests {
                 device_grants: now - 3_600_000,
                 flows: now - 3_600_000,
                 web_logins: now,
+                app_logins: now,
                 sessions: now - 86_400_000,
             }
         );

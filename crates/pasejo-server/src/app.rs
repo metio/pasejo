@@ -302,7 +302,8 @@ async fn wrap(State(state): State<AppState>, mut request: Request, next: Next) -
     response
 }
 
-/// Deletes expired nonces, grants, sign-in flows, cookies and sessions.
+/// Deletes expired nonces, grants, sign-in flows, cookies, app sign-ins and
+/// sessions.
 ///
 /// # Errors
 ///

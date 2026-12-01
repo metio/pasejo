@@ -489,7 +489,7 @@ impl AccountStorage for Db {
     }
 
     async fn prune_expired(&self, cutoffs: ExpiryCutoffs) -> StorageResult<()> {
-        let statements: [(&'static str, Millis); 5] = [
+        let statements: [(&'static str, Millis); 6] = [
             ("DELETE FROM nonces WHERE expires < $1", cutoffs.nonces),
             (
                 "DELETE FROM device_grants WHERE expires < $1",
@@ -499,6 +499,10 @@ impl AccountStorage for Db {
             (
                 "DELETE FROM web_logins WHERE expires < $1",
                 cutoffs.web_logins,
+            ),
+            (
+                "DELETE FROM app_logins WHERE expires < $1",
+                cutoffs.app_logins,
             ),
             ("DELETE FROM sessions WHERE expires < $1", cutoffs.sessions),
         ];
