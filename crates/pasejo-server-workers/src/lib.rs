@@ -23,8 +23,11 @@ pub mod directory;
 #[cfg(test)]
 mod memory;
 pub mod organization;
+pub mod routing;
 pub mod schema;
 pub mod sql;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod workers;
 
 pub use self::account::AccountDatabase;
 pub use self::directory::DirectoryDatabase;
