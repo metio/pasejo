@@ -222,6 +222,7 @@ fn conflict(conflict: Conflict) -> FileConflict {
         EntryKind::Recipient => "recipient",
         EntryKind::Secret => "secret",
         EntryKind::OneTimePassword => "otp",
+        EntryKind::Passkey => "passkey",
     };
     FileConflict {
         kind: kind.to_owned(),
@@ -950,6 +951,8 @@ mod tests {
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
             otp: BTreeMap::new(),
+            passkeys: BTreeMap::new(),
+            settings: pasejo_store::StoreSettings::default(),
         }
     }
 

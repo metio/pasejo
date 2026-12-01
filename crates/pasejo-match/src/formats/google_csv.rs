@@ -68,6 +68,7 @@ pub fn read(csv: &[u8]) -> Result<Vec<Entry>, Error> {
     csv_file::read(csv, Columns::from_header, |columns, line, record| {
         let url = csv_file::field(record, Some(columns.url));
         Some(Entry {
+            passkey: None,
             position: line,
             name: csv_file::field(record, columns.name),
             password: csv_file::field(record, Some(columns.password)),
@@ -266,6 +267,7 @@ mod tests {
     fn writes_the_header_and_quotes_fields_holding_commas_quotes_or_line_breaks() {
         let entries = [
             Entry {
+                passkey: None,
                 position: 0,
                 name: String::from("a,b"),
                 password: String::from("p\"w"),
@@ -275,6 +277,7 @@ mod tests {
                 otp: None,
             },
             Entry {
+                passkey: None,
                 position: 0,
                 name: String::from("c"),
                 password: String::from("pw"),
@@ -325,7 +328,7 @@ mod tests {
             secrets(&read(csv.as_bytes()).unwrap(), "login", "uri")
                 .unwrap()
                 .into_iter()
-                .map(|secret| (secret.name, secret.body.to_string()))
+                .map(|secret| (secret.name, secret.body.as_deref().unwrap().to_string()))
                 .collect();
         assert_eq!(imported, original);
     }

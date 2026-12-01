@@ -15,6 +15,7 @@ use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment, seal
 use pasejo_protocol::device::{DeviceKind, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, unb64};
 use pasejo_protocol::log::{Body, OrgLog, OrgState, Principal, StoreRoleChange};
+use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{
     IndexEntry, IndexPayload, IndexPlain, LookupPlain, ObjectPlain, OtpParams, Pin, SealedObject,
     StoreSettings, check_chain, open_index, open_lookup, open_object, seal_index, seal_lookup,
@@ -70,6 +71,7 @@ impl Snapshot {
 pub enum Kind {
     Secret,
     Otp,
+    Passkey,
 }
 
 /// Changes to apply in one commit.
@@ -79,6 +81,8 @@ pub struct Changes {
     pub secrets: BTreeMap<String, Option<String>>,
     /// One-time passwords to write (`Some`) or remove (`None`).
     pub otp: BTreeMap<String, Option<OtpParams>>,
+    /// Passkeys to write (`Some`) or remove (`None`).
+    pub passkeys: BTreeMap<String, Option<Passkey>>,
     /// Entries to move to a new name, keeping their identifier. Applied
     /// before writes and removals, which then refer to the new names.
     pub renames: Vec<(Kind, String, String)>,
@@ -93,6 +97,7 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         self.secrets.is_empty()
             && self.otp.is_empty()
+            && self.passkeys.is_empty()
             && self.renames.is_empty()
             && self.label.is_none()
             && self.settings.is_none()
@@ -108,6 +113,11 @@ impl Changes {
             .keys()
             .map(|name| (Kind::Secret, name.clone()))
             .chain(self.otp.keys().map(|name| (Kind::Otp, name.clone())))
+            .chain(
+                self.passkeys
+                    .keys()
+                    .map(|name| (Kind::Passkey, name.clone())),
+            )
             .collect();
         for (kind, from, to) in &self.renames {
             names.push((*kind, from.clone()));
@@ -164,6 +174,7 @@ const fn entries_mut(plain: &mut IndexPlain, kind: Kind) -> &mut BTreeMap<String
     match kind {
         Kind::Secret => &mut plain.secrets,
         Kind::Otp => &mut plain.otp,
+        Kind::Passkey => &mut plain.passkeys,
     }
 }
 
@@ -171,6 +182,7 @@ const fn entries(plain: &IndexPlain, kind: Kind) -> &BTreeMap<String, IndexEntry
     match kind {
         Kind::Secret => &plain.secrets,
         Kind::Otp => &plain.otp,
+        Kind::Passkey => &plain.passkeys,
     }
 }
 
@@ -183,6 +195,57 @@ pub struct Draft {
     pub objects: Vec<SealedObject>,
 }
 
+/// Refuses passkeys that do not check, and new passkeys in a store that
+/// does not accept them under its setting and its readers at `time`.
+/// Removing or replacing a passkey is always allowed.
+fn check_passkeys(
+    log: &OrgLog,
+    store: Id,
+    time: Millis,
+    plain: &IndexPlain,
+    changes: &Changes,
+) -> Result<()> {
+    let readers = log.state().store_users(store, time).len();
+    let accepts = pasejo_protocol::passkey::allowed(plain.settings.passkeys, readers);
+    for (name, value) in &changes.passkeys {
+        if let Some(passkey) = value {
+            passkey
+                .check()
+                .map_err(|error| Unavailable::InvalidPasskey(name.clone(), error))?;
+            if !accepts && !plain.passkeys.contains_key(name) {
+                return Err(Unavailable::PasskeysRefused(name.clone()).into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Seals every passkey `changes` writes and removes every one it deletes,
+/// keeping the lookup's passkey metadata beside them.
+fn seal_passkeys(
+    sealer: &mut Sealer<'_>,
+    plain: &mut IndexPlain,
+    lookup: &mut LookupPlain,
+    changes: &Changes,
+) -> Result<()> {
+    for (name, value) in &changes.passkeys {
+        if let Some(passkey) = value {
+            sealer.seal(
+                plain,
+                Kind::Passkey,
+                name,
+                &ObjectPlain::Passkey {
+                    passkey: passkey.clone(),
+                },
+            )?;
+            lookup.passkeys.insert(name.clone(), passkey.lookup());
+        } else {
+            sealer.remove(plain, Kind::Passkey, name);
+        }
+    }
+    Ok(())
+}
+
 /// Builds the next index version from `snapshot` and `changes`.
 ///
 /// `lookup` is the current lookup plaintext; `values` holds the current
@@ -192,7 +255,10 @@ pub struct Draft {
 /// # Errors
 ///
 /// Fails for names-only rings, renames of missing entries, renames onto
-/// taken names, and rewrites without a value.
+/// taken names, rewrites without a value, passkeys that do not check, and
+/// new passkeys in a store that does not accept them
+/// ([`pasejo_protocol::passkey::allowed`], counting the people the log lets
+/// read the store).
 #[allow(clippy::too_many_arguments)]
 pub fn draft(
     log: &OrgLog,
@@ -248,10 +314,13 @@ pub fn draft(
             sealer.remove(&mut plain, Kind::Otp, name);
         }
     }
+    check_passkeys(log, store, time, &plain, changes)?;
+    seal_passkeys(&mut sealer, &mut plain, &mut lookup, changes)?;
     for (kind, name) in &changes.rewrite {
         let written = match kind {
             Kind::Secret => changes.secrets.contains_key(name),
             Kind::Otp => changes.otp.contains_key(name),
+            Kind::Passkey => changes.passkeys.contains_key(name),
         };
         if written || !entries(&plain, *kind).contains_key(name) {
             continue;
@@ -271,6 +340,9 @@ pub fn draft(
     lookup
         .secrets
         .retain(|name, _| plain.secrets.contains_key(name));
+    lookup
+        .passkeys
+        .retain(|name, _| plain.passkeys.contains_key(name));
     let sealed_lookup = seal_lookup(store, epoch, version, data, &lookup)?;
     let payload = IndexPayload {
         store,
@@ -312,6 +384,11 @@ fn apply_renames(
             && let Some(text) = lookup.secrets.remove(from)
         {
             lookup.secrets.insert(to.clone(), text);
+        }
+        if *kind == Kind::Passkey
+            && let Some(metadata) = lookup.passkeys.remove(from)
+        {
+            lookup.passkeys.insert(to.clone(), metadata);
         }
     }
     Ok(())
@@ -675,6 +752,9 @@ impl Client {
         for name in snapshot.plain.otp.keys() {
             changes.rewrite.insert((Kind::Otp, name.clone()));
         }
+        for name in snapshot.plain.passkeys.keys() {
+            changes.rewrite.insert((Kind::Passkey, name.clone()));
+        }
         self.commit(log, ring, snapshot, &changes)
     }
 
@@ -837,6 +917,7 @@ impl Client {
 pub struct Recovered {
     pub store: Id,
     pub label: String,
+    pub settings: StoreSettings,
     pub values: BTreeMap<(Kind, String), ObjectPlain>,
 }
 
@@ -869,6 +950,7 @@ pub fn recover(
         return Ok(Recovered {
             store: export.id,
             label: String::new(),
+            settings: StoreSettings::default(),
             values: BTreeMap::new(),
         });
     };
@@ -887,7 +969,7 @@ pub fn recover(
         .map(|object| ((object.id, object.version), object))
         .collect();
     let mut values = BTreeMap::new();
-    for kind in [Kind::Secret, Kind::Otp] {
+    for kind in [Kind::Secret, Kind::Otp, Kind::Passkey] {
         for (name, entry) in entries(&plain, kind) {
             let object = objects
                 .get(&(entry.id, entry.version))
@@ -911,6 +993,7 @@ pub fn recover(
     }
     Ok(Recovered {
         store: export.id,
+        settings: plain.settings.clone(),
         label: plain.label,
         values,
     })

@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = Für ein systemd-Creden
 error-systemd-credential-write-failed = Konnte das Credential '{ $credential }' nicht an { $unit } senden.
 error-systemd-credential-empty-secret = Das Geheimnis für das Credential '{ $credential }' von { $unit } ist leer, und eine Unit kann ein leeres Credential nicht von einem fehlenden unterscheiden.
 systemd-credential-released = Credential '{ $credential }' an { $unit } gesendet.
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = Passkey '{ $name }' entfernt. Die vertrauende Partei akzeptiert ihn weiterhin, bis Sie ihn in Ihrem Konto dort löschen.
+prompt-remove-passkey = Passkey entfernen?
+error-no-passkey-found = Kein Passkey unter '{ $name }' gefunden
+error-not-allowed-to-remove-passkey = Passkey unter '{ $name }' darf nicht entfernt werden
+passkey-setting-allowed = Der Store akzeptiert Passkeys.
+passkey-setting-refused = Der Store lehnt neue Passkeys ab.
+passkey-setting-default-accepts = Der Store hat keine Passkey-Einstellung und akzeptiert Passkeys, solange nur eine Person ihn liest.
+passkey-setting-default-refuses = Der Store hat keine Passkey-Einstellung und lehnt Passkeys ab, weil mehr als eine Person ihn liest.
+error-passkeys-refused = Der Store lehnt Passkeys ab, daher wurde nichts geschrieben: { $names }. Ein Passkey in einem Store ist ein Zugang, den jede lesende Person besitzt; führen Sie 'pasejo passkey setting allow' nur aus, wenn jede lesende Person ihn besitzen darf.
+passkey-shared-warning = Warnung: Mehr als eine Person liest diesen Store, und jede von ihnen kann sich mit diesen Passkeys anmelden: { $names }. Das Entfernen einer lesenden Person nimmt keinen Passkey zurück; das gelingt nur, indem bei der vertrauenden Partei ein neuer Passkey registriert und der alte dort gelöscht wird.
+error-invalid-passkey = Der Passkey '{ $name }' ist unbrauchbar: { $reason ->
+    [rp-id] seine vertrauende Partei ist keine Domain.
+    [credential-id] seine Credential-ID besteht nicht aus 1 bis 1023 Bytes base64url.
+    [user-handle] sein User-Handle besteht nicht aus 1 bis 64 Bytes base64url.
+    [user-name] ein Benutzername enthält Steuerzeichen oder mehr als 1024 Zeichen.
+    [algorithm] sein Algorithmus ist weder ES256 noch EdDSA.
+   *[key] sein Schlüssel ist kein privater Schlüssel seines Algorithmus.
+}
+error-store-format = Der Store ist in einem Format geschrieben, das diese Version von pasejo nicht kennt, oder sein Inhalt widerspricht seinem Format. Aktualisieren Sie pasejo.
+import-bitwarden-unreadable-passkeys = Warnung: Diese Logins wurden ohne ihre Passkeys importiert, da es keine einzelnen ES256-Passkeys sind: { $names }
+export-passkeys-not-requested = Diese Passkeys sind nicht Teil des Exports; geben Sie --passkeys an, um sie mit ihren privaten Schlüsseln zu exportieren: { $names }
+export-passkeys-unsupported = Warnung: Bitwarden speichert nur ES256-Passkeys, daher sind diese nicht Teil des Exports: { $names }
+export-passkeys-warning = Warnung: Der Export enthält die privaten Schlüssel von { $count } Passkeys. Wer ihn besitzt, kann sich damit anmelden.
+export-google-csv-passkeys-omitted = Warnung: Googles CSV-Format kennt keine Passkeys, daher sind diese nicht Teil des Exports: { $names }
+remote-rotation-passkey = { $name }: Passkey bei { $rp_id }. Registrieren Sie dort einen neuen Passkey und löschen Sie diesen; pasejo kann ihn nicht zurücknehmen.

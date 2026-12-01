@@ -14,8 +14,9 @@ use pasejo_client::store::{Changes, Kind, Snapshot};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, Policy};
-use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin};
+use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin, StoreSettings};
 
 use crate::cli::{atomic_write, i18n};
 use crate::models::configuration::{
@@ -23,6 +24,7 @@ use crate::models::configuration::{
 };
 use crate::models::password_store::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore,
+    StoreSettings as FileSettings,
 };
 use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
@@ -39,11 +41,14 @@ pub enum Fetch {
         secrets: Vec<String>,
         otp: Vec<String>,
     },
-    /// Every value.
+    /// Every secret and one-time password. Passkeys stay placeholders, so
+    /// commands that do not need their keys never fetch them.
     Everything,
-    /// The lookup and policy fields of every secret, from the lookup
-    /// object, under a placeholder password. Commands reading this never
-    /// write.
+    /// Every value, passkeys included.
+    WithPasskeys,
+    /// The lookup and policy fields of every secret and the metadata of
+    /// every passkey, from the lookup object, under a placeholder password
+    /// and without passkey keys. Commands reading this never write.
     Lookup,
 }
 
@@ -217,6 +222,13 @@ pub fn open_with(
                 *value = format!("{LOOKUP_PASSWORD}\n{text}");
             }
         }
+        for (name, metadata) in &lookup.passkeys {
+            if let Some(passkey) = opened.base.passkeys.get_mut(name) {
+                passkey.rp_id.clone_from(&metadata.rp_id);
+                passkey.user_name.clone_from(&metadata.user_name);
+                passkey.credential_id.clone_from(&metadata.credential_id);
+            }
+        }
         opened.read_only = true;
         let store = opened.base.clone();
         return Ok((opened, store));
@@ -230,19 +242,8 @@ pub fn open_with(
             .chain(otp.iter().map(|name| (Kind::Otp, name.clone())))
             .filter(|(kind, name)| exists(snapshot, *kind, name))
             .collect(),
-        Fetch::Everything => snapshot
-            .plain
-            .secrets
-            .keys()
-            .map(|name| (Kind::Secret, name.clone()))
-            .chain(
-                snapshot
-                    .plain
-                    .otp
-                    .keys()
-                    .map(|name| (Kind::Otp, name.clone())),
-            )
-            .collect(),
+        Fetch::Everything => every(snapshot, &[Kind::Secret, Kind::Otp]),
+        Fetch::WithPasskeys => every(snapshot, &[Kind::Secret, Kind::Otp, Kind::Passkey]),
     };
     let values = opened
         .remote
@@ -256,10 +257,30 @@ pub fn open_with(
 }
 
 fn exists(snapshot: &Snapshot, kind: Kind, name: &str) -> bool {
+    names(snapshot, kind).contains_key(name)
+}
+
+const fn names(
+    snapshot: &Snapshot,
+    kind: Kind,
+) -> &BTreeMap<String, pasejo_protocol::store::IndexEntry> {
     match kind {
-        Kind::Secret => snapshot.plain.secrets.contains_key(name),
-        Kind::Otp => snapshot.plain.otp.contains_key(name),
+        Kind::Secret => &snapshot.plain.secrets,
+        Kind::Otp => &snapshot.plain.otp,
+        Kind::Passkey => &snapshot.plain.passkeys,
     }
+}
+
+/// Every entry of `kinds` in `snapshot`.
+fn every(snapshot: &Snapshot, kinds: &[Kind]) -> Vec<(Kind, String)> {
+    kinds
+        .iter()
+        .flat_map(|kind| {
+            names(snapshot, *kind)
+                .keys()
+                .map(move |name| (*kind, name.clone()))
+        })
+        .collect()
 }
 
 /// A `PasswordStore` holding every name of `snapshot`, with the fetched
@@ -272,9 +293,7 @@ fn build(
     for name in snapshot.plain.secrets.keys() {
         let value = match values.get(&(Kind::Secret, name.clone())) {
             Some(ObjectPlain::Secret { secret }) => secret.clone(),
-            Some(ObjectPlain::Otp { .. }) => {
-                anyhow::bail!(i18n::error_remote_wrong_object_kind(name))
-            }
+            Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
             None => String::new(),
         };
         store.secrets.insert(name.clone(), value);
@@ -282,13 +301,22 @@ fn build(
     for name in snapshot.plain.otp.keys() {
         let value = match values.get(&(Kind::Otp, name.clone())) {
             Some(ObjectPlain::Otp { otp }) => from_params(otp, name)?,
-            Some(ObjectPlain::Secret { .. }) => {
-                anyhow::bail!(i18n::error_remote_wrong_object_kind(name))
-            }
+            Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
             None => OneTimePassword::default(),
         };
         store.otp.insert(name.clone(), value);
     }
+    for name in snapshot.plain.passkeys.keys() {
+        let value = match values.get(&(Kind::Passkey, name.clone())) {
+            Some(ObjectPlain::Passkey { passkey }) => passkey.clone(),
+            Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
+            None => Passkey::default(),
+        };
+        store.passkeys.insert(name.clone(), value);
+    }
+    store.settings = FileSettings {
+        passkeys: snapshot.plain.settings.passkeys,
+    };
     Ok(store)
 }
 
@@ -371,17 +399,28 @@ pub fn from_params(params: &OtpParams, name: &str) -> Result<OneTimePassword> {
 /// What changed from `base` to `current`. Values outside `known` were
 /// never fetched; their placeholders count as unchanged. A removed entry
 /// whose known value reappears under a new name becomes a rename, which
-/// keeps its identifier.
+/// keeps its identifier. A changed passkey setting replaces `settings`'
+/// value of it.
 pub fn diff(
     base: &PasswordStore,
     current: &PasswordStore,
     known: &BTreeSet<(Kind, String)>,
+    settings: &StoreSettings,
 ) -> Changes {
     let mut changes = Changes::default();
     let secrets = diff_map(&base.secrets, &current.secrets, known, Kind::Secret);
     let otp = diff_map(&base.otp, &current.otp, known, Kind::Otp);
+    let passkeys = diff_map(&base.passkeys, &current.passkeys, known, Kind::Passkey);
     changes.renames.extend(secrets.renames);
     changes.renames.extend(otp.renames);
+    changes.renames.extend(passkeys.renames);
+    changes.passkeys = passkeys.writes;
+    if current.settings.passkeys != base.settings.passkeys {
+        changes.settings = Some(StoreSettings {
+            passkeys: current.settings.passkeys,
+            ..settings.clone()
+        });
+    }
     changes.secrets = secrets.writes;
     changes.otp = otp
         .writes
@@ -471,7 +510,12 @@ impl Opened {
     /// Fails when another writer changed the same entries, or the server
     /// refuses.
     pub fn save(&mut self, current: &PasswordStore) -> Result<bool> {
-        let changes = diff(&self.base, current, &self.known);
+        let changes = diff(
+            &self.base,
+            current,
+            &self.known,
+            &self.snapshot.plain.settings,
+        );
         if changes.is_empty() {
             return Ok(false);
         }
@@ -536,14 +580,27 @@ mod tests {
     #[test]
     fn unchanged_stores_have_no_changes() {
         let base = store(&[("a", "1"), ("b", "")]);
-        assert!(diff(&base, &base.clone(), &known(&["a"])).is_empty());
+        assert!(
+            diff(
+                &base,
+                &base.clone(),
+                &known(&["a"]),
+                &StoreSettings::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn writes_additions_and_removals_are_detected() {
         let base = store(&[("a", "1"), ("b", "2"), ("c", "")]);
         let current = store(&[("a", "9"), ("c", ""), ("d", "4")]);
-        let changes = diff(&base, &current, &known(&["a", "b"]));
+        let changes = diff(
+            &base,
+            &current,
+            &known(&["a", "b"]),
+            &StoreSettings::default(),
+        );
         assert_eq!(changes.secrets["a"].as_deref(), Some("9"));
         assert_eq!(changes.secrets["b"], None);
         assert_eq!(changes.secrets["d"].as_deref(), Some("4"));
@@ -555,7 +612,7 @@ mod tests {
     fn a_known_value_under_a_new_name_is_a_rename() {
         let base = store(&[("old", "pw"), ("x", "")]);
         let current = store(&[("new", "pw"), ("x", "")]);
-        let changes = diff(&base, &current, &known(&["old"]));
+        let changes = diff(&base, &current, &known(&["old"]), &StoreSettings::default());
         assert_eq!(
             changes.renames,
             vec![(Kind::Secret, "old".to_owned(), "new".to_owned())]
@@ -569,7 +626,7 @@ mod tests {
         // empty secret says nothing about where the value went.
         let base = store(&[("x", "")]);
         let current = store(&[("y", "")]);
-        let changes = diff(&base, &current, &known(&[]));
+        let changes = diff(&base, &current, &known(&[]), &StoreSettings::default());
         assert!(changes.renames.is_empty());
         assert_eq!(changes.secrets["x"], None);
         assert_eq!(changes.secrets["y"].as_deref(), Some(""));
@@ -602,8 +659,36 @@ mod tests {
         let mut current = base.clone();
         current.otp.get_mut("gh").unwrap().counter = 2;
         let known = [(Kind::Otp, "gh".to_owned())].into();
-        let changes = diff(&base, &current, &known);
+        let changes = diff(&base, &current, &known, &StoreSettings::default());
         assert_eq!(changes.otp["gh"].as_ref().unwrap().counter, 2);
+    }
+
+    #[test]
+    fn unfetched_passkeys_are_unchanged_and_removed_ones_are_deleted() {
+        let mut base = PasswordStore::default();
+        base.passkeys.insert("a".into(), Passkey::default());
+        base.passkeys.insert("b".into(), Passkey::default());
+        let mut current = base.clone();
+        current.passkeys.remove("b");
+        let changes = diff(&base, &current, &BTreeSet::new(), &StoreSettings::default());
+        assert_eq!(changes.passkeys.len(), 1);
+        assert_eq!(changes.passkeys["b"], None);
+        assert!(changes.settings.is_none());
+    }
+
+    #[test]
+    fn a_changed_passkey_setting_keeps_the_other_settings() {
+        let base = PasswordStore::default();
+        let mut current = base.clone();
+        current.settings.passkeys = Some(false);
+        let settings = StoreSettings {
+            uri_keys: vec!["web".into()],
+            ..StoreSettings::default()
+        };
+        let changes = diff(&base, &current, &BTreeSet::new(), &settings);
+        let changed = changes.settings.unwrap();
+        assert_eq!(changed.passkeys, Some(false));
+        assert_eq!(changed.uri_keys, ["web"]);
     }
 
     fn snapshot(entries: &[(&str, u64)]) -> Snapshot {

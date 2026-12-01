@@ -2034,6 +2034,15 @@ fn store() -> Value {
                 hash: Hash([3; 32]),
             },
         )]),
+        // A passkey seals the index in format 2.
+        passkeys: BTreeMap::from([(
+            "example".to_owned(),
+            IndexEntry {
+                id: Id([0x64; 16]),
+                version: 1,
+                hash: Hash([4; 32]),
+            },
+        )]),
     };
     let index = |author: &Dev, version: u64, epoch: u64, prev: Option<Hash>, keys: &EpochKeys| {
         let payload = IndexPayload {

@@ -3,6 +3,7 @@
 
 pub use pasejo_store::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
+    StoreSettings,
 };
 
 use crate::cli::i18n;
@@ -25,6 +26,7 @@ pub fn localize(error: pasejo_store::Error) -> anyhow::Error {
         Error::Utf8(error) => error.into(),
         Error::Deserialize(error) => error.into(),
         Error::Serialize(error) => error.into(),
+        Error::Format => anyhow::anyhow!(i18n::error_store_format()),
     }
 }
 

@@ -7,6 +7,7 @@
 //! [`crate::import::secrets`] turns entries into secrets; [`from_secrets`]
 //! turns secrets into entries for a writer.
 
+use pasejo_protocol::passkey::Passkey;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::parser::parse_secret;
@@ -30,6 +31,8 @@ pub struct Entry {
     /// An `otpauth://` URL, for sources that store a one-time password with
     /// the credential.
     pub otp: Option<String>,
+    /// A passkey, for sources that store one with the credential.
+    pub passkey: Option<Passkey>,
 }
 
 /// Secrets left out of [`from_secrets`] because they have no password, by
@@ -87,6 +90,7 @@ pub fn from_secrets<'a>(
             }),
             notes: notes.to_string(),
             otp: None,
+            passkey: None,
         });
     }
     (entries, without_password)
@@ -133,6 +137,7 @@ mod tests {
                     "email: second\npasejo-fill: never\nsite: s\nusername: third\nfree text"
                 ),
                 otp: None,
+                passkey: None,
             }]
         );
     }

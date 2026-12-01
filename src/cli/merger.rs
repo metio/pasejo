@@ -7,10 +7,11 @@ use crate::cli::i18n;
 
 /// The kinds in the order `store merge` reports them, each with the name
 /// its messages use.
-const KINDS: [(EntryKind, &str); 3] = [
+const KINDS: [(EntryKind, &str); 4] = [
     (EntryKind::Recipient, "recipient"),
     (EntryKind::Secret, "secret"),
     (EntryKind::OneTimePassword, "one-time password"),
+    (EntryKind::Passkey, "passkey"),
 ];
 
 /// Logs one localized line per conflict and returns the error naming every
@@ -24,7 +25,7 @@ pub fn conflict_error(conflicts: &[Conflict]) -> anyhow::Error {
         .filter(|(kind, _)| conflicts.iter().any(|conflict| conflict.kind == *kind))
         .map(|(kind, value_type)| match kind {
             EntryKind::Recipient => i18n::error_merge_conflict_recipients(),
-            EntryKind::Secret | EntryKind::OneTimePassword => {
+            EntryKind::Secret | EntryKind::OneTimePassword | EntryKind::Passkey => {
                 i18n::error_merge_conflict(value_type)
             }
         })

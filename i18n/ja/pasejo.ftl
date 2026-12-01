@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = systemd の認証情報
 error-systemd-credential-write-failed = 認証情報 '{ $credential }' を { $unit } に送信できませんでした。
 error-systemd-credential-empty-secret = { $unit } の認証情報 '{ $credential }' のシークレットが空です。ユニットは空の認証情報と存在しない認証情報を区別できません。
 systemd-credential-released = 認証情報 '{ $credential }' を { $unit } に送信しました。
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = パスキー '{ $name }' を削除しました。依拠当事者は、そちらのアカウントで削除するまでこのパスキーを受け入れ続けます。
+prompt-remove-passkey = パスキーを削除しますか?
+error-no-passkey-found = '{ $name }' にパスキーが見つかりません
+error-not-allowed-to-remove-passkey = '{ $name }' のパスキーの削除は許可されていません
+passkey-setting-allowed = このストアはパスキーを受け入れます。
+passkey-setting-refused = このストアは新しいパスキーを拒否します。
+passkey-setting-default-accepts = このストアにはパスキーの設定がなく、読む人が一人の間はパスキーを受け入れます。
+passkey-setting-default-refuses = このストアにはパスキーの設定がなく、複数の人が読むためパスキーを拒否します。
+error-passkeys-refused = このストアはパスキーを拒否するため、何も書き込まれませんでした: { $names }。ストア内のパスキーは読む人全員が持つ認証情報です。読む人全員が持ってよい場合にのみ 'pasejo passkey setting allow' を実行してください。
+passkey-shared-warning = 警告: このストアは複数の人が読んでおり、全員が次のパスキーでサインインできます: { $names }。読む人を外してもパスキーは取り戻せません。依拠当事者で新しいパスキーを登録し、古いものをそこで削除する必要があります。
+error-invalid-passkey = パスキー '{ $name }' は使用できません: { $reason ->
+    [rp-id] 依拠当事者がドメインではありません。
+    [credential-id] 認証情報 ID が base64url の 1〜1023 バイトではありません。
+    [user-handle] ユーザーハンドルが base64url の 1〜64 バイトではありません。
+    [user-name] ユーザー名に制御文字が含まれるか、1024 文字を超えています。
+    [algorithm] アルゴリズムが ES256 でも EdDSA でもありません。
+   *[key] 鍵がそのアルゴリズムの秘密鍵ではありません。
+}
+error-store-format = このストアは、このバージョンの pasejo が知らない形式で書かれているか、内容が形式と矛盾しています。pasejo を更新してください。
+import-bitwarden-unreadable-passkeys = 警告: 次のログインは、単一の ES256 パスキーではないため、パスキーなしでインポートされました: { $names }
+export-passkeys-not-requested = 次のパスキーはエクスポートに含まれていません。秘密鍵ごとエクスポートするには --passkeys を指定してください: { $names }
+export-passkeys-unsupported = 警告: Bitwarden は ES256 パスキーのみを保存するため、次のものはエクスポートに含まれていません: { $names }
+export-passkeys-warning = 警告: エクスポートには { $count } 個のパスキーの秘密鍵が含まれています。これを持つ人は誰でもそれらでサインインできます。
+export-google-csv-passkeys-omitted = 警告: Google の CSV 形式にはパスキーがないため、次のものはエクスポートに含まれていません: { $names }
+remote-rotation-passkey = { $name }: { $rp_id } のパスキー。そこで新しいパスキーを登録し、これを削除してください。pasejo では取り戻せません。

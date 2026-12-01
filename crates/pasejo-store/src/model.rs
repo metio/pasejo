@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use otp_std::{Algorithm, Base, Counter, Digits, Hotp, Period, Secret, Skew, Totp};
+use pasejo_protocol::passkey::Passkey;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -19,7 +20,44 @@ pub struct PasswordStore {
 
     /// One-time passwords available in this store
     pub otp: BTreeMap<String, OneTimePassword>,
+
+    /// Passkeys available in this store, named like the login they belong to
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passkeys: BTreeMap<String, Passkey>,
+
+    /// Settings of this store
+    #[serde(default, skip_serializing_if = "StoreSettings::is_default")]
+    pub settings: StoreSettings,
 }
+
+/// Settings every recipient's client must agree on.
+#[derive(Debug, Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StoreSettings {
+    /// Whether the store accepts passkeys; without a value,
+    /// [`pasejo_protocol::passkey::allowed`] decides by the number of
+    /// recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkeys: Option<bool>,
+}
+
+impl StoreSettings {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The first line of the plaintext of a store in format 2.
+///
+/// A store holding passkeys or the passkey setting is written in format 2.
+/// Clients that predate it ignore TOML tables they do not know and would
+/// rewrite such a store without its passkeys; the line is no TOML, so they
+/// fail to read the store and refuse it instead. Stores without passkeys
+/// stay in format 1, plain TOML, which those clients still read.
+const FORMAT_2: &str = "pasejo-store v2\n";
+
+/// The start of any format line.
+const FORMAT_PREFIX: &str = "pasejo-store v";
 
 impl Zeroize for PasswordStore {
     fn zeroize(&mut self) {
@@ -32,6 +70,11 @@ impl Zeroize for PasswordStore {
 
         self.otp.values_mut().for_each(zeroize::Zeroize::zeroize);
         self.otp.clear();
+
+        self.passkeys
+            .values_mut()
+            .for_each(zeroize::Zeroize::zeroize);
+        self.passkeys.clear();
     }
 }
 
@@ -54,23 +97,66 @@ impl PasswordStore {
         self.otp.keys().cloned().collect()
     }
 
-    /// Reads a store from its TOML plaintext.
+    #[must_use]
+    pub fn passkey_names_as_list(&self) -> Vec<String> {
+        self.passkeys.keys().cloned().collect()
+    }
+
+    /// The format the store is written in: 2 when it holds passkeys or the
+    /// passkey setting, 1 otherwise.
+    #[must_use]
+    pub fn format(&self) -> u32 {
+        if self.passkeys.is_empty() && self.settings.passkeys.is_none() {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// Whether the store accepts passkeys, by its setting and else by its
+    /// number of recipients.
+    #[must_use]
+    pub const fn accepts_passkeys(&self) -> bool {
+        pasejo_protocol::passkey::allowed(self.settings.passkeys, self.recipients.len())
+    }
+
+    /// Reads a store from its plaintext: TOML, after the format line in
+    /// format 2.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Deserialize`] when `plaintext` is not a store.
+    /// Returns [`Error::Deserialize`] when `plaintext` is not a store, and
+    /// [`Error::Format`] for a format this crate does not know or one its
+    /// content contradicts.
     pub fn from_toml(plaintext: &str) -> Result<Self, Error> {
-        Ok(toml::from_str(plaintext)?)
+        let (format, toml) = match plaintext.strip_prefix(FORMAT_2) {
+            Some(toml) => (2, toml),
+            None if plaintext.starts_with(FORMAT_PREFIX) => return Err(Error::Format),
+            None => (1, plaintext),
+        };
+        let store: Self = toml::from_str(toml)?;
+        if store.format() != format {
+            return Err(Error::Format);
+        }
+        Ok(store)
     }
 
-    /// Writes the store as the TOML plaintext of a store file. The result is
-    /// the whole store in the clear, so it is scrubbed when dropped.
+    /// Writes the store as the plaintext of a store file, in its
+    /// [`Self::format`]. The result is the whole store in the clear, so it
+    /// is scrubbed when dropped.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Serialize`] when the store cannot be serialized.
     pub fn to_toml(&self) -> Result<Zeroizing<String>, Error> {
-        Ok(Zeroizing::new(toml::to_string_pretty(self)?))
+        let toml = Zeroizing::new(toml::to_string_pretty(self)?);
+        if self.format() == 1 {
+            return Ok(toml);
+        }
+        let mut plaintext = Zeroizing::new(String::with_capacity(FORMAT_2.len() + toml.len()));
+        plaintext.push_str(FORMAT_2);
+        plaintext.push_str(&toml);
+        Ok(plaintext)
     }
 }
 
@@ -449,6 +535,96 @@ mod tests {
         assert_eq!(parsed.recipients, store.recipients);
         assert_eq!(parsed.secrets, store.secrets);
         assert_eq!(parsed.otp, store.otp);
+    }
+
+    fn passkey() -> Passkey {
+        let mut passkey = Passkey::default();
+        passkey.rp_id = String::from("example.com");
+        passkey.credential_id = String::from("AQID");
+        passkey.user_handle = String::from("BAUG");
+        passkey.algorithm = pasejo_protocol::passkey::ES256;
+        passkey.key = String::from("a2V5");
+        passkey
+    }
+
+    #[test]
+    fn stores_without_passkeys_stay_in_format_1_plain_toml() {
+        let store = populated_store();
+        assert_eq!(store.format(), 1);
+        let plaintext = store.to_toml().unwrap();
+        assert!(!plaintext.contains("pasejo-store"));
+        assert!(!plaintext.contains("passkeys") && !plaintext.contains("settings"));
+    }
+
+    #[test]
+    fn passkeys_or_the_passkey_setting_write_format_2() {
+        let mut with_passkey = populated_store();
+        with_passkey
+            .passkeys
+            .insert(String::from("example"), passkey());
+        let mut with_setting = populated_store();
+        with_setting.settings.passkeys = Some(false);
+        for store in [with_passkey, with_setting] {
+            assert_eq!(store.format(), 2);
+            let plaintext = store.to_toml().unwrap();
+            assert!(plaintext.starts_with("pasejo-store v2\n"));
+            let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+            assert_eq!(parsed.passkeys, store.passkeys);
+            assert_eq!(parsed.settings, store.settings);
+            assert_eq!(parsed.secrets, store.secrets);
+        }
+    }
+
+    #[test]
+    fn a_format_2_store_is_no_toml_for_clients_that_predate_it() {
+        let mut store = populated_store();
+        store.passkeys.insert(String::from("example"), passkey());
+        let plaintext = store.to_toml().unwrap();
+        assert!(toml::from_str::<toml::Table>(&plaintext).is_err());
+    }
+
+    #[test]
+    fn unknown_formats_and_contradicting_content_are_refused() {
+        assert!(matches!(
+            PasswordStore::from_toml("pasejo-store v3\nsecrets = {}\notp = {}\nrecipients = []\n"),
+            Err(Error::Format)
+        ));
+        assert!(matches!(
+            PasswordStore::from_toml("pasejo-store v2\nsecrets = {}\notp = {}\nrecipients = []\n"),
+            Err(Error::Format)
+        ));
+        let mut store = populated_store();
+        store.passkeys.insert(String::from("example"), passkey());
+        let plaintext = store.to_toml().unwrap();
+        let without_line = plaintext.strip_prefix("pasejo-store v2\n").unwrap();
+        assert!(matches!(
+            PasswordStore::from_toml(without_line),
+            Err(Error::Format)
+        ));
+    }
+
+    #[test]
+    fn stores_accept_passkeys_by_setting_else_with_one_recipient() {
+        let mut store = populated_store();
+        assert!(store.accepts_passkeys());
+        store.recipients.push(Recipient {
+            name: String::from("bob"),
+            public_key: String::from("age1abc"),
+        });
+        assert!(!store.accepts_passkeys());
+        store.settings.passkeys = Some(true);
+        assert!(store.accepts_passkeys());
+        store.settings.passkeys = Some(false);
+        store.recipients.truncate(1);
+        assert!(!store.accepts_passkeys());
+    }
+
+    #[test]
+    fn zeroize_clears_passkeys() {
+        let mut store = populated_store();
+        store.passkeys.insert(String::from("example"), passkey());
+        store.zeroize();
+        assert!(store.passkeys.is_empty());
     }
 
     #[test]

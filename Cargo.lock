@@ -4007,6 +4007,7 @@ dependencies = [
  "clap",
  "otp-std",
  "p256",
+ "pasejo-protocol",
  "passwords",
  "serde",
  "sha2 0.10.9",

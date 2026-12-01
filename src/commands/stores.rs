@@ -178,7 +178,7 @@ fn decrypt(
             configuration,
             store_name,
             offline,
-            &Fetch::Everything,
+            &Fetch::WithPasskeys,
             Some(Action::Export),
         )?
         .store

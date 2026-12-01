@@ -15,6 +15,7 @@ pub mod encoding;
 pub mod envelope;
 pub mod log;
 pub mod padding;
+pub mod passkey;
 pub mod policy;
 pub mod request;
 pub mod secret;

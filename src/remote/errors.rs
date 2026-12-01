@@ -44,6 +44,12 @@ pub fn message(error: &Error) -> String {
         Error::Transport(_) => i18n::error_remote_unreachable(),
         Error::Verification(_) | Error::Protocol(_) => i18n::error_remote_verification_failed(),
         Error::NoSession => i18n::error_remote_no_session(),
+        Error::Unavailable(pasejo_client::Unavailable::PasskeysRefused(name)) => {
+            i18n::error_passkeys_refused(name)
+        }
+        Error::Unavailable(pasejo_client::Unavailable::InvalidPasskey(name, reason)) => {
+            crate::commands::passkeys::invalid(name, reason)
+        }
         Error::Unavailable(_) => i18n::error_remote_unavailable(),
         Error::Outdated(_) => i18n::error_remote_outdated(),
         Error::NeedsSecondAdmin => i18n::error_remote_needs_second_admin(),
@@ -94,6 +100,11 @@ mod tests {
             Error::NeedsSecondAdmin,
             Error::Outdated("org.future".into()),
             Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
+            Error::Unavailable(pasejo_client::Unavailable::PasskeysRefused("x".into())),
+            Error::Unavailable(pasejo_client::Unavailable::InvalidPasskey(
+                "x".into(),
+                pasejo_protocol::passkey::PasskeyError::Key,
+            )),
         ];
         for error in errors {
             let text = message(&error);

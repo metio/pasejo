@@ -151,6 +151,7 @@ describe("store keys and indexes", () => {
           assert.equal(index.label, store.index_plain.label);
           assert.deepEqual(Object.fromEntries(index.secrets), store.index_plain.secrets);
           assert.deepEqual(Object.fromEntries(index.otp), store.index_plain.otp);
+          assert.deepEqual(Object.fromEntries(index.passkeys), store.index_plain.passkeys ?? {});
           assert.deepEqual(index.settings, store.index_plain.settings);
         })(),
       );

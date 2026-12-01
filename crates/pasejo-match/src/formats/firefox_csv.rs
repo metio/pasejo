@@ -47,6 +47,7 @@ pub fn read(file: &[u8]) -> Result<Vec<Entry>, Error> {
                 return None;
             }
             Some(Entry {
+                passkey: None,
                 position: line,
                 name: String::new(),
                 password: csv_file::field(record, Some(password)),
@@ -77,7 +78,10 @@ mod tests {
         assert_eq!(
             secrets
                 .iter()
-                .map(|secret| (secret.name.as_str(), secret.body.as_str()))
+                .map(|secret| (
+                    secret.name.as_str(),
+                    secret.body.as_deref().unwrap().as_str()
+                ))
                 .collect::<Vec<_>>(),
             [
                 (

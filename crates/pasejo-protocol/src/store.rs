@@ -12,6 +12,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::crypto::{Key, concat, derive, open_padded, seal_padded};
 use crate::encoding::{Bytes, Hash, Id};
 use crate::envelope::{Context, Envelope};
+use crate::passkey::{Passkey, PasskeyLookup};
 use crate::{Error, Millis};
 
 /// One-time password parameters, as the CLI stores them.
@@ -32,6 +33,7 @@ pub struct OtpParams {
 pub enum ObjectPlain {
     Secret { secret: String },
     Otp { otp: OtpParams },
+    Passkey { passkey: Passkey },
 }
 
 impl Drop for ObjectPlain {
@@ -107,6 +109,10 @@ pub struct IndexEntry {
 pub struct StoreSettings {
     pub uri_keys: Vec<String>,
     pub username_keys: Vec<String>,
+    /// Whether the store accepts passkeys; without a value,
+    /// [`crate::passkey::allowed`] decides by the number of readers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkeys: Option<bool>,
 }
 
 impl Default for StoreSettings {
@@ -116,12 +122,13 @@ impl Default for StoreSettings {
             username_keys: ["username", "user", "login", "email"]
                 .map(String::from)
                 .to_vec(),
+            passkeys: None,
         }
     }
 }
 
 /// The plaintext of the index: the store's label, settings and the names of
-/// its secrets and one-time passwords.
+/// its secrets, one-time passwords and passkeys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IndexPlain {
     pub label: String,
@@ -131,7 +138,12 @@ pub struct IndexPlain {
     pub secrets: BTreeMap<String, IndexEntry>,
     #[serde(default)]
     pub otp: BTreeMap<String, IndexEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passkeys: BTreeMap<String, IndexEntry>,
 }
+
+/// The newest index format this crate reads and writes.
+pub const INDEX_FORMAT: u32 = 2;
 
 impl IndexPlain {
     /// Every object identifier the index references.
@@ -139,7 +151,25 @@ impl IndexPlain {
         self.secrets
             .values()
             .chain(self.otp.values())
+            .chain(self.passkeys.values())
             .map(|entry| entry.id)
+    }
+
+    /// The format the index is sealed in: 2 when it names passkeys or
+    /// carries the passkey setting, 1 otherwise.
+    ///
+    /// Clients that predate format 2 ignore fields they do not know and
+    /// would rewrite such an index without its passkeys. Format 2 seals
+    /// under its own key and associated data, so those clients fail to open
+    /// the index and refuse the store instead of dropping its passkeys,
+    /// while stores without passkeys stay readable for them.
+    #[must_use]
+    pub fn format(&self) -> u32 {
+        if self.passkeys.is_empty() && self.settings.passkeys.is_none() {
+            1
+        } else {
+            2
+        }
     }
 }
 
@@ -158,16 +188,26 @@ pub struct IndexPayload {
     pub deleted: Vec<Id>,
 }
 
-fn index_aad(store: Id, epoch: u64, version: u64) -> Vec<u8> {
+/// The label of an index format, which both its key derivation and its
+/// associated data start with.
+const fn index_label(format: u32) -> &'static [u8] {
+    if format == 1 {
+        b"pasejo index v1"
+    } else {
+        b"pasejo index v2"
+    }
+}
+
+fn index_aad(format: u32, store: Id, epoch: u64, version: u64) -> Vec<u8> {
     concat(&[
-        b"pasejo index v1",
+        index_label(format),
         store.as_bytes(),
         &epoch.to_be_bytes(),
         &version.to_be_bytes(),
     ])
 }
 
-/// Encrypts an index plaintext.
+/// Encrypts an index plaintext in its [`IndexPlain::format`].
 ///
 /// # Errors
 ///
@@ -179,16 +219,18 @@ pub fn seal_index(
     names_key: &Key,
     plain: &IndexPlain,
 ) -> Result<Vec<u8>, Error> {
-    let key = derive(names_key, store, b"pasejo index v1");
+    let format = plain.format();
+    let key = derive(names_key, store, index_label(format));
     let json = Zeroizing::new(serde_json::to_vec(plain)?);
-    seal_padded(&key, &json, &index_aad(store, epoch, version))
+    seal_padded(&key, &json, &index_aad(format, store, epoch, version))
 }
 
-/// Decrypts an index plaintext.
+/// Decrypts an index plaintext of any format up to [`INDEX_FORMAT`].
 ///
 /// # Errors
 ///
-/// Fails when the index was not sealed for this store, epoch and version.
+/// Fails when the index was not sealed for this store, epoch and version,
+/// or its content does not match the format it was sealed in.
 pub fn open_index(
     store: Id,
     epoch: u64,
@@ -196,17 +238,30 @@ pub fn open_index(
     names_key: &Key,
     sealed: &[u8],
 ) -> Result<IndexPlain, Error> {
-    let key = derive(names_key, store, b"pasejo index v1");
-    let json = open_padded(&key, sealed, &index_aad(store, epoch, version))?;
-    serde_json::from_slice(&json).map_err(|_| Error::Decryption)
+    for format in 1..=INDEX_FORMAT {
+        let key = derive(names_key, store, index_label(format));
+        let Ok(json) = open_padded(&key, sealed, &index_aad(format, store, epoch, version)) else {
+            continue;
+        };
+        let plain: IndexPlain = serde_json::from_slice(&json).map_err(|_| Error::Decryption)?;
+        if plain.format() != format {
+            return Err(Error::Invalid("index format"));
+        }
+        return Ok(plain);
+    }
+    Err(Error::Decryption)
 }
 
-/// The plaintext of the lookup object: per secret name, the lines of the
-/// secret whose keys are lookup fields or browser policies. The password
-/// line is never part of it.
+/// The plaintext of the lookup object.
+///
+/// Per secret name, it holds the lines of the secret whose keys are lookup
+/// fields or browser policies, and per passkey name, its [`PasskeyLookup`]. The
+/// password line, passkey keys and user handles are never part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LookupPlain {
     pub secrets: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passkeys: BTreeMap<String, PasskeyLookup>,
 }
 
 impl Drop for LookupPlain {
@@ -433,6 +488,97 @@ mod tests {
         let sealed = seal_lookup(store, 0, 3, &key, &plain).unwrap();
         assert_eq!(open_lookup(store, 0, 3, &key, &sealed).unwrap(), plain);
         assert!(open_lookup(store, 0, 4, &key, &sealed).is_err());
+    }
+
+    fn passkey() -> Passkey {
+        Passkey {
+            rp_id: "example.com".into(),
+            credential_id: "AQID".into(),
+            user_handle: "BAUG".into(),
+            user_name: "alice".into(),
+            user_display_name: "Alice".into(),
+            algorithm: crate::passkey::ES256,
+            key: "not-checked-here".into(),
+            created: 5,
+        }
+    }
+
+    fn entry() -> IndexEntry {
+        IndexEntry {
+            id: Id::random(),
+            version: 1,
+            hash: Hash::of(b"p"),
+        }
+    }
+
+    #[test]
+    fn passkey_objects_round_trip() {
+        let (store, id, key) = (Id::random(), Id::random(), Key::random());
+        let plain = ObjectPlain::Passkey { passkey: passkey() };
+        let sealed = seal_object(store, 0, id, 1, &key, &plain).unwrap();
+        assert_eq!(open_object(store, 0, id, 1, &key, &sealed).unwrap(), plain);
+    }
+
+    #[test]
+    fn indexes_without_passkeys_keep_format_1_and_its_bytes() {
+        let plain = IndexPlain {
+            label: "x".into(),
+            ..IndexPlain::default()
+        };
+        assert_eq!(plain.format(), 1);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("passkeys"), "{json}");
+    }
+
+    #[test]
+    fn passkeys_or_the_passkey_setting_seal_an_index_in_format_2() {
+        let (store, key) = (Id::random(), Key::random());
+        let mut with_passkey = IndexPlain::default();
+        with_passkey.passkeys.insert("example".into(), entry());
+        let mut with_setting = IndexPlain::default();
+        with_setting.settings.passkeys = Some(false);
+        for plain in [with_passkey, with_setting] {
+            assert_eq!(plain.format(), 2);
+            let sealed = seal_index(store, 0, 1, &key, &plain).unwrap();
+            assert_eq!(open_index(store, 0, 1, &key, &sealed).unwrap(), plain);
+            // A client that knows format 1 only opens with its label and
+            // fails, so it cannot rewrite the index without the passkeys.
+            let old_key = derive(&key, store, b"pasejo index v1");
+            assert!(
+                open_padded(&old_key, &sealed, &index_aad(1, store, 0, 1)).is_err(),
+                "format 2 opened as format 1"
+            );
+        }
+    }
+
+    #[test]
+    fn an_index_whose_content_contradicts_its_format_is_refused() {
+        let (store, key) = (Id::random(), Key::random());
+        let mut plain = IndexPlain::default();
+        plain.passkeys.insert("example".into(), entry());
+        let json = serde_json::to_vec(&plain).unwrap();
+        let old_key = derive(&key, store, b"pasejo index v1");
+        let sealed = seal_padded(&old_key, &json, &index_aad(1, store, 0, 1)).unwrap();
+        assert_eq!(
+            open_index(store, 0, 1, &key, &sealed),
+            Err(Error::Invalid("index format"))
+        );
+    }
+
+    #[test]
+    fn lookup_objects_carry_passkey_metadata_without_key_material() {
+        let (store, key) = (Id::random(), Key::random());
+        let mut plain = LookupPlain::default();
+        plain.passkeys.insert("example".into(), passkey().lookup());
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !json.contains("not-checked-here") && !json.contains("BAUG"),
+            "{json}"
+        );
+        let sealed = seal_lookup(store, 0, 3, &key, &plain).unwrap();
+        assert_eq!(open_lookup(store, 0, 3, &key, &sealed).unwrap(), plain);
+        let empty = serde_json::to_string(&LookupPlain::default()).unwrap();
+        assert_eq!(empty, r#"{"secrets":{}}"#);
     }
 
     fn payload(store: Id, version: u64, prev: Option<Hash>) -> IndexPayload {

@@ -70,6 +70,7 @@ pub fn entry(position: u64, name: &str, plaintext: &str) -> Entry {
         urls: vec![],
         notes: notes.to_owned(),
         otp: None,
+        passkey: None,
     }
 }
 
@@ -106,6 +107,7 @@ fn gopass_mime(position: u64, name: &str, plaintext: &str) -> Option<Entry> {
         urls: vec![],
         notes: notes.to_string(),
         otp: None,
+        passkey: None,
     })
 }
 
@@ -124,6 +126,8 @@ mod tests {
     fn body(plaintext: &str) -> String {
         secrets(&[entry(1, "a", plaintext)], "login", "uri").unwrap()[0]
             .body
+            .as_deref()
+            .unwrap()
             .to_string()
     }
 

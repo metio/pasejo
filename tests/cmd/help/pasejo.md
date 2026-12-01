@@ -15,6 +15,7 @@ Commands:
   import              Import passwords
   org                 Manage organizations on a pasejo server
   otp                 Manage one-time passwords
+  passkey             Manage passkeys
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets
@@ -49,6 +50,7 @@ Commands:
   import              Import passwords
   org                 Manage organizations on a pasejo server
   otp                 Manage one-time passwords
+  passkey             Manage passkeys
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets
@@ -83,6 +85,7 @@ Commands:
   import              Import passwords
   org                 Manage organizations on a pasejo server
   otp                 Manage one-time passwords
+  passkey             Manage passkeys
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets

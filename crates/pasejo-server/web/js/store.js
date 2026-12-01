@@ -44,20 +44,41 @@ function entries(value) {
   return result;
 }
 
+/**
+ * The format an index plaintext is sealed in: 2 when it holds passkeys or
+ * the passkey setting, which a reader that knows no passkeys must fail to
+ * open rather than drop, 1 otherwise.
+ */
+function indexFormat(plain) {
+  const passkeys = Object.keys(plain.passkeys ?? {}).length > 0;
+  return passkeys || plain.settings?.passkeys !== undefined ? 2 : 1;
+}
+
 /** Opens an index version's sealed contents with the epoch's names key. */
 export async function openIndex(store, epoch, version, names, sealed) {
-  const key = await derive(names, store, utf8("pasejo index v1"));
-  const aad = concat(utf8("pasejo index v1"), idBytes(store), be64(epoch), be64(version));
-  const plain = JSON.parse(fromUtf8(await openPadded(key, sealed, aad)));
-  if (typeof plain?.label !== "string") {
-    throw new ProtocolError("json");
+  for (const format of [1, 2]) {
+    const label = utf8(`pasejo index v${format}`);
+    const key = await derive(names, store, label);
+    const aad = concat(label, idBytes(store), be64(epoch), be64(version));
+    let opened;
+    try {
+      opened = await openPadded(key, sealed, aad);
+    } catch {
+      continue;
+    }
+    const plain = JSON.parse(fromUtf8(opened));
+    if (typeof plain?.label !== "string" || indexFormat(plain) !== format) {
+      throw new ProtocolError("json");
+    }
+    return {
+      label: plain.label,
+      settings: plain.settings,
+      secrets: entries(plain.secrets),
+      otp: entries(plain.otp),
+      passkeys: entries(plain.passkeys),
+    };
   }
-  return {
-    label: plain.label,
-    settings: plain.settings,
-    secrets: entries(plain.secrets),
-    otp: entries(plain.otp),
-  };
+  throw new ProtocolError("decryption");
 }
 
 /** Names of the objects an index lists, by object identifier. */
@@ -68,6 +89,9 @@ export function objectNames(index) {
   }
   for (const [name, entry] of index.otp) {
     names.set(entry.id, { name, kind: "otp" });
+  }
+  for (const [name, entry] of index.passkeys) {
+    names.set(entry.id, { name, kind: "passkey" });
   }
   return names;
 }

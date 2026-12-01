@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = Nadie puede escribir la
 error-systemd-credential-write-failed = No se pudo enviar la credencial '{ $credential }' a { $unit }.
 error-systemd-credential-empty-secret = El secreto de la credencial '{ $credential }' de { $unit } está vacío, y una unidad no puede distinguir una credencial vacía de una que falta.
 systemd-credential-released = Credencial '{ $credential }' enviada a { $unit }.
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = Se eliminó la llave de acceso '{ $name }'. La parte que confía la sigue aceptando hasta que la elimines en tu cuenta allí.
+prompt-remove-passkey = ¿Eliminar la llave de acceso?
+error-no-passkey-found = No se encontró ninguna llave de acceso en '{ $name }'
+error-not-allowed-to-remove-passkey = No está permitido eliminar la llave de acceso en '{ $name }'
+passkey-setting-allowed = El almacén acepta llaves de acceso.
+passkey-setting-refused = El almacén rechaza nuevas llaves de acceso.
+passkey-setting-default-accepts = El almacén no tiene ajuste de llaves de acceso y las acepta mientras una sola persona lo lee.
+passkey-setting-default-refuses = El almacén no tiene ajuste de llaves de acceso y las rechaza porque más de una persona lo lee.
+error-passkeys-refused = El almacén rechaza llaves de acceso, así que no se escribió nada: { $names }. Una llave de acceso en un almacén es una credencial que tiene cada lector; ejecuta 'pasejo passkey setting allow' solo si cada lector puede tenerla.
+passkey-shared-warning = Advertencia: más de una persona lee este almacén, y cada una puede iniciar sesión con estas llaves de acceso: { $names }. Quitar a un lector no recupera una llave de acceso; solo lo hace registrar una nueva en la parte que confía y eliminar allí la anterior.
+error-invalid-passkey = La llave de acceso '{ $name }' no es utilizable: { $reason ->
+    [rp-id] su parte que confía no es un dominio.
+    [credential-id] su identificador de credencial no son de 1 a 1023 bytes en base64url.
+    [user-handle] su identificador de usuario no son de 1 a 64 bytes en base64url.
+    [user-name] un nombre de usuario contiene caracteres de control o más de 1024 caracteres.
+    [algorithm] su algoritmo no es ES256 ni EdDSA.
+   *[key] su clave no es una clave privada de su algoritmo.
+}
+error-store-format = El almacén está escrito en un formato que esta versión de pasejo no conoce, o su contenido contradice su formato. Actualiza pasejo.
+import-bitwarden-unreadable-passkeys = Advertencia: estos inicios de sesión se importaron sin sus llaves de acceso, que no son llaves ES256 únicas: { $names }
+export-passkeys-not-requested = Estas llaves de acceso no forman parte de la exportación; usa --passkeys para exportarlas con sus claves privadas: { $names }
+export-passkeys-unsupported = Advertencia: Bitwarden solo guarda llaves de acceso ES256, así que estas no forman parte de la exportación: { $names }
+export-passkeys-warning = Advertencia: la exportación contiene las claves privadas de { $count } llaves de acceso. Quien la tenga puede iniciar sesión con ellas.
+export-google-csv-passkeys-omitted = Advertencia: el formato CSV de Google no tiene llaves de acceso, así que estas no forman parte de la exportación: { $names }
+remote-rotation-passkey = { $name }: llave de acceso en { $rp_id }. Registra allí una nueva y elimina esta; pasejo no puede recuperarla.

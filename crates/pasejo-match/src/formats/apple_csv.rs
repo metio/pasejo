@@ -43,6 +43,7 @@ pub fn read(file: &[u8]) -> Result<Vec<Entry>, Error> {
             let url = csv_file::field(record, url);
             let otp = csv_file::field(record, otp);
             Some(Entry {
+                passkey: None,
                 position: line,
                 name: csv_file::field(record, title),
                 password: csv_file::field(record, password),
@@ -79,7 +80,7 @@ mod tests {
                 .iter()
                 .map(|secret| (
                     secret.name.as_str(),
-                    secret.body.as_str(),
+                    secret.body.as_deref().unwrap().as_str(),
                     secret.otp.as_deref().map(String::as_str)
                 ))
                 .collect::<Vec<_>>(),

@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Passkeys kept in a store register at and sign in to a relying party
+//! that verifies them with `webauthn_rp`, a WebAuthn library written
+//! independently of the authenticator code in `pasejo_protocol::passkey`.
+
+use pasejo_protocol::Id;
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::passkey::{EDDSA, ES256, Passkey};
+use pasejo_server_core::passkeys::{
+    Assertion, RelyingParty, StoredCredential, finish_assertion, finish_registration,
+    start_assertion, start_registration,
+};
+use serde_json::{Value, json};
+
+const ORIGIN: &str = "https://example.com";
+
+/// Keys made for these tests only.
+const P256_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p";
+const OTHER_P256_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRllVrZ50oWVex6JD86t6fJ7Y0_kr0zzUyCUDVzfNr-KhRANCAAQLKc0fZi9LfN5Mt_29jAfMj1TBgV--JVptZRe_F47t2V3eKvaav5hkJEDKvrCRWt5Y8Q9NmFz5gXLhJX9rIg-7";
+const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJgJ4gITBHZyrXKQP2WPQc8uSab84n0dv0TqDtjW_DBp";
+
+fn party() -> RelyingParty {
+    RelyingParty::new("example.com", vec![ORIGIN.to_owned()]).unwrap()
+}
+
+fn passkey(user: Id, algorithm: i64, key: &str) -> Passkey {
+    let mut passkey = Passkey::default();
+    passkey.rp_id = String::from("example.com");
+    passkey.credential_id = b64(&random::<16>());
+    passkey.user_handle = b64(user.as_bytes());
+    passkey.user_name = String::from("alice");
+    passkey.algorithm = algorithm;
+    passkey.key = key.to_owned();
+    passkey
+}
+
+fn client_data(kind: &str, options: &Value) -> Vec<u8> {
+    let options = options.get("publicKey").unwrap_or(options);
+    format!(
+        "{{\"type\":{},\"challenge\":{},\"origin\":{},\"crossOrigin\":false}}",
+        json!(kind),
+        options["challenge"],
+        json!(ORIGIN),
+    )
+    .into_bytes()
+}
+
+fn register(party: &RelyingParty, user: Id, passkey: &Passkey) -> StoredCredential {
+    let started = start_registration(party, user, "alice", &[]).unwrap();
+    let response = json!({
+        "id": passkey.credential_id,
+        "rawId": passkey.credential_id,
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": b64(&client_data("webauthn.create", &started.options)),
+            "attestationObject": b64(&passkey.attestation_object(true).unwrap()),
+            "transports": ["internal", "hybrid"],
+        },
+        "clientExtensionResults": {},
+    });
+    let (credential, _) =
+        finish_registration(party, &started.state, response.to_string().as_bytes()).unwrap();
+    assert_eq!(b64(&credential.id), passkey.credential_id);
+    assert_eq!(credential.user, user);
+    StoredCredential {
+        id: credential.id,
+        user: credential.user,
+        static_state: credential.static_state,
+        dynamic_state: credential.dynamic_state,
+    }
+}
+
+/// Signs in with `passkey`, letting `tamper` change the signed answer.
+fn sign_in(
+    party: &RelyingParty,
+    passkey: &Passkey,
+    stored: &StoredCredential,
+    tamper: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>),
+) -> bool {
+    let started = start_assertion(party).unwrap();
+    let client_data = client_data("webauthn.get", &started.options);
+    let assertion = passkey.assert(&sha256(&client_data), true).unwrap();
+    let mut authenticator_data = assertion.authenticator_data.clone();
+    let mut signature = assertion.signature.clone();
+    tamper(&mut authenticator_data, &mut signature);
+    let response = json!({
+        "id": passkey.credential_id,
+        "rawId": passkey.credential_id,
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": b64(&client_data),
+            "authenticatorData": b64(&authenticator_data),
+            "signature": b64(&signature),
+            "userHandle": passkey.user_handle,
+        },
+        "clientExtensionResults": {},
+    });
+    let parsed = Assertion::parse(response.to_string().as_bytes()).unwrap();
+    finish_assertion(party, &started.state, &parsed, stored).is_ok()
+}
+
+#[test]
+fn stored_passkeys_register_and_sign_in_at_an_independent_relying_party() {
+    let party = party();
+    for (algorithm, key) in [(ES256, P256_KEY), (EDDSA, ED25519_KEY)] {
+        let user = Id::random();
+        let passkey = passkey(user, algorithm, key);
+        let stored = register(&party, user, &passkey);
+        assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
+        assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
+    }
+}
+
+#[test]
+fn the_relying_party_refuses_altered_answers_and_other_keys() {
+    let party = party();
+    let user = Id::random();
+    let passkey = passkey(user, ES256, P256_KEY);
+    let stored = register(&party, user, &passkey);
+    assert!(!sign_in(&party, &passkey, &stored, |data, _| data[32] &= !0x04));
+    assert!(!sign_in(&party, &passkey, &stored, |data, _| data[0] ^= 1));
+    assert!(!sign_in(&party, &passkey, &stored, |_, signature| {
+        let last = signature.len() - 1;
+        signature[last] ^= 1;
+    }));
+    let mut other = passkey.clone();
+    other.key = String::from(OTHER_P256_KEY);
+    assert!(!sign_in(&party, &other, &stored, |_, _| {}));
+}

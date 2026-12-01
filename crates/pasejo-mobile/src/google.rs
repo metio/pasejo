@@ -295,11 +295,12 @@ pub fn import_into(
         },
     );
     let mut written = vec![];
+    // Google's CSV holds no passkeys, so every imported entry has a body.
     for secret in plan.write {
-        written.push(secret.name.clone());
-        store
-            .secrets
-            .insert(secret.name.clone(), secret.body.to_string());
+        if let Some(body) = &secret.body {
+            written.push(secret.name.clone());
+            store.secrets.insert(secret.name.clone(), body.to_string());
+        }
     }
     CsvImportOutcome {
         written,
@@ -356,6 +357,8 @@ mod tests {
             .find(|secret| secret.name == name)
             .unwrap()
             .body
+            .as_deref()
+            .unwrap()
             .as_str()
     }
 

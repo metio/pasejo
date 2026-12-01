@@ -14,6 +14,7 @@ The following commands are available in `pasejo`:
 - [import](./pasejo-cmd-import.md): Import passwords from another password manager
 - [org](./pasejo-cmd-org.md): Manage organizations on a pasejo server
 - [otp](./pasejo-cmd-otp.md): Manage one-time passwords
+- [passkey](./pasejo-cmd-passkey.md): Manage passkeys
 - [recipient](./pasejo-cmd-recipient.md): Manage recipients
 - [secret](./pasejo-cmd-secret.md): Manage secrets
 - [server](./pasejo-cmd-server.md): Sign in to pasejo servers

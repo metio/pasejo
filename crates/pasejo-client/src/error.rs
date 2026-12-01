@@ -135,4 +135,10 @@ pub enum Unavailable {
     /// The organization has set no recovery recipient.
     #[error("the organization has no recovery recipient")]
     NoRecoveryRecipient,
+    /// The changes add a passkey to a store that refuses passkeys.
+    #[error("the store refuses passkeys, so {0} cannot be added")]
+    PasskeysRefused(String),
+    /// The changes write a passkey whose fields do not check.
+    #[error("the passkey {0} is unusable: {1}")]
+    InvalidPasskey(String, pasejo_protocol::passkey::PasskeyError),
 }
