@@ -16,6 +16,7 @@ use pasejo_protocol::api::{
 use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::{Recipients, Role};
+use pasejo_protocol::store::IndexPayload;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::storage::{CommitOutcome, CommitPlan, OrgStorage, StoreHead};
 use pasejo_server_core::stores::{self as rules, unknown_store};
@@ -468,6 +469,17 @@ pub async fn commit(
             return Err(error);
         }
     };
+    let current_epoch = current_index(&state, store, head.version)
+        .await?
+        .map(|index| index.open::<IndexPayload>())
+        .transpose()?
+        .map(|current| current.epoch);
+    let added = request
+        .objects
+        .iter()
+        .map(|object| u64::try_from(object.ciphertext.0.len()).unwrap_or(u64::MAX))
+        .fold(0u64, u64::saturating_add);
+    crate::plans::admit_commit(&state, org, &payload, current_epoch, added).await?;
     let plan = CommitPlan {
         store,
         device,

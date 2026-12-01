@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "La cadena hasta el evento {seq} forma parte de la cabeza del árbol de auditoría {tree}.",
   "audit-not-anchored": "El servidor aún no ha firmado ninguna cabeza del árbol de auditoría que incluya esta cadena.",
   "forbidden": "No puedes ver esto.",
+  "plan-limit": "El plan de la organización no permite más. Un administrador puede cambiar el plan.",
+  "plan-lapsed": "La suscripción de la organización ha caducado. Es de solo lectura hasta que se vuelva a pagar.",
+  "plan-disabled": "La organización está desactivada porque su suscripción caducó. Solo queda la exportación de sus datos.",
   "bg-title": "Acceso de emergencia",
   "bg-intro": "Para los operadores del servidor mientras el inicio de sesión único no está disponible. La cuenta puede suspender usuarios, terminar sesiones y abrir una ventana de inicio de sesión de emergencia, pero no puede leer secretos, nombres ni el registro de miembros. Cada uso queda auditado.",
   "bg-username": "Usuario",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "El servidor no aceptó la passkey o el código.",
   "pk-forbidden": "El servidor lo rechazó.",
   "pk-rate-limited": "Demasiados intentos. Espera un minuto e inténtalo de nuevo.",
+  "pk-invitation-closed": "Esta invitación ya se usó, se revocó o ha caducado. Pide una nueva.",
   "pk-bad-request": "La solicitud no era válida. Recarga la página e inténtalo de nuevo.",
   "pk-failed": "Algo salió mal. Recarga la página e inténtalo de nuevo.",
 };

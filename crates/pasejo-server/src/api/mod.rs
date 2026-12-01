@@ -3,6 +3,7 @@
 
 pub mod audit;
 pub mod export;
+pub mod invitations;
 pub mod orgs;
 pub mod reviews;
 pub mod stores;

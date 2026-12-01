@@ -37,4 +37,18 @@ describe("errorText", () => {
     assert.match(errorText(translator("de"), refusal), /Richtlinie export_allowed/);
     assert.equal(errorText(translator("en"), new ApiError(403, "forbidden", "detail")), translator("en")("forbidden"));
   });
+
+  test("plan refusals have messages of their own in every language", () => {
+    for (const code of ["plan_limit", "plan_lapsed", "plan_disabled"]) {
+      const refusal = new ApiError(402, code, "detail");
+      const key = code.replace("_", "-");
+      for (const language of ["en", "de", "es", "fr", "it", "ja", "ko", "zh"]) {
+        const t = translator(language);
+        assert.equal(errorText(t, refusal), t(key));
+        assert.notEqual(t(key), key);
+      }
+    }
+    assert.match(errorText(translator("en"), new ApiError(402, "plan_lapsed", "x")), /read-only/);
+    assert.match(errorText(translator("de"), new ApiError(402, "plan_disabled", "x")), /deaktiviert/);
+  });
 });

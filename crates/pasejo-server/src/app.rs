@@ -19,10 +19,12 @@ use axum::routing::{delete, get, post, put};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::audit::retention_cutoff;
+use pasejo_server_core::invitations::INVITATION_LIFETIME;
 use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
+use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
-use crate::api::{audit as audit_api, export, orgs, reviews, stores, webhooks};
+use crate::api::{audit as audit_api, export, invitations, orgs, reviews, stores, webhooks};
 use crate::audit::{self, Event};
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
@@ -45,6 +47,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(flows::logout))
         .route("/me", get(orgs::me))
         .route("/orgs", post(orgs::create))
+        .route("/invitations/redeem", post(invitations::redeem))
         .route("/orgs/{org}/log", get(orgs::log).post(orgs::append))
         .route(
             "/orgs/{org}/log/proposals",
@@ -60,6 +63,11 @@ pub fn router(state: AppState) -> Router {
             get(orgs::enrollment_status),
         )
         .route("/orgs/{org}/users", get(orgs::org_users))
+        .route(
+            "/orgs/{org}/invitations",
+            get(invitations::list).post(invitations::create),
+        )
+        .route("/orgs/{org}/invitations/{id}", delete(invitations::revoke))
         .route("/orgs/{org}/actions", get(actions::list))
         .route("/orgs/{org}/stores", get(stores::list))
         .route("/orgs/{org}/recovery", get(stores::recovery))
@@ -321,15 +329,17 @@ async fn wrap(State(state): State<AppState>, mut request: Request, next: Next) -
 }
 
 /// Deletes expired nonces, grants, sign-in flows, cookies, app sign-ins and
-/// sessions.
+/// sessions, and invitations a week past their expiry.
 ///
 /// # Errors
 ///
 /// Fails when the database does.
 pub async fn prune_expired(state: &AppState) -> anyhow::Result<()> {
+    let now = state.now();
+    state.db.prune_expired(ExpiryCutoffs::at(now)).await?;
     state
         .db
-        .prune_expired(ExpiryCutoffs::at(state.now()))
+        .prune_invitations(now.saturating_sub(INVITATION_LIFETIME))
         .await?;
     Ok(())
 }
@@ -365,7 +375,12 @@ async fn run_task(state: &AppState, task: Task) -> anyhow::Result<Outcome> {
                 .await
                 .map_err(|error| anyhow::anyhow!(error.message))?;
         }
-        Task::Expiry => prune_expired(state).await?,
+        Task::Expiry => {
+            prune_expired(state).await?;
+            crate::plans::delete_lapsed(state)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+        }
         Task::Retention => {
             if let Some(days) = state.config.audit.retention_days {
                 audit::prune(state, retention_cutoff(state.now(), days))

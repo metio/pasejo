@@ -105,6 +105,9 @@ pub struct Authed {
     pub session: Session,
     pub body: Bytes,
     pub ctx: Arc<RequestCtx>,
+    /// The request's method and path as the client sent them.
+    pub method: String,
+    pub path: String,
 }
 
 impl Authed {
@@ -182,9 +185,10 @@ impl FromRequest<AppState> for Authed {
             .extensions
             .get::<axum::extract::OriginalUri>()
             .map_or(&parts.uri, |original| &original.0);
+        let path = uri.path().to_owned();
         let path_and_query = uri
             .path_and_query()
-            .map_or_else(|| uri.path().to_owned(), ToString::to_string);
+            .map_or_else(|| path.clone(), ToString::to_string);
         let timestamp = header(&parts, TIMESTAMP_HEADER).to_owned();
         let nonce = header(&parts, NONCE_HEADER).to_owned();
         let proof = header(&parts, PROOF_HEADER).to_owned();
@@ -207,7 +211,13 @@ impl FromRequest<AppState> for Authed {
         )
         .map_err(|error| ApiError::new(ErrorCode::InvalidProof, error.to_string()))?;
         remember_nonce(state, &nonce, now).await?;
-        Ok(Self { session, body, ctx })
+        Ok(Self {
+            session,
+            body,
+            ctx,
+            method,
+            path,
+        })
     }
 }
 
@@ -245,12 +255,14 @@ impl OrgAccess {
     ///
     /// # Errors
     ///
-    /// Fails with `unknown_org` for an unknown organization and with
-    /// `policy` for a request from outside the organization's
-    /// `allowed_networks`.
+    /// Fails with `unknown_org` for an unknown organization, with `policy`
+    /// for a request from outside the organization's `allowed_networks`,
+    /// and with `plan_lapsed` or `plan_disabled` for a request the
+    /// organization's plan does not allow now.
     pub async fn load_any_version(state: &AppState, authed: &Authed, org: Id) -> ApiResult<Self> {
         let log = state.logs.get(&state.db, org).await?;
         crate::policy::require_network(&state.config, &log, authed.ctx.ip)?;
+        crate::plans::admit_route(state, org, &authed.method, &authed.path).await?;
         let user = authed.session.user;
         let suspended = match user {
             Some(user) => scim_suspended(state, org, user).await?,

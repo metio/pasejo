@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "Die Kette bis Ereignis {seq} ist Teil des Audit-Baumkopfs {tree}.",
   "audit-not-anchored": "Der Server hat noch keinen Audit-Baumkopf signiert, der diese Kette enthält.",
   "forbidden": "Das darfst du nicht sehen.",
+  "plan-limit": "Der Tarif der Organisation lässt nicht mehr davon zu. Ein Admin kann den Tarif ändern.",
+  "plan-lapsed": "Das Abonnement der Organisation ist abgelaufen. Sie ist schreibgeschützt, bis es wieder bezahlt ist.",
+  "plan-disabled": "Die Organisation ist deaktiviert, weil ihr Abonnement abgelaufen ist. Nur der Datenexport ist noch möglich.",
   "bg-title": "Notfallzugang",
   "bg-intro": "Für Serverbetreiber, solange Single Sign-on nicht verfügbar ist. Das Konto kann Benutzer sperren, Sitzungen beenden und ein Notfall-Anmeldefenster öffnen, aber weder Geheimnisse noch Namen noch das Mitgliederprotokoll lesen. Jede Verwendung wird protokolliert.",
   "bg-username": "Benutzername",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "Der Server hat den Passkey oder den Code nicht angenommen.",
   "pk-forbidden": "Der Server hat das abgelehnt.",
   "pk-rate-limited": "Zu viele Versuche. Warte eine Minute und versuche es erneut.",
+  "pk-invitation-closed": "Diese Einladung wurde benutzt, widerrufen oder ist abgelaufen. Bitte um eine neue.",
   "pk-bad-request": "Die Anfrage war ungültig. Lade die Seite neu und versuche es erneut.",
   "pk-failed": "Etwas ist schiefgegangen. Lade die Seite neu und versuche es erneut.",
 };

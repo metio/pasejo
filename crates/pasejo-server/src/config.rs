@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use pasejo_server_core::passkeys::{RegistrationPolicy, RelyingParty};
+use pasejo_server_core::plans::Limits as PlanLimits;
 use serde::Deserialize;
 use url::Url;
 
@@ -44,6 +45,8 @@ pub struct Config {
     pub apps: Apps,
     #[serde(default)]
     pub passkeys: Passkeys,
+    #[serde(default)]
+    pub plans: Plans,
     /// The operator's policy layer: keys and values every organization on
     /// this server is held to, as `key = value`.
     #[serde(default)]
@@ -272,6 +275,38 @@ pub struct Passkeys {
     pub registration: RegistrationPolicy,
 }
 
+/// The plans organizations are held to.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plans {
+    /// The plan a new organization gets. Unset, a new organization gets no
+    /// plan record and nothing limits it.
+    #[serde(default)]
+    pub default: Option<String>,
+    /// How many organizations one account may found; unlimited when unset.
+    #[serde(default)]
+    pub orgs_per_account: Option<u64>,
+    /// Whether the data of an organization whose subscription lapsed thirty
+    /// days ago is deleted. Off unless set: deletion cannot be undone.
+    #[serde(default)]
+    pub delete_lapsed: bool,
+    /// The limits of each plan, by name.
+    #[serde(default)]
+    pub catalog: std::collections::BTreeMap<String, PlanLimits>,
+}
+
+impl Plans {
+    /// The limits of `plan`. A plan the catalog does not name allows
+    /// nothing to grow, so a typo in a record fails closed.
+    #[must_use]
+    pub fn limits(&self, plan: &str) -> PlanLimits {
+        self.catalog
+            .get(plan)
+            .copied()
+            .unwrap_or_else(PlanLimits::none)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -346,6 +381,11 @@ impl Config {
         }
         if self.passkeys.enabled {
             self.relying_party()?;
+        }
+        if let Some(plan) = &self.plans.default
+            && !self.plans.catalog.contains_key(plan)
+        {
+            bail!("plans.default names {plan}, which plans.catalog lacks");
         }
         if self.audit.checkpoint_every == 0 {
             bail!("audit.checkpoint_every must be positive");
@@ -511,6 +551,22 @@ master_key_file = "k""#
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn plans_default_to_none_and_keep_deletion_off() {
+        let config = Config::parse(MINIMAL).unwrap();
+        assert_eq!(config.plans.default, None);
+        assert!(!config.plans.delete_lapsed);
+        let plans = Config::parse(&format!(
+            "{MINIMAL}\n[plans]\ndefault = \"team\"\norgs_per_account = 2\n[plans.catalog.team]\nseats = 5\nstores = 3"
+        ))
+        .unwrap();
+        assert_eq!(plans.plans.limits("team").seats, Some(5));
+        assert_eq!(plans.plans.limits("team").devices_per_person, None);
+        assert_eq!(plans.plans.limits("gone"), PlanLimits::none());
+        assert!(Config::parse(&format!("{MINIMAL}\n[plans]\ndefault = \"team\"")).is_err());
+        assert!(Config::parse(&format!("{MINIMAL}\n[plans.catalog.team]\nseat = 5")).is_err());
     }
 
     #[test]
