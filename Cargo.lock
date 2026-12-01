@@ -3892,6 +3892,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uniffi",
  "ureq",
+ "url",
  "x25519-dalek",
  "zeroize",
 ]

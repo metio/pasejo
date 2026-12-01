@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::device::StoreView;
 use crate::error::{FileRefusal, MobileError};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
+use crate::google::{self, CsvExport, CsvImportOutcome, CsvImportPreview};
 use crate::keys::{AgreementIdentity, KeyAgreement, Shared, recipient};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 
@@ -123,6 +124,9 @@ pub struct FileStores {
     /// Whether the policy of the organization this device is signed in to
     /// allows file stores; `true` while it is signed in to none.
     allowed: Mutex<bool>,
+    /// Whether that policy allows exports; `true` while it is signed in to
+    /// none.
+    exports: Mutex<bool>,
 }
 
 impl FileStores {
@@ -251,14 +255,22 @@ impl FileStores {
         Arc::new(Self {
             files: Mutex::new(BTreeMap::new()),
             allowed: Mutex::new(true),
+            exports: Mutex::new(true),
         })
     }
 
     /// Follows the effective policy of the organization this device is
     /// signed in to, as [`crate::Device::policy`] returns it, or none. While
     /// it forbids file stores, `open`, `create` and `save` are refused and
-    /// the stores already open are locked.
+    /// the stores already open are locked; while it forbids exports,
+    /// `export_google_csv` is refused.
     pub fn set_policy(&self, organization: Option<crate::policy::PolicyView>) {
+        *self
+            .exports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = organization
+            .as_ref()
+            .is_none_or(|policy| policy.export_allowed);
         let allowed = organization.is_none_or(|policy| policy.file_stores_allowed);
         *self
             .allowed
@@ -752,6 +764,75 @@ impl FileStores {
                 Err(FileRefusal::NotLastSave.into())
             }
         }
+    }
+
+    /// What importing `csv`, a file Google Password Manager exported, into
+    /// store `id` would do. Nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, and with `Import` for a
+    /// file that does not read as Google's CSV.
+    pub fn preview_google_csv(
+        &self,
+        id: String,
+        csv: Vec<u8>,
+    ) -> Result<CsvImportPreview, MobileError> {
+        let csv = Zeroizing::new(csv);
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        let prepared = google::prepare(&csv)?;
+        Ok(google::preview(&prepared, |name| {
+            opened.store.secrets.contains_key(name)
+        }))
+    }
+
+    /// Adds the logins of `csv`, a file Google Password Manager exported, to
+    /// the edits of store `id`; entries the store format cannot hold stay
+    /// out. A secret of the same name is replaced when `replace` is set and
+    /// kept otherwise. The app saves the edits as any other.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, while a save is not
+    /// written, and with `Import` for a file that does not read as Google's
+    /// CSV.
+    pub fn import_google_csv(
+        &self,
+        id: String,
+        csv: Vec<u8>,
+        replace: bool,
+    ) -> Result<CsvImportOutcome, MobileError> {
+        let csv = Zeroizing::new(csv);
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        let prepared = google::prepare(&csv)?;
+        Ok(google::import_into(prepared, opened.edit()?, replace))
+    }
+
+    /// Store `id` with its edits as Google Password Manager's CSV, in the
+    /// clear.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, and while the
+    /// organization's policy forbids exports.
+    pub fn export_google_csv(&self, id: String) -> Result<CsvExport, MobileError> {
+        if !*self
+            .exports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return Err(MobileError::Policy {
+                denial: crate::policy::PolicyDenial {
+                    key: "export_allowed".into(),
+                    reason: crate::policy::PolicyReason::Forbidden,
+                    source: None,
+                },
+            });
+        }
+        let mut files = self.lock_files();
+        Ok(google::export(&file(&mut files, &id)?.store))
     }
 
     /// The secrets of every open store that match `request`, without
@@ -1546,5 +1627,67 @@ mod tests {
         files
             .open("f".into(), "personal".into(), bytes, Arc::clone(&phone.key))
             .unwrap();
+    }
+
+    const GOOGLE_CSV: &[u8] = b"name,url,username,password,note\n\
+        bank,https://bank.example,me,new,\n\
+        shop,https://shop.example,me,pw,\n\
+        broken,https://broken.example,me,,\n";
+
+    #[test]
+    fn a_google_export_previews_and_imports_into_the_edits() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[("bank", "old")]));
+        let preview = files
+            .preview_google_csv("f".into(), GOOGLE_CSV.to_vec())
+            .unwrap();
+        assert_eq!(preview.names, ["bank", "shop"]);
+        assert_eq!(preview.existing, ["bank"]);
+        assert_eq!(preview.left_out.len(), 1);
+        assert!(!files.edited("f".into()).unwrap());
+
+        let outcome = files
+            .import_google_csv("f".into(), GOOGLE_CSV.to_vec(), false)
+            .unwrap();
+        assert_eq!(outcome.written, ["shop"]);
+        assert_eq!(outcome.kept, ["bank"]);
+        let saved = decrypted(
+            &phone,
+            &written(files.save("f".into(), bytes, None).unwrap()),
+        );
+        assert_eq!(saved.secrets["bank"], "old");
+        assert_eq!(
+            saved.secrets["shop"],
+            "pw\nusername: me\nurl: https://shop.example"
+        );
+        assert!(matches!(
+            files.import_google_csv("f".into(), b"no,columns\n".to_vec(), true),
+            Err(MobileError::Import { .. })
+        ));
+    }
+
+    #[test]
+    fn an_organization_forbidding_exports_refuses_the_csv_export() {
+        let phone = phone();
+        let (files, _) = opened(
+            &phone,
+            &store(&[&phone.recipient], &[("a", "pw\nurl: https://a.example")]),
+        );
+        assert_eq!(
+            files.export_google_csv("f".into()).unwrap().csv,
+            "name,url,username,password,note\na,https://a.example,,pw,\n"
+        );
+        files.set_policy(Some(crate::policy::view(
+            &pasejo_protocol::policy::Policy {
+                export_allowed: false,
+                ..pasejo_protocol::policy::Policy::default()
+            },
+        )));
+        match files.export_google_csv("f".into()) {
+            Err(MobileError::Policy { denial }) => assert_eq!(denial.key, "export_allowed"),
+            other => panic!("expected a policy refusal, got {other:?}"),
+        }
+        files.set_policy(None);
+        assert!(files.export_google_csv("f".into()).is_ok());
     }
 }

@@ -48,6 +48,9 @@ pub enum MobileError {
     /// reason.
     #[error("the organization's plan refused: {refusal:?}")]
     Plan { refusal: PlanRefusal },
+    /// A file to import does not read; the app words the reason.
+    #[error("the file does not import: {refusal:?}")]
+    Import { refusal: ImportRefusal },
 }
 
 /// Why a write to a server store was refused.
@@ -113,6 +116,17 @@ impl From<WriteRefusal> for MobileError {
     fn from(refusal: WriteRefusal) -> Self {
         Self::Write { refusal }
     }
+}
+
+/// Why a file to import does not read.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ImportRefusal {
+    /// The file is not UTF-8 CSV; carries the parser's message.
+    NotCsv { reason: String },
+    /// The header lacks a column the format requires.
+    MissingColumn { column: String },
+    /// The header names a required column twice.
+    DuplicateColumn { column: String },
 }
 
 /// Why the core refused a request before doing anything.
