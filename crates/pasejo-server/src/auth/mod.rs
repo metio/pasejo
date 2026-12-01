@@ -5,6 +5,7 @@
 
 pub mod break_glass;
 pub mod flows;
+pub mod paper;
 pub mod passkeys;
 
 use std::str::FromStr;
@@ -21,7 +22,8 @@ use pasejo_protocol::request::{
 };
 use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::auth::{
-    BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PERSON_LIFETIME, Session, SessionKind, check_claim,
+    BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
+    SessionKind, check_claim,
 };
 use pasejo_server_core::auth::{NONCE_LIFETIME, session_end};
 use pasejo_server_core::storage::{AccountStorage, NewSession, ScimStorage};
@@ -164,6 +166,16 @@ impl FromRequest<AppState> for Authed {
         let session = load_session(state, &token).await?;
         ctx.set_user(session.user, session.kind.label());
         let method = parts.method.as_str().to_owned();
+        if session.kind == SessionKind::Paper
+            && !parts
+                .extensions
+                .get::<axum::extract::MatchedPath>()
+                .is_some_and(|route| pasejo_server_core::paper::in_scope(&method, route.as_str()))
+        {
+            return Err(ApiError::forbidden(
+                "a paper device's session may not do this",
+            ));
+        }
         // Nested routers see the URI without their prefix; the proof covers
         // the URI the client sent.
         let uri = parts
@@ -244,6 +256,10 @@ impl OrgAccess {
             Some(user) => scim_suspended(state, org, user).await?,
             None => false,
         };
+        let paper = authed.session.kind == SessionKind::Paper;
+        // A paper device's key acts only in a paper session, and a paper
+        // session only through its paper device, so neither reaches what
+        // the other may do.
         let device = if suspended {
             None
         } else {
@@ -251,10 +267,18 @@ impl OrgAccess {
                 log.state()
                     .devices_of(user)
                     .find(|device| device.signing_key == authed.session.signing_key)
+                    .filter(|device| device.is_paper() == paper)
                     .cloned()
             })
         };
-        let role = if suspended {
+        if paper && device.is_none() {
+            return Err(ApiError::forbidden(
+                "a paper device's session reaches only its own organization",
+            ));
+        }
+        // The log limits what a paper device signs; on the server its
+        // session holds no organization role either.
+        let role = if suspended || paper {
             None
         } else {
             user.and_then(|user| log.state().members.get(&user).copied())

@@ -218,11 +218,12 @@ pub fn add_cosignature(
     Ok(())
 }
 
-/// Whether an event raises an alert at the sinks: a successful break-glass
-/// sign-in.
+/// Whether an event raises an alert at the sinks: a successful sign-in that
+/// needs neither the identity provider nor a passkey (break-glass or a paper
+/// device).
 #[must_use]
 pub fn is_alert(event: &AuditEvent) -> bool {
-    event.action == "break-glass.login" && event.outcome == "ok"
+    event.outcome == "ok" && matches!(event.action.as_str(), "break-glass.login" | "auth.paper")
 }
 
 #[cfg(test)]

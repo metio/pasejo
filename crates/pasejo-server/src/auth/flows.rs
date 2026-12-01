@@ -897,16 +897,15 @@ pub async fn emergency(
     }))
 }
 
-/// The user owning an active device with `key` in some organization.
+/// The user owning an active device with `key` in some organization. A
+/// paper device signs in only through its own challenge, so its key names
+/// nobody here.
 async fn device_user(state: &AppState, key: &Fixed<32>) -> ApiResult<Option<Id>> {
     for org in state.db.orgs().await? {
         let log = state.logs.get(&state.db, org.id).await?;
-        if let Some(device) = log
-            .state()
-            .devices
-            .values()
-            .find(|device| device.active && device.record.signing_key == *key)
-        {
+        if let Some(device) = log.state().devices.values().find(|device| {
+            device.active && device.record.signing_key == *key && !device.record.is_paper()
+        }) {
             return Ok(Some(device.record.user));
         }
     }

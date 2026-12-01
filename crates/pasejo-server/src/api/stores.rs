@@ -221,6 +221,21 @@ pub async fn upload_wrappings(
         return Err(ApiError::bad_request("wrappings go to the current epoch"));
     }
     rules::check_targets(&eligible(&state, &access, store, now)?, &request.wrappings)?;
+    // A paper session wraps keys only for devices of its own user: the
+    // device it just approved.
+    if authed.session.kind == SessionKind::Paper
+        && !request.wrappings.iter().all(|wrapping| {
+            access
+                .log
+                .state()
+                .active_device(wrapping.device)
+                .is_some_and(|device| Some(device.user) == access.user)
+        })
+    {
+        return Err(ApiError::forbidden(
+            "a paper device wraps keys only for devices of its own user",
+        ));
+    }
     let held = state.db.held_wrapping(store, request.epoch, device).await?;
     rules::require_held(held, carries_data)?;
     let stored = state
