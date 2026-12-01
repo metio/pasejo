@@ -12,6 +12,7 @@ use pasejo_match::parser::fields;
 use pasejo_protocol::store::StoreSettings;
 use zeroize::Zeroize;
 
+use crate::error::{MobileError, WriteRefusal};
 use crate::links::normalize_fingerprint;
 
 /// The lookup texts of one store, with what matching needs around them.
@@ -229,6 +230,53 @@ pub fn package_domains(package: String) -> Vec<String> {
         .filter(|domain| domain.contains('.'))
         .into_iter()
         .collect()
+}
+
+/// The text of a secret saved from a fill, which the same request finds.
+///
+/// It holds the password, the username, a URL field per requested domain,
+/// and for an app its `androidapp://` URL with the fingerprint of each of
+/// its certificates.
+///
+/// # Errors
+///
+/// Fails for a username or password spanning several lines: the requesting
+/// app supplies both, and a line break would let it add fields such as a
+/// certificate pin or a fill policy.
+// UniFFI passes arguments from the foreign side as owned values.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn autofill_secret(
+    request: FillRequest,
+    username: String,
+    password: String,
+) -> Result<String, MobileError> {
+    let password = zeroize::Zeroizing::new(password);
+    if [&username, &*password]
+        .iter()
+        .any(|value| value.contains(['\n', '\r']))
+    {
+        return Err(WriteRefusal::MultilineValue.into());
+    }
+    let mut lines = vec![password.to_string()];
+    if !username.trim().is_empty() {
+        lines.push(format!("username: {}", username.trim()));
+    }
+    for domain in &request.domains {
+        lines.push(format!("url: https://{}", domain.trim()));
+    }
+    if let Some(app) = &request.app {
+        lines.push(format!("url: {ANDROID_APP_SCHEME}{}", app.package));
+        for certificate in &app.certificates {
+            lines.push(format!(
+                "{ANDROID_CERT_FIELD}: {}",
+                normalize_fingerprint(certificate)
+            ));
+        }
+    }
+    let text = lines.join("\n");
+    lines.iter_mut().for_each(Zeroize::zeroize);
+    Ok(text)
 }
 
 /// Whether `secret` names `app` through an `androidapp://` URL field and
@@ -699,6 +747,97 @@ mod tests {
             names(&matches(&lookup, "s", "Work", &settings, &request)),
             ["mail"]
         );
+    }
+
+    /// The lookup texts the server's lookup object holds for `secrets`.
+    fn looked_up(secrets: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let settings = StoreSettings::default();
+        secrets
+            .iter()
+            .map(|(name, secret)| {
+                (
+                    (*name).to_owned(),
+                    pasejo_client::store::lookup_text(secret, &settings),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_secret_saved_from_autofill_is_found_and_filled_by_the_same_request() {
+        let settings = StoreSettings::default();
+        let requests = [
+            web("login.example.com"),
+            web("example.co.uk"),
+            web("127.0.0.1"),
+            app("com.example.mail", CERT),
+            app("com.Example.Mail", CERT),
+            app("com.example.my_app", CERT),
+            app("org.example.app2", &CERT.replace(':', "").to_lowercase()),
+            app("single", CERT),
+            FillRequest {
+                domains: vec!["accounts.example.org".into()],
+                app: Some(AppRequest {
+                    package: "org.example.accounts".into(),
+                    certificates: vec![CERT.into(), "AB".repeat(32)],
+                }),
+            },
+        ];
+        for request in requests {
+            let secret =
+                autofill_secret(request.clone(), "alice".into(), "hunter2".into()).unwrap();
+            let lookup = looked_up(&[("saved", &secret)]);
+            let found = matches(&lookup, "s", "Work", &settings, &request);
+            assert_eq!(names(&found), ["saved"], "{request:?}\n{secret}");
+            assert_eq!(found[0].username, "alice");
+            let credential =
+                release("saved", &secret, "Work", &settings, &request, || None).unwrap();
+            assert_eq!(credential.password, "hunter2", "{request:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_saved_for_an_app_is_not_found_by_another_signer_or_package() {
+        let settings = StoreSettings::default();
+        let secret =
+            autofill_secret(app("com.example.mail", CERT), "bob".into(), "pw".into()).unwrap();
+        let lookup = looked_up(&[("saved", &secret)]);
+        for request in [
+            app("com.example.mail", &"AB".repeat(32)),
+            app("com.example.mailer", CERT),
+            app("com.example", CERT),
+            web("example.com"),
+            web("mail.example.com"),
+        ] {
+            assert!(
+                matches(&lookup, "s", "Work", &settings, &request).is_empty(),
+                "{request:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn values_saved_from_autofill_cannot_add_fields() {
+        for (username, password) in [
+            ("alice\nandroid-cert: AB", "pw"),
+            ("alice", "pw\npasejo-fill: always"),
+            ("alice\r", "pw"),
+        ] {
+            assert_eq!(
+                autofill_secret(
+                    app("com.example.mail", CERT),
+                    username.into(),
+                    password.into()
+                ),
+                Err(MobileError::Write {
+                    refusal: WriteRefusal::MultilineValue
+                }),
+                "{username:?} {password:?}"
+            );
+        }
+        let without_username =
+            autofill_secret(web("example.com"), " ".into(), "pw".into()).unwrap();
+        assert_eq!(without_username, "pw\nurl: https://example.com");
     }
 
     #[test]

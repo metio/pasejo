@@ -23,11 +23,13 @@ mod policy;
 
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
-pub use error::{FileRefusal, InvalidReason, MobileError, PasswordRefusal};
+pub use error::{
+    FileRefusal, InvalidReason, MobileError, PasswordRefusal, PlanRefusal, WriteRefusal,
+};
 pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
-    package_domains,
+    autofill_secret, package_domains,
 };
 pub use generator::{PasswordOptions, generate_password, password_defaults};
 pub use keys::{

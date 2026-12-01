@@ -13,16 +13,16 @@ use std::sync::Arc;
 
 use common::Harness;
 use common::phones::{Laptop, Phone, REDIRECT, approve, laptop, phone, sign_in, sync};
-use pasejo_client::store::Changes;
+use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FillRequest, InvalidReason,
     KeyAgreement, MobileError, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
-    generate_secret, software_agreement,
+    WriteRefusal, autofill_secret, generate_secret, software_agreement,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
-use pasejo_protocol::log::{Body, OrgLog, Settings};
-use pasejo_protocol::store::OtpParams;
+use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
+use pasejo_protocol::store::{ObjectPlain, OtpParams};
 
 const CERT: &str = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5";
 
@@ -1187,4 +1187,433 @@ async fn the_key_of_a_revoked_device_cannot_enroll_again() {
         matches!(&error, MobileError::Refused { reason } if reason.contains("revoked device")),
         "{error}"
     );
+}
+
+/// The secrets of the store as Alice's laptop, another device, reads them.
+fn read_back(w: &World) -> std::collections::BTreeMap<String, String> {
+    sync(|| {
+        let log = w
+            .alice
+            .client
+            .fetch_log(w.org, None, Some(w.log.genesis_hash()))
+            .unwrap();
+        let ring = w
+            .alice
+            .client
+            .keys(&log, w.store, &w.alice.identities())
+            .unwrap();
+        let snapshot = w.alice.client.index(&log, &ring, None).unwrap();
+        let names: Vec<(Kind, String)> = snapshot
+            .plain
+            .secrets
+            .keys()
+            .map(|name| (Kind::Secret, name.clone()))
+            .collect();
+        w.alice
+            .client
+            .objects(&log, &ring, &snapshot, &names)
+            .unwrap()
+            .into_iter()
+            .map(|((_, name), object)| match &object {
+                ObjectPlain::Secret { secret } => (name, secret.clone()),
+                ObjectPlain::Otp { .. } => panic!("{name} is not a secret"),
+            })
+            .collect()
+    })
+}
+
+/// Alice's laptop commits `changes` on the store's current index.
+fn alice_commits(w: &World, changes: &Changes) {
+    sync(|| {
+        let ring = w
+            .alice
+            .client
+            .keys(&w.log, w.store, &w.alice.identities())
+            .unwrap();
+        let snapshot = w.alice.client.index(&w.log, &ring, None).unwrap();
+        w.alice
+            .client
+            .commit(&w.log, &ring, &snapshot, changes)
+            .unwrap();
+    });
+}
+
+fn secret_changes(name: &str, value: &str) -> Changes {
+    let mut changes = Changes::default();
+    changes.secrets.insert(name.into(), Some(value.into()));
+    changes
+}
+
+const fn refused(refusal: WriteRefusal) -> MobileError {
+    MobileError::Write { refusal }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_writes_renames_and_removes_secrets_another_device_reads() {
+    let w = world().await;
+    let phone = &w.phone.device;
+    let store = w.store.to_string();
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let before = sync(|| {
+        let ring = w
+            .alice
+            .client
+            .keys(&w.log, w.store, &w.alice.identities())
+            .unwrap();
+        w.alice.client.index(&w.log, &ring, None).unwrap()
+    });
+
+    sync(|| phone.set_secret(store.clone(), "bank".into(), "s3cret\nuser: alice".into())).unwrap();
+    sync(|| {
+        phone.set_secret(
+            store.clone(),
+            "example".into(),
+            "hunter3\nurl: https://example.com\nuser: alice".into(),
+        )
+    })
+    .unwrap();
+    sync(|| phone.rename_secret(store.clone(), "login".into(), "login/example".into())).unwrap();
+    sync(|| phone.remove_secret(store.clone(), "hidden".into())).unwrap();
+
+    let secrets = read_back(&w);
+    assert_eq!(
+        secrets.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["bank", "example", "login/example", "mail", "webmail"]
+    );
+    assert_eq!(secrets["bank"], "s3cret\nuser: alice");
+    assert!(secrets["example"].starts_with("hunter3\n"));
+    assert!(secrets["login/example"].starts_with("pw2\n"));
+    let after = sync(|| {
+        let ring = w
+            .alice
+            .client
+            .keys(&w.log, w.store, &w.alice.identities())
+            .unwrap();
+        w.alice.client.index(&w.log, &ring, None).unwrap()
+    });
+    assert_eq!(
+        after.plain.secrets["login/example"], before.plain.secrets["login"],
+        "a rename keeps the identifier and version"
+    );
+    assert_eq!(
+        after.plain.secrets["example"].id,
+        before.plain.secrets["example"].id
+    );
+    assert!(after.plain.secrets["example"].version > before.plain.secrets["example"].version);
+
+    // The phone reads its own writes and lists the new names.
+    assert_eq!(
+        sync(|| phone.reveal(store.clone(), "bank".into())).unwrap(),
+        "s3cret\nuser: alice"
+    );
+    assert_eq!(
+        phone.stores()[0].secrets,
+        ["bank", "example", "login/example", "mail", "webmail"]
+    );
+    let found = sync(|| phone.query(web("login.example.com"), None)).unwrap();
+    assert_eq!(found.matches[0].name, "login/example");
+
+    for (result, expected) in [
+        (
+            sync(|| phone.set_secret(store.clone(), " ".into(), "x".into())),
+            Some(refused(WriteRefusal::NameMissing)),
+        ),
+        (
+            sync(|| phone.rename_secret(store.clone(), "bank".into(), "mail".into())),
+            Some(refused(WriteRefusal::NameTaken)),
+        ),
+        (
+            sync(|| phone.rename_secret(store.clone(), "missing".into(), "x".into())),
+            Some(MobileError::NotFound),
+        ),
+        (
+            sync(|| phone.remove_secret(store.clone(), "missing".into())),
+            Some(MobileError::NotFound),
+        ),
+        (
+            sync(|| phone.set_secret(Id::random().to_string(), "x".into(), "x".into())),
+            Some(MobileError::NotFound),
+        ),
+    ] {
+        assert_eq!(result.err(), expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_is_refused_when_another_device_changed_its_entry_and_retried_otherwise() {
+    let w = world().await;
+    let phone = &w.phone.device;
+    let store = w.store.to_string();
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+
+    // Alice changes "example" after the phone fetched the index, so the
+    // phone's edit of it would overwrite hers.
+    alice_commits(&w, &secret_changes("example", "alice's\nuser: alice"));
+    assert_eq!(
+        sync(|| phone.set_secret(store.clone(), "example".into(), "phone's".into())).err(),
+        Some(refused(WriteRefusal::ConcurrentChange {
+            name: "example".into()
+        }))
+    );
+    // Creating a name another device created meanwhile, or renaming onto
+    // it, is refused the same way.
+    alice_commits(&w, &secret_changes("new", "alice's"));
+    assert_eq!(
+        sync(|| phone.set_secret(store.clone(), "new".into(), "phone's".into())).err(),
+        Some(refused(WriteRefusal::ConcurrentChange {
+            name: "new".into()
+        }))
+    );
+    assert_eq!(
+        sync(|| phone.rename_secret(store.clone(), "mail".into(), "new".into())).err(),
+        Some(refused(WriteRefusal::ConcurrentChange {
+            name: "new".into()
+        }))
+    );
+    let secrets = read_back(&w);
+    assert_eq!(secrets["example"], "alice's\nuser: alice");
+    assert_eq!(secrets["new"], "alice's");
+    assert!(secrets.contains_key("mail"));
+
+    // A change to another entry is merged: the write is reapplied on the
+    // new index.
+    alice_commits(&w, &secret_changes("login", "alice's login"));
+    sync(|| phone.set_secret(store.clone(), "webmail".into(), "phone's".into())).unwrap();
+    let secrets = read_back(&w);
+    assert_eq!(secrets["login"], "alice's login");
+    assert_eq!(secrets["webmail"], "phone's");
+    assert_eq!(secrets["example"], "alice's\nuser: alice");
+
+    // Once the phone has read the new version, its edit goes through.
+    sync(|| phone.reveal(store.clone(), "example".into())).unwrap();
+    sync(|| phone.set_secret(store.clone(), "example".into(), "phone's".into())).unwrap();
+    assert_eq!(read_back(&w)["example"], "phone's");
+}
+
+/// Bob's phone, enrolled and given `role` on the store.
+async fn bobs_phone(w: &mut World, role: StoreRoleChange) -> Phone {
+    let bob = phone(&w.harness);
+    sync(|| bob.device.connect(None)).unwrap();
+    sign_in(&w.harness, &bob, "bob").await;
+    let genesis = w.log.genesis_hash().to_string();
+    sync(|| bob.device.join(w.org.to_string(), genesis)).unwrap();
+    let id: Id = bob.device.device_id().parse().unwrap();
+    sync(|| {
+        let enrollment = w
+            .alice
+            .client
+            .enrollments(w.org)
+            .unwrap()
+            .into_iter()
+            .find(|enrollment| enrollment.device.id == id)
+            .unwrap();
+        let user = enrollment.device.user;
+        w.alice
+            .client
+            .append_fresh(
+                &mut w.log,
+                Body::MemberRole {
+                    user,
+                    role: RoleChange::Member,
+                },
+            )
+            .unwrap();
+        w.alice
+            .client
+            .append_fresh(
+                &mut w.log,
+                Body::DeviceAdd {
+                    device: enrollment.device,
+                },
+            )
+            .unwrap();
+        w.alice
+            .client
+            .grant(&mut w.log, w.store, Principal::User(user), role, None)
+            .unwrap();
+        w.alice
+            .client
+            .run_actions(&mut w.log, &w.alice.identities(), &[0; 32])
+            .unwrap();
+    });
+    bob
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_cannot_write_and_a_writer_can() {
+    let mut w = world().await;
+    let reader = bobs_phone(&mut w, StoreRoleChange::Reader).await;
+    let store = w.store.to_string();
+    sync(|| reader.device.unlock(Arc::clone(&reader.agreement))).unwrap();
+    assert!(
+        sync(|| reader.device.reveal(store.clone(), "example".into()))
+            .unwrap()
+            .starts_with("hunter2")
+    );
+    assert_eq!(
+        sync(|| reader
+            .device
+            .set_secret(store.clone(), "example".into(), "bob's".into()))
+        .err(),
+        Some(refused(WriteRefusal::ReadOnly))
+    );
+    assert_eq!(
+        sync(|| reader.device.remove_secret(store.clone(), "example".into())).err(),
+        Some(refused(WriteRefusal::ReadOnly))
+    );
+    assert_eq!(
+        sync(|| reader
+            .device
+            .rename_secret(store.clone(), "example".into(), "x".into()))
+        .err(),
+        Some(refused(WriteRefusal::ReadOnly))
+    );
+    assert!(read_back(&w)["example"].starts_with("hunter2"));
+
+    // Promoted to writer, the same device writes once it has fetched the
+    // log that says so.
+    let user = sync(|| {
+        let state = w.log.state();
+        state
+            .active_device(reader.device.device_id().parse().unwrap())
+            .unwrap()
+            .user
+    });
+    sync(|| {
+        w.alice.client.grant(
+            &mut w.log,
+            w.store,
+            Principal::User(user),
+            StoreRoleChange::Writer,
+            None,
+        )
+    })
+    .unwrap();
+    sync(|| reader.device.refresh()).unwrap();
+    sync(|| {
+        reader
+            .device
+            .set_secret(store.clone(), "example".into(), "bob's".into())
+    })
+    .unwrap();
+    assert_eq!(read_back(&w)["example"], "bob's");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_device_cannot_write() {
+    let mut w = world().await;
+    let phone = &w.phone.device;
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let id: Id = phone.device_id().parse().unwrap();
+    sync(|| {
+        w.alice
+            .client
+            .append_fresh(&mut w.log, Body::DeviceRevoke { device: id })
+    })
+    .unwrap();
+    assert_eq!(
+        sync(|| phone.set_secret(w.store.to_string(), "example".into(), "x".into())).err(),
+        Some(MobileError::NotSignedIn)
+    );
+    assert!(!phone.signed_in());
+    assert!(!phone.unlocked());
+    assert!(read_back(&w)["example"].starts_with("hunter2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_saved_from_autofill_is_found_again_by_query() {
+    let w = world().await;
+    let phone = &w.phone.device;
+    let store = w.store.to_string();
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let chat = app("com.example.chat", CERT);
+    assert!(
+        sync(|| phone.query(chat.clone(), None))
+            .unwrap()
+            .matches
+            .is_empty()
+    );
+    let text = autofill_secret(chat.clone(), "dave".into(), "chatpw".into()).unwrap();
+    sync(|| phone.set_secret(store.clone(), "chat".into(), text)).unwrap();
+    let found = sync(|| phone.query(chat.clone(), None)).unwrap();
+    assert_eq!(
+        found
+            .matches
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["chat"]
+    );
+    assert_eq!(found.matches[0].username, "dave");
+    let credential = sync(|| phone.fill(found.request, store.clone(), "chat".into())).unwrap();
+    assert_eq!(credential.password, "chatpw");
+    assert!(
+        sync(|| phone.query(app("com.example.chat", &"AB".repeat(32)), None))
+            .unwrap()
+            .matches
+            .is_empty()
+    );
+
+    let shop = web("shop.example.net");
+    let text = autofill_secret(shop.clone(), "erin".into(), "shoppw".into()).unwrap();
+    sync(|| phone.set_secret(store.clone(), "shop".into(), text)).unwrap();
+    let found = sync(|| phone.query(shop.clone(), None)).unwrap();
+    assert_eq!(found.matches[0].name, "shop");
+    assert!(found.matches[0].exact);
+    let credential = sync(|| phone.fill(shop, store.clone(), "shop".into())).unwrap();
+    assert_eq!(
+        (credential.username.as_str(), credential.password.as_str()),
+        ("erin", "shoppw")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_keep_the_offline_copy_current_and_need_the_server() {
+    let mut w = world().await;
+    set_offline_reads(&mut w, true);
+    let phone = &w.phone.device;
+    let store = w.store.to_string();
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.reveal(store.clone(), "example".into())).unwrap();
+    sync(|| phone.reveal(store.clone(), "login".into())).unwrap();
+    sync(|| phone.reveal(store.clone(), "mail".into())).unwrap();
+    assert_eq!(records(phone), 3);
+
+    // A replaced value replaces its record, a new one gets one, and a
+    // renamed or removed secret loses its record.
+    sync(|| {
+        phone.set_secret(
+            store.clone(),
+            "example".into(),
+            "hunter3\nurl: https://example.com\nuser: alice".into(),
+        )
+    })
+    .unwrap();
+    sync(|| phone.set_secret(store.clone(), "bank".into(), "s3cret".into())).unwrap();
+    sync(|| phone.rename_secret(store.clone(), "login".into(), "login/example".into())).unwrap();
+    sync(|| phone.remove_secret(store.clone(), "mail".into())).unwrap();
+    assert_eq!(records(phone), 2);
+    assert!(!phone.state().contains("hunter3"));
+
+    let away = without_network(phone, &w.phone.signer);
+    let stores = sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    assert_eq!(stores[0].secrets, ["bank", "example"]);
+    assert!(
+        sync(|| away.reveal(store.clone(), "example".into()))
+            .unwrap()
+            .starts_with("hunter3\n")
+    );
+    let credential =
+        sync(|| away.fill(web("example.com"), store.clone(), "example".into())).unwrap();
+    assert_eq!(credential.password, "hunter3");
+    assert_eq!(
+        sync(|| away.set_secret(store.clone(), "bank".into(), "x".into())).err(),
+        Some(refused(WriteRefusal::Offline))
+    );
+
+    // The reads of written values are reported like any other.
+    let back = with_server(&away, &w.phone.signer, &w.harness.url);
+    sync(|| back.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    assert_eq!(journal_len(&back), 0);
+    assert_eq!(audited(&w, "object.read.offline"), 2);
 }
