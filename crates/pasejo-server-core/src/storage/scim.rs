@@ -84,6 +84,9 @@ pub trait ScimStorage {
     /// The SCIM user of `org` for `user`, unless it is deleted.
     async fn scim_user(&self, org: Id, user: Id) -> StorageResult<Option<ScimUser>>;
 
+    /// Whether SCIM deactivated or deleted the user of `org` for `user`.
+    async fn scim_suspended(&self, org: Id, user: Id) -> StorageResult<bool>;
+
     /// Creates the SCIM user of `org` for `user`, or revives a deleted
     /// one.
     async fn create_scim_user(
