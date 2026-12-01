@@ -1952,3 +1952,78 @@ async fn an_approver_refuses_a_device_short_of_the_attestation_the_organization_
         "{refused}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paper_device_approves_a_new_device_after_the_others_are_lost() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("db", "s3cret");
+    let store = alice.store_id("team");
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    let created = alice
+        .ok(&["org", "paper-device", "create", "--output", key_arg])
+        .all();
+    assert!(
+        created.contains("wrapped the keys of 1 stores"),
+        "{created}"
+    );
+    let paper = between(&created, "paper device ", " with fingerprint").unwrap();
+    let again = alice.fails(&["org", "paper-device", "create", "--output", key_arg]);
+    assert!(again.contains("already exists"), "{again}");
+    let devices = alice.ok(&["org", "devices"]).stdout;
+    assert!(
+        devices
+            .lines()
+            .any(|line| line.contains(&paper) && line.contains("active")),
+        "{devices}"
+    );
+    let config: toml::Table = std::fs::read_to_string(alice.path().join("config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let laptop = config["servers"][0]["device"].as_str().unwrap().to_owned();
+
+    // Alice lost her laptop and signs in on a new one.
+    let phone = Installation::new(&harness);
+    let owner = "alice";
+    phone.login(&harness, owner).await;
+    let (device, device_fingerprint) = phone.join(&org, &fingerprint);
+    let other = Installation::new(&harness);
+    let wrong = other.fails(&[
+        "org",
+        "paper-device",
+        "approve",
+        "--key",
+        key_arg,
+        &device,
+        "--fingerprint",
+        "0000 0000",
+    ]);
+    assert!(wrong.contains("does not match"), "{wrong}");
+    let approved = other
+        .ok(&[
+            "org",
+            "paper-device",
+            "approve",
+            "--key",
+            key_arg,
+            &device,
+            "--fingerprint",
+            &device_fingerprint,
+        ])
+        .all();
+    assert!(
+        approved.contains("wrapped the keys of 1 stores"),
+        "{approved}"
+    );
+    other.ok(&["org", "paper-device", "revoke", "--key", key_arg, &laptop]);
+    phone.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(phone.ok(&["secret", "show", "db"]).stdout, "s3cret\n");
+    assert!(!alice.fails(&["secret", "show", "db"]).is_empty());
+
+    // Once revoked, the paper key signs in no more.
+    phone.ok(&["org", "revoke", &paper]);
+    let revoked = other.fails(&["org", "paper-device", "revoke", "--key", key_arg, &device]);
+    assert!(revoked.contains("no active paper device"), "{revoked}");
+}

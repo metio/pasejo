@@ -218,6 +218,12 @@ pub enum OrgCommands {
         command: OrgPolicyCommands,
     },
 
+    /// Create paper devices and recover from lost devices with them
+    PaperDevice {
+        #[command(subcommand)]
+        command: OrgPaperDeviceCommands,
+    },
+
     /// List changes waiting for a second admin
     Proposals(OrgSelectionArgs),
 
@@ -259,6 +265,57 @@ pub enum OrgCommands {
         #[command(subcommand)]
         command: OrgTeamCommands,
     },
+}
+
+#[derive(Subcommand)]
+pub enum OrgPaperDeviceCommands {
+    /// Generate a paper device's keys offline, write them to a file to print,
+    /// and add the device to the organization as a device of yours
+    Create(OrgPaperDeviceCreateArgs),
+
+    /// Sign in with a paper key file and approve a device its owner enrolled
+    Approve(OrgPaperDeviceApproveArgs),
+
+    /// Sign in with a paper key file and revoke a device of its owner
+    Revoke(OrgPaperDeviceRevokeArgs),
+}
+
+#[derive(Args)]
+pub struct OrgPaperDeviceCreateArgs {
+    /// The file receiving the paper device's keys; it must not exist yet
+    #[arg(long, value_hint = FilePath)]
+    pub output: PathBuf,
+
+    /// The paper device's label
+    #[arg(long, default_value = "paper")]
+    pub label: String,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct OrgPaperDeviceApproveArgs {
+    /// The paper key file
+    #[arg(long, value_hint = FilePath)]
+    pub key: PathBuf,
+
+    /// The identifier of the device to approve
+    pub device: String,
+
+    /// The device's fingerprint, as the new device shows it
+    #[arg(long)]
+    pub fingerprint: String,
+}
+
+#[derive(Args)]
+pub struct OrgPaperDeviceRevokeArgs {
+    /// The paper key file
+    #[arg(long, value_hint = FilePath)]
+    pub key: PathBuf,
+
+    /// The identifier of the device to revoke
+    pub device: String,
 }
 
 #[derive(Subcommand)]
