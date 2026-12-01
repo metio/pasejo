@@ -22,7 +22,7 @@ use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{audit as audit_api, orgs, reviews, stores};
 use crate::audit::{self, Event};
-use crate::auth::{break_glass, flows, passkeys};
+use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
 use crate::{actions, console, net, scim};
 
@@ -38,6 +38,8 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/app", post(flows::app))
         .route("/auth/workload", post(flows::workload))
         .route("/auth/emergency", post(flows::emergency))
+        .route("/auth/paper/challenge", post(paper::challenge))
+        .route("/auth/paper", post(paper::sign_in))
         .route("/auth/logout", post(flows::logout))
         .route("/me", get(orgs::me))
         .route("/orgs", post(orgs::create))

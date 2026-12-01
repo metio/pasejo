@@ -21,6 +21,7 @@ pub mod founding;
 pub mod keys;
 pub mod log;
 pub mod orgs;
+pub mod paper;
 pub mod passkeys;
 pub mod reviews;
 pub mod storage;

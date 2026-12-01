@@ -188,6 +188,10 @@ async fn append_entry(
         Err(error) => Err(error),
     };
     let admitted = match admitted {
+        Ok(()) => admit_paper(state, authed, org, &entry).await,
+        Err(error) => Err(error),
+    };
+    let admitted = match admitted {
         Ok(()) if matches!(entry.body, Body::DeviceAdd { .. }) => {
             match state.logs.get(&state.db, org).await {
                 Ok(log) => crate::policy::admit_attestation(state, &log, &entry),
@@ -227,6 +231,46 @@ async fn append_entry(
     let (_, seq, head) = result?;
     after_append(state, org, &entry).await?;
     Ok(Appended { seq, head })
+}
+
+/// What paper devices and their sessions may append beyond the log's own
+/// rules. A paper device is enrolled from a person's session, never from a
+/// machine, emergency or paper session, so its key never travelled through
+/// a sign-in. A paper session adds only a device its user enrolled through
+/// a sign-in of their own, exactly as enrolled, so the key file alone
+/// cannot bring in a device of whoever holds it; it revokes devices, which
+/// the log limits to its own user's.
+async fn admit_paper(state: &AppState, authed: &Authed, org: Id, entry: &Entry) -> ApiResult<()> {
+    let paper_session = authed.session.kind == SessionKind::Paper;
+    match &entry.body {
+        Body::DeviceAdd { device } if device.is_paper() => {
+            if authed.session.kind == SessionKind::Person {
+                Ok(())
+            } else {
+                Err(ApiError::forbidden(
+                    "paper devices are added from a person's own session",
+                ))
+            }
+        }
+        Body::DeviceAdd { device } if paper_session => {
+            let enrolled = pending_enrollments(state, org)
+                .await?
+                .into_iter()
+                .any(|enrollment| enrollment.device == *device);
+            if enrolled {
+                Ok(())
+            } else {
+                Err(ApiError::forbidden(
+                    "a paper device adds only a device its user enrolled",
+                ))
+            }
+        }
+        Body::DeviceAdd { .. } | Body::DeviceRevoke { .. } => Ok(()),
+        _ if paper_session => Err(ApiError::forbidden(
+            "a paper device's session may not do this",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `POST /v1/orgs/{org}/log`
@@ -406,6 +450,11 @@ fn declared_protection(
         (false, Some(Protection::Machine)) => Err(ApiError::policy(
             "key_protection",
             "only devices of machine users declare a machine's protection",
+        )),
+        // A paper device's keys never sign in to enroll: its owner's device
+        // adds it to the log directly.
+        (false, Some(Protection::Paper)) => Err(ApiError::bad_request(
+            "paper devices are added to the log, not enrolled",
         )),
         (false, declared) => Ok(declared),
     }

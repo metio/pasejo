@@ -17,6 +17,8 @@ pub struct ServerKeys {
     pub totp: Key,
     /// Seals passkey ceremonies and account grants.
     pub passkeys: [u8; 32],
+    /// Seals the challenges paper devices sign.
+    pub paper: [u8; 32],
 }
 
 impl ServerKeys {
@@ -26,14 +28,17 @@ impl ServerKeys {
         let mut checkpoint = Zeroizing::new([0u8; 32]);
         let mut totp = [0u8; 32];
         let mut passkeys = [0u8; 32];
-        // Both outputs are 32 bytes, far below HKDF's limit.
+        let mut paper = [0u8; 32];
+        // Every output is 32 bytes, far below HKDF's limit.
         let _ = hkdf.expand(b"pasejo-server checkpoint v1", checkpoint.as_mut());
         let _ = hkdf.expand(b"pasejo-server totp v1", &mut totp);
         let _ = hkdf.expand(b"pasejo-server passkeys v1", &mut passkeys);
+        let _ = hkdf.expand(b"pasejo-server paper v1", &mut paper);
         Self {
             checkpoint: SigningKey::from_bytes(&checkpoint),
             totp: Key(totp),
             passkeys,
+            paper,
         }
     }
 
@@ -71,6 +76,8 @@ mod tests {
         assert_ne!(first.checkpoint.to_bytes(), first.totp.0);
         assert_eq!(first.passkeys, second.passkeys);
         assert_ne!(first.passkeys, first.totp.0);
+        assert_eq!(first.paper, second.paper);
+        assert_ne!(first.paper, first.passkeys);
     }
 
     #[test]

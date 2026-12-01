@@ -14,6 +14,9 @@ use crate::error::{ApiError, ApiResult};
 pub const PERSON_LIFETIME: Millis = 12 * 3_600_000;
 pub const BREAK_GLASS_LIFETIME: Millis = 15 * 60_000;
 pub const EMERGENCY_LIFETIME: Millis = 3_600_000;
+/// A paper device's session lasts as long as a break-glass session: long
+/// enough to approve one device and wrap its keys, and never renewed.
+pub const PAPER_LIFETIME: Millis = 15 * 60_000;
 
 /// How long a request nonce is remembered: a proof older than the allowed
 /// skew is refused anyway, in either direction.
@@ -26,6 +29,9 @@ pub enum SessionKind {
     Machine,
     BreakGlass,
     Emergency,
+    /// A paper device signed in with its key alone; [`crate::paper`] limits
+    /// what the session may do.
+    Paper,
 }
 
 impl SessionKind {
@@ -36,6 +42,7 @@ impl SessionKind {
             Self::Machine => "machine",
             Self::BreakGlass => "break-glass",
             Self::Emergency => "emergency",
+            Self::Paper => "paper",
         }
     }
 
@@ -46,6 +53,7 @@ impl SessionKind {
             "machine" => Some(Self::Machine),
             "break-glass" => Some(Self::BreakGlass),
             "emergency" => Some(Self::Emergency),
+            "paper" => Some(Self::Paper),
             _ => None,
         }
     }
@@ -180,6 +188,7 @@ mod tests {
             SessionKind::Machine,
             SessionKind::BreakGlass,
             SessionKind::Emergency,
+            SessionKind::Paper,
         ] {
             assert_eq!(SessionKind::parse(kind.label()), Some(kind));
         }
