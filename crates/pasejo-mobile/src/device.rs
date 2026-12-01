@@ -23,7 +23,7 @@ use pasejo_client::session::AppLogin;
 use pasejo_client::store::{Changes, Kind, Snapshot, concurrent_change};
 use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
-use pasejo_protocol::api::{EnrollmentStatus, ErrorCode, OfflineRead};
+use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, Signer};
@@ -48,12 +48,27 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a write is tried while other writers keep moving the store.
 const WRITE_ATTEMPTS: usize = 3;
 
-/// What the server says about itself.
+/// What the server says about itself. A person can sign in when `oidc` or
+/// `passkeys` is set; a server offering neither has no browser sign-in.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ServerInfo {
     pub version: String,
     pub checkpoint_key: String,
+    /// Whether the server signs people in at an identity provider.
     pub oidc: bool,
+    /// Whether the server signs people in with passkeys on its own pages.
+    pub passkeys: bool,
+}
+
+impl ServerInfo {
+    fn new(info: api::ServerInfo, checkpoint_key: String) -> Self {
+        Self {
+            version: info.version,
+            checkpoint_key,
+            oidc: info.oidc,
+            passkeys: info.passkeys,
+        }
+    }
 }
 
 /// Whether the organization has approved this device yet.
@@ -1002,11 +1017,7 @@ impl Device {
         }
         inner.state.checkpoint_key = Some(offered.clone());
         inner.state.operator = info.policy.clone();
-        Ok(ServerInfo {
-            version: info.version,
-            checkpoint_key: offered,
-            oidc: info.oidc,
-        })
+        Ok(ServerInfo::new(info, offered))
     }
 
     /// Starts a sign-in through the system browser and returns the URL to
@@ -1536,6 +1547,20 @@ mod tests {
             agreement.public_key(),
             vec![],
         )
+    }
+
+    #[test]
+    fn server_info_reports_passkeys_and_defaults_them_to_off() {
+        let key = b64(&[7; 32]);
+        let parse = |passkeys: &str| {
+            let json = format!(
+                r#"{{"version":"1","checkpoint_key":"{key}","oidc":false,{passkeys}"break_glass":false,"emergency_until":null}}"#
+            );
+            ServerInfo::new(serde_json::from_str(&json).unwrap(), key.clone())
+        };
+        let passkey_only = parse(r#""passkeys":true,"#);
+        assert!(passkey_only.passkeys && !passkey_only.oidc);
+        assert!(!parse("").passkeys);
     }
 
     #[test]
