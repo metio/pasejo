@@ -1895,6 +1895,73 @@ fl_log!(
 );
 fl_log!(info, remote_store_rekeyed, "remote-store-rekeyed", count);
 
+// Paper devices
+fl_log!(
+    info,
+    remote_paper_device_created,
+    "remote-paper-device-created",
+    device,
+    fingerprint,
+    path,
+    count
+);
+fl_log!(
+    info,
+    remote_paper_device_approved,
+    "remote-paper-device-approved",
+    device,
+    count
+);
+fl_log!(
+    info,
+    remote_paper_device_revoked,
+    "remote-paper-device-revoked",
+    device
+);
+fl_log!(
+    warn,
+    remote_paper_keys_not_wrapped,
+    "remote-paper-keys-not-wrapped",
+    store,
+    device
+);
+fl_string!(
+    error_remote_paper_key_exists,
+    "error-remote-paper-key-exists",
+    path
+);
+fl_string!(
+    error_remote_paper_key_unwritable,
+    "error-remote-paper-key-unwritable",
+    path
+);
+fl_string!(
+    error_remote_paper_key_unreadable,
+    "error-remote-paper-key-unreadable",
+    path
+);
+fl_string!(
+    error_remote_paper_key_invalid,
+    "error-remote-paper-key-invalid",
+    path
+);
+fl_string!(
+    error_remote_paper_requires_admin,
+    "error-remote-paper-requires-admin",
+    org
+);
+fl_string!(
+    error_remote_paper_device_inactive,
+    "error-remote-paper-device-inactive",
+    device,
+    org
+);
+fl_string!(
+    error_remote_paper_other_user,
+    "error-remote-paper-other-user",
+    device
+);
+
 // Remote administration
 fl_string!(
     error_remote_emergency_unregistered,

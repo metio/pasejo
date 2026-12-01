@@ -61,4 +61,12 @@ $ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5
 ? 1
 Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p은(는) age-plugin-yubikey 수신자가 아니므로 YubiKey가 증명할 수 없습니다.
 
+$ pasejo org paper-device create --output not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem이(가) 이미 있습니다. 종이 키는 다른 파일을 덮어쓰지 않습니다.
+
+$ pasejo org paper-device approve --key not-an-attestation.pem 0123456789abcdef0123456789abcdef --fingerprint abc
+? 1
+Error: not-an-attestation.pem은(는) 종이 키 파일이 아닙니다.
+
 ```

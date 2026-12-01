@@ -61,4 +61,12 @@ $ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5
 ? 1
 Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p is not an age-plugin-yubikey recipient, so no YubiKey can attest it.
 
+$ pasejo org paper-device create --output not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem already exists; a paper key is never written over another file.
+
+$ pasejo org paper-device approve --key not-an-attestation.pem 0123456789abcdef0123456789abcdef --fingerprint abc
+? 1
+Error: not-an-attestation.pem is not a paper key file.
+
 ```

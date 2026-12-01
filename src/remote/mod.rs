@@ -10,5 +10,6 @@ pub mod connect;
 pub mod device;
 pub mod errors;
 pub mod funnel;
+pub mod paper;
 pub mod policy;
 pub mod yubikey;

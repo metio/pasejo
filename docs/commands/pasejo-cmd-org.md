@@ -9,24 +9,25 @@ Manage organizations on a pasejo server
 Usage: pasejo org [OPTIONS] <COMMAND>
 
 Commands:
-  actions     Show and run pending actions
-  approve     Approve a pending device
-  cosign      Co-sign a change proposed by another admin
-  create      Create an organization with this device as its founding device
-  devices     List the organization's devices and pending enrollments
-  join        Join an organization, or check whether this device was approved
-  policy      Show and change the organization's policies
-  proposals   List changes waiting for a second admin
-  recover     Decrypt every store with the organization's recovery identity
-  recovery    Manage the organization's recovery recipient
-  review      Review who has access to a remote store
-  revoke      Revoke a device
-  role        Change a member's role
-  scim-token  Manage the tokens the identity provider provisions users with
-  settings    Change the organization's settings
-  stores      List the organization's stores
-  team        Manage teams
-  help        Print this message or the help of the given subcommand(s)
+  actions       Show and run pending actions
+  approve       Approve a pending device
+  cosign        Co-sign a change proposed by another admin
+  create        Create an organization with this device as its founding device
+  devices       List the organization's devices and pending enrollments
+  join          Join an organization, or check whether this device was approved
+  policy        Show and change the organization's policies
+  paper-device  Create paper devices and recover from lost devices with them
+  proposals     List changes waiting for a second admin
+  recover       Decrypt every store with the organization's recovery identity
+  recovery      Manage the organization's recovery recipient
+  review        Review who has access to a remote store
+  revoke        Revoke a device
+  role          Change a member's role
+  scim-token    Manage the tokens the identity provider provisions users with
+  settings      Change the organization's settings
+  stores        List the organization's stores
+  team          Manage teams
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -110,6 +111,14 @@ Device management can tighten the policy of one computer with a TOML file of the
 `org recovery set RECIPIENT` sets the age recipient whose identity the organization keeps offline. After the next `org actions --run`, every store's keys are also wrapped for it.
 
 `org recover --identity FILE --output DIR` is for admins. It downloads every store and decrypts it with the recovery identity. It writes one file store per remote store to `DIR/<store>.age`, encrypted to the recovery recipient, so the data stays usable without the server: register a file with `pasejo store add` and the recovery identity with `pasejo identity add`.
+
+## Paper devices
+
+A paper device lets an admin approve a new device of their own after losing every other one. `org paper-device create --output FILE` generates the device's signing key and age identity on this computer, writes them to `FILE`, readable by you only, and adds the device to the organization's log as a device of yours. The keys never reach the server. The command refuses an existing `FILE`, and only admins hold paper devices. Print the file, keep the paper offline and delete the file.
+
+After losing your devices, sign in on the new device as usual, through the identity provider or a passkey, and run `org join` there; it prints the device's identifier and fingerprint. On any computer, `org paper-device approve --key FILE DEVICE --fingerprint FINGERPRINT` then signs in with the paper key, approves that device and wraps the keys of your stores for it. `org paper-device revoke --key FILE DEVICE` revokes a lost device.
+
+A paper device signs in by signing a one-time challenge from the server. Its session lasts 15 minutes and reaches only the membership log, the pending enrollments of its own user and the key wrappings of its own user's devices. It approves only devices its own user enrolled through a normal sign-in, revokes only its own user's devices and makes no other change; every pasejo client refuses a log entry that breaks these rules. Revoke a paper device with `org revoke DEVICE` like any other device, for instance once you have used it, and create a new one.
 
 ## Stores
 

@@ -39,6 +39,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Policy { command } => {
             crate::commands::policies::dispatch(command, configuration)
         }
+        OrgCommands::PaperDevice { command } => {
+            crate::commands::paper::dispatch(command, configuration)
+        }
         OrgCommands::Proposals(args) => proposals(configuration, args.org.as_deref()),
         OrgCommands::Recover(args) => crate::commands::recovery::recover(configuration, args),
         OrgCommands::Recovery { command } => match command {
@@ -264,7 +267,7 @@ fn enrollment_display(enrollment: &Enrollment) -> String {
 
 /// Compares `expected` with the fingerprint the user confirms: the given
 /// `--fingerprint`, or an interactive confirmation.
-fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
+pub fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
     let normalize = |text: &str| {
         text.chars()
             .filter(char::is_ascii_hexdigit)

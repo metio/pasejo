@@ -11,6 +11,7 @@ pub mod identities;
 pub mod import;
 pub mod one_time_passwords;
 pub mod org;
+pub mod paper;
 pub mod policies;
 pub mod provider;
 pub mod recipients;
