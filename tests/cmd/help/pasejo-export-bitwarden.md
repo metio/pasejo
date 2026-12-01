@@ -21,6 +21,8 @@ Options:
           Toggle whether to print pretty JSON or not [default: false] [possible values: true, false]
       --out <OUT>
           Write the export to this file (created mode 0600 on Unix) instead of stdout. Avoids a shell-redirected file landing at the umask default and avoids the cleartext export sitting in shell history
+      --passkeys
+          Include the passkeys, private keys included, with the logins of the same name
   -v, --verbose...
           Increase logging verbosity
   -q, --quiet...
@@ -53,6 +55,8 @@ Options:
           Toggle whether to print pretty JSON or not [default: false] [possible values: true, false]
       --out <OUT>
           Write the export to this file (created mode 0600 on Unix) instead of stdout. Avoids a shell-redirected file landing at the umask default and avoids the cleartext export sitting in shell history
+      --passkeys
+          Include the passkeys, private keys included, with the logins of the same name
   -v, --verbose...
           Increase logging verbosity
   -q, --quiet...
@@ -85,6 +89,8 @@ Options:
           Toggle whether to print pretty JSON or not [default: false] [possible values: true, false]
       --out <OUT>
           Write the export to this file (created mode 0600 on Unix) instead of stdout. Avoids a shell-redirected file landing at the umask default and avoids the cleartext export sitting in shell history
+      --passkeys
+          Include the passkeys, private keys included, with the logins of the same name
   -v, --verbose...
           Increase logging verbosity
   -q, --quiet...

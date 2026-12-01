@@ -11,6 +11,7 @@ use pasejo_client::store::{Changes, Snapshot};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::Action;
 use pasejo_protocol::log::StoreRoleChange;
+use pasejo_protocol::store::StoreSettings;
 
 use crate::cli::i18n;
 use crate::commands::org::{OrgContext, report};
@@ -192,7 +193,7 @@ pub fn rekey(configuration: &Configuration, store_name: Option<&String>) -> Resu
         .client
         .rekey(&opened.log, &opened.ring, &opened.snapshot)
         .localized()?;
-    let count = next.plain.secrets.len() + next.plain.otp.len();
+    let count = next.plain.secrets.len() + next.plain.otp.len() + next.plain.passkeys.len();
     opened.advance(next)?;
     i18n::remote_store_rekeyed(&count.to_string());
     Ok(())
@@ -212,18 +213,42 @@ pub fn rotation(configuration: &Configuration, args: &StoreRotationArgs) -> Resu
         return Ok(());
     }
     let names = names_by_id(&opened.snapshot);
-    let mut listed = 0;
-    for item in rotation
-        .items
+    let passkeys: BTreeMap<Id, &String> = opened
+        .snapshot
+        .plain
+        .passkeys
         .iter()
-        .filter(|item| item.fetched && !item.rewritten)
-    {
-        let name = names
-            .get(&item.id)
-            .cloned()
-            .unwrap_or_else(|| item.id.to_string());
-        i18n::remote_rotation_item(&name);
-        listed += 1;
+        .map(|(name, entry)| (entry.id, name))
+        .collect();
+    let lookup = if passkeys.is_empty() {
+        pasejo_protocol::store::LookupPlain::default()
+    } else {
+        opened
+            .remote
+            .client
+            .lookup(&opened.log, &opened.ring, &opened.snapshot)
+            .localized()?
+    };
+    let mut listed = 0;
+    for item in rotation.items.iter().filter(|item| !item.rewritten) {
+        // A passkey cannot be rotated from pasejo, and a reader could read
+        // every passkey the store held while their access lasted, so each
+        // one is listed whether or not the server saw it fetched.
+        if let Some(name) = passkeys.get(&item.id) {
+            let rp_id = lookup
+                .passkeys
+                .get(*name)
+                .map_or("?", |metadata| metadata.rp_id.as_str());
+            i18n::remote_rotation_passkey(name, rp_id);
+            listed += 1;
+        } else if item.fetched {
+            let name = names
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_else(|| item.id.to_string());
+            i18n::remote_rotation_item(&name);
+            listed += 1;
+        }
     }
     if listed == 0 {
         i18n::remote_rotation_nothing(&args.user);
@@ -237,6 +262,7 @@ fn names_by_id(snapshot: &Snapshot) -> BTreeMap<Id, String> {
         .secrets
         .iter()
         .chain(snapshot.plain.otp.iter())
+        .chain(snapshot.plain.passkeys.iter())
         .map(|(name, entry)| (entry.id, name.clone()))
         .collect()
 }
@@ -267,6 +293,17 @@ pub fn migrate(
     for (otp, value) in &migrated_store.otp {
         changes.otp.insert(otp.clone(), Some(to_params(value)));
     }
+    for (passkey, value) in &migrated_store.passkeys {
+        changes
+            .passkeys
+            .insert(passkey.clone(), Some(value.clone()));
+    }
+    if migrated_store.settings.passkeys.is_some() {
+        changes.settings = Some(StoreSettings {
+            passkeys: migrated_store.settings.passkeys,
+            ..snapshot.plain.settings.clone()
+        });
+    }
     let committed = context
         .remote
         .client
@@ -289,7 +326,8 @@ pub fn migrate(
         });
     }
     configuration.save_configuration()?;
-    let migrated = committed.plain.secrets.len() + committed.plain.otp.len();
+    let migrated =
+        committed.plain.secrets.len() + committed.plain.otp.len() + committed.plain.passkeys.len();
     i18n::remote_store_migrated(&name, &migrated.to_string(), &old_path);
     Ok(())
 }

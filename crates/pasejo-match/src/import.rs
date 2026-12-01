@@ -7,24 +7,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pasejo_protocol::passkey::Passkey;
 use zeroize::Zeroizing;
 
 use crate::entry::Entry;
 
-/// One secret to add to the store.
+/// One entry to add to the store, under one name.
 pub struct ImportedSecret {
     pub name: String,
-    pub body: Zeroizing<String>,
+    /// The secret's body; `None` for an entry that holds a passkey and no
+    /// password.
+    pub body: Option<Zeroizing<String>>,
     /// The entry's `otpauth://` URL, for a one-time password of the same
     /// name.
     pub otp: Option<Zeroizing<String>>,
+    /// The entry's passkey, for a passkey of the same name.
+    pub passkey: Option<Passkey>,
 }
 
 /// Why entries cannot be imported. Position lists hold
 /// [`Entry::position`] of each offending entry.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Entries whose password is empty or blank.
+    /// Entries whose password is empty or blank and that hold no passkey.
     MissingPassword(Vec<u64>),
     /// Entries with a line break in the name, password, username, a URL or
     /// the one-time password, which a secret can hold in its notes only.
@@ -53,6 +58,8 @@ fn host_of(url: &str) -> Option<String> {
 /// A body holds the password on line 1, then `<username_key>: <username>` and
 /// `<uri_key>: <first URL>` when the entry has them, then any further URL
 /// and the notes, one line each.
+///
+/// An entry with a passkey and without a password yields the passkey alone.
 ///
 /// A secret is named after the entry's name, else the host of its first
 /// URL. When several entries share a name, those with a username are named
@@ -84,7 +91,7 @@ pub fn secrets(
             .map(|url| url.trim())
             .filter(|url| !url.is_empty())
             .collect();
-        if entry.password.trim().is_empty() {
+        if entry.password.trim().is_empty() && entry.passkey.is_none() {
             missing_password.push(entry.position);
             continue;
         }
@@ -138,24 +145,28 @@ pub fn secrets(
         }
         taken.insert(name.clone());
 
-        let mut body = Zeroizing::new(entry.password.clone());
-        if !username.is_empty() {
-            push_line(&mut body, &format!("{username_key}: {username}"));
-        }
-        let mut urls = urls.iter();
-        if let Some(url) = urls.next() {
-            push_line(&mut body, &format!("{uri_key}: {url}"));
-        }
-        for url in urls {
-            push_line(&mut body, url);
-        }
-        for line in entry.notes.lines() {
-            push_line(&mut body, line);
-        }
+        let body = (!entry.password.trim().is_empty()).then(|| {
+            let mut body = Zeroizing::new(entry.password.clone());
+            if !username.is_empty() {
+                push_line(&mut body, &format!("{username_key}: {username}"));
+            }
+            let mut urls = urls.iter();
+            if let Some(url) = urls.next() {
+                push_line(&mut body, &format!("{uri_key}: {url}"));
+            }
+            for url in urls {
+                push_line(&mut body, url);
+            }
+            for line in entry.notes.lines() {
+                push_line(&mut body, line);
+            }
+            body
+        });
         secrets.push(ImportedSecret {
             name,
             body,
             otp: entry.otp.clone().map(Zeroizing::new),
+            passkey: entry.passkey.clone(),
         });
     }
     Ok(secrets)
@@ -234,6 +245,7 @@ mod tests {
             },
             notes: String::new(),
             otp: None,
+            passkey: None,
         }
     }
 
@@ -252,10 +264,10 @@ mod tests {
         first.urls.push(String::from("https://b.example/"));
         let secrets = import(&[first, entry(3, "b", "", "", "pw")]).unwrap();
         assert_eq!(
-            secrets[0].body.as_str(),
-            "  pw  \nlogin: alice\nuri: https://a.example/\nhttps://b.example/\none\ntwo"
+            secrets[0].body.as_deref().map(String::as_str),
+            Some("  pw  \nlogin: alice\nuri: https://a.example/\nhttps://b.example/\none\ntwo")
         );
-        assert_eq!(secrets[1].body.as_str(), "pw");
+        assert_eq!(secrets[1].body.as_deref().map(String::as_str), Some("pw"));
     }
 
     #[test]
@@ -339,7 +351,22 @@ mod tests {
             secrets[0].otp.as_deref().map(String::as_str),
             Some("otpauth://totp/a?secret=JBSWY3DPEHPK3PXP")
         );
-        assert_eq!(secrets[0].body.as_str(), "pw");
+        assert_eq!(secrets[0].body.as_deref().map(String::as_str), Some("pw"));
+    }
+
+    #[test]
+    fn an_entry_with_a_passkey_and_no_password_yields_the_passkey_alone() {
+        let mut passkey_only = entry(2, "a", "", "alice", "");
+        let mut passkey = Passkey::default();
+        passkey.rp_id = String::from("a.example");
+        passkey_only.passkey = Some(passkey.clone());
+        let mut both = entry(3, "b", "", "", "pw");
+        both.passkey = Some(passkey.clone());
+        let secrets = import(&[passkey_only, both]).unwrap();
+        assert!(secrets[0].body.is_none());
+        assert_eq!(secrets[0].passkey.as_ref(), Some(&passkey));
+        assert_eq!(secrets[1].body.as_deref().map(String::as_str), Some("pw"));
+        assert_eq!(secrets[1].passkey.as_ref(), Some(&passkey));
     }
 
     #[test]

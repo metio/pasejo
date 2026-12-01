@@ -15,7 +15,8 @@ use pasejo_match::import::{self, Existing, ImportedSecret};
 use zeroize::Zeroizing;
 
 use crate::cli::i18n;
-use crate::commands::store_op::{StoreMutation, with_store_fetching};
+use crate::commands::passkeys;
+use crate::commands::store_op::{OpenStore, open_store_fetching, persist, push};
 use crate::importers::{age_store, gpg_store, store_dir};
 use crate::models::cli::{
     FileImportArgs, GopassImportArgs, ImportCommands, ImportOptions, PassImportArgs,
@@ -191,6 +192,7 @@ fn import_bitwarden(
     };
     let not_logins = left_out(bitwarden_json::Reason::NotALogin);
     let no_password = left_out(bitwarden_json::Reason::NoPassword);
+    let unreadable_passkeys = export.unreadable_passkeys.clone();
     drop(export);
     prepared.write(configuration, &args.store_selection, &args.options, offline)?;
     if !not_logins.is_empty() {
@@ -198,6 +200,9 @@ fn import_bitwarden(
     }
     if !no_password.is_empty() {
         i18n::import_bitwarden_no_password(&no_password.join(", "));
+    }
+    if !unreadable_passkeys.is_empty() {
+        i18n::import_bitwarden_unreadable_passkeys(&unreadable_passkeys.join(", "));
     }
     Ok(())
 }
@@ -257,10 +262,11 @@ impl Prepared {
         })
     }
 
-    /// Writes the secrets, and their one-time passwords under the same names,
-    /// into the selected store, and adds the carried recipients the store
-    /// does not have yet. A store on a pasejo server manages access through
-    /// its organization, so recipients are not added there.
+    /// Writes the secrets, and their one-time passwords and passkeys under
+    /// the same names, into the selected store, and adds the carried
+    /// recipients the store does not have yet. A store on a pasejo server
+    /// manages access through its organization, so recipients are not added
+    /// there.
     ///
     /// Callers check every entry before they call this, so a faulty source
     /// changes nothing and runs no hooks. A name counts as existing when the
@@ -280,52 +286,79 @@ impl Prepared {
             Existing::Refuse
         };
 
-        with_store_fetching(
+        let mut open = open_store_fetching(
             configuration,
             store_selection.store.as_ref(),
             offline,
             &Fetch::Names,
-            |registration, store| {
-                let added = match self.recipients.take() {
-                    Some(carried) if registration.remote.is_some() => {
-                        i18n::import_store_recipients_not_carried(&carried.source);
-                        vec![]
-                    }
-                    Some(carried) => add_recipients(store, carried.public_keys),
-                    None => vec![],
-                };
-                let plan = import::plan(
-                    self.secrets,
-                    |name| store.secrets.contains_key(name) || store.otp.contains_key(name),
-                    existing,
-                )
-                .map_err(localize_by_line)?;
-                if !plan.skipped.is_empty() {
-                    i18n::import_skipped_existing(&plan.skipped.join(", "));
-                }
-                for secret in &plan.write {
-                    let displaced = store
-                        .secrets
-                        .insert(secret.name.clone(), secret.body.to_string());
-                    drop(displaced.map(Zeroizing::new));
-                }
-                for (name, otp) in self.one_time_passwords.drain(..) {
-                    if !plan.skipped.contains(&name) {
-                        drop(store.otp.insert(name, otp));
-                    }
-                }
-                for public_key in &added {
-                    i18n::recipient_added(public_key);
-                }
-                i18n::import_finished(&plan.write.len().to_string());
-                let mutation = if plan.write.is_empty() && added.is_empty() {
-                    StoreMutation::Unchanged
-                } else {
-                    StoreMutation::Modified
-                };
-                Ok(((), mutation))
+            None,
+        )?;
+        let added = match self.recipients.take() {
+            Some(carried) if open.registration.remote.is_some() => {
+                i18n::import_store_recipients_not_carried(&carried.source);
+                vec![]
+            }
+            Some(carried) => add_recipients(&mut open.store, carried.public_keys),
+            None => vec![],
+        };
+        let store = &open.store;
+        let plan = import::plan(
+            self.secrets,
+            |name| {
+                store.secrets.contains_key(name)
+                    || store.otp.contains_key(name)
+                    || store.passkeys.contains_key(name)
             },
+            existing,
         )
+        .map_err(localize_by_line)?;
+        // The readers counted here include the recipients this import adds.
+        let passkey_names: Vec<String> = plan
+            .write
+            .iter()
+            .filter(|secret| secret.passkey.is_some())
+            .map(|secret| secret.name.clone())
+            .collect();
+        if !passkey_names.is_empty() {
+            if !passkeys::accepts(&open) {
+                anyhow::bail!(i18n::error_passkeys_refused(&passkey_names.join(", ")));
+            }
+            if passkeys::readers(&open) > 1 {
+                i18n::passkey_shared_warning(&passkey_names.join(", "));
+            }
+        }
+        let store = &mut open.store;
+        if !plan.skipped.is_empty() {
+            i18n::import_skipped_existing(&plan.skipped.join(", "));
+        }
+        for secret in &plan.write {
+            if let Some(body) = &secret.body {
+                let displaced = store.secrets.insert(secret.name.clone(), body.to_string());
+                drop(displaced.map(Zeroizing::new));
+            }
+            if let Some(passkey) = &secret.passkey {
+                store.passkeys.insert(secret.name.clone(), passkey.clone());
+            }
+        }
+        for (name, otp) in self.one_time_passwords.drain(..) {
+            if !plan.skipped.contains(&name) {
+                drop(store.otp.insert(name, otp));
+            }
+        }
+        let modified = !plan.write.is_empty() || !added.is_empty();
+        if modified {
+            persist(open.registration, &mut open.remote, &open.store)?;
+        }
+        let OpenStore { lock, hooks, .. } = open;
+        drop(lock);
+        for public_key in &added {
+            i18n::recipient_added(public_key);
+        }
+        i18n::import_finished(&plan.write.len().to_string());
+        if modified {
+            push(hooks.as_ref())?;
+        }
+        Ok(())
     }
 }
 
@@ -587,6 +620,7 @@ mod tests {
                 &default_username_keys(),
                 &default_uri_keys(),
                 false,
+                false,
             )
             .unwrap();
             let export = bitwarden_json::read(json.as_bytes()).unwrap();
@@ -596,7 +630,12 @@ mod tests {
             let imported: BTreeMap<String, String> = prepared
                 .secrets
                 .iter()
-                .map(|secret| (secret.name.clone(), secret.body.to_string()))
+                .map(|secret| {
+                    (
+                        secret.name.clone(),
+                        secret.body.as_deref().unwrap().to_string(),
+                    )
+                })
                 .collect();
             assert_eq!(imported, store.secrets);
             assert_eq!(
@@ -611,8 +650,9 @@ mod tests {
         crate::cli::i18n::init_for_tests();
         let secret = |name: &str, otp: &str| ImportedSecret {
             name: name.to_owned(),
-            body: Zeroizing::new(String::from("pw")),
+            body: Some(Zeroizing::new(String::from("pw"))),
             otp: Some(Zeroizing::new(otp.to_owned())),
+            passkey: None,
         };
         let error = Prepared::new(vec![
             secret("a", "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP"),

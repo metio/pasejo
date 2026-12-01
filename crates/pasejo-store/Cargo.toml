@@ -18,6 +18,7 @@ default = []
 clap = ["dep:clap"]
 
 [dependencies]
+pasejo-protocol = { path = "../pasejo-protocol", version = "=1.0.0", default-features = false }
 age = { version = "0.12.0", features = ["ssh"] }
 age-core = { version = "0.12.0" }
 base64 = { version = "0.22.1" }

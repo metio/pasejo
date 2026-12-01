@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use pasejo_match::formats::bitwarden_json::{bitwarden_credential_id, format_rfc3339};
+use pasejo_protocol::encoding::unb64;
+use pasejo_protocol::passkey::{ES256, Passkey};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::cli::constants::APPLICATION_NAME;
 use crate::exporters::parser::{ParsedSecret, parse_secret};
@@ -13,6 +17,10 @@ use crate::models::password_store::{OneTimePasswordType, PasswordStore};
 const LOGIN_ITEM_TYPE: u8 = 1;
 const TEXT_FIELD_TYPE: u8 = 0;
 
+/// The export as JSON. With `passkeys`, every ES256 passkey joins the
+/// login of the same name, private key included, and a passkey without a
+/// secret of its name becomes a login of its own.
+#[allow(clippy::too_many_arguments)]
 pub fn json(
     store: &PasswordStore,
     organization_id: Option<&String>,
@@ -21,10 +29,16 @@ pub fn json(
     username_keys: &[String],
     uri_keys: &[String],
     pretty: bool,
+    passkeys: bool,
 ) -> anyhow::Result<String> {
+    let options = Options {
+        username_keys,
+        uri_keys,
+        passkeys,
+    };
     organization_id.map_or_else(
         || {
-            let payload = build_individual(store, username_keys, uri_keys);
+            let payload = build_individual(store, &options);
             serialize(&payload, pretty)
         },
         |organization_id| {
@@ -33,12 +47,70 @@ pub fn json(
                 organization_id,
                 collection_id,
                 collection_name,
-                username_keys,
-                uri_keys,
+                &options,
             );
             serialize(&payload, pretty)
         },
     )
+}
+
+struct Options<'a> {
+    username_keys: &'a [String],
+    uri_keys: &'a [String],
+    passkeys: bool,
+}
+
+/// Passkeys the export leaves out, by name: all of them unless asked for,
+/// and those Bitwarden cannot hold, whose algorithm is not ES256.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct OmittedPasskeys {
+    pub not_requested: Vec<String>,
+    pub unsupported: Vec<String>,
+}
+
+pub fn omitted_passkeys(store: &PasswordStore, passkeys: bool) -> OmittedPasskeys {
+    let mut omitted = OmittedPasskeys::default();
+    for (name, passkey) in &store.passkeys {
+        if !passkeys {
+            omitted.not_requested.push(name.clone());
+        } else if passkey.algorithm != ES256 {
+            omitted.unsupported.push(name.clone());
+        }
+    }
+    omitted
+}
+
+/// The names the export writes a login for, in order: every secret, and
+/// with `passkeys` every exportable passkey.
+fn login_names<'a>(store: &'a PasswordStore, options: &Options<'_>) -> BTreeSet<&'a String> {
+    store
+        .secrets
+        .keys()
+        .chain(
+            store
+                .passkeys
+                .iter()
+                .filter(|(_, passkey)| options.passkeys && passkey.algorithm == ES256)
+                .map(|(name, _)| name),
+        )
+        .collect()
+}
+
+fn item_for(store: &PasswordStore, name: &str, options: &Options<'_>) -> BitwardenItem {
+    let passkey = store
+        .passkeys
+        .get(name)
+        .filter(|passkey| options.passkeys && passkey.algorithm == ES256);
+    let mut item = store.secrets.get(name).map_or_else(
+        || BitwardenItem::from_passkey_only(name, passkey),
+        |secret| BitwardenItem::from_secret(name, secret, options.username_keys, options.uri_keys),
+    );
+    item.login.totp = totp_url_for(store, name);
+    item.login.fido2_credentials = passkey
+        .map(BitwardenFido2Credential::from)
+        .into_iter()
+        .collect();
+    item
 }
 
 /// One-time passwords the export leaves out, by name. Bitwarden stores
@@ -75,8 +147,7 @@ fn build_organization(
     organization_id: &str,
     collection_id: Option<&String>,
     collection_name: Option<&String>,
-    username_keys: &[String],
-    uri_keys: &[String],
+    options: &Options<'_>,
 ) -> BitwardenOrganization {
     let collection = BitwardenCollection {
         id: collection_id
@@ -88,12 +159,10 @@ fn build_organization(
             .unwrap_or_else(|| String::from(APPLICATION_NAME)),
         external_id: None,
     };
-    let items = store
-        .secrets
-        .iter()
-        .map(|(name, secret)| {
-            let mut item = BitwardenItem::from_secret(name, secret, username_keys, uri_keys);
-            item.login.totp = totp_url_for(store, name);
+    let items = login_names(store, options)
+        .into_iter()
+        .map(|name| {
+            let mut item = item_for(store, name, options);
             item.organization_id = Some(organization_id.to_owned());
             item.collection_ids = vec![collection.id.clone()];
             item
@@ -105,18 +174,12 @@ fn build_organization(
     }
 }
 
-fn build_individual(
-    store: &PasswordStore,
-    username_keys: &[String],
-    uri_keys: &[String],
-) -> BitwardenIndividual {
+fn build_individual(store: &PasswordStore, options: &Options<'_>) -> BitwardenIndividual {
     let mut folders: BTreeMap<String, BitwardenFolder> = BTreeMap::new();
-    let items = store
-        .secrets
-        .iter()
-        .map(|(name, secret)| {
-            let mut item = BitwardenItem::from_secret(name, secret, username_keys, uri_keys);
-            item.login.totp = totp_url_for(store, name);
+    let items = login_names(store, options)
+        .into_iter()
+        .map(|name| {
+            let mut item = item_for(store, name, options);
             item.folder_id = folder_id_for(name, &mut folders);
             item
         })
@@ -172,8 +235,61 @@ impl BitwardenItem {
                 password: parsed.password.unwrap_or_default(),
                 uris,
                 totp: None,
+                fido2_credentials: vec![],
             },
             item_type: LOGIN_ITEM_TYPE,
+        }
+    }
+
+    /// A login holding a passkey and no password, named for the passkey's
+    /// user at its relying party.
+    fn from_passkey_only(name: &str, passkey: Option<&Passkey>) -> Self {
+        Self {
+            id: Uuid::now_v7().to_string(),
+            folder_id: None,
+            organization_id: None,
+            collection_ids: vec![],
+            name: name.to_owned(),
+            notes: String::new(),
+            fields: vec![],
+            login: BitwardenLogin {
+                username: passkey.map_or_default(|passkey| passkey.user_name.clone()),
+                password: String::new(),
+                uris: passkey
+                    .map(|passkey| BitwardenUri {
+                        uri_match: None,
+                        uri: format!("https://{}", passkey.rp_id),
+                    })
+                    .into_iter()
+                    .collect(),
+                totp: None,
+                fido2_credentials: vec![],
+            },
+            item_type: LOGIN_ITEM_TYPE,
+        }
+    }
+}
+
+impl From<&Passkey> for BitwardenFido2Credential {
+    fn from(passkey: &Passkey) -> Self {
+        let credential_id = unb64(&passkey.credential_id).map_or_else(
+            |_| format!("b64.{}", passkey.credential_id),
+            |bytes| bitwarden_credential_id(&bytes),
+        );
+        Self {
+            credential_id,
+            key_type: String::from("public-key"),
+            key_algorithm: String::from("ECDSA"),
+            key_curve: String::from("P-256"),
+            key_value: passkey.key.clone(),
+            rp_id: passkey.rp_id.clone(),
+            user_handle: passkey.user_handle.clone(),
+            user_name: passkey.user_name.clone(),
+            counter: String::from("0"),
+            rp_name: passkey.rp_id.clone(),
+            user_display_name: passkey.user_display_name.clone(),
+            discoverable: String::from("true"),
+            creation_date: format_rfc3339(passkey.created),
         }
     }
 }
@@ -275,6 +391,31 @@ pub struct BitwardenLogin {
     pub uris: Vec<BitwardenUri>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub totp: Option<String>,
+    #[serde(
+        rename = "fido2Credentials",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub fido2_credentials: Vec<BitwardenFido2Credential>,
+}
+
+/// A passkey as Bitwarden exports it, every value a string.
+#[derive(Debug, Serialize, Deserialize, Default, Clone, Zeroize, ZeroizeOnDrop)]
+#[serde(rename_all = "camelCase")]
+pub struct BitwardenFido2Credential {
+    pub credential_id: String,
+    pub key_type: String,
+    pub key_algorithm: String,
+    pub key_curve: String,
+    pub key_value: String,
+    pub rp_id: String,
+    pub user_handle: String,
+    pub user_name: String,
+    pub counter: String,
+    pub rp_name: String,
+    pub user_display_name: String,
+    pub discoverable: String,
+    pub creation_date: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
@@ -319,7 +460,7 @@ mod tests {
     fn individual_export_is_valid_json() {
         let store = store_with(&[("login", "hunter2\nuser: alice")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         assert!(parsed.get("items").is_some());
@@ -342,6 +483,7 @@ mod tests {
             &[],
             &[],
             false,
+            false,
         )
         .unwrap();
 
@@ -357,7 +499,7 @@ mod tests {
     fn nested_secret_path_creates_folder_in_individual_export() {
         let store = store_with(&[("work/email", "hunter2")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folders = parsed.get("folders").unwrap().as_array().unwrap();
@@ -376,7 +518,7 @@ mod tests {
             ("work/ssh", "hunter4"),
         ]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folders = parsed.get("folders").unwrap().as_array().unwrap();
@@ -388,7 +530,7 @@ mod tests {
     fn multiple_secrets_in_same_folder_share_folder_id() {
         let store = store_with(&[("work/email", "hunter2"), ("work/calendar", "hunter3")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folder_id = parsed["folders"][0]["id"].clone();
@@ -407,7 +549,7 @@ mod tests {
             ("personal/banking", "hunter5"),
         ]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folders = parsed.get("folders").unwrap().as_array().unwrap();
@@ -427,7 +569,7 @@ mod tests {
     fn nested_path_uses_immediate_parent_as_folder() {
         let store = store_with(&[("work/dev/api-key", "hunter2"), ("work/dev/db", "hunter3")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folders = parsed.get("folders").unwrap().as_array().unwrap();
@@ -444,7 +586,7 @@ mod tests {
             ("another-root", "hunter4"),
         ]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let folders = parsed.get("folders").unwrap().as_array().unwrap();
@@ -471,7 +613,7 @@ mod tests {
     fn flat_secret_has_no_folder_id() {
         let store = store_with(&[("simple", "hunter2")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let items = parsed.get("items").unwrap().as_array().unwrap();
@@ -483,7 +625,7 @@ mod tests {
         let store = store_with(&[("login", "hunter2\nuser: alice")]);
         let username_keys = vec![String::from("user")];
 
-        let output = json(&store, None, None, None, &username_keys, &[], false).unwrap();
+        let output = json(&store, None, None, None, &username_keys, &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let item = &parsed["items"][0];
@@ -502,7 +644,7 @@ mod tests {
         let username_keys = vec![String::from("user")];
         let uri_keys = vec![String::from("url")];
 
-        let payload = build_individual(&store, &username_keys, &uri_keys);
+        let payload = build_individual(&store, &options(&username_keys, &uri_keys));
 
         let item = &payload.items[0];
         assert_eq!(item.login.username, "alice");
@@ -520,7 +662,7 @@ mod tests {
             totp("JEQDYMZAN5YGK3RAONXXK4TDMU"),
         );
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let items = parsed["items"].as_array().unwrap();
@@ -540,7 +682,7 @@ mod tests {
             .otp
             .insert(String::from("github"), totp("JEQDYMZAN5YGK3RAONXXK4TDMU"));
 
-        let payload = build_organization(&store, "org-123", None, None, &[], &[]);
+        let payload = build_organization(&store, "org-123", None, None, &options(&[], &[]));
 
         assert!(
             payload.items[0]
@@ -564,7 +706,7 @@ mod tests {
             .otp
             .insert(String::from("orphan"), totp("JEQDYMZAN5YGK3RAONXXK4TDMU"));
 
-        let payload = build_individual(&store, &[], &[]);
+        let payload = build_individual(&store, &options(&[], &[]));
         let omitted = omitted_one_time_passwords(&store);
 
         let bank = payload.items.iter().find(|i| i.name == "bank").unwrap();
@@ -594,7 +736,7 @@ mod tests {
         let store = store_with(&[("login", "hunter2\nurl: https://example.com")]);
         let uri_keys = vec![String::from("url")];
 
-        let output = json(&store, None, None, None, &[], &uri_keys, false).unwrap();
+        let output = json(&store, None, None, None, &[], &uri_keys, false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let uris = parsed["items"][0]["login"]["uris"].as_array().unwrap();
@@ -606,7 +748,7 @@ mod tests {
     fn other_fields_become_generic_fields() {
         let store = store_with(&[("login", "hunter2\nnote: something\nother: value")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let fields = parsed["items"][0]["fields"].as_array().unwrap();
@@ -625,7 +767,7 @@ mod tests {
             "hunter2\npasejo-confirm: always\npasejo-fill: exact-host",
         )]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let fields = parsed["items"][0]["fields"].as_array().unwrap();
@@ -640,7 +782,7 @@ mod tests {
     fn notes_are_joined_with_newlines() {
         let store = store_with(&[("login", "hunter2\nfirst note\nsecond note")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(parsed["items"][0]["notes"], "first note\nsecond note");
@@ -650,8 +792,8 @@ mod tests {
     fn pretty_flag_produces_indented_output() {
         let store = store_with(&[("a", "b")]);
 
-        let compact = json(&store, None, None, None, &[], &[], false).unwrap();
-        let pretty = json(&store, None, None, None, &[], &[], true).unwrap();
+        let compact = json(&store, None, None, None, &[], &[], false, false).unwrap();
+        let pretty = json(&store, None, None, None, &[], &[], true, false).unwrap();
 
         assert!(!compact.contains('\n'));
         assert!(pretty.contains('\n'));
@@ -661,7 +803,7 @@ mod tests {
     fn empty_store_produces_empty_items() {
         let store = PasswordStore::default();
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(parsed["items"].as_array().unwrap().len(), 0);
@@ -673,7 +815,7 @@ mod tests {
         let store = PasswordStore::default();
         let org_id = String::from("org-123");
 
-        let output = json(&store, Some(&org_id), None, None, &[], &[], false).unwrap();
+        let output = json(&store, Some(&org_id), None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let collections = parsed["collections"].as_array().unwrap();
@@ -685,7 +827,7 @@ mod tests {
         let store = PasswordStore::default();
         let org_id = String::from("org-123");
 
-        let payload = build_organization(&store, &org_id, None, None, &[], &[]);
+        let payload = build_organization(&store, &org_id, None, None, &options(&[], &[]));
 
         // A v7 UUID is 36 chars in canonical form.
         assert_eq!(payload.collections[0].id.len(), 36);
@@ -697,7 +839,7 @@ mod tests {
         let store = store_with(&[("work/email", "hunter2"), ("flat", "hunter3")]);
         let org_id = String::from("org-123");
 
-        let payload = build_organization(&store, &org_id, None, None, &[], &[]);
+        let payload = build_organization(&store, &org_id, None, None, &options(&[], &[]));
 
         for item in &payload.items {
             assert!(item.folder_id.is_none());
@@ -714,7 +856,7 @@ mod tests {
     fn pretty_false_produces_compact_output() {
         let store = store_with(&[("a", "b")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         assert!(!output.contains('\n'));
     }
@@ -723,7 +865,7 @@ mod tests {
     fn empty_secret_yields_empty_password_and_no_fields() {
         let store = store_with(&[("login", "")]);
 
-        let payload = build_individual(&store, &[], &[]);
+        let payload = build_individual(&store, &options(&[], &[]));
 
         assert_eq!(payload.items.len(), 1);
         let item = &payload.items[0];
@@ -741,7 +883,7 @@ mod tests {
         let username_keys = vec![String::from("user")];
         let uri_keys = vec![String::from("user")];
 
-        let payload = build_individual(&store, &username_keys, &uri_keys);
+        let payload = build_individual(&store, &options(&username_keys, &uri_keys));
 
         let item = &payload.items[0];
         assert_eq!(item.login.username, "alice");
@@ -756,7 +898,7 @@ mod tests {
         )]);
         let uri_keys = vec![String::from("url"), String::from("backup")];
 
-        let payload = build_individual(&store, &[], &uri_keys);
+        let payload = build_individual(&store, &options(&[], &uri_keys));
 
         let uris = &payload.items[0].login.uris;
         assert_eq!(uris.len(), 2);
@@ -792,7 +934,7 @@ mod tests {
     fn item_uses_login_type_constant() {
         let store = store_with(&[("a", "b")]);
 
-        let payload = build_individual(&store, &[], &[]);
+        let payload = build_individual(&store, &options(&[], &[]));
 
         assert_eq!(payload.items[0].item_type, LOGIN_ITEM_TYPE);
     }
@@ -801,7 +943,7 @@ mod tests {
     fn generic_field_uses_text_field_type_constant() {
         let store = store_with(&[("login", "hunter2\nnote: something")]);
 
-        let payload = build_individual(&store, &[], &[]);
+        let payload = build_individual(&store, &options(&[], &[]));
 
         assert_eq!(payload.items[0].fields[0].field_type, TEXT_FIELD_TYPE);
     }
@@ -810,7 +952,7 @@ mod tests {
     fn item_ids_are_unique_across_export() {
         let store = store_with(&[("a", "h1"), ("b", "h2"), ("work/c", "h3"), ("work/d", "h4")]);
 
-        let payload = build_individual(&store, &[], &[]);
+        let payload = build_individual(&store, &options(&[], &[]));
 
         let ids: std::collections::HashSet<&str> =
             payload.items.iter().map(|i| i.id.as_str()).collect();
@@ -876,7 +1018,7 @@ mod tests {
     fn individual_export_links_items_to_folders_with_bitwarden_keys() {
         let store = store_with(&[("work/email", "hunter2")]);
 
-        let output = json(&store, None, None, None, &[], &[], false).unwrap();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let item = &parsed["items"][0];
@@ -889,7 +1031,7 @@ mod tests {
         let store = store_with(&[("login", "hunter2")]);
         let org_id = String::from("org-123");
 
-        let output = json(&store, Some(&org_id), None, None, &[], &[], false).unwrap();
+        let output = json(&store, Some(&org_id), None, None, &[], &[], false, false).unwrap();
 
         let parsed: Value = serde_json::from_str(&output).unwrap();
         let collection = &parsed["collections"][0];
@@ -905,7 +1047,7 @@ mod tests {
         let store = store_with(&[("login", "pw\nlogin: alice\nemail: alice@example.com")]);
         let username_keys = vec![String::from("login"), String::from("email")];
 
-        let payload = build_individual(&store, &username_keys, &[]);
+        let payload = build_individual(&store, &options(&username_keys, &[]));
 
         let item = &payload.items[0];
         assert_eq!(item.login.username, "alice");
@@ -925,5 +1067,94 @@ mod tests {
         assert!(!compact.contains('\n'));
         assert!(pretty.contains('\n'));
         assert!(pretty.contains("  "));
+    }
+
+    fn options<'a>(username_keys: &'a [String], uri_keys: &'a [String]) -> Options<'a> {
+        Options {
+            username_keys,
+            uri_keys,
+            passkeys: false,
+        }
+    }
+
+    /// A P-256 PKCS#8 key made for these tests only.
+    const KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRllVrZ50oWVex6JD86t6fJ7Y0_kr0zzUyCUDVzfNr-KhRANCAAQLKc0fZi9LfN5Mt_29jAfMj1TBgV--JVptZRe_F47t2V3eKvaav5hkJEDKvrCRWt5Y8Q9NmFz5gXLhJX9rIg-7";
+
+    fn passkey(rp_id: &str, algorithm: i64) -> Passkey {
+        let mut passkey = Passkey::default();
+        passkey.rp_id = rp_id.to_owned();
+        passkey.credential_id = pasejo_protocol::encoding::b64(&[7; 16]);
+        passkey.user_handle = String::from("dXNlcg");
+        passkey.user_name = String::from("alice");
+        passkey.algorithm = algorithm;
+        passkey.key = String::from(KEY);
+        passkey.created = 1_793_527_200_250;
+        passkey
+    }
+
+    fn store_with_passkeys() -> PasswordStore {
+        let mut store = store_with(&[("mail", "hunter2")]);
+        store
+            .passkeys
+            .insert(String::from("mail"), passkey("mail.example", ES256));
+        store
+            .passkeys
+            .insert(String::from("bank"), passkey("bank.example", ES256));
+        store.passkeys.insert(
+            String::from("edward"),
+            passkey("ed.example", pasejo_protocol::passkey::EDDSA),
+        );
+        store
+    }
+
+    #[test]
+    fn passkeys_stay_out_of_an_export_that_does_not_ask_for_them() {
+        let store = store_with_passkeys();
+        let output = json(&store, None, None, None, &[], &[], false, false).unwrap();
+        assert!(!output.contains(KEY));
+        assert!(!output.contains("fido2Credentials"));
+        assert_eq!(
+            omitted_passkeys(&store, false).not_requested,
+            ["bank", "edward", "mail"]
+        );
+    }
+
+    #[test]
+    fn asked_for_passkeys_join_their_login_or_become_one() {
+        let store = store_with_passkeys();
+        let output = json(&store, None, None, None, &[], &[], false, true).unwrap();
+        let parsed: Value = serde_json::from_str(&output).unwrap();
+        let items = parsed["items"].as_array().unwrap();
+        let names: Vec<&str> = items
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["bank", "mail"]);
+        let bank = &items[0]["login"];
+        assert_eq!(bank["password"], "");
+        assert_eq!(bank["username"], "alice");
+        assert_eq!(bank["uris"][0]["uri"], "https://bank.example");
+        let mail = &items[1]["login"];
+        assert_eq!(mail["password"], "hunter2");
+        let credential = &mail["fido2Credentials"][0];
+        assert_eq!(
+            credential["credentialId"],
+            "07070707-0707-0707-0707-070707070707"
+        );
+        assert_eq!(credential["keyValue"], KEY);
+        assert_eq!(credential["counter"], "0");
+        assert_eq!(credential["creationDate"], "2026-11-01T10:00:00.250Z");
+        assert_eq!(omitted_passkeys(&store, true).unsupported, ["edward"]);
+    }
+
+    #[test]
+    fn exported_passkeys_import_back_unchanged() {
+        let store = store_with_passkeys();
+        let output = json(&store, None, None, None, &[], &[], false, true).unwrap();
+        let export = pasejo_match::formats::bitwarden_json::read(output.as_bytes()).unwrap();
+        for entry in &export.entries {
+            assert_eq!(entry.passkey.as_ref(), store.passkeys.get(&entry.name));
+        }
+        assert_eq!(export.entries.len(), 2);
     }
 }

@@ -21,6 +21,7 @@ requirement="s/(pasejo-(protocol|client|match|store) = \{ path = \"[^\"]+\", ver
 rewrite "${root}/Cargo.toml" -e "s/^version = \"[^\"]*\"$/version = \"${version}\"/" -e "${requirement}"
 rewrite "${root}/crates/pasejo-client/Cargo.toml" -e "${requirement}"
 rewrite "${root}/crates/pasejo-match/Cargo.toml" -e "${requirement}"
+rewrite "${root}/crates/pasejo-store/Cargo.toml" -e "${requirement}"
 
 metadata="$(cargo metadata --manifest-path "${root}/Cargo.toml" --no-deps --offline --format-version 1)"
 for package in pasejo pasejo-protocol pasejo-client pasejo-match pasejo-store pasejo-server pasejo-server-core pasejo-bridge; do
@@ -29,7 +30,7 @@ for package in pasejo pasejo-protocol pasejo-client pasejo-match pasejo-store pa
     exit 1
   fi
 done
-if [ "$(grep -c "version = \"=${version}\"" "${root}/Cargo.toml" "${root}/crates/pasejo-client/Cargo.toml" "${root}/crates/pasejo-match/Cargo.toml" | awk -F: '{ sum += $2 } END { print sum }')" != 6 ]; then
+if [ "$(grep -c "version = \"=${version}\"" "${root}/Cargo.toml" "${root}/crates/pasejo-client/Cargo.toml" "${root}/crates/pasejo-match/Cargo.toml" "${root}/crates/pasejo-store/Cargo.toml" | awk -F: '{ sum += $2 } END { print sum }')" != 7 ]; then
   echo "the published crates do not require each other at ${version}" >&2
   exit 1
 fi

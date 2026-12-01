@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = systemd 자격 증명�
 error-systemd-credential-write-failed = 자격 증명 '{ $credential }'을(를) { $unit }에 보낼 수 없습니다.
 error-systemd-credential-empty-secret = { $unit }의 자격 증명 '{ $credential }'에 대한 비밀이 비어 있으며, 유닛은 빈 자격 증명과 없는 자격 증명을 구별할 수 없습니다.
 systemd-credential-released = 자격 증명 '{ $credential }'을(를) { $unit }에 보냈습니다.
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = 패스키 '{ $name }'을(를) 제거했습니다. 신뢰 당사자는 그곳 계정에서 삭제할 때까지 이 패스키를 계속 허용합니다.
+prompt-remove-passkey = 패스키를 제거하시겠습니까?
+error-no-passkey-found = '{ $name }'에서 패스키를 찾을 수 없습니다
+error-not-allowed-to-remove-passkey = '{ $name }'의 패스키를 제거할 수 없습니다
+passkey-setting-allowed = 저장소가 패스키를 허용합니다.
+passkey-setting-refused = 저장소가 새 패스키를 거부합니다.
+passkey-setting-default-accepts = 저장소에 패스키 설정이 없으며, 한 사람만 읽는 동안 패스키를 허용합니다.
+passkey-setting-default-refuses = 저장소에 패스키 설정이 없으며, 여러 사람이 읽기 때문에 패스키를 거부합니다.
+error-passkeys-refused = 저장소가 패스키를 거부하므로 아무것도 쓰지 않았습니다: { $names }. 저장소의 패스키는 모든 독자가 갖는 자격 증명입니다. 모든 독자가 가져도 될 때만 'pasejo passkey setting allow'를 실행하세요.
+passkey-shared-warning = 경고: 여러 사람이 이 저장소를 읽으며, 각자 다음 패스키로 로그인할 수 있습니다: { $names }. 독자를 제거해도 패스키를 회수할 수 없습니다. 신뢰 당사자에서 새 패스키를 등록하고 그곳에서 이전 패스키를 삭제해야 합니다.
+error-invalid-passkey = 패스키 '{ $name }'을(를) 사용할 수 없습니다: { $reason ->
+    [rp-id] 신뢰 당사자가 도메인이 아닙니다.
+    [credential-id] 자격 증명 ID가 base64url 1~1023바이트가 아닙니다.
+    [user-handle] 사용자 핸들이 base64url 1~64바이트가 아닙니다.
+    [user-name] 사용자 이름에 제어 문자가 있거나 1024자를 넘습니다.
+    [algorithm] 알고리즘이 ES256도 EdDSA도 아닙니다.
+   *[key] 키가 해당 알고리즘의 개인 키가 아닙니다.
+}
+error-store-format = 저장소가 이 버전의 pasejo가 모르는 형식으로 작성되었거나, 내용이 형식과 맞지 않습니다. pasejo를 업데이트하세요.
+import-bitwarden-unreadable-passkeys = 경고: 다음 로그인은 단일 ES256 패스키가 아니어서 패스키 없이 가져왔습니다: { $names }
+export-passkeys-not-requested = 다음 패스키는 내보내기에 포함되지 않았습니다. 개인 키와 함께 내보내려면 --passkeys를 지정하세요: { $names }
+export-passkeys-unsupported = 경고: Bitwarden은 ES256 패스키만 저장하므로 다음은 내보내기에 포함되지 않았습니다: { $names }
+export-passkeys-warning = 경고: 내보내기에 패스키 { $count }개의 개인 키가 들어 있습니다. 이를 가진 사람은 누구나 그 패스키로 로그인할 수 있습니다.
+export-google-csv-passkeys-omitted = 경고: Google CSV 형식에는 패스키가 없으므로 다음은 내보내기에 포함되지 않았습니다: { $names }
+remote-rotation-passkey = { $name }: { $rp_id }의 패스키. 그곳에서 새 패스키를 등록하고 이것을 삭제하세요. pasejo는 이를 회수할 수 없습니다.

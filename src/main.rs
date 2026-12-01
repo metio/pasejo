@@ -76,6 +76,9 @@ fn main() -> Result<()> {
         Commands::Otp { command } => {
             commands::one_time_passwords::dispatch(command, &cli, configuration)
         }
+        Commands::Passkey { command } => {
+            commands::passkeys::dispatch(command, configuration, cli.offline)
+        }
         Commands::Provider(args) => commands::provider::dispatch(args, configuration),
         Commands::Recipient { command } => {
             commands::recipients::dispatch(command, configuration, cli.offline)

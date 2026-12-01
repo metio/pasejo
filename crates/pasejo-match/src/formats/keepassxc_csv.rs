@@ -56,6 +56,7 @@ pub fn read(file: &[u8]) -> Result<Vec<Entry>, Error> {
             let url = csv_file::field(record, url);
             let otp = csv_file::field(record, otp);
             Some(Entry {
+                passkey: None,
                 position: line,
                 name: if folder.is_empty() || title.trim().is_empty() {
                     title
@@ -96,7 +97,7 @@ mod tests {
                 .iter()
                 .map(|secret| (
                     secret.name.as_str(),
-                    secret.body.as_str(),
+                    secret.body.as_deref().unwrap().as_str(),
                     secret.otp.as_deref().map(String::as_str)
                 ))
                 .collect::<Vec<_>>(),

@@ -29,11 +29,16 @@ fn export_as_json(
     args: &BitwardenArgs,
     offline: bool,
 ) -> anyhow::Result<()> {
+    let fetch = if args.passkeys {
+        Fetch::WithPasskeys
+    } else {
+        Fetch::Everything
+    };
     let store = open_store_fetching(
         configuration,
         args.store_selection.store.as_ref(),
         offline,
-        &Fetch::Everything,
+        &fetch,
         Some(Action::Export),
     )?
     .store;
@@ -50,6 +55,7 @@ fn export_as_json(
         args.username_keys.as_ref(),
         args.uri_keys.as_ref(),
         args.pretty.unwrap_or(false),
+        args.passkeys,
     )?);
 
     // Warn (on stderr) that this is cleartext regardless of sink — a user
@@ -62,6 +68,17 @@ fn export_as_json(
     }
     if !omitted.orphaned.is_empty() {
         i18n::export_orphaned_otp_omitted(&omitted.orphaned.join(", "));
+    }
+    let omitted = exporters::bitwarden::omitted_passkeys(&store, args.passkeys);
+    if !omitted.not_requested.is_empty() {
+        i18n::export_passkeys_not_requested(&omitted.not_requested.join(", "));
+    }
+    if !omitted.unsupported.is_empty() {
+        i18n::export_passkeys_unsupported(&omitted.unsupported.join(", "));
+    }
+    let exported = store.passkeys.len() - omitted.not_requested.len() - omitted.unsupported.len();
+    if exported > 0 {
+        i18n::export_passkeys_warning(&exported.to_string());
     }
     if let Some(out_path) = args.out.as_ref() {
         // `atomic_write` creates the file mode 0600 on Unix (sibling tempfile
@@ -111,6 +128,9 @@ fn export_as_google_csv(
     }
     if !one_time_passwords.is_empty() {
         i18n::export_google_csv_otp_omitted(&one_time_passwords.join(", "));
+    }
+    if !store.passkeys.is_empty() {
+        i18n::export_google_csv_passkeys_omitted(&store.passkey_names_as_list().join(", "));
     }
     if let Some(out_path) = args.out.as_ref() {
         atomic_write::write(out_path, csv.as_bytes())?;

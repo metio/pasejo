@@ -12,6 +12,7 @@ pub mod import;
 pub mod one_time_passwords;
 pub mod org;
 pub mod paper;
+pub mod passkeys;
 pub mod policies;
 pub mod provider;
 pub mod recipients;

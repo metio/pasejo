@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = Personne ne peut saisir
 error-systemd-credential-write-failed = Impossible d'envoyer l'identifiant '{ $credential }' à { $unit }.
 error-systemd-credential-empty-secret = Le secret de l'identifiant '{ $credential }' de { $unit } est vide, et une unité ne peut pas distinguer un identifiant vide d'un identifiant manquant.
 systemd-credential-released = Identifiant '{ $credential }' envoyé à { $unit }.
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = Clé d'accès '{ $name }' supprimée. La partie de confiance l'accepte encore tant que vous ne la supprimez pas dans votre compte chez elle.
+prompt-remove-passkey = Supprimer la clé d'accès ?
+error-no-passkey-found = Aucune clé d'accès trouvée à '{ $name }'
+error-not-allowed-to-remove-passkey = Suppression de la clé d'accès à '{ $name }' non autorisée
+passkey-setting-allowed = Le coffre accepte les clés d'accès.
+passkey-setting-refused = Le coffre refuse les nouvelles clés d'accès.
+passkey-setting-default-accepts = Le coffre n'a pas de réglage des clés d'accès et les accepte tant qu'une seule personne le lit.
+passkey-setting-default-refuses = Le coffre n'a pas de réglage des clés d'accès et les refuse parce que plus d'une personne le lit.
+error-passkeys-refused = Le coffre refuse les clés d'accès, rien n'a donc été écrit : { $names }. Une clé d'accès dans un coffre est un identifiant que chaque lecteur détient ; n'exécutez 'pasejo passkey setting allow' que si chaque lecteur peut la détenir.
+passkey-shared-warning = Attention : plus d'une personne lit ce coffre, et chacune peut se connecter avec ces clés d'accès : { $names }. Retirer un lecteur ne reprend pas une clé d'accès ; seul l'enregistrement d'une nouvelle clé auprès de la partie de confiance et la suppression de l'ancienne là-bas le font.
+error-invalid-passkey = La clé d'accès '{ $name }' est inutilisable : { $reason ->
+    [rp-id] sa partie de confiance n'est pas un domaine.
+    [credential-id] son identifiant d'identifiant n'est pas de 1 à 1023 octets en base64url.
+    [user-handle] son identifiant utilisateur n'est pas de 1 à 64 octets en base64url.
+    [user-name] un nom d'utilisateur contient des caractères de contrôle ou plus de 1024 caractères.
+    [algorithm] son algorithme n'est ni ES256 ni EdDSA.
+   *[key] sa clé n'est pas une clé privée de son algorithme.
+}
+error-store-format = Le coffre est écrit dans un format que cette version de pasejo ne connaît pas, ou son contenu contredit son format. Mettez pasejo à jour.
+import-bitwarden-unreadable-passkeys = Attention : ces identifiants ont été importés sans leurs clés d'accès, qui ne sont pas des clés ES256 uniques : { $names }
+export-passkeys-not-requested = Ces clés d'accès ne font pas partie de l'export ; passez --passkeys pour les exporter avec leurs clés privées : { $names }
+export-passkeys-unsupported = Attention : Bitwarden ne stocke que des clés d'accès ES256, celles-ci ne font donc pas partie de l'export : { $names }
+export-passkeys-warning = Attention : l'export contient les clés privées de { $count } clés d'accès. Quiconque le détient peut se connecter avec elles.
+export-google-csv-passkeys-omitted = Attention : le format CSV de Google n'a pas de clés d'accès, celles-ci ne font donc pas partie de l'export : { $names }
+remote-rotation-passkey = { $name } : clé d'accès chez { $rp_id }. Enregistrez-y une nouvelle clé et supprimez celle-ci ; pasejo ne peut pas la reprendre.

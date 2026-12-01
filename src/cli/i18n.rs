@@ -2153,6 +2153,78 @@ pub fn error_systemd_credential_unsupported_os() -> String {
     fl!(LANGUAGE_LOADER, "error-systemd-credential-unsupported-os")
 }
 
+// Passkeys
+fl_println!(
+    passkey_list_item,
+    "passkey-list-item",
+    name,
+    rp_id,
+    user_name
+);
+fl_log!(info, passkey_removed, "passkey-removed", name);
+fl_string!(prompt_remove_passkey, "prompt-remove-passkey");
+fl_string!(error_no_passkey_found, "error-no-passkey-found", name);
+fl_string!(
+    error_not_allowed_to_remove_passkey,
+    "error-not-allowed-to-remove-passkey",
+    name
+);
+fl_println!(passkey_setting_allowed, "passkey-setting-allowed");
+fl_println!(passkey_setting_refused, "passkey-setting-refused");
+fl_println!(
+    passkey_setting_default_accepts,
+    "passkey-setting-default-accepts"
+);
+fl_println!(
+    passkey_setting_default_refuses,
+    "passkey-setting-default-refuses"
+);
+fl_string!(error_passkeys_refused, "error-passkeys-refused", names);
+fl_log!(
+    warn,
+    passkey_shared_warning,
+    "passkey-shared-warning",
+    names
+);
+fl_string!(error_invalid_passkey, "error-invalid-passkey", name, reason);
+fl_string!(error_store_format, "error-store-format");
+fl_log!(
+    warn,
+    import_bitwarden_unreadable_passkeys,
+    "import-bitwarden-unreadable-passkeys",
+    names
+);
+fl_log!(
+    warn,
+    export_passkeys_not_requested,
+    "export-passkeys-not-requested",
+    names
+);
+fl_log!(
+    warn,
+    export_passkeys_unsupported,
+    "export-passkeys-unsupported",
+    names
+);
+fl_log!(
+    warn,
+    export_passkeys_warning,
+    "export-passkeys-warning",
+    count
+);
+fl_log!(
+    warn,
+    export_google_csv_passkeys_omitted,
+    "export-google-csv-passkeys-omitted",
+    names
+);
+fl_println!(
+    remote_rotation_passkey,
+    "remote-rotation-passkey",
+    name,
+    rp_id
+);
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};

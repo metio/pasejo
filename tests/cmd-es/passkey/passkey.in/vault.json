@@ -1,0 +1,143 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "9b1c1e8e-0000-4000-8000-000000000001",
+      "name": "work"
+    }
+  ],
+  "items": [
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-11-01T10:00:00.000Z",
+      "creationDate": "2026-11-01T10:00:00.000Z",
+      "deletedDate": null,
+      "id": "9b1c1e8e-0000-4000-8000-000000000002",
+      "organizationId": null,
+      "folderId": "9b1c1e8e-0000-4000-8000-000000000001",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Mail",
+      "notes": null,
+      "favorite": false,
+      "fields": [],
+      "login": {
+        "fido2Credentials": [
+          {
+            "credentialId": "0f8e6c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
+            "keyType": "public-key",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p",
+            "rpId": "mail.example.com",
+            "userHandle": "YWxpY2U",
+            "userName": "alice@example.com",
+            "counter": "0",
+            "rpName": "mail.example.com",
+            "userDisplayName": "alice@example.com",
+            "discoverable": "true",
+            "creationDate": "2026-11-01T10:00:00.000Z"
+          }
+        ],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://mail.example.com/"
+          }
+        ],
+        "username": "alice@example.com",
+        "password": "hunter2",
+        "totp": null
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-11-01T10:00:00.000Z",
+      "creationDate": "2026-11-01T10:00:00.000Z",
+      "deletedDate": null,
+      "id": "9b1c1e8e-0000-4000-8000-000000000003",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Forge",
+      "notes": null,
+      "favorite": false,
+      "fields": [],
+      "login": {
+        "fido2Credentials": [
+          {
+            "credentialId": "b64.AQIDBAUGBwgJCgsMDQ4PEBESExQ",
+            "keyType": "public-key",
+            "keyAlgorithm": "ECDSA",
+            "keyCurve": "P-256",
+            "keyValue": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRllVrZ50oWVex6JD86t6fJ7Y0_kr0zzUyCUDVzfNr-KhRANCAAQLKc0fZi9LfN5Mt_29jAfMj1TBgV--JVptZRe_F47t2V3eKvaav5hkJEDKvrCRWt5Y8Q9NmFz5gXLhJX9rIg-7",
+            "rpId": "forge.example.org",
+            "userHandle": "Ym9i",
+            "userName": "bob",
+            "counter": "0",
+            "rpName": "forge.example.org",
+            "userDisplayName": "bob",
+            "discoverable": "true",
+            "creationDate": "2026-11-01T10:00:00.000Z"
+          }
+        ],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://forge.example.org/"
+          }
+        ],
+        "username": "bob",
+        "password": null,
+        "totp": null
+      },
+      "collectionIds": null
+    },
+    {
+      "passwordHistory": null,
+      "revisionDate": "2026-11-01T10:00:00.000Z",
+      "creationDate": "2026-11-01T10:00:00.000Z",
+      "deletedDate": null,
+      "id": "9b1c1e8e-0000-4000-8000-000000000004",
+      "organizationId": null,
+      "folderId": null,
+      "type": 1,
+      "reprompt": 0,
+      "name": "Old",
+      "notes": null,
+      "favorite": false,
+      "fields": [],
+      "login": {
+        "fido2Credentials": [
+          {
+            "credentialId": "1f8e6c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
+            "keyType": "public-key",
+            "keyAlgorithm": "RSA",
+            "keyCurve": "P-256",
+            "keyValue": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p",
+            "rpId": "old.example.net",
+            "userHandle": "Y2Fyb2w",
+            "userName": "carol",
+            "counter": "0",
+            "rpName": "old.example.net",
+            "userDisplayName": "carol",
+            "discoverable": "true",
+            "creationDate": "2026-11-01T10:00:00.000Z"
+          }
+        ],
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://old.example.net/"
+          }
+        ],
+        "username": "carol",
+        "password": "pw",
+        "totp": null
+      },
+      "collectionIds": null
+    }
+  ]
+}

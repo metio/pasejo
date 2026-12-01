@@ -6,11 +6,15 @@
 //!
 //! A clean merge returns the merged entries; otherwise every conflicting
 //! entry comes back as a [`Conflict`], in the order recipients, secrets,
-//! one-time passwords, and within each kind in the order found.
+//! one-time passwords, passkeys, and within each kind in the order found.
+//! Settings never conflict: where both versions changed one, the more
+//! restrictive value wins.
 
 use std::collections::BTreeMap;
 
-use crate::{OneTimePassword, OneTimePasswordType, PasswordStore, Recipient};
+use crate::{
+    OneTimePassword, OneTimePasswordType, Passkey, PasswordStore, Recipient, StoreSettings,
+};
 
 /// One entry both versions changed in ways the merge cannot reconcile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,7 @@ pub enum EntryKind {
     Recipient,
     Secret,
     OneTimePassword,
+    Passkey,
 }
 
 /// One of the two versions being merged.
@@ -108,6 +113,19 @@ pub fn merge_stores(
         Ok(otp) => merged.otp = otp,
         Err(found) => conflicts.extend(found),
     }
+    match merge_passkeys(
+        &common_ancestor.passkeys,
+        &current_version.passkeys,
+        &other_version.passkeys,
+    ) {
+        Ok(passkeys) => merged.passkeys = passkeys,
+        Err(found) => conflicts.extend(found),
+    }
+    merged.settings = merge_settings(
+        common_ancestor.settings,
+        current_version.settings,
+        other_version.settings,
+    );
     if conflicts.is_empty() {
         Ok(merged)
     } else {
@@ -267,6 +285,55 @@ pub fn merge_secrets(
         other_version_secrets,
         EntryKind::Secret,
     )
+}
+
+/// Three-way merge of the passkey maps.
+///
+/// # Errors
+///
+/// Returns the conflicting passkeys.
+pub fn merge_passkeys(
+    common_ancestor_passkeys: &BTreeMap<String, Passkey>,
+    current_version_passkeys: &BTreeMap<String, Passkey>,
+    other_version_passkeys: &BTreeMap<String, Passkey>,
+) -> Result<BTreeMap<String, Passkey>, Vec<Conflict>> {
+    three_way_merge_map(
+        common_ancestor_passkeys,
+        current_version_passkeys,
+        other_version_passkeys,
+        EntryKind::Passkey,
+    )
+}
+
+/// Merges the settings.
+///
+/// A setting only one version changed takes that
+/// version's value; where both changed it differently, the more restrictive
+/// value wins, so a merge never opens a store to passkeys that either
+/// version refused.
+#[must_use]
+pub fn merge_settings(
+    common_ancestor: StoreSettings,
+    current_version: StoreSettings,
+    other_version: StoreSettings,
+) -> StoreSettings {
+    let passkeys = if current_version.passkeys == common_ancestor.passkeys {
+        other_version.passkeys
+    } else if other_version.passkeys == common_ancestor.passkeys {
+        current_version.passkeys
+    } else {
+        let restriction = |setting: Option<bool>| match setting {
+            Some(false) => 2,
+            None => 1,
+            Some(true) => 0,
+        };
+        if restriction(current_version.passkeys) >= restriction(other_version.passkeys) {
+            current_version.passkeys
+        } else {
+            other_version.passkeys
+        }
+    };
+    StoreSettings { passkeys }
 }
 
 /// Three-way merge of the OTP maps.
@@ -1107,6 +1174,8 @@ mod tests {
                     .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                     .collect(),
                 otp: BTreeMap::new(),
+                passkeys: BTreeMap::new(),
+                settings: StoreSettings::default(),
             }
         }
 
@@ -1208,6 +1277,86 @@ mod tests {
                     reason: ConflictReason::AddedOnBothSides,
                 }]
             );
+        }
+    }
+
+    mod passkeys_and_settings {
+        use super::*;
+
+        fn passkey(rp_id: &str) -> Passkey {
+            let mut passkey = Passkey::default();
+            passkey.rp_id = rp_id.to_owned();
+            passkey.credential_id = String::from("AQID");
+            passkey.user_handle = String::from("BAUG");
+            passkey.algorithm = pasejo_protocol::passkey::ES256;
+            passkey.key = String::from("key");
+            passkey
+        }
+
+        fn store(passkeys: &[(&str, &str)], setting: Option<bool>) -> PasswordStore {
+            let mut store = PasswordStore::default();
+            for (name, rp_id) in passkeys {
+                store.passkeys.insert((*name).to_owned(), passkey(rp_id));
+            }
+            store.settings.passkeys = setting;
+            store
+        }
+
+        #[test]
+        fn merge_keeps_passkeys_added_and_removed_on_either_side() {
+            let ancestor = store(&[("a", "a.example"), ("b", "b.example")], None);
+            let current = store(
+                &[("a", "a.example"), ("b", "b.example"), ("c", "c.example")],
+                None,
+            );
+            let other = store(&[("a", "a.example")], None);
+            let merged = merge_stores(&ancestor, &current, &other).unwrap();
+            assert_eq!(merged.passkey_names_as_list(), ["a", "c"]);
+        }
+
+        #[test]
+        fn merge_reports_passkeys_changed_on_both_sides() {
+            let ancestor = store(&[("a", "a.example")], None);
+            let current = store(&[("a", "b.example")], None);
+            let other = store(&[("a", "c.example")], None);
+            let conflicts = merge_stores(&ancestor, &current, &other).unwrap_err();
+            assert_eq!(
+                conflicts,
+                [Conflict::new(
+                    EntryKind::Passkey,
+                    "a",
+                    ConflictReason::ModifiedOnBothSides
+                )]
+            );
+        }
+
+        #[test]
+        fn a_setting_changed_on_one_side_takes_that_value() {
+            let ancestor = StoreSettings { passkeys: None };
+            let refused = StoreSettings {
+                passkeys: Some(false),
+            };
+            let allowed = StoreSettings {
+                passkeys: Some(true),
+            };
+            assert_eq!(merge_settings(ancestor, refused, ancestor), refused);
+            assert_eq!(merge_settings(ancestor, ancestor, allowed), allowed);
+            assert_eq!(merge_settings(refused, refused, ancestor), ancestor);
+        }
+
+        #[test]
+        fn a_setting_changed_on_both_sides_takes_the_more_restrictive_value() {
+            let unset = StoreSettings { passkeys: None };
+            let refused = StoreSettings {
+                passkeys: Some(false),
+            };
+            let allowed = StoreSettings {
+                passkeys: Some(true),
+            };
+            assert_eq!(merge_settings(unset, allowed, refused), refused);
+            assert_eq!(merge_settings(unset, refused, allowed), refused);
+            assert_eq!(merge_settings(refused, allowed, unset), unset);
+            assert_eq!(merge_settings(allowed, unset, refused), refused);
         }
     }
 }

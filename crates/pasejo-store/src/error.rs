@@ -38,6 +38,10 @@ pub enum Error {
     /// The decrypted plaintext is not a store.
     #[error(transparent)]
     Deserialize(#[from] toml::de::Error),
+    /// The plaintext names a store format this crate does not know, or its
+    /// content contradicts the format it names.
+    #[error("the store's format is unknown or contradicts its content")]
+    Format,
     /// The store could not be serialized.
     #[error(transparent)]
     Serialize(#[from] toml::ser::Error),

@@ -518,3 +518,31 @@ error-systemd-credential-identity-passphrase-protected = Nobody can type the pas
 error-systemd-credential-write-failed = Could not send the credential '{ $credential }' to { $unit }.
 error-systemd-credential-empty-secret = The secret for the credential '{ $credential }' of { $unit } is empty, and a unit cannot tell an empty credential from a missing one.
 systemd-credential-released = Sent the credential '{ $credential }' to { $unit }.
+
+## Passkeys
+passkey-list-item = { $name }  { $rp_id }  { $user_name }
+passkey-removed = Removed the passkey '{ $name }'. The relying party still accepts it until you delete it in your account there.
+prompt-remove-passkey = Remove the passkey?
+error-no-passkey-found = No passkey found at '{ $name }'
+error-not-allowed-to-remove-passkey = Not allowed to remove the passkey at '{ $name }'
+passkey-setting-allowed = The store accepts passkeys.
+passkey-setting-refused = The store refuses new passkeys.
+passkey-setting-default-accepts = The store has no passkey setting and accepts passkeys while a single person reads it.
+passkey-setting-default-refuses = The store has no passkey setting and refuses passkeys because more than one person reads it.
+error-passkeys-refused = The store refuses passkeys, so nothing was written: { $names }. A passkey in a store is a credential every reader holds; run 'pasejo passkey setting allow' only if every reader may hold it.
+passkey-shared-warning = Warning: more than one person reads this store, and each of them can sign in with these passkeys: { $names }. Removing a reader does not take a passkey back; only registering a new passkey at the relying party and deleting the old one there does.
+error-invalid-passkey = The passkey '{ $name }' is unusable: { $reason ->
+    [rp-id] its relying party is not a domain.
+    [credential-id] its credential identifier is not 1 to 1023 bytes of base64url.
+    [user-handle] its user handle is not 1 to 64 bytes of base64url.
+    [user-name] a user name holds control characters or more than 1024 characters.
+    [algorithm] its algorithm is neither ES256 nor EdDSA.
+   *[key] its key is not a private key of its algorithm.
+}
+error-store-format = The store is written in a format this version of pasejo does not know, or its content contradicts its format. Update pasejo.
+import-bitwarden-unreadable-passkeys = Warning: these logins were imported without their passkeys, which are not single ES256 passkeys: { $names }
+export-passkeys-not-requested = These passkeys are not part of the export; pass --passkeys to export them with their private keys: { $names }
+export-passkeys-unsupported = Warning: Bitwarden stores only ES256 passkeys, so these are not part of the export: { $names }
+export-passkeys-warning = Warning: the export holds the private keys of { $count } passkeys. Anybody holding it can sign in with them.
+export-google-csv-passkeys-omitted = Warning: Google's CSV format has no passkeys, so these are not part of the export: { $names }
+remote-rotation-passkey = { $name }: passkey at { $rp_id }. Register a new passkey there and delete this one; pasejo cannot take it back.

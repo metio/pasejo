@@ -318,7 +318,9 @@ impl From<pasejo_client::Unavailable> for MobileError {
             | Unavailable::CurrentEpochKeys
             | Unavailable::DeviceNotEntitled(_)
             | Unavailable::NamesOnlyKeys
-            | Unavailable::NoRecoveryRecipient => Self::invalid(InvalidReason::Unsupported),
+            | Unavailable::NoRecoveryRecipient
+            | Unavailable::PasskeysRefused(_)
+            | Unavailable::InvalidPasskey(..) => Self::invalid(InvalidReason::Unsupported),
         }
     }
 }

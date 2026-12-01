@@ -48,9 +48,13 @@ pub fn recover(configuration: &Configuration, args: &OrgRecoverArgs) -> Result<(
                 (Kind::Otp, ObjectPlain::Otp { otp }) => {
                     store.otp.insert(name.clone(), from_params(otp, name)?);
                 }
+                (Kind::Passkey, ObjectPlain::Passkey { passkey }) => {
+                    store.passkeys.insert(name.clone(), passkey.clone());
+                }
                 _ => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
             }
         }
+        store.settings.passkeys = recovered.settings.passkeys;
         let path = args.output.join(format!("{}.age", recovered.store));
         encrypt_store_to_path(&store, &path)?;
         i18n::remote_store_recovered(

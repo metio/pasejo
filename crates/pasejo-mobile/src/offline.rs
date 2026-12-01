@@ -95,6 +95,8 @@ impl Opened {
             match &plain.object {
                 ObjectPlain::Secret { .. } => store.secrets.insert(plain.name.clone(), entry),
                 ObjectPlain::Otp { .. } => store.otp.insert(plain.name.clone(), entry),
+                // Passkeys are never kept for offline reads.
+                ObjectPlain::Passkey { .. } => None,
             };
         }
         Ok(Self { key, stores })

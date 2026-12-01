@@ -496,6 +496,7 @@ impl Inner {
         let known = match kind {
             Kind::Secret => opened.snapshot.plain.secrets.contains_key(name),
             Kind::Otp => opened.snapshot.plain.otp.contains_key(name),
+            Kind::Passkey => opened.snapshot.plain.passkeys.contains_key(name),
         };
         if !known {
             return Err(MobileError::NotFound);
@@ -539,7 +540,8 @@ impl Inner {
             .log
             .as_ref()
             .is_some_and(|log| self.merged(log).offline_reads);
-        if !allowed {
+        // A passkey's key never goes into the offline copy.
+        if !allowed || kind == Kind::Passkey {
             return Ok(());
         }
         let plain = &self
@@ -551,6 +553,7 @@ impl Inner {
         let entry = match kind {
             Kind::Secret => plain.secrets.get(name),
             Kind::Otp => plain.otp.get(name),
+            Kind::Passkey => None,
         }
         .ok_or(MobileError::NotFound)?;
         let record = offline::seal(
@@ -574,9 +577,11 @@ impl Inner {
     fn read(&mut self, store: Id, kind: Kind, name: &str) -> Result<ObjectPlain, MobileError> {
         if let Some(opened) = &self.offline {
             let copy = opened.stores.get(&store).ok_or(MobileError::NotFound)?;
+            // The offline copy holds secrets and one-time passwords only.
             let entry = match kind {
                 Kind::Secret => copy.secrets.get(name),
                 Kind::Otp => copy.otp.get(name),
+                Kind::Passkey => None,
             }
             .ok_or(MobileError::NotFound)?;
             let (id, version, object) = (entry.id, entry.version, opened.value(entry)?);
@@ -1350,7 +1355,7 @@ impl Device {
         inner.release(Action::Reveal)?;
         match &inner.read(store, Kind::Secret, &name)? {
             ObjectPlain::Secret { secret } => Ok(secret.clone()),
-            ObjectPlain::Otp { .. } => Err(MobileError::verification("the object is not a secret")),
+            _ => Err(MobileError::verification("the object is not a secret")),
         }
     }
 
@@ -1366,7 +1371,7 @@ impl Device {
         inner.release(Action::Reveal)?;
         match &inner.read(store, Kind::Otp, &name)? {
             ObjectPlain::Otp { otp } => totp_at(otp, now_seconds()),
-            ObjectPlain::Secret { .. } => Err(MobileError::verification(
+            _ => Err(MobileError::verification(
                 "the object is not a one-time password",
             )),
         }
@@ -1422,7 +1427,7 @@ impl Device {
             }
             match &inner.read(store, Kind::Otp, &name).ok()? {
                 ObjectPlain::Otp { otp } => totp_at(otp, now_seconds()).ok().map(|code| code.code),
-                ObjectPlain::Secret { .. } => None,
+                _ => None,
             }
         };
         fill::release(&name, &secret, &label, &settings, &request, totp)

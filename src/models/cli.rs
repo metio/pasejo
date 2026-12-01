@@ -92,6 +92,12 @@ pub enum Commands {
         command: OtpCommands,
     },
 
+    /// Manage passkeys
+    Passkey {
+        #[command(subcommand)]
+        command: PasskeyCommands,
+    },
+
     /// Serve secrets to secretspec as its provider (secretspec starts this)
     Provider(ProviderArgs),
 
@@ -1080,6 +1086,62 @@ pub struct BitwardenArgs {
     /// default and avoids the cleartext export sitting in shell history.
     #[arg(long)]
     pub out: Option<PathBuf>,
+
+    /// Include the passkeys, private keys included, with the logins of the
+    /// same name
+    #[arg(long)]
+    pub passkeys: bool,
+}
+
+#[derive(Subcommand)]
+pub enum PasskeyCommands {
+    /// List passkeys with their relying party and user name
+    List(PasskeyListArgs),
+
+    /// Remove a passkey
+    Remove(PasskeyRemoveArgs),
+
+    /// Show or change whether the store accepts passkeys
+    Setting(PasskeySettingArgs),
+}
+
+#[derive(Args)]
+pub struct PasskeyListArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct PasskeyRemoveArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// Delete an existing passkey without prompting
+    #[arg(short, long)]
+    pub force: bool,
+
+    /// The name of the passkey within the selected store
+    pub name: String,
+}
+
+#[derive(Args)]
+pub struct PasskeySettingArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// The new setting; without it, the current one is shown
+    pub value: Option<PasskeySetting>,
+}
+
+/// Whether a store accepts passkeys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PasskeySetting {
+    /// Accept passkeys, whoever reads the store
+    Allow,
+    /// Refuse new passkeys
+    Refuse,
+    /// Accept passkeys only while a single person reads the store
+    Default,
 }
 
 #[derive(Subcommand)]

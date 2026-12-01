@@ -25,7 +25,8 @@ use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::log::{
     Approval, Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange,
 };
-use pasejo_protocol::store::{ObjectPlain, OtpParams};
+use pasejo_protocol::passkey::{ES256, Passkey};
+use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use rand_core::OsRng;
 use reqwest::StatusCode;
 
@@ -401,6 +402,138 @@ async fn concurrent_writers_conflict_and_retry_and_renames_keep_identifiers() {
     assert_eq!(values[&(Kind::Secret, "c".into())], secret("3"));
     let lookup = sync(|| alice.client.lookup(&log, &ring, &updated)).unwrap();
     assert_eq!(lookup.secrets.keys().collect::<Vec<_>>(), ["c"]);
+}
+
+/// A passkey with a P-256 key made for these tests only.
+fn passkey(rp_id: &str) -> Passkey {
+    let mut passkey = Passkey::default();
+    passkey.rp_id = rp_id.to_owned();
+    passkey.credential_id = pasejo_protocol::encoding::b64(&[7; 16]);
+    passkey.user_handle = String::from("dXNlcg");
+    passkey.user_name = String::from("alice@example.com");
+    passkey.algorithm = ES256;
+    passkey.key = String::from(
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p",
+    );
+    passkey
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passkeys_round_trip_and_follow_the_store_setting() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let bob = signed_in(&harness, "bob").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "personal")).unwrap();
+    let store = ring.store;
+
+    // A store one person reads accepts a passkey without a setting.
+    let mut changes = Changes::default();
+    changes
+        .passkeys
+        .insert("github".into(), Some(passkey("github.com")));
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+    assert!(snapshot.plain.passkeys.contains_key("github"));
+    let lookup = sync(|| alice.client.lookup(&log, &ring, &snapshot)).unwrap();
+    assert_eq!(lookup.passkeys["github"], passkey("github.com").lookup());
+    let values = sync(|| {
+        alice
+            .client
+            .objects(&log, &ring, &snapshot, &[(Kind::Passkey, "github".into())])
+    })
+    .unwrap();
+    assert_eq!(
+        values[&(Kind::Passkey, "github".into())],
+        ObjectPlain::Passkey {
+            passkey: passkey("github.com")
+        }
+    );
+
+    // A passkey that does not check is refused before anything is sent.
+    let mut invalid = Changes::default();
+    invalid
+        .passkeys
+        .insert("broken".into(), Some(passkey("not a domain")));
+    let error = sync(|| alice.client.commit(&log, &ring, &snapshot, &invalid)).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            pasejo_client::Error::Unavailable(pasejo_client::Unavailable::InvalidPasskey(..))
+        ),
+        "{error}"
+    );
+
+    // Once Bob reads the store, a new passkey needs the setting.
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
+    sync(|| {
+        alice.client.grant(
+            &mut log,
+            store,
+            Principal::User(bob.user()),
+            StoreRoleChange::Reader,
+            None,
+        )
+    })
+    .unwrap();
+    sync(|| {
+        alice
+            .client
+            .run_actions(&mut log, &alice.identities(), &[0; 32])
+    })
+    .unwrap();
+    let mut second = Changes::default();
+    second
+        .passkeys
+        .insert("gitlab".into(), Some(passkey("gitlab.com")));
+    let error = sync(|| alice.client.commit(&log, &ring, &snapshot, &second)).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            pasejo_client::Error::Unavailable(pasejo_client::Unavailable::PasskeysRefused(ref name)) if name == "gitlab"
+        ),
+        "{error}"
+    );
+    second.settings = Some(StoreSettings {
+        passkeys: Some(true),
+        ..snapshot.plain.settings.clone()
+    });
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &second)).unwrap();
+    assert_eq!(snapshot.plain.settings.passkeys, Some(true));
+
+    // Bob reads both passkeys.
+    let bob_log = sync(|| bob.client.fetch_log(org, None, None)).unwrap();
+    let bob_ring = sync(|| bob.client.keys(&bob_log, store, &bob.identities())).unwrap();
+    let bob_view = sync(|| bob.client.index(&bob_log, &bob_ring, None)).unwrap();
+    assert_eq!(bob_view.plain, snapshot.plain);
+    let values = sync(|| {
+        bob.client.objects(
+            &bob_log,
+            &bob_ring,
+            &bob_view,
+            &[(Kind::Passkey, "gitlab".into())],
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        values[&(Kind::Passkey, "gitlab".into())],
+        ObjectPlain::Passkey {
+            passkey: passkey("gitlab.com")
+        }
+    );
+
+    // Refusing new passkeys still lets a writer remove one.
+    let mut remove = Changes::default();
+    remove.settings = Some(StoreSettings {
+        passkeys: Some(false),
+        ..snapshot.plain.settings.clone()
+    });
+    remove.passkeys.insert("github".into(), None);
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &remove)).unwrap();
+    assert_eq!(
+        snapshot.plain.passkeys.keys().collect::<Vec<_>>(),
+        ["gitlab"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

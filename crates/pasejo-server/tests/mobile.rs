@@ -1305,7 +1305,9 @@ fn read_back(w: &World) -> std::collections::BTreeMap<String, String> {
             .into_iter()
             .map(|((_, name), object)| match &object {
                 ObjectPlain::Secret { secret } => (name, secret.clone()),
-                ObjectPlain::Otp { .. } => panic!("{name} is not a secret"),
+                ObjectPlain::Otp { .. } | ObjectPlain::Passkey { .. } => {
+                    panic!("{name} is not a secret")
+                }
             })
             .collect()
     })

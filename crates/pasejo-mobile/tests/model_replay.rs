@@ -128,6 +128,8 @@ impl Replay {
             recipients: self.recipients.clone(),
             secrets: secrets(content),
             otp: BTreeMap::from([(HOTP.to_owned(), hotp(int(&content["counter"])))]),
+            passkeys: BTreeMap::new(),
+            settings: pasejo_store::StoreSettings::default(),
         }
     }
 
