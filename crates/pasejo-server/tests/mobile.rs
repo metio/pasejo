@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The apps' Rust core, `pasejo-mobile`, against the real server: sign-in
-//! through the system browser, enrollment, unlocking, reads, autofill and
-//! the checks that refuse what a dishonest server returns.
+//! through the system browser, enrollment, unlocking, reads, autofill,
+//! writes, the plan refusals and the checks that refuse what a dishonest
+//! server returns.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 // Classic keys stay supported next to post-quantum ones.
@@ -23,14 +24,16 @@ use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
     InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PasskeySignUp,
-    PendingPasskeySignUp, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
-    SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
-    TransferRequest, WriteRefusal, autofill_secret,
+    PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
+    PolicyValue, SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome,
+    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::store::{ObjectPlain, OtpParams};
+use pasejo_server_core::plans::{PlanRecord, READ_ONLY_FOR, Status};
+use pasejo_server_core::storage::plans::PlanStorage;
 
 const CERT: &str = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5";
 
@@ -58,7 +61,11 @@ struct World {
 }
 
 async fn world() -> World {
-    let harness = Harness::start().await;
+    world_with(common::Options::default()).await
+}
+
+async fn world_with(options: common::Options) -> World {
+    let harness = Harness::start_with(options).await;
     let alice = laptop(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
@@ -1812,6 +1819,86 @@ async fn stores_say_whether_a_write_is_accepted() {
     // Locked stores show nothing, so nothing is shown as writable.
     phone.lock();
     assert!(phone.stores().is_empty());
+}
+
+/// A world whose server knows the plans `tiny` (one byte of storage) and
+/// `big` (unlimited), and lets a lapsed organization update one existing
+/// entry a day; its organization has no plan yet.
+async fn plan_world() -> World {
+    let w = world_with(common::Options {
+        extra: "[plans]\nlapsed_replacements_per_day = 1\n[plans.catalog.tiny]\nstorage_bytes = 1\n[plans.catalog.big]\n".into(),
+        ..common::Options::default()
+    })
+    .await;
+    sync(|| w.phone.device.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    w
+}
+
+async fn set_plan(w: &World, plan: &str, status: Status) {
+    pasejo_server::plans::set_plan(&w.harness.state, w.org, Some(plan), Some(status))
+        .await
+        .unwrap();
+}
+
+const fn plan_refused(refusal: PlanRefusal) -> MobileError {
+    MobileError::Plan { refusal }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_past_the_plans_storage_is_a_plan_limit() {
+    let w = plan_world().await;
+    set_plan(&w, "tiny", Status::Active).await;
+    let store = w.store.to_string();
+    assert_eq!(
+        sync(|| w
+            .phone
+            .device
+            .set_secret(store, "bank".into(), "s3cret".into())),
+        Err(plan_refused(PlanRefusal::Limit))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lapsed_organization_refuses_a_new_secret_and_updates_one_a_day() {
+    let w = plan_world().await;
+    set_plan(&w, "big", Status::Lapsed).await;
+    let phone = &w.phone.device;
+    let store = w.store.to_string();
+    assert_eq!(
+        sync(|| phone.set_secret(store.clone(), "bank".into(), "s3cret".into())),
+        Err(plan_refused(PlanRefusal::Lapsed))
+    );
+    sync(|| phone.set_secret(store.clone(), "example".into(), "hunter3".into())).unwrap();
+    assert_eq!(
+        sync(|| phone.set_secret(store.clone(), "example".into(), "hunter4".into())),
+        Err(plan_refused(PlanRefusal::LapsedLimit))
+    );
+    assert_eq!(read_back(&w)["example"], "hunter3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_organization_refuses_to_unlock() {
+    let w = plan_world().await;
+    let lapsed_at = w.harness.state.now() - READ_ONLY_FOR;
+    w.harness
+        .state
+        .db
+        .put_plan(
+            w.org,
+            &PlanRecord {
+                plan: "big".into(),
+                status: Status::Lapsed,
+                lapsed_at: Some(lapsed_at),
+                updated: lapsed_at,
+            },
+        )
+        .await
+        .unwrap();
+    w.phone.device.lock();
+    assert_eq!(
+        sync(|| w.phone.device.unlock(Arc::clone(&w.phone.identity))).map(|_| ()),
+        Err(plan_refused(PlanRefusal::Disabled))
+    );
 }
 
 /// The Android app's origin: `android:apk-key-hash:` and the base64url
