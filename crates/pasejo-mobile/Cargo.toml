@@ -43,6 +43,7 @@ sha2 = { version = "0.10.9" }
 thiserror = { version = "2.0.17" }
 uniffi = { version = "0.32.2" }
 ureq = { version = "3.3.0" }
+url = { version = "2.5.4" }
 x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 zeroize = { version = "1.8.2" }
 

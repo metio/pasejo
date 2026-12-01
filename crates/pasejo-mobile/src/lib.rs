@@ -15,6 +15,7 @@ mod error;
 mod files;
 mod fill;
 mod generator;
+mod google;
 mod keys;
 mod links;
 mod offline;
@@ -24,7 +25,8 @@ mod policy;
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
 pub use error::{
-    FileRefusal, InvalidReason, MobileError, PasswordRefusal, PlanRefusal, WriteRefusal,
+    FileRefusal, ImportRefusal, InvalidReason, MobileError, PasswordRefusal, PlanRefusal,
+    WriteRefusal,
 };
 pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
@@ -32,6 +34,9 @@ pub use fill::{
     autofill_secret, package_domains,
 };
 pub use generator::{PasswordOptions, generate_password, password_defaults};
+pub use google::{
+    CsvExport, CsvImportOutcome, CsvImportPreview, LeftOutEntry, LeftOutReason, RenamedEntry,
+};
 pub use keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, SignerAdapter, generate_secret, recipient,
     software_agreement, software_signer,
