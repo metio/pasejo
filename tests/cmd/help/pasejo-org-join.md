@@ -10,6 +10,7 @@ Arguments:
 
 Options:
       --fingerprint <FINGERPRINT>  The organization's fingerprint, compared over another channel
+      --invitation <INVITATION>    The token of an invitation an admin passed on
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help
@@ -28,6 +29,7 @@ Arguments:
 
 Options:
       --fingerprint <FINGERPRINT>  The organization's fingerprint, compared over another channel
+      --invitation <INVITATION>    The token of an invitation an admin passed on
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help
@@ -46,6 +48,7 @@ Arguments:
 
 Options:
       --fingerprint <FINGERPRINT>  The organization's fingerprint, compared over another channel
+      --invitation <INVITATION>    The token of an invitation an admin passed on
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help

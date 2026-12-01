@@ -237,6 +237,12 @@ pub enum OrgCommands {
     /// List the organization's devices and pending enrollments
     Devices(OrgSelectionArgs),
 
+    /// Manage the invitations people join the organization through
+    Invitation {
+        #[command(subcommand)]
+        command: OrgInvitationCommands,
+    },
+
     /// Join an organization, or check whether this device was approved
     Join(OrgJoinArgs),
 
@@ -438,6 +444,27 @@ pub enum OrgScimTokenCommands {
     Revoke(OrgScimTokenRevokeArgs),
 }
 
+#[derive(Subcommand)]
+pub enum OrgInvitationCommands {
+    /// Create an invitation and print its token once
+    Create(OrgSelectionArgs),
+
+    /// List the organization's invitations
+    List(OrgSelectionArgs),
+
+    /// Revoke an open invitation
+    Revoke(OrgInvitationRevokeArgs),
+}
+
+#[derive(Args)]
+pub struct OrgInvitationRevokeArgs {
+    /// The invitation's identifier
+    pub invitation: String,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
 #[derive(Args)]
 pub struct OrgScimTokenRevokeArgs {
     /// The token's identifier
@@ -469,6 +496,10 @@ pub struct OrgJoinArgs {
     /// The organization's fingerprint, compared over another channel
     #[arg(long)]
     pub fingerprint: Option<String>,
+
+    /// The token of an invitation an admin passed on
+    #[arg(long)]
+    pub invitation: Option<String>,
 }
 
 #[derive(Args)]

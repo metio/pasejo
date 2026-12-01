@@ -19,9 +19,9 @@ use pasejo_protocol::{Id, Millis};
 use crate::cli::{i18n, prompts};
 use crate::models::cli::{
     ApprovalArg, OrgActionsArgs, OrgApproveArgs, OrgCommands, OrgCosignArgs, OrgCreateArgs,
-    OrgJoinArgs, OrgRecoveryCommands, OrgReviewCommands, OrgReviewDecideArgs, OrgReviewOpenArgs,
-    OrgRevokeArgs, OrgRoleArg, OrgRoleArgs, OrgScimTokenCommands, OrgSettingsArgs, OrgTeamCommands,
-    OrgWebhookCommands, ReviewDecisionArg,
+    OrgInvitationCommands, OrgJoinArgs, OrgRecoveryCommands, OrgReviewCommands,
+    OrgReviewDecideArgs, OrgReviewOpenArgs, OrgRevokeArgs, OrgRoleArg, OrgRoleArgs,
+    OrgScimTokenCommands, OrgSettingsArgs, OrgTeamCommands, OrgWebhookCommands, ReviewDecisionArg,
 };
 use crate::models::configuration::{Configuration, OrgRegistration};
 use crate::remote::connect::{self, Remote, parse_id};
@@ -61,6 +61,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Revoke(args) => revoke(configuration, args),
         OrgCommands::Role(args) => role(configuration, args),
         OrgCommands::ScimToken { command } => scim_token(configuration, command),
+        OrgCommands::Invitation { command } => invitation(configuration, command),
         OrgCommands::Webhook { command } => webhook(configuration, command),
         OrgCommands::Settings(args) => settings(configuration, args),
         OrgCommands::Stores(args) => {
@@ -341,6 +342,9 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         // device asks to join before it sees the fingerprint. An
         // enrollment in an organization whose fingerprint does not
         // match stays unused: the organization is never registered.
+        if let Some(token) = &args.invitation {
+            redeem(&remote, org, token)?;
+        }
         enroll(&remote, org)?;
         let log = remote.client.fetch_log(org, None, None).localized()?;
         confirm_fingerprint(
@@ -374,6 +378,20 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         &remote.client.device.id.to_string(),
         &remote.client.device.fingerprint(),
     );
+    Ok(())
+}
+
+/// Redeems the invitation `token` to `org`, which asks the server to add
+/// this device's user as a member.
+fn redeem(remote: &Remote, org: Id, token: &str) -> Result<()> {
+    let invited = remote.client.redeem_invitation(token).localized()?;
+    if invited != org {
+        anyhow::bail!(i18n::error_remote_invitation_other_org(
+            &invited.to_string(),
+            &org.to_string()
+        ));
+    }
+    i18n::remote_invitation_redeemed(&org.to_string());
     Ok(())
 }
 
@@ -803,6 +821,73 @@ fn decide_review(configuration: &Configuration, args: &OrgReviewDecideArgs) -> R
     );
     if decision == Decision::Revoke {
         i18n::remote_review_revokes_pending();
+    }
+    Ok(())
+}
+
+fn invitation(configuration: &Configuration, command: &OrgInvitationCommands) -> Result<()> {
+    match command {
+        OrgInvitationCommands::Create(args) => {
+            let context = OrgContext::open(configuration, args.org.as_deref())?;
+            let created = context
+                .remote
+                .client
+                .create_invitation(context.id())
+                .localized()?;
+            i18n::remote_invitation_created(
+                &created.id.to_string(),
+                &crate::commands::audit::rfc3339(created.expires),
+            );
+            i18n::remote_invitation_usage(
+                &context.remote.server.url,
+                &context.id().to_string(),
+                &org_fingerprint(&context.log.genesis_hash()),
+            );
+            println!("{}", created.token);
+        }
+        OrgInvitationCommands::List(args) => {
+            let context = OrgContext::open(configuration, args.org.as_deref())?;
+            let invitations = context
+                .remote
+                .client
+                .invitations(context.id())
+                .localized()?;
+            if invitations.is_empty() {
+                i18n::remote_no_invitations();
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| {
+                    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+                });
+            for invitation in invitations {
+                let state = if invitation.used.is_some() {
+                    i18n::remote_invitation_used()
+                } else if invitation.revoked {
+                    i18n::remote_invitation_revoked_state()
+                } else if invitation.expires <= now {
+                    i18n::remote_invitation_expired()
+                } else {
+                    i18n::remote_invitation_open()
+                };
+                i18n::remote_invitation_line(
+                    &invitation.id.to_string(),
+                    &crate::commands::audit::rfc3339(invitation.created),
+                    &crate::commands::audit::rfc3339(invitation.expires),
+                    &state,
+                );
+            }
+        }
+        OrgInvitationCommands::Revoke(args) => {
+            let context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
+            let id = parse_id(&args.invitation)?;
+            context
+                .remote
+                .client
+                .revoke_invitation(context.id(), id)
+                .localized()?;
+            i18n::remote_invitation_revoked(&args.invitation);
+        }
     }
     Ok(())
 }

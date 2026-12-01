@@ -2399,3 +2399,122 @@ async fn entries_copy_and_move_between_file_and_remote_stores() {
         alice.ok(&["otp", "show", "--store", "team", "code"]).stdout
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invitations_bring_people_in_until_the_plan_is_full_or_lapsed() {
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"team\"\n[plans.catalog.team]\nseats = 2\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let created = alice.ok(&["org", "invitation", "create"]);
+    let token = created.stdout.trim().to_owned();
+    assert!(token.starts_with("pasejo-invite-"), "{}", created.all());
+    assert_eq!(
+        created.stdout.lines().count(),
+        1,
+        "only the token goes to stdout"
+    );
+    let id = between(&created.stderr, "Created invitation ", ",").unwrap();
+    assert!(
+        created.stderr.contains(&format!(
+            "pasejo org join {} {org} --fingerprint {fingerprint} --invitation TOKEN",
+            harness.url
+        )),
+        "{}",
+        created.stderr
+    );
+    let listed = alice.ok(&["org", "invitation", "list"]).stdout;
+    assert!(
+        listed.starts_with(&id) && listed.contains("open"),
+        "{listed}"
+    );
+    assert!(!listed.contains(&token));
+
+    let bob = Installation::new(&harness);
+    bob.login(&harness, "bob").await;
+    let joined = bob.ok(&[
+        "org",
+        "join",
+        &harness.url,
+        &org,
+        "--fingerprint",
+        &fingerprint,
+        "--invitation",
+        &token,
+    ]);
+    assert!(
+        joined.all().contains("Redeemed the invitation"),
+        "{}",
+        joined.all()
+    );
+    let device = between(&joined.all(), "its identifier ", " and fingerprint").unwrap();
+    let device_fingerprint = between(&joined.all(), "and fingerprint ", ".").unwrap();
+    assert!(
+        alice
+            .ok(&["org", "invitation", "list"])
+            .stdout
+            .contains("used")
+    );
+
+    let second = alice.ok(&["org", "invitation", "create"]);
+    let second_id = between(&second.stderr, "Created invitation ", ",").unwrap();
+    assert!(
+        alice
+            .ok(&["org", "invitation", "revoke", &second_id])
+            .all()
+            .contains(&format!("Revoked invitation {second_id}"))
+    );
+    assert!(
+        alice
+            .ok(&["org", "invitation", "list"])
+            .stdout
+            .contains("revoked")
+    );
+    assert!(
+        !alice
+            .fails(&["org", "invitation", "revoke", &second_id])
+            .is_empty()
+    );
+
+    alice.ok(&["org", "role", "bob@example.com", "member"]);
+    alice.ok(&[
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ]);
+    let full = alice.fails(&["org", "invitation", "create"]);
+    assert!(full.contains("plan allows no more"), "{full}");
+
+    pasejo_server::plans::set_plan(
+        &harness.state,
+        org.parse().unwrap(),
+        None,
+        Some(pasejo_server_core::plans::Status::Lapsed),
+    )
+    .await
+    .unwrap();
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["org", "invitation", "create"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german
+            .all()
+            .contains("Das Abonnement der Organisation ist abgelaufen"),
+        "{}",
+        german.all()
+    );
+    // Reads go on while the organization is lapsed.
+    alice.ok(&["org", "invitation", "list"]);
+}
