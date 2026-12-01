@@ -123,8 +123,9 @@ winreg = { version = "0.55.0" }
 # each other at exactly that version; dev/set-version.sh changes all of them.
 [workspace]
 members = ["crates/*"]
-# pasejo-git keeps its own Cargo.lock; see its Cargo.toml.
-exclude = ["crates/pasejo-git"]
+# pasejo-git keeps its own Cargo.lock; see its Cargo.toml. The vendored
+# crates are patches of crates.io releases, not members.
+exclude = ["crates/pasejo-git", "vendor/webauthn_rp"]
 
 [workspace.package]
 version = "1.0.0"
@@ -140,3 +141,11 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# webauthn_rp 0.3.0 reads `SystemTime::now`, which panics on
+# wasm32-unknown-unknown. The vendored copy reads the time through one
+# function, `request::system_now`, which answers `Date.now()` in workerd and
+# refuses a time before 2026 there, so a ceremony's five-minute timeout is
+# checked on every platform. Every other line is the release's.
+[patch.crates-io]
+webauthn_rp = { path = "vendor/webauthn_rp" }

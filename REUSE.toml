@@ -52,6 +52,18 @@ SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 [[annotations]]
+path = "vendor/webauthn_rp/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2025 Zack Newman"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = "vendor/webauthn_rp/rustfmt.toml"
+precedence = "override"
+SPDX-FileCopyrightText = "The pasejo Authors"
+SPDX-License-Identifier = "0BSD"
+
+[[annotations]]
 path = "dev/winget/**"
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
