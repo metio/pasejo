@@ -1,6 +1,6 @@
 ```
 $ pasejo audit help verify
-Verify the audit chain against the server's signed checkpoints
+Verify the audit chain against the server's signed checkpoints and audit tree
 
 Usage: pasejo audit verify [OPTIONS]
 
@@ -14,7 +14,7 @@ Options:
 
 ```
 $ pasejo audit verify --help
-Verify the audit chain against the server's signed checkpoints
+Verify the audit chain against the server's signed checkpoints and audit tree
 
 Usage: pasejo audit verify [OPTIONS]
 
@@ -28,7 +28,7 @@ Options:
 
 ```
 $ pasejo audit verify -h
-Verify the audit chain against the server's signed checkpoints
+Verify the audit chain against the server's signed checkpoints and audit tree
 
 Usage: pasejo audit verify [OPTIONS]
 

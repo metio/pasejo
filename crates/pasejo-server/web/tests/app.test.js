@@ -12,7 +12,7 @@ import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
 import { memoryStore, vectors } from "./helpers.js";
-import { ADMIN, NOW, ORG, READER, STORE, WRITER, browserDevice, fakeServer, postedEntry, strangerDevice } from "./server.js";
+import { ADMIN, NOW, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -537,6 +537,83 @@ describe("the audit log", () => {
     await click(view(), "Audit log");
     await click(view(), "Load and verify");
     assert.match(alerts(view()).join(), /log head this client never saw/);
+  });
+
+  test("says so while no audit tree head includes the chain", async () => {
+    const { view, kv } = await opened({ events: vectors.audit.events });
+    await click(view(), "Audit log");
+    await click(view(), "Load and verify");
+    assert.ok(text(view()).includes("The server has signed no audit tree head that includes this chain yet."));
+    assert.equal(await kv.get(`audit-tree:${ORG}`), undefined);
+  });
+
+  test("anchors the chain in the latest audit tree head and pins it", async () => {
+    const events = vectors.audit.events;
+    const context = await opened({ events });
+    await context.server.signTree([leafOf(ORG, events.at(-1)), ...OTHER_LEAVES]);
+    await click(context.view(), "Audit log");
+    await click(context.view(), "Load and verify");
+    assert.ok(text(context.view()).includes(`The chain up to event ${events.length} is part of audit tree head 1.`), alerts(context.view()).join());
+    const pin = await context.kv.get(`audit-tree:${ORG}`);
+    assert.deepEqual([pin.tree, pin.leaf], [1, [events.length, events.at(-1).hash]]);
+  });
+
+  test("follows the tree heads since the pinned one as the chain grows", async () => {
+    const events = vectors.audit.events;
+    const context = await opened({ events: events.slice(0, 4) });
+    await context.server.signTree([leafOf(ORG, events[3]), ...OTHER_LEAVES]);
+    await click(context.view(), "Audit log");
+    await click(context.view(), "Load and verify");
+    context.server.state.events = events;
+    await context.server.signTree([leafOf(ORG, events[4]), ...OTHER_LEAVES]);
+    await context.server.signTree([leafOf(ORG, events[5]), ...OTHER_LEAVES]);
+    await click(context.view(), "Load and verify");
+    assert.ok(text(context.view()).includes("The chain up to event 6 is part of audit tree head 3."), alerts(context.view()).join());
+    const fetched = context.server.requests.filter((request) => request.path === "/v1/audit/trees").map((request) => request.query);
+    assert.deepEqual(fetched, ["?since=1&until=3"]);
+    assert.equal((await context.kv.get(`audit-tree:${ORG}`)).tree, 3);
+  });
+
+  /** Loads the audit log once against a tree holding the full chain, then applies `change` and loads it again. */
+  async function againstPin(change) {
+    const events = vectors.audit.events;
+    const context = await opened({ events });
+    await context.server.signTree([leafOf(ORG, events.at(-1)), ...OTHER_LEAVES]);
+    await click(context.view(), "Audit log");
+    await click(context.view(), "Load and verify");
+    assert.ok(text(context.view()).includes("audit tree head 1."), alerts(context.view()).join());
+    await change(context.server, events);
+    await click(context.view(), "Load and verify");
+    return context;
+  }
+
+  test("refuses a tree head that rolls the chain back behind the pinned one", async () => {
+    const { view } = await againstPin((server, events) => server.signTree([leafOf(ORG, events[4]), ...OTHER_LEAVES]));
+    assert.match(alerts(view()).join(), /Verification failed.*rolled the chain back/);
+    assert.ok(!text(view()).includes("object.read"));
+  });
+
+  test("refuses a tree head that omits the pinned chain", async () => {
+    const { view } = await againstPin((server) => server.signTree(OTHER_LEAVES));
+    assert.match(alerts(view()).join(), /Verification failed.*omits the chain/);
+  });
+
+  test("refuses a forged inclusion proof", async () => {
+    const { view } = await againstPin(async (server, events) => {
+      await server.signTree([leafOf(ORG, events.at(-1)), ...OTHER_LEAVES]);
+      server.state.tamperProof = (proof) => ({ ...proof, path: [b64(new Uint8Array(32).fill(0xee)), ...proof.path.slice(1)] });
+    });
+    assert.match(alerts(view()).join(), /Verification failed.*inclusion proof does not match/);
+  });
+
+  test("refuses a tree head that names events the server withholds", async () => {
+    const events = vectors.audit.events;
+    const context = await opened({ events: events.slice(0, 4) });
+    await context.server.signTree([leafOf(ORG, events.at(-1)), ...OTHER_LEAVES]);
+    await click(context.view(), "Audit log");
+    await click(context.view(), "Load and verify");
+    assert.match(alerts(context.view()).join(), /Verification failed.*withholds events/);
+    assert.equal(await context.kv.get(`audit-tree:${ORG}`), undefined);
   });
 
   test("tells members without access who reads it", async () => {

@@ -1,19 +1,22 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The hash-chained audit log. Each organization has a chain of its own,
-//! and events outside any organization go to the server's chain.
+//! The hash-chained audit log. Each organization and each account has a
+//! chain of its own, events naming neither go to the operator's chain, and
+//! signed tree heads commit to the heads of all of them.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use pasejo_protocol::api::AuditAnchor;
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
 use pasejo_protocol::envelope::Signature;
+use pasejo_protocol::tree::TreeHead;
 use pasejo_protocol::{Id, Millis};
-pub use pasejo_server_core::audit::{Event, SERVER_CHAIN, chain};
+pub use pasejo_server_core::audit::{Event, SERVER_CHAIN, account_chain, chain};
 use pasejo_server_core::audit::{
-    Origin, Sealer, add_cosignature, chain_org, checkpoint_chain as checkpoint_with, is_alert,
-    prune_chains,
+    Origin, Sealer, TreeSealer, add_cosignature, chain_org, checkpoint_chain as checkpoint_with,
+    is_alert, proof_for, prune_chains,
 };
 use pasejo_server_core::storage::{AuditStorage, StorageError};
 use pasejo_server_core::webhook;
@@ -84,7 +87,7 @@ pub async fn record(
         user_agent: ctx.and_then(|ctx| ctx.user_agent.clone()),
     };
     let log_head = log_head(state, event.org).await;
-    let chain = chain(event.org);
+    let chain = event.chain(&origin);
     let _guard = state.audit.lock.lock().await;
     let sealer = sealer(state, log_head);
     let audit_event = state
@@ -141,6 +144,64 @@ pub async fn checkpoint_chain(state: &AppState, chain: &str) -> ApiResult<bool> 
     let log_head = log_head(state, chain_org(chain)).await;
     let _guard = state.audit.lock.lock().await;
     Ok(checkpoint_with(&state.db, chain, &sealer(state, log_head)).await?)
+}
+
+/// Signs a tree head over every chain's head when one is due, and answers
+/// whether it signed one.
+///
+/// One is due at once when there is none yet, else once the latest is older
+/// than the configured interval and a chain moved since.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn sign_tree_due(state: &AppState) -> ApiResult<bool> {
+    let _guard = state.audit.lock.lock().await;
+    let sealer = TreeSealer {
+        now: state.now(),
+        interval: state.config.audit.tree_interval_seconds * 1_000,
+        key: &state.keys.checkpoint,
+    };
+    Ok(state
+        .db
+        .sign_tree(|latest, leaves| {
+            sealer
+                .seal(latest.as_ref(), &leaves)
+                .map_err(|error| StorageError::from(anyhow::Error::from(error)))
+        })
+        .await?)
+}
+
+/// The latest tree head and the inclusion proof of `chain`'s leaf in it.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn anchor(state: &AppState, chain: &str) -> ApiResult<AuditAnchor> {
+    Ok(match state.db.latest_tree().await? {
+        Some((head, leaves)) => AuditAnchor {
+            proof: proof_for(&leaves, chain),
+            head: Some(head),
+        },
+        None => AuditAnchor {
+            head: None,
+            proof: None,
+        },
+    })
+}
+
+/// Tree heads after `since` up to `until`, at most `limit`.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn tree_heads(
+    state: &AppState,
+    since: u64,
+    until: u64,
+    limit: u64,
+) -> ApiResult<Vec<TreeHead>> {
+    Ok(state.db.tree_heads(since, until, limit).await?)
 }
 
 /// Events of a chain after `since`, at most `limit`.

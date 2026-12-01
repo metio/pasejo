@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "Offline-Lesezugriffe waren von {from} bis {until} erlaubt. Zugriffe auf Offline-Kopien in dieser Zeit erscheinen hier nur, soweit Geräte sie gemeldet haben.",
   "audit-empty": "Keine Ereignisse.",
   "audit-forbidden": "Nur Admins und Prüfer lesen das Audit-Protokoll.",
+  "audit-anchored": "Die Kette bis Ereignis {seq} ist Teil des Audit-Baumkopfs {tree}.",
+  "audit-not-anchored": "Der Server hat noch keinen Audit-Baumkopf signiert, der diese Kette enthält.",
   "forbidden": "Das darfst du nicht sehen.",
   "bg-title": "Notfallzugang",
   "bg-intro": "Für Serverbetreiber, solange Single Sign-on nicht verfügbar ist. Das Konto kann Benutzer sperren, Sitzungen beenden und ein Notfall-Anmeldefenster öffnen, aber weder Geheimnisse noch Namen noch das Mitgliederprotokoll lesen. Jede Verwendung wird protokolliert.",

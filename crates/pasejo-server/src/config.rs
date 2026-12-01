@@ -143,6 +143,9 @@ pub struct Audit {
     pub checkpoint_every: u64,
     #[serde(default = "default_checkpoint_interval")]
     pub checkpoint_interval_seconds: u64,
+    /// The least time between two audit tree heads.
+    #[serde(default = "default_checkpoint_interval")]
+    pub tree_interval_seconds: u64,
     pub retention_days: Option<u64>,
     #[serde(default)]
     pub stdout: bool,
@@ -154,6 +157,7 @@ impl Default for Audit {
         Self {
             checkpoint_every: default_checkpoint_every(),
             checkpoint_interval_seconds: default_checkpoint_interval(),
+            tree_interval_seconds: default_checkpoint_interval(),
             retention_days: None,
             stdout: false,
             webhook: None,

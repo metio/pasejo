@@ -410,6 +410,8 @@ remote-status-server = { $url }: device { $device } ({ $label }), fingerprint { 
 }
 remote-status-org = - organization { $name } ({ $org }), fingerprint { $fingerprint }
 remote-audit-verified = Verified { $events } audit events and { $checkpoints } checkpoints.
+remote-audit-anchored = The chain up to event { $seq } is part of audit tree head { $tree }.
+remote-audit-not-anchored = The server has signed no audit tree head that includes this chain yet.
 remote-change-proposed = The change { $kind } needs a second admin. Proposal { $proposal } waits for 'pasejo org cosign'.
 remote-change-recorded = Recorded { $kind } in the membership log.
 remote-device-active = This device is active in { $org }.

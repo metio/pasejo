@@ -556,3 +556,32 @@ async fn break_glass_reads_signed_checkpoints_of_the_server_chain() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
 }
+
+#[tokio::test]
+async fn break_glass_reads_and_proves_the_operator_and_account_chains() {
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let created = account(&harness).await;
+    let operator = session(&harness, &created).await;
+    assert!(audit::sign_tree_due(&harness.state).await.unwrap());
+    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let anchor: pasejo_protocol::api::AuditAnchor = operator.get("/v1/audit/tree").await.ok();
+    let head = anchor.head.unwrap();
+    let proof = anchor.proof.unwrap();
+    assert_eq!(proof.leaf.chain, audit::SERVER_CHAIN);
+    pasejo_protocol::tree::check_anchor(audit::SERVER_CHAIN, &key, None, &[head], Some(&proof))
+        .unwrap();
+    let chain = audit::account_chain(alice.user());
+    let anchor: pasejo_protocol::api::AuditAnchor = operator
+        .get(&format!("/v1/audit/tree?chain={chain}"))
+        .await
+        .ok();
+    assert_eq!(anchor.proof.unwrap().leaf.chain, chain);
+    let page: pasejo_protocol::api::AuditPage =
+        operator.get(&format!("/v1/audit?chain={chain}")).await.ok();
+    assert!(!page.events.is_empty());
+    operator
+        .get("/v1/audit?chain=0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f")
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
+}

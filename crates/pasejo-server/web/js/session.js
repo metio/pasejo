@@ -14,6 +14,7 @@ import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEn
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
 import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
+import { checkAnchor, checkLeaf, verifyTreeHead } from "./tree.js";
 
 /** Exchanges the single-use console cookie for a session bound to the device key. */
 export async function signIn(api, device) {
@@ -231,12 +232,66 @@ function checkPayload(org, seq, payload, log) {
   }
 }
 
+/** Signed audit tree heads after `since` up to `until`, oldest first, following the pages. */
+export async function treeHeads(api, since, until) {
+  const heads = [];
+  let cursor = since;
+  for (;;) {
+    const page = await api.get(`/v1/audit/trees?since=${cursor}&until=${until}`);
+    heads.push(...page.heads);
+    if (page.next === null || page.next === undefined || page.next <= cursor || page.next >= until) {
+      return heads;
+    }
+    cursor = page.next;
+  }
+}
+
+/**
+ * Checks the place of `chain` in the latest audit tree head, served at
+ * `route`, against the pin kept in `store` under `audit-tree:<chain>` and
+ * against `events`, the chain's events verified from the first kept one.
+ * Without a store nothing is pinned and every check trusts the first tree
+ * head it sees. Returns `{tree, leaf}`: the latest tree head's sequence
+ * number (null while the server has signed none) and the chain's leaf in
+ * it (null while the chain is younger than the tree).
+ */
+export async function verifyAnchor(api, { route, chain, key, store, events }) {
+  const pinKey = `audit-tree:${chain}`;
+  const pin = store ? ((await store.get(pinKey)) ?? null) : null;
+  const anchor = await api.get(route);
+  let heads = [];
+  if (anchor.head && pin) {
+    let until;
+    try {
+      until = (await verifyTreeHead(anchor.head, key)).seq;
+    } catch {
+      throw new ProtocolError("an audit tree head is not signed by the server");
+    }
+    heads = until <= pin.tree ? [anchor.head] : await treeHeads(api, pin.tree, until);
+  } else if (anchor.head) {
+    heads = [anchor.head];
+  }
+  const checked = await checkAnchor(chain, key, pin, heads, anchor.proof ?? null);
+  if (checked.leaf) {
+    const zero = b64(new Uint8Array(32));
+    const last = events.length === 0 ? [0, zero] : [events.at(-1).seq, events.at(-1).hash];
+    const firstSeq = events.length === 0 ? 0 : events[0].seq;
+    const hashes = new Map(events.map((event) => [event.seq, event.hash]));
+    checkLeaf(checked.leaf, firstSeq, last, (seq) => hashes.get(seq));
+  }
+  if (store && checked.pin) {
+    await store.put(pinKey, checked.pin);
+  }
+  return { tree: checked.tree?.seq ?? null, leaf: checked.leaf };
+}
+
 /**
  * Fetches and verifies the audit trail of `org`, as `pasejo audit verify`
- * does: every checkpoint's server signature and co-signatures, and the hash
- * chain of the events from the first kept one.
+ * does: every checkpoint's server signature and co-signatures, the hash
+ * chain of the events from the first kept one, and the chain's place in the
+ * latest audit tree head, pinned in `store` when given.
  */
-export async function verifyAudit(api, log, key) {
+export async function verifyAudit(api, log, key, store = null) {
   const org = log.state.org;
   const { checkpoints } = await api.get(`/v1/orgs/${org}/audit/checkpoints?since=0`);
   const events = await auditEvents(api, `/v1/orgs/${org}/audit`, 0);
@@ -247,7 +302,8 @@ export async function verifyAudit(api, log, key) {
     check: (seq, payload) => checkPayload(org, seq, payload, log),
     cosigner: (device) => log.state.devices.get(device)?.record.signingKey,
   });
-  return { events, ...result };
+  const anchor = await verifyAnchor(api, { route: `/v1/orgs/${org}/audit/tree`, chain: org, key, store, events });
+  return { events, ...result, ...anchor };
 }
 
 /**

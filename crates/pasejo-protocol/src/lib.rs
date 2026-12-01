@@ -20,6 +20,7 @@ pub mod policy;
 pub mod request;
 pub mod secret;
 pub mod store;
+pub mod tree;
 pub mod wrapping;
 
 pub use crate::encoding::{Bytes, Hash, Id};

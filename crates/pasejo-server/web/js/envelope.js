@@ -12,6 +12,7 @@ export const Context = Object.freeze({
   Request: "request/v1",
   Token: "token/v1",
   Checkpoint: "checkpoint/v1",
+  TreeHead: "tree-head/v1",
 });
 
 /**

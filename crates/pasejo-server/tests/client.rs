@@ -878,12 +878,12 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
     changes.secrets.insert("a".into(), Some("1".into()));
     sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
     let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
-    let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None)).unwrap();
+    let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     assert!(
         verified.events > 5 && verified.checkpoints >= 2,
         "{verified:?}"
     );
-    assert!(sync(|| alice.client.verify_audit(org, &[1; 32], None, None)).is_err());
+    assert!(sync(|| alice.client.verify_audit(org, &[1; 32], None, None, None)).is_err());
 
     // Co-signing covers every checkpoint once.
     // Co-signing records events, which may produce further checkpoints;
@@ -915,7 +915,7 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
     let again = sync(|| {
         alice
             .client
-            .verify_audit(org, &key, Some(&log), verified.last)
+            .verify_audit(org, &key, Some(&log), verified.last, None)
     })
     .unwrap();
     assert!(again.events < verified.events);
@@ -944,14 +944,14 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
         }
     };
     set_cosignatures(serde_json::to_string(&forged).unwrap()).await;
-    let error = sync(|| alice.client.verify_audit(org, &key, Some(&log), None)).unwrap_err();
+    let error = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap_err();
     assert!(error.to_string().contains("does not verify"), "{error}");
     forged[0].device = Id::random();
     set_cosignatures(serde_json::to_string(&forged).unwrap()).await;
-    let error = sync(|| alice.client.verify_audit(org, &key, Some(&log), None)).unwrap_err();
+    let error = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap_err();
     assert!(error.to_string().contains("unknown device"), "{error}");
     // Without a log there is nothing to check co-signatures against.
-    assert!(sync(|| alice.client.verify_audit(org, &key, None, None)).is_ok());
+    assert!(sync(|| alice.client.verify_audit(org, &key, None, None, None)).is_ok());
     set_cosignatures(serde_json::to_string(&checkpoints[0].checkpoint.cosignatures).unwrap()).await;
 
     // Rewriting a stored event breaks verification.
@@ -975,7 +975,221 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
     .execute(harness.state.db.pool())
     .await
     .unwrap();
-    assert!(sync(|| alice.client.verify_audit(org, &key, Some(&log), None)).is_err());
+    assert!(sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).is_err());
+}
+
+/// Runs `statement` with text values, whether or not it changes a row.
+async fn run_sql(harness: &Harness, statement: &'static str, values: &[String]) {
+    let mut query = sqlx::query(harness.state.db.sql(statement));
+    for value in values {
+        query = match value.parse::<i64>() {
+            Ok(number) => query.bind(number),
+            Err(_) => query.bind(value.clone()),
+        };
+    }
+    query.execute(harness.state.db.pool()).await.unwrap();
+}
+
+/// Signs the next audit tree head an hour later.
+async fn next_tree(harness: &Harness) {
+    harness.advance(3_600_001);
+    assert!(
+        pasejo_server::audit::sign_tree_due(&harness.state)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_tree_anchors_organization_and_account_chains() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+
+    // Before the first tree head, chains verify without an anchor.
+    let first = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
+    assert_eq!((first.tree, first.leaf.as_ref()), (None, None), "{first:?}");
+    assert!(first.pin.is_none());
+
+    next_tree(&harness).await;
+    let anchored = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
+    assert_eq!(anchored.tree, Some(1));
+    let leaf = anchored.leaf.clone().unwrap();
+    assert_eq!(leaf.chain, org.to_string());
+    let pin = anchored.pin.clone().unwrap();
+    assert_eq!(pin.leaf, Some((leaf.seq, leaf.hash)));
+
+    // The account's sign-in sits in its own chain, which proves its leaf
+    // in the same tree head.
+    let user = alice.user();
+    let account = sync(|| alice.client.verify_account_audit(user, &key, None, None)).unwrap();
+    assert!(account.events >= 1, "{account:?}");
+    assert_eq!(account.tree, Some(1));
+    assert_eq!(account.leaf.unwrap().chain, format!("account:{user}"));
+    let events = sync(|| alice.client.account_audit_events(0)).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.action.starts_with("auth.") && event.org.is_none()),
+        "{events:?}"
+    );
+
+    // Later tree heads continue the pin, also through several of them.
+    sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
+    next_tree(&harness).await;
+    sync(|| alice.client.verify_account_audit(user, &key, None, None)).unwrap();
+    next_tree(&harness).await;
+    let moved = sync(|| {
+        alice
+            .client
+            .verify_audit(org, &key, Some(&log), anchored.last, Some(&pin))
+    })
+    .unwrap();
+    assert_eq!(moved.tree, Some(3));
+    assert!(moved.leaf.unwrap().seq > leaf.seq);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_tree_detects_rolled_back_dropped_and_forged_chains() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    // Reading the chain records an event in it, so it has more than one.
+    sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
+    next_tree(&harness).await;
+    let pinned = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
+    let pin = pinned.pin.clone().unwrap();
+    let (leaf_seq, _) = pin.leaf.unwrap();
+    assert!(leaf_seq >= 2, "{pinned:?}");
+
+    // A forged sibling in the stored tree breaks the inclusion proof.
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT chain FROM audit_tree_leaves")
+        .fetch_all(harness.state.db.pool())
+        .await
+        .unwrap();
+    assert!(rows.len() >= 3, "{rows:?}");
+    let other = rows
+        .iter()
+        .find(|(chain,)| *chain != org.to_string())
+        .unwrap()
+        .0
+        .clone();
+    let original: (Vec<u8>,) = sqlx::query_as(
+        harness
+            .state
+            .db
+            .sql("SELECT hash FROM audit_tree_leaves WHERE chain = $1"),
+    )
+    .bind(other.clone())
+    .fetch_one(harness.state.db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        harness
+            .state
+            .db
+            .sql("UPDATE audit_tree_leaves SET hash = $1 WHERE chain = $2"),
+    )
+    .bind(vec![9_u8; 32])
+    .bind(other.clone())
+    .execute(harness.state.db.pool())
+    .await
+    .unwrap();
+    let error = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap_err();
+    assert!(error.to_string().contains("inclusion proof"), "{error}");
+    sqlx::query(
+        harness
+            .state
+            .db
+            .sql("UPDATE audit_tree_leaves SET hash = $1 WHERE chain = $2"),
+    )
+    .bind(original.0)
+    .bind(other)
+    .execute(harness.state.db.pool())
+    .await
+    .unwrap();
+    sync(|| {
+        alice
+            .client
+            .verify_audit(org, &key, Some(&log), None, Some(&pin))
+    })
+    .unwrap();
+
+    // Rolling the organization's chain back to its first event: the chain
+    // alone still verifies, the next tree head contradicts the pin.
+    let (hash,): (Vec<u8>,) = sqlx::query_as(
+        harness
+            .state
+            .db
+            .sql("SELECT event FROM audit_events WHERE chain = $1 AND seq = 1"),
+    )
+    .bind(org.to_string())
+    .fetch_one(harness.state.db.pool())
+    .await
+    .map(|(text,): (String,)| {
+        let event: pasejo_protocol::checkpoint::AuditEvent = serde_json::from_str(&text).unwrap();
+        (event.hash.0.to_vec(),)
+    })
+    .unwrap();
+    run_sql(
+        &harness,
+        "DELETE FROM audit_events WHERE chain = $1 AND seq > 1",
+        &[org.to_string()],
+    )
+    .await;
+    run_sql(
+        &harness,
+        "DELETE FROM checkpoints WHERE chain = $1",
+        &[org.to_string()],
+    )
+    .await;
+    sqlx::query(
+        harness
+            .state
+            .db
+            .sql("UPDATE audit_heads SET seq = 1, hash = $1, checkpoint_seq = 0 WHERE chain = $2"),
+    )
+    .bind(hash)
+    .bind(org.to_string())
+    .execute(harness.state.db.pool())
+    .await
+    .unwrap();
+    // Another chain moves, so a tree head is due.
+    sync(|| alice.client.account_audit_events(0)).unwrap();
+    next_tree(&harness).await;
+    assert!(sync(|| alice.client.verify_audit(org, &key, None, None, None)).is_ok());
+    let error = sync(|| alice.client.verify_audit(org, &key, None, None, Some(&pin))).unwrap_err();
+    assert!(
+        error.to_string().contains("rolled the chain back"),
+        "{error}"
+    );
+    // Continuing from the trusted point of an earlier run fails as well,
+    // since the events after it no longer continue its hash.
+    assert!(
+        sync(|| {
+            alice
+                .client
+                .verify_audit(org, &key, None, pinned.last, Some(&pin))
+        })
+        .is_err()
+    );
+
+    // Dropping the chain from the tree is no way out once it was pinned.
+    for statement in [
+        "DELETE FROM audit_heads WHERE chain = $1",
+        "DELETE FROM audit_events WHERE chain = $1",
+        "DELETE FROM checkpoints WHERE chain = $1",
+    ] {
+        run_sql(&harness, statement, &[org.to_string()]).await;
+    }
+    sync(|| alice.client.account_audit_events(0)).unwrap();
+    next_tree(&harness).await;
+    let error = sync(|| alice.client.verify_audit(org, &key, None, None, Some(&pin))).unwrap_err();
+    assert!(error.to_string().contains("omits the chain"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

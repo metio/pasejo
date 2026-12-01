@@ -41,6 +41,10 @@ use pasejo_protocol::store::{
     IndexEntry, IndexPayload, IndexPlain, Pin, StoreSettings, check_chain, open_index, seal_index,
     sign_index,
 };
+use pasejo_protocol::tree::{
+    InclusionProof, TreeHead, TreeHeadPayload, TreeLeaf, TreePin, check_anchor, prove, root,
+    verify_inclusion,
+};
 use pasejo_protocol::wrapping::{hpke_keypair, unwrap_hpke, wrap_hpke, wrap_hpke_with_rng};
 use pasejo_protocol::{Bytes, Error};
 use rand_core::{CryptoRng, RngCore};
@@ -63,6 +67,7 @@ fn the_committed_vectors_verify() {
     verify_browser_genesis(&vectors["browser_genesis"]);
     verify_store(&vectors["store"]);
     verify_audit(&vectors["audit"]);
+    verify_tree(&vectors["tree"]);
     verify_request(&vectors["request"]);
     verify_claim(&vectors["claim"]);
     verify_padding(&vectors["padding"]);
@@ -2179,6 +2184,7 @@ fn audit() -> Value {
         events.push(event);
     }
     let payload = CheckpointPayload {
+        chain: None,
         org,
         seq: events.len() as u64,
         hash: prev,
@@ -2202,6 +2208,183 @@ fn audit() -> Value {
         "checkpoint": checkpoint,
         "checkpoint_payload": payload,
         "cosigner": {"device": founder.id(), "key": founder.record.signing_key},
+    })
+}
+
+fn tree_leaves() -> Vec<TreeLeaf> {
+    let mut leaves = vec![
+        TreeLeaf {
+            chain: "server".into(),
+            seq: 41,
+            hash: Hash([0x41; 32]),
+        },
+        TreeLeaf {
+            chain: format!("account:{}", Id([0xa1; 16])),
+            seq: 3,
+            hash: Hash([0x03; 32]),
+        },
+        TreeLeaf {
+            chain: format!("account:{}", Id([0xa2; 16])),
+            seq: 1,
+            hash: Hash([0x01; 32]),
+        },
+        TreeLeaf {
+            chain: Id([0x0f; 16]).to_string(),
+            seq: 6,
+            hash: Hash([0x06; 32]),
+        },
+        TreeLeaf {
+            chain: Id([0x1f; 16]).to_string(),
+            seq: 1_000_000_007,
+            hash: Hash([0xff; 32]),
+        },
+    ];
+    leaves.sort_by(|a, b| a.chain.cmp(&b.chain));
+    leaves
+}
+
+fn tree_head(server: &SigningKey, payload: &TreeHeadPayload) -> TreeHead {
+    let bytes = serde_json::to_vec(payload).unwrap();
+    TreeHead {
+        signature: Fixed(sign(Context::TreeHead, &bytes, server)),
+        payload: Bytes(bytes),
+    }
+}
+
+/// Merkle roots and inclusion proofs over chain heads, signed tree heads
+/// linked by `prev`, and anchor checks with their verdicts.
+fn tree() -> Value {
+    let server = SigningKey::from_bytes(&[0x7e; 32]);
+    let leaves = tree_leaves();
+    let roots: Vec<Value> = (1..=leaves.len())
+        .map(|size| json!({"size": size, "root": root(&leaves[..size])}))
+        .collect();
+    let proofs: Vec<InclusionProof> = (0..leaves.len())
+        .map(|index| prove(&leaves, index).unwrap())
+        .collect();
+    let first = tree_head(
+        &server,
+        &TreeHeadPayload {
+            seq: 1,
+            time: 1_700_000_000_000,
+            size: leaves.len() as u64,
+            root: root(&leaves),
+            prev: Hash::default(),
+        },
+    );
+    let mut moved = leaves.clone();
+    moved[0].seq = 7;
+    moved[0].hash = Hash([0x07; 32]);
+    let second = tree_head(
+        &server,
+        &TreeHeadPayload {
+            seq: 2,
+            time: 1_700_000_060_000,
+            size: moved.len() as u64,
+            root: root(&moved),
+            prev: first.digest(),
+        },
+    );
+    let mut rolled = leaves.clone();
+    rolled[0].seq = 5;
+    rolled[0].hash = Hash([0x05; 32]);
+    let rollback = tree_head(
+        &server,
+        &TreeHeadPayload {
+            seq: 2,
+            time: 1_700_000_060_000,
+            size: rolled.len() as u64,
+            root: root(&rolled),
+            prev: first.digest(),
+        },
+    );
+    let mut dropped = leaves.clone();
+    dropped.remove(0);
+    let omission = tree_head(
+        &server,
+        &TreeHeadPayload {
+            seq: 2,
+            time: 1_700_000_060_000,
+            size: dropped.len() as u64,
+            root: root(&dropped),
+            prev: first.digest(),
+        },
+    );
+    let unlinked = tree_head(
+        &server,
+        &TreeHeadPayload {
+            seq: 2,
+            time: 1_700_000_060_000,
+            size: moved.len() as u64,
+            root: root(&moved),
+            prev: Hash::default(),
+        },
+    );
+    // The organization chain sorts first.
+    let chain = leaves[0].chain.clone();
+    let pin = TreePin {
+        tree: 1,
+        digest: first.digest(),
+        leaf: Some((leaves[0].seq, leaves[0].hash)),
+    };
+    let mut forged = prove(&moved, 0).unwrap();
+    forged.path[0] = Hash([0xee; 32]);
+    let cases = [
+        ("first sight", None, vec![first.clone()], prove(&leaves, 0)),
+        (
+            "moved forward",
+            Some(&pin),
+            vec![second.clone()],
+            prove(&moved, 0),
+        ),
+        (
+            "the pinned head again",
+            Some(&pin),
+            vec![first.clone()],
+            prove(&leaves, 0),
+        ),
+        ("a rollback", Some(&pin), vec![rollback], prove(&rolled, 0)),
+        ("an omitted chain", Some(&pin), vec![omission.clone()], None),
+        (
+            "another chain's proof",
+            Some(&pin),
+            vec![omission],
+            prove(&dropped, 0),
+        ),
+        (
+            "an unlinked head",
+            Some(&pin),
+            vec![unlinked],
+            prove(&moved, 0),
+        ),
+        ("a forged proof", Some(&pin), vec![second], Some(forged)),
+        ("withheld heads", Some(&pin), vec![], None),
+        ("a young chain", None, vec![first], None),
+    ];
+    let anchors: Vec<Value> = cases
+        .into_iter()
+        .map(|(name, pin, heads, proof)| {
+            let verdict = match check_anchor(
+                &chain,
+                server.verifying_key().as_bytes(),
+                pin,
+                &heads,
+                proof.as_ref(),
+            ) {
+                Ok(anchor) => json!({"ok": anchor.pin}),
+                Err(error) => json!({"error": error_code(&error)}),
+            };
+            json!({"name": name, "pin": pin, "heads": heads, "proof": proof, "verdict": verdict})
+        })
+        .collect();
+    json!({
+        "server_key": b64(server.verifying_key().as_bytes()),
+        "chain": chain,
+        "leaves": leaves,
+        "leaf_hashes": leaves.iter().map(TreeLeaf::hash).collect::<Vec<_>>(),
+        "roots": roots,
+        "proofs": proofs,
+        "anchors": anchors,
     })
 }
 
@@ -2399,6 +2582,7 @@ fn generate() -> Value {
         "browser_genesis": browser_genesis(),
         "store": store(),
         "audit": audit(),
+        "tree": tree(),
         "request": request(),
         "claim": claim(),
         "padding": padding(),
@@ -2804,6 +2988,52 @@ fn verify_audit(vectors: &Value) {
             &key32(&vectors["cosigner"]["key"]),
         )
         .unwrap();
+}
+
+fn verify_tree(vectors: &Value) {
+    let leaves: Vec<TreeLeaf> = serde_json::from_value(vectors["leaves"].clone()).unwrap();
+    let hashes: Vec<Hash> = serde_json::from_value(vectors["leaf_hashes"].clone()).unwrap();
+    assert_eq!(
+        leaves.iter().map(TreeLeaf::hash).collect::<Vec<_>>(),
+        hashes
+    );
+    for entry in vectors["roots"].as_array().unwrap() {
+        let size = usize::try_from(entry["size"].as_u64().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(root(&leaves[..size])).unwrap(),
+            entry["root"]
+        );
+    }
+    let top = root(&leaves);
+    let proofs: Vec<InclusionProof> = serde_json::from_value(vectors["proofs"].clone()).unwrap();
+    for (index, proof) in proofs.iter().enumerate() {
+        assert_eq!(proof, &prove(&leaves, index).unwrap());
+        verify_inclusion(proof, leaves.len() as u64, &top).unwrap();
+    }
+    let key = key32(&vectors["server_key"]);
+    let chain = vectors["chain"].as_str().unwrap();
+    for case in vectors["anchors"].as_array().unwrap() {
+        let pin: Option<TreePin> = serde_json::from_value(case["pin"].clone()).unwrap();
+        let heads: Vec<TreeHead> = serde_json::from_value(case["heads"].clone()).unwrap();
+        let proof: Option<InclusionProof> = serde_json::from_value(case["proof"].clone()).unwrap();
+        let verdict = match check_anchor(chain, &key, pin.as_ref(), &heads, proof.as_ref()) {
+            Ok(anchor) => json!({"ok": anchor.pin}),
+            Err(error) => json!({"error": error_code(&error)}),
+        };
+        assert_eq!(verdict, case["verdict"], "{}", case["name"]);
+        let name = case["name"].as_str().unwrap();
+        let accepted = [
+            "first sight",
+            "moved forward",
+            "the pinned head again",
+            "a young chain",
+        ];
+        assert_eq!(
+            verdict.get("ok").is_some(),
+            accepted.contains(&name),
+            "{name}: {verdict}"
+        );
+    }
 }
 
 fn verify_request(vectors: &Value) {

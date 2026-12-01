@@ -25,6 +25,10 @@ $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: No hay ningún servidor registrado en https://other.example. Ejecute 'pasejo server login https://other.example'.
 
+$ pasejo audit account --server https://other.example
+? 1
+Error: No hay ningún servidor registrado en https://other.example. Ejecute 'pasejo server login https://other.example'.
+
 $ pasejo org devices
 ? 1
 Error: Este dispositivo no ha iniciado sesión en https://pasejo.example. Ejecute 'pasejo server login https://pasejo.example'.

@@ -162,6 +162,8 @@ export default {
   "audit-offline-reads-closed": "Las lecturas sin conexión estuvieron permitidas desde {from} hasta {until}. Las lecturas de copias sin conexión en ese período aparecen aquí solo en la medida en que los dispositivos las informaron.",
   "audit-empty": "No hay eventos.",
   "audit-forbidden": "Solo los administradores y auditores leen el registro de auditoría.",
+  "audit-anchored": "La cadena hasta el evento {seq} forma parte de la cabeza del árbol de auditoría {tree}.",
+  "audit-not-anchored": "El servidor aún no ha firmado ninguna cabeza del árbol de auditoría que incluya esta cadena.",
   "forbidden": "No puedes ver esto.",
   "bg-title": "Acceso de emergencia",
   "bg-intro": "Para los operadores del servidor mientras el inicio de sesión único no está disponible. La cuenta puede suspender usuarios, terminar sesiones y abrir una ventana de inicio de sesión de emergencia, pero no puede leer secretos, nombres ni el registro de miembros. Cada uso queda auditado.",

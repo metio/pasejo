@@ -536,6 +536,13 @@ function reviewsTab(t, model, handlers) {
   );
 }
 
+/** The chain's place in the latest audit tree head, from a verification's `{tree, leaf}`. */
+export function anchorLine(t, anchor) {
+  return anchor.leaf
+    ? h("p", { class: "ok" }, t("audit-anchored", { seq: anchor.leaf.seq, tree: anchor.tree }))
+    : h("p", { class: "muted" }, t("audit-not-anchored"));
+}
+
 function auditTab(t, model, handlers) {
   const audit = model.audit;
   const names = directory(model.users);
@@ -553,6 +560,7 @@ function auditTab(t, model, handlers) {
           "div",
           {},
           h("p", { class: "ok" }, t("audit-verified", { events: audit.result.events.length, checkpoints: audit.result.checkpoints, cosignatures: audit.result.cosignatures })),
+          anchorLine(t, audit.result),
           ...model.log.offlineReadPeriods().map((period) =>
             h(
               "p",

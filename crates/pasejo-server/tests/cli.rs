@@ -1083,9 +1083,56 @@ async fn the_audit_trail_records_reads_and_verifies() {
         .parse()
         .unwrap();
     assert!(checkpoints >= 1, "{verified}");
+    assert!(
+        verified.contains("has signed no audit tree head"),
+        "{verified}"
+    );
     alice.add_secret("more", "x\n");
+    assert!(
+        pasejo_server::audit::sign_tree_due(&harness.state)
+            .await
+            .unwrap()
+    );
     let again = alice.ok(&["audit", "verify"]).all();
     assert!(again.contains("Verified"), "{again}");
+    assert!(again.contains("is part of audit tree head 1."), "{again}");
+
+    // The account's own chain holds its sign-in and verifies against the
+    // same tree head.
+    let account = alice.ok(&["audit", "account"]).all();
+    assert!(account.contains("auth."), "{account}");
+    assert!(
+        account.contains("is part of audit tree head 1."),
+        "{account}"
+    );
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["audit", "account"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german.all().contains("ist Teil des Audit-Baumkopfs 1."),
+        "{}",
+        german.all()
+    );
+    // A stored tree whose leaves no longer match the signed root fails.
+    sqlx::query(
+        harness
+            .state
+            .db
+            .sql("UPDATE audit_tree_leaves SET seq = 1 WHERE chain LIKE 'account:%'"),
+    )
+    .execute(harness.state.db.pool())
+    .await
+    .unwrap();
+    let tampered = sync(|| alice.command(&["audit", "account"]).output().unwrap());
+    assert!(!tampered.status.success());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

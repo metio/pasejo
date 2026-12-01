@@ -6,7 +6,9 @@
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::Signature;
+use pasejo_protocol::tree::{TreeHead, TreeLeaf};
 use pasejo_protocol::{Hash, Millis};
+use pasejo_server_core::audit::sort_leaves;
 use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::storage::{
     AuditHead, AuditStorage, NewCheckpoint, SealedEvent, StorageError, StorageResult,
@@ -23,6 +25,26 @@ fn head(row: &AnyRow) -> anyhow::Result<AuditHead> {
         seq: db::uint(row, "seq")?,
         hash: Hash(db::bytes32(row, "hash")?),
         checkpoint_seq: db::uint(row, "checkpoint_seq")?,
+    })
+}
+
+fn tree_head(row: &AnyRow) -> anyhow::Result<TreeHead> {
+    let signature: Vec<u8> = row.try_get("signature")?;
+    Ok(TreeHead {
+        payload: Bytes(row.try_get("payload")?),
+        signature: Fixed(
+            signature
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("malformed tree head signature"))?,
+        ),
+    })
+}
+
+fn tree_leaf(row: &AnyRow) -> anyhow::Result<TreeLeaf> {
+    Ok(TreeLeaf {
+        chain: row.try_get("chain")?,
+        seq: db::uint(row, "seq")?,
+        hash: Hash(db::bytes32(row, "hash")?),
     })
 }
 
@@ -277,6 +299,98 @@ impl AuditStorage for Db {
             .await?;
         transaction.commit().await?;
         Ok(removed)
+    }
+
+    async fn sign_tree<F>(&self, seal: F) -> StorageResult<bool>
+    where
+        F: FnOnce(Option<TreeHead>, Vec<TreeLeaf>) -> StorageResult<Option<TreeHead>>,
+    {
+        let mut transaction = self.begin().await?;
+        let latest = sqlx::query(
+            "SELECT seq, payload, signature FROM audit_trees ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *transaction)
+        .await?
+        .as_ref()
+        .map(tree_head)
+        .transpose()?;
+        let rows = sqlx::query("SELECT chain, seq, hash FROM audit_heads")
+            .fetch_all(&mut *transaction)
+            .await?;
+        let mut leaves = rows
+            .iter()
+            .map(tree_leaf)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        sort_leaves(&mut leaves);
+        let Some(head) = seal(latest, leaves.clone())? else {
+            return Ok(false);
+        };
+        let payload: pasejo_protocol::tree::TreeHeadPayload =
+            serde_json::from_slice(&head.payload.0).map_err(anyhow::Error::from)?;
+        sqlx::query(self.sql(
+            "INSERT INTO audit_trees (seq, payload, signature, time) VALUES ($1, $2, $3, $4)",
+        ))
+        .bind(to_i64(payload.seq))
+        .bind(head.payload.0.clone())
+        .bind(head.signature.0.to_vec())
+        .bind(to_i64(payload.time))
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(self.sql("DELETE FROM audit_tree_leaves WHERE tree < $1"))
+            .bind(to_i64(payload.seq.saturating_sub(1)))
+            .execute(&mut *transaction)
+            .await?;
+        for (position, leaf) in leaves.iter().enumerate() {
+            sqlx::query(self.sql(
+                "INSERT INTO audit_tree_leaves (tree, position, chain, seq, hash) VALUES ($1, $2, $3, $4, $5)",
+            ))
+            .bind(to_i64(payload.seq))
+            .bind(to_i64(position as u64))
+            .bind(leaf.chain.clone())
+            .bind(to_i64(leaf.seq))
+            .bind(leaf.hash.0.to_vec())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    async fn latest_tree(&self) -> StorageResult<Option<(TreeHead, Vec<TreeLeaf>)>> {
+        let Some(head) = sqlx::query(
+            "SELECT seq, payload, signature FROM audit_trees ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await?
+        else {
+            return Ok(None);
+        };
+        let rows = sqlx::query(self.sql(
+            "SELECT chain, seq, hash FROM audit_tree_leaves WHERE tree = $1 ORDER BY position",
+        ))
+        .bind(head.try_get::<i64, _>("seq")?)
+        .fetch_all(self.pool())
+        .await?;
+        let leaves = rows
+            .iter()
+            .map(tree_leaf)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Some((tree_head(&head)?, leaves)))
+    }
+
+    async fn tree_heads(&self, since: u64, until: u64, limit: u64) -> StorageResult<Vec<TreeHead>> {
+        let rows = sqlx::query(self.sql(
+            "SELECT payload, signature FROM audit_trees WHERE seq > $1 AND seq <= $2 ORDER BY seq LIMIT $3",
+        ))
+        .bind(to_i64(since))
+        .bind(to_i64(until))
+        .bind(to_i64(limit))
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .iter()
+            .map(tree_head)
+            .collect::<anyhow::Result<Vec<_>>>()?)
     }
 
     async fn sink_position(&self, sink: &str, chain: &str) -> StorageResult<Option<u64>> {

@@ -87,6 +87,7 @@ pub fn router(state: AppState) -> Router {
         .route("/orgs/{org}/stores/{store}/rotation", get(stores::rotation))
         .route("/orgs/{org}/audit", get(audit_api::events))
         .route("/orgs/{org}/audit/checkpoints", get(audit_api::checkpoints))
+        .route("/orgs/{org}/audit/tree", get(audit_api::tree))
         .route(
             "/orgs/{org}/audit/checkpoints/{seq}/cosign",
             post(audit_api::cosign),
@@ -106,6 +107,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/audit", get(audit_api::server_events))
         .route("/audit/checkpoints", get(audit_api::server_checkpoints))
+        .route("/audit/tree", get(audit_api::server_tree))
+        .route("/audit/trees", get(audit_api::tree_heads))
+        .route("/me/audit", get(audit_api::account_events))
+        .route("/me/audit/checkpoints", get(audit_api::account_checkpoints))
+        .route("/me/audit/tree", get(audit_api::account_tree))
         .route("/break-glass/login", post(break_glass::login))
         .route("/break-glass/emergency", post(break_glass::emergency))
         .route("/break-glass/users", get(break_glass::list_users))
@@ -324,9 +330,10 @@ pub async fn prune_expired(state: &AppState) -> anyhow::Result<()> {
 /// How often [`maintain`] runs, and how long a failed task waits at most.
 const MAINTENANCE_INTERVAL: Millis = 60_000;
 
-/// The periodic tasks of the self-hosted server: checkpoints, expiry and,
-/// when configured, audit retention, each once a minute. The checkpoint
-/// task itself only writes for chains whose configured interval passed.
+/// The periodic tasks of the self-hosted server: checkpoints and audit tree
+/// heads, expiry and, when configured, audit retention, each once a minute.
+/// The checkpoint task itself only writes for chains whose configured
+/// interval passed, and a tree head only once `tree_interval_seconds` did.
 #[must_use]
 fn maintenance_policy(state: &AppState) -> Policy {
     let policy = Policy::default()
@@ -345,6 +352,9 @@ async fn run_task(state: &AppState, task: Task) -> anyhow::Result<Outcome> {
     match task {
         Task::Checkpoint => {
             audit::checkpoint_due(state)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            audit::sign_tree_due(state)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.message))?;
         }

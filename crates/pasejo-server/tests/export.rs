@@ -264,7 +264,7 @@ async fn source() -> Source {
     let bob_view = sync(|| bob.client.index(&bob_log, &bob_ring, None)).unwrap();
     let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
     while sync(|| alice.client.cosign_checkpoints(&log, &key)).unwrap() > 0 {}
-    let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None)).unwrap();
+    let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     assert!(verified.cosignatures > 0, "{verified:?}");
     Source {
         harness,
@@ -418,21 +418,21 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     let continued = sync(|| {
         alice
             .client
-            .verify_audit(org, &target_key, Some(&log), Some(source.trusted))
+            .verify_audit(org, &target_key, Some(&log), Some(source.trusted), None)
     })
     .unwrap();
     assert!(continued.events > 0, "{continued:?}");
     let full = sync(|| {
         alice
             .client
-            .verify_audit(org, &target_key, Some(&log), None)
+            .verify_audit(org, &target_key, Some(&log), None, None)
     })
     .unwrap();
     assert!(full.cosignatures > 0 && full.checkpoints > 0, "{full:?}");
     assert!(
         sync(|| alice
             .client
-            .verify_audit(org, &source_key, Some(&log), None))
+            .verify_audit(org, &source_key, Some(&log), None, None))
         .is_err()
     );
     let events = sync(|| alice.client.audit_events(org, 0)).unwrap();

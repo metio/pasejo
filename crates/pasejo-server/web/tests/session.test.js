@@ -9,7 +9,7 @@ import { recordFingerprint } from "../js/device.js";
 import { b64, unb64, utf8 } from "../js/encoding.js";
 import { Context, verify } from "../js/envelope.js";
 import { proofMessage } from "../js/request.js";
-import { append, appendFresh, auditEvents, cosignProposal, fetchLog, proposals, serverKey } from "../js/session.js";
+import { append, appendFresh, auditEvents, cosignProposal, fetchLog, proposals, serverKey, treeHeads } from "../js/session.js";
 import { errorResponse, fakeFetch, memoryStore, signingKey } from "./helpers.js";
 import { ADMIN, NOW, ORG, READER, WRITER, browserDevice, fakeServer } from "./server.js";
 
@@ -238,6 +238,27 @@ describe("audit pages", () => {
     assert.deepEqual(
       server.requests.filter((request) => request.path.endsWith("/audit")).map((request) => request.query),
       ["?since=0&limit=500", "?since=500&limit=500", "?since=1000&limit=500"],
+    );
+  });
+
+  test("tree heads follow the cursor until it reaches the requested end", async () => {
+    const server = await fakeServer();
+    for (let count = 0; count < 5; count++) {
+      await server.signTree([{ chain: ORG, seq: count + 1, hash: b64(new Uint8Array(32).fill(count)) }]);
+    }
+    server.on("GET /v1/audit/trees", (request) => {
+      const params = new URLSearchParams(request.query);
+      const since = Number(params.get("since"));
+      const until = Number(params.get("until"));
+      const heads = server.state.trees.slice(since, Math.min(since + 2, until)).map((tree) => tree.head);
+      return { heads, next: heads.length === 2 ? since + 2 : null };
+    });
+    const api = await signedApi(server, await browserDevice());
+    const heads = await treeHeads(api, 0, 5);
+    assert.deepEqual(heads, server.state.trees.map((tree) => tree.head));
+    assert.deepEqual(
+      server.requests.filter((request) => request.path === "/v1/audit/trees").map((request) => request.query),
+      ["?since=0&until=5", "?since=2&until=5", "?since=4&until=5"],
     );
   });
 });

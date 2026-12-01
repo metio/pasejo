@@ -159,6 +159,432 @@
     "seed": "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRU",
     "time": 1000
   },
+  "tree": {
+    "anchors": [
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjEsInRpbWUiOjE3MDAwMDAwMDAwMDAsInNpemUiOjUsInJvb3QiOiI3M2xYNDI2TklrSktPX0pDMThQTF9TLVFfWUxXaENZZXVXa0szMmY2SzlVIiwicHJldiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ",
+            "signature": "9URXRm_C30rtiIbcnvjnHQxxJpMvpIp-H2fuo0FUil9ikcb9yXwZKkx7G12lUXawkUfBeVioUn2z60fn3ntVBg"
+          }
+        ],
+        "name": "first sight",
+        "pin": null,
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+            "seq": 6
+          },
+          "path": [
+            "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "ok": {
+            "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+            "leaf": [
+              6,
+              "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+            ],
+            "tree": 1
+          }
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjUsInJvb3QiOiJqUWtGQWNnVi1pQlo0RzNIdjNYZnc1MTdZR1NxTDVCdFFaTF8yV3hZRDFnIiwicHJldiI6IlE5RVBJd3BfMC1ySHMtQzBBNWd1aUZRLU9NaE8zWFk2UmEtcWZJUVlrQUEifQ",
+            "signature": "D8O1kY1D1sPEXAV446_wMXrZ3KBngZa13dCKLLzywBVTp2bzNP9eD913b3T9g3lqW6Zu73y6UmOEt4zRy3XUAw"
+          }
+        ],
+        "name": "moved forward",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+            "seq": 7
+          },
+          "path": [
+            "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "ok": {
+            "digest": "LzOpRN4aLNBdRrcJA3l89VrX_SLauE7m5m9kFUsnxG0",
+            "leaf": [
+              7,
+              "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+            ],
+            "tree": 2
+          }
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjEsInRpbWUiOjE3MDAwMDAwMDAwMDAsInNpemUiOjUsInJvb3QiOiI3M2xYNDI2TklrSktPX0pDMThQTF9TLVFfWUxXaENZZXVXa0szMmY2SzlVIiwicHJldiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ",
+            "signature": "9URXRm_C30rtiIbcnvjnHQxxJpMvpIp-H2fuo0FUil9ikcb9yXwZKkx7G12lUXawkUfBeVioUn2z60fn3ntVBg"
+          }
+        ],
+        "name": "the pinned head again",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+            "seq": 6
+          },
+          "path": [
+            "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "ok": {
+            "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+            "leaf": [
+              6,
+              "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+            ],
+            "tree": 1
+          }
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjUsInJvb3QiOiJqMUtVcVpfczFoZzR5YTMxX1B6NkNWemw3alg2Y2ZlZVVzVzBDdnBmWm1zIiwicHJldiI6IlE5RVBJd3BfMC1ySHMtQzBBNWd1aUZRLU9NaE8zWFk2UmEtcWZJUVlrQUEifQ",
+            "signature": "JCPCIZkzwmAgzLFukfay9iTz7E36r_oWxxs1zGhKDPr2DbedPoOAZAuTGZKFM4quFRpz4_nQrL-JcXkchiCSBg"
+          }
+        ],
+        "name": "a rollback",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+            "seq": 5
+          },
+          "path": [
+            "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "error": "the audit tree rolled the chain back behind the pinned head"
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjQsInJvb3QiOiJCdWlkU0RoYVA5S0JrMk5OaXppZHdDd19fQmphSTZXSUpzSEhyTGZlSE9JIiwicHJldiI6IlE5RVBJd3BfMC1ySHMtQzBBNWd1aUZRLU9NaE8zWFk2UmEtcWZJUVlrQUEifQ",
+            "signature": "MFUh7qMTTLo6oLe_IGa-982C5t8rynJ-Slns6owjVCEA7niPVQFBxbcMPQI-3m23OFOZ6FQ6O_hs4Oc_M__PCQ"
+          }
+        ],
+        "name": "an omitted chain",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": null,
+        "verdict": {
+          "error": "the audit tree head omits the chain"
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjQsInJvb3QiOiJCdWlkU0RoYVA5S0JrMk5OaXppZHdDd19fQmphSTZXSUpzSEhyTGZlSE9JIiwicHJldiI6IlE5RVBJd3BfMC1ySHMtQzBBNWd1aUZRLU9NaE8zWFk2UmEtcWZJUVlrQUEifQ",
+            "signature": "MFUh7qMTTLo6oLe_IGa-982C5t8rynJ-Slns6owjVCEA7niPVQFBxbcMPQI-3m23OFOZ6FQ6O_hs4Oc_M__PCQ"
+          }
+        ],
+        "name": "another chain's proof",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+            "hash": "__________________________________________8",
+            "seq": 1000000007
+          },
+          "path": [
+            "ZQRU0LiXtCJLs5Pdcnc1xnOCfkcKIQl6XyWHjvkIU_4",
+            "yAeqMA8ub6M22JSKGbMsuU1rObPuFBNQqjpcUE4ZCUo"
+          ]
+        },
+        "verdict": {
+          "error": "the inclusion proof is for another chain"
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjUsInJvb3QiOiJqUWtGQWNnVi1pQlo0RzNIdjNYZnc1MTdZR1NxTDVCdFFaTF8yV3hZRDFnIiwicHJldiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ",
+            "signature": "X6uRF82eGo7VbdDRJ9Ll8c12iajfwAdIrePC2M_x_vgjsmvAO_Kms0jZ98fBD0krSmjNmRkR7goNfS1tuuF6CQ"
+          }
+        ],
+        "name": "an unlinked head",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+            "seq": 7
+          },
+          "path": [
+            "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "error": "the audit tree heads do not continue the pinned one"
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjIsInRpbWUiOjE3MDAwMDAwNjAwMDAsInNpemUiOjUsInJvb3QiOiJqUWtGQWNnVi1pQlo0RzNIdjNYZnc1MTdZR1NxTDVCdFFaTF8yV3hZRDFnIiwicHJldiI6IlE5RVBJd3BfMC1ySHMtQzBBNWd1aUZRLU9NaE8zWFk2UmEtcWZJUVlrQUEifQ",
+            "signature": "D8O1kY1D1sPEXAV446_wMXrZ3KBngZa13dCKLLzywBVTp2bzNP9eD913b3T9g3lqW6Zu73y6UmOEt4zRy3XUAw"
+          }
+        ],
+        "name": "a forged proof",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": {
+          "index": 0,
+          "leaf": {
+            "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+            "hash": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+            "seq": 7
+          },
+          "path": [
+            "7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u4",
+            "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+            "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+          ]
+        },
+        "verdict": {
+          "error": "the inclusion proof does not match the tree head"
+        }
+      },
+      {
+        "heads": [],
+        "name": "withheld heads",
+        "pin": {
+          "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+          "leaf": [
+            6,
+            "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY"
+          ],
+          "tree": 1
+        },
+        "proof": null,
+        "verdict": {
+          "error": "the server withholds the audit tree heads"
+        }
+      },
+      {
+        "heads": [
+          {
+            "payload": "eyJzZXEiOjEsInRpbWUiOjE3MDAwMDAwMDAwMDAsInNpemUiOjUsInJvb3QiOiI3M2xYNDI2TklrSktPX0pDMThQTF9TLVFfWUxXaENZZXVXa0szMmY2SzlVIiwicHJldiI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ",
+            "signature": "9URXRm_C30rtiIbcnvjnHQxxJpMvpIp-H2fuo0FUil9ikcb9yXwZKkx7G12lUXawkUfBeVioUn2z60fn3ntVBg"
+          }
+        ],
+        "name": "a young chain",
+        "pin": null,
+        "proof": null,
+        "verdict": {
+          "ok": {
+            "digest": "Q9EPIwp_0-rHs-C0A5guiFQ-OMhO3XY6Ra-qfIQYkAA",
+            "leaf": null,
+            "tree": 1
+          }
+        }
+      }
+    ],
+    "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+    "leaf_hashes": [
+      "gNd495BxGDSnavsUJIUXH39wauGgJJTe6Geg6RE-q5Q",
+      "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+      "ZQRU0LiXtCJLs5Pdcnc1xnOCfkcKIQl6XyWHjvkIU_4",
+      "iBYNuEmF1r2KWrucJIayckGMTs_-SB1SEjaK1t5edOA",
+      "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+    ],
+    "leaves": [
+      {
+        "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "hash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+        "seq": 6
+      },
+      {
+        "chain": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+        "hash": "__________________________________________8",
+        "seq": 1000000007
+      },
+      {
+        "chain": "account:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+        "seq": 3
+      },
+      {
+        "chain": "account:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        "seq": 1
+      },
+      {
+        "chain": "server",
+        "hash": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+        "seq": 41
+      }
+    ],
+    "proofs": [
+      {
+        "index": 0,
+        "leaf": {
+          "chain": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+          "hash": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+          "seq": 6
+        },
+        "path": [
+          "3mXXkejsT4042XoOpIK8_1y2Rl1VnZFAJZxTtwv1cd4",
+          "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+          "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+        ]
+      },
+      {
+        "index": 1,
+        "leaf": {
+          "chain": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+          "hash": "__________________________________________8",
+          "seq": 1000000007
+        },
+        "path": [
+          "gNd495BxGDSnavsUJIUXH39wauGgJJTe6Geg6RE-q5Q",
+          "7i2mVRdtlCDmfvCGkOOoELs8Dj-kktQ4lvmoNxMt4l8",
+          "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+        ]
+      },
+      {
+        "index": 2,
+        "leaf": {
+          "chain": "account:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "hash": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+          "seq": 3
+        },
+        "path": [
+          "iBYNuEmF1r2KWrucJIayckGMTs_-SB1SEjaK1t5edOA",
+          "tv_olxAAkCySApwhmDkZNIMkaVSzBI-beGX4v6A8UHs",
+          "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+        ]
+      },
+      {
+        "index": 3,
+        "leaf": {
+          "chain": "account:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+          "seq": 1
+        },
+        "path": [
+          "ZQRU0LiXtCJLs5Pdcnc1xnOCfkcKIQl6XyWHjvkIU_4",
+          "tv_olxAAkCySApwhmDkZNIMkaVSzBI-beGX4v6A8UHs",
+          "MLExRvHs6lmixnkvDB5k09P5Lh8vp3S_v05LralhL60"
+        ]
+      },
+      {
+        "index": 4,
+        "leaf": {
+          "chain": "server",
+          "hash": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+          "seq": 41
+        },
+        "path": [
+          "yBP21JEGgE-w8ovM2yKO1xUX3HkTScebMZI32AlmAjw"
+        ]
+      }
+    ],
+    "roots": [
+      {
+        "root": "gNd495BxGDSnavsUJIUXH39wauGgJJTe6Geg6RE-q5Q",
+        "size": 1
+      },
+      {
+        "root": "tv_olxAAkCySApwhmDkZNIMkaVSzBI-beGX4v6A8UHs",
+        "size": 2
+      },
+      {
+        "root": "_x1fg-QpTdlro72ILLGNjhXBqvpL6NX7jO1fNfQJMqo",
+        "size": 3
+      },
+      {
+        "root": "yBP21JEGgE-w8ovM2yKO1xUX3HkTScebMZI32AlmAjw",
+        "size": 4
+      },
+      {
+        "root": "73lX426NIkJKO_JC18PL_S-Q_YLWhCYeuWkK32f6K9U",
+        "size": 5
+      }
+    ],
+    "server_key": "Ub-uf6ksUVUSzTrUQnYOQWEuWd_sORP2cLchwEJVsGg"
+  },
   "claim": {
     "claim": {
       "purpose": "web",

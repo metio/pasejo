@@ -25,6 +25,10 @@ $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example에 등록된 서버가 없습니다. 'pasejo server login https://other.example'을 실행하세요.
 
+$ pasejo audit account --server https://other.example
+? 1
+Error: https://other.example에 등록된 서버가 없습니다. 'pasejo server login https://other.example'을 실행하세요.
+
 $ pasejo org devices
 ? 1
 Error: 이 기기는 https://pasejo.example에 로그인되어 있지 않습니다. 'pasejo server login https://pasejo.example'을 실행하세요.
