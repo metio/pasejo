@@ -97,8 +97,8 @@ jobs:
         run: cargo test --package pasejo-server
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
-  # The server's rules and storage traits, which a server on
-  # wasm32-unknown-unknown (the hosted design, kajero 7f1e166a) builds on.
+  # The server's rules and storage traits, and the Worker with its Durable
+  # Objects, which run on wasm32-unknown-unknown in workerd.
   wasm:
     name: Server core on wasm32
     runs-on: ubuntu-latest
@@ -114,8 +114,8 @@ jobs:
           name: wasm32
       - name: Set up Rust Target
         run: rustup target add wasm32-unknown-unknown
-      - name: Build the server core and the protocol
-        run: cargo build --package pasejo-server-core --package pasejo-protocol --target wasm32-unknown-unknown
+      - name: Build the server core, the protocol and the Worker
+        run: cargo build --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown
   # The Quint models of the mobile core (crates/pasejo-mobile/model): its
   # file stores and one phone's Device. No fixed seed: every run explores new
   # paths, and a violation or a failed replay prints the seed that
