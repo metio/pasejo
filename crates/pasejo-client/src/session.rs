@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: 0BSD
 
 //! Signing in: the device authorization grant for people, the system-browser
-//! sign-in for apps, workload tokens for machines and the emergency window,
-//! plus the server's description.
+//! sign-in for apps, workload tokens for machines, the emergency window and
+//! paper devices, plus the server's description.
 
 use pasejo_protocol::api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, Me, ServerInfo, TokenRequest,
-    TokenResponse, purpose,
+    DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, Me, PaperChallenge, ServerInfo,
+    TokenRequest, TokenResponse, purpose,
 };
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
@@ -204,6 +204,27 @@ impl Client {
             verifier: None,
         };
         let response = self.anonymous("POST", "/v1/auth/emergency", Some(&request))?;
+        Ok(self.adopt(response))
+    }
+
+    /// Signs a paper device in: the server issues a challenge, the device
+    /// key signs it, and the server answers with a short session that may
+    /// only approve or revoke devices of the paper device's user.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses the signature, for example for a
+    /// revoked paper device.
+    pub fn paper_login(&mut self) -> Result<Session> {
+        let challenge: PaperChallenge =
+            self.anonymous::<(), _>("POST", "/v1/auth/paper/challenge", None)?;
+        let claim = self.claim(purpose::PAPER, challenge.challenge)?;
+        let request = TokenRequest {
+            claim,
+            jwt: None,
+            verifier: None,
+        };
+        let response = self.anonymous("POST", "/v1/auth/paper", Some(&request))?;
         Ok(self.adopt(response))
     }
 
