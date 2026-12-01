@@ -1,0 +1,2 @@
+# The vendored crate keeps its upstream formatting.
+disable_all_formatting = true
