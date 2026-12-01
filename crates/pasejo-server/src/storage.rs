@@ -10,6 +10,7 @@ mod directory;
 mod log;
 mod members;
 mod passkeys;
+mod plans;
 mod reviews;
 mod scim;
 mod webhooks;

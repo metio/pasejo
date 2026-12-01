@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "La catena fino all'evento {seq} fa parte della testa dell'albero di audit {tree}.",
   "audit-not-anchored": "Il server non ha ancora firmato alcuna testa dell'albero di audit che includa questa catena.",
   "forbidden": "Non puoi vedere questo contenuto.",
+  "plan-limit": "Il piano dell'organizzazione non consente di più. Un amministratore può cambiare il piano.",
+  "plan-lapsed": "L'abbonamento dell'organizzazione è scaduto. È in sola lettura finché non viene pagato di nuovo.",
+  "plan-disabled": "L'organizzazione è disattivata perché il suo abbonamento è scaduto. Resta solo l'esportazione dei dati.",
   "bg-title": "Accesso di emergenza",
   "bg-intro": "Per gli operatori del server quando il single sign-on non è disponibile. L'account può sospendere utenti, terminare sessioni e aprire una finestra di accesso di emergenza, ma non può leggere segreti, nomi né il registro dei membri. Ogni uso viene registrato.",
   "bg-username": "Nome utente",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "Il server non ha accettato la passkey o il codice.",
   "pk-forbidden": "Il server ha rifiutato.",
   "pk-rate-limited": "Troppi tentativi. Attendi un minuto e riprova.",
+  "pk-invitation-closed": "Questo invito è stato usato, revocato o è scaduto. Chiedine uno nuovo.",
   "pk-bad-request": "La richiesta non era valida. Ricarica la pagina e riprova.",
   "pk-failed": "Qualcosa è andato storto. Ricarica la pagina e riprova.",
 };

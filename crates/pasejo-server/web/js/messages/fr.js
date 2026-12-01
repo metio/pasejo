@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "La chaîne jusqu'à l'événement {seq} fait partie de la tête d'arbre d'audit {tree}.",
   "audit-not-anchored": "Le serveur n'a encore signé aucune tête d'arbre d'audit qui inclut cette chaîne.",
   "forbidden": "Vous n'êtes pas autorisé à voir ceci.",
+  "plan-limit": "Le forfait de l'organisation n'en permet pas davantage. Un administrateur peut changer de forfait.",
+  "plan-lapsed": "L'abonnement de l'organisation a expiré. Elle est en lecture seule jusqu'à un nouveau paiement.",
+  "plan-disabled": "L'organisation est désactivée car son abonnement a expiré. Seule l'exportation de ses données reste possible.",
   "bg-title": "Accès d'urgence",
   "bg-intro": "Pour les exploitants du serveur lorsque l'authentification unique n'est pas disponible. Le compte peut suspendre des utilisateurs, mettre fin à des sessions et ouvrir une fenêtre de connexion d'urgence, mais il ne peut lire ni les secrets, ni les noms, ni le journal des membres. Chaque utilisation est auditée.",
   "bg-username": "Nom d'utilisateur",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "Le serveur n'a pas accepté la passkey ou le code.",
   "pk-forbidden": "Le serveur a refusé.",
   "pk-rate-limited": "Trop de tentatives. Attendez une minute et réessayez.",
+  "pk-invitation-closed": "Cette invitation a été utilisée, révoquée ou a expiré. Demandez-en une nouvelle.",
   "pk-bad-request": "La requête n'était pas valide. Rechargez la page et réessayez.",
   "pk-failed": "Une erreur s'est produite. Rechargez la page et réessayez.",
 };

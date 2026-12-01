@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -16,7 +17,9 @@ use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
 use pasejo_server::state::{AppState, load_keys};
-use pasejo_server::{app, founding, import, time, tls};
+use pasejo_server::{app, founding, import, plans, time, tls};
+use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::plans::PlanStorage;
 
 /// Syncs pasejo remote stores, manages organizations and audits access.
 #[derive(Parser)]
@@ -62,6 +65,9 @@ enum Command {
         #[arg(long)]
         source_key: String,
     },
+    /// Manages organizations' plans.
+    #[command(subcommand)]
+    Plan(PlanCommand),
 }
 
 #[derive(Subcommand)]
@@ -77,6 +83,45 @@ enum FoundingCommand {
     Revoke { account: Id },
     /// Lists the accounts allowed to found organizations.
     List,
+}
+
+#[derive(Subcommand)]
+enum PlanCommand {
+    /// Sets an organization's plan or subscription status.
+    Set {
+        /// The organization's identifier.
+        org: String,
+        /// A plan from `plans.catalog`.
+        #[arg(long)]
+        plan: Option<String>,
+        /// `active`, `past-due` or `lapsed`.
+        #[arg(long, value_parser = parse_status)]
+        status: Option<Status>,
+    },
+    /// Prints every organization's plan record.
+    List,
+}
+
+fn parse_status(text: &str) -> Result<Status, String> {
+    Status::parse(text).ok_or_else(|| "expected active, past-due or lapsed".to_owned())
+}
+
+fn print_plan(org: &str, record: &PlanRecord, now: u64) {
+    let mut line = format!(
+        "{org}\t{}\t{}\t{}",
+        record.plan,
+        record.status.as_str(),
+        record.phase(now).as_str()
+    );
+    if let (Some(disabled), Some(deletable)) = (record.disabled_from(), record.deletable_from()) {
+        let _ = write!(
+            line,
+            "\tdisabled from {}\tdeletable from {}",
+            time::rfc3339(disabled),
+            time::rfc3339(deletable)
+        );
+    }
+    println!("{line}");
 }
 
 #[derive(Subcommand)]
@@ -275,6 +320,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 imported.stores, imported.events
             );
             println!("checkpoint key: {}", b64(&imported.checkpoint_key));
+        }
+        Command::Plan(PlanCommand::Set { org, plan, status }) => {
+            let state = open(&cli.config).await?;
+            let id = pasejo_server::state::parse_id(&org)
+                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
+            let record = plans::set_plan(&state, id, plan.as_deref(), status)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            print_plan(&org, &record, state.now());
+        }
+        Command::Plan(PlanCommand::List) => {
+            let state = open(&cli.config).await?;
+            let now = state.now();
+            for (org, record) in state.db.plans().await? {
+                print_plan(&org.to_string(), &record, now);
+            }
         }
     }
     Ok(())

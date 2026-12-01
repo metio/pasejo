@@ -65,8 +65,10 @@ describe("settings", () => {
       flow: "x",
       signUp: false,
       oidc: "/auth/oidc?flow=x",
+      invitation: null,
     });
-    assert.deepEqual(settings({}), { mode: "sign-in", flow: null, signUp: false, oidc: null });
+    assert.deepEqual(settings({}), { mode: "sign-in", flow: null, signUp: false, oidc: null, invitation: null });
+    assert.equal(settings({ invitation: "pasejo-invite-x" }).invitation, "pasejo-invite-x");
   });
 });
 
@@ -88,6 +90,10 @@ describe("error messages", () => {
     assert.equal(errorKey({ name: "InvalidStateError" }), "pk-registered");
     assert.equal(errorKey(new PasskeyError("unauthorized", "")), "pk-refused");
     assert.equal(errorKey(new PasskeyError("rate_limited", "")), "pk-rate-limited");
+    assert.equal(errorKey(new PasskeyError("not_found", "")), "pk-invitation-closed");
+    assert.equal(errorKey(new PasskeyError("plan_limit", "")), "plan-limit");
+    assert.equal(errorKey(new PasskeyError("plan_lapsed", "")), "plan-lapsed");
+    assert.equal(errorKey(new PasskeyError("plan_disabled", "")), "plan-disabled");
     assert.equal(errorKey(new Error("boom")), "pk-failed");
   });
 });
@@ -136,6 +142,30 @@ describe("the passkey page", () => {
     click(view.tree(), "Continue");
     assert.deepEqual(view.navigated, ["/console/"]);
     assert.doesNotMatch(text(view.tree()), /code-0/);
+  });
+
+  test("a sign-up through an invitation sends its token", async () => {
+    const view = page({
+      data: { mode: "sign-up", invitation: "pasejo-invite-abc" },
+      routes: {
+        "/auth/passkey/sign-up/options": [reply(200, { options: { challenge: "c" }, token: "t1" })],
+        "/auth/passkey/sign-up": [reply(200, { recovery_codes: ["code-0"], next: { redirect: { location: "/console/" } } })],
+      },
+    });
+    await submit(view.tree(), { name: "Ada" });
+    assert.deepEqual(view.requests[0].body, { flow: "f1", name: "Ada", invitation: "pasejo-invite-abc" });
+    assert.match(text(view.tree()), /code-0/);
+  });
+
+  test("a closed invitation is named as such", async () => {
+    const view = page({
+      data: { mode: "sign-up", invitation: "pasejo-invite-abc" },
+      routes: {
+        "/auth/passkey/sign-up/options": [reply(404, { code: "not_found", message: "the invitation expired" })],
+      },
+    });
+    await submit(view.tree(), { name: "Ada" });
+    assert.match(text(view.tree()), /This invitation was used, revoked or has expired\./);
   });
 
   test("a recovery code leads to registering a new passkey", async () => {

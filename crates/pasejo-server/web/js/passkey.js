@@ -37,6 +37,12 @@ export function errorKey(error) {
       return "pk-rate-limited";
     case "bad_request":
       return "pk-bad-request";
+    case "not_found":
+      return "pk-invitation-closed";
+    case "plan_limit":
+    case "plan_lapsed":
+    case "plan_disabled":
+      return error.code.replace("_", "-");
     default:
       return "pk-failed";
   }
@@ -72,6 +78,7 @@ export function settings(dataset) {
     flow: dataset.flow ?? null,
     signUp: dataset.signUp === "true",
     oidc: dataset.oidc ?? null,
+    invitation: dataset.invitation ?? null,
   };
 }
 
@@ -164,7 +171,11 @@ export class PasskeyPage {
       if (!this.credentials) {
         throw new PasskeyError("unsupported", "");
       }
-      const { options, token } = await post(this.fetch, "/auth/passkey/sign-up/options", { flow: this.settings.flow, name });
+      const request = { flow: this.settings.flow, name };
+      if (this.settings.invitation) {
+        request.invitation = this.settings.invitation;
+      }
+      const { options, token } = await post(this.fetch, "/auth/passkey/sign-up/options", request);
       const credential = await this.credentials.create(options);
       this.finish(await post(this.fetch, "/auth/passkey/sign-up", { token, credential, label: this.t("pk-default-label") }));
     });

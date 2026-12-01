@@ -82,19 +82,49 @@ impl Mode {
     }
 }
 
-/// Whether the server lets someone create an account here. Invitations,
-/// which `registration = "invited"` admits, do not exist yet.
-fn sign_up_open(state: &AppState) -> bool {
-    state.config.passkeys.registration.admits(false)
+/// Whether the server lets someone create an account here, with an
+/// invitation when `invited` is set.
+fn sign_up_open(state: &AppState, invited: bool) -> bool {
+    state.config.passkeys.registration.admits(invited)
+}
+
+/// Refuses a sign-up the registration policy does not admit. A sign-up
+/// carrying an invitation needs the invitation to be open, whatever the
+/// policy, since it redeems it.
+async fn admit_sign_up(state: &AppState, invitation: Option<&str>) -> ApiResult<()> {
+    if let Some(token) = invitation {
+        crate::api::invitations::open(state, token).await?;
+    }
+    if !sign_up_open(state, invitation.is_some()) {
+        return Err(ApiError::forbidden("this server does not take sign-ups"));
+    }
+    Ok(())
 }
 
 /// The page whose module runs passkey ceremonies, continuing `flow` when
 /// one is given.
 fn render(state: &AppState, mode: Mode, flow: Option<&str>) -> Response {
+    render_invited(state, mode, flow, None)
+}
+
+/// The page, offering a sign-up that redeems `invitation` when one is
+/// given.
+fn render_invited(
+    state: &AppState,
+    mode: Mode,
+    flow: Option<&str>,
+    invitation: Option<&str>,
+) -> Response {
     let mut attributes = vec![
         ("data-mode", mode.label().to_owned()),
-        ("data-sign-up", sign_up_open(state).to_string()),
+        (
+            "data-sign-up",
+            sign_up_open(state, invitation.is_some()).to_string(),
+        ),
     ];
+    if let Some(invitation) = invitation {
+        attributes.push(("data-invitation", invitation.to_owned()));
+    }
     if let Some(flow) = flow {
         attributes.push(("data-flow", flow.to_owned()));
         if state.oidc.is_some() {
@@ -120,21 +150,27 @@ pub async fn flow_page(
     Ok(render(state, Mode::SignIn, Some(&flow.state)))
 }
 
-fn standalone(state: &AppState, mode: Mode) -> Response {
+fn standalone(state: &AppState, mode: Mode, invitation: Option<&str>) -> Response {
     if state.passkeys.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    render(state, mode, None)
+    render_invited(state, mode, None, invitation)
 }
 
-/// `GET /auth/signup`
-pub async fn sign_up_page(State(state): State<AppState>) -> Response {
-    standalone(&state, Mode::SignUp)
+/// `GET /auth/signup?invitation=…`
+pub async fn sign_up_page(
+    State(state): State<AppState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let invitation = query
+        .get("invitation")
+        .filter(|token| token.starts_with(pasejo_server_core::invitations::TOKEN_PREFIX));
+    standalone(&state, Mode::SignUp, invitation.map(String::as_str))
 }
 
 /// `GET /auth/account`
 pub async fn account_page(State(state): State<AppState>) -> Response {
-    standalone(&state, Mode::Account)
+    standalone(&state, Mode::Account, None)
 }
 
 /// `GET /auth/oidc?flow=…`: hands a passkey page's flow to the identity
@@ -261,6 +297,9 @@ struct SignUpOptionsRequest {
     #[serde(default)]
     app: Option<AppRequest>,
     name: String,
+    /// The token of the invitation the sign-up redeems.
+    #[serde(default)]
+    invitation: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -469,6 +508,7 @@ pub async fn sign_in_options(
             user: None,
             name: None,
             flow,
+            invitation: None,
             state: b64(&started.state),
         },
     );
@@ -563,10 +603,8 @@ pub async fn sign_up_options(
 ) -> ApiResult<Json<Options>> {
     limit(&state, &ctx, "passkey")?;
     let party = party(&state)?;
-    if !sign_up_open(&state) {
-        return Err(ApiError::forbidden("this server does not take sign-ups"));
-    }
     let request: SignUpOptionsRequest = parse(&body)?;
+    admit_sign_up(&state, request.invitation.as_deref()).await?;
     let name = clean_name(&request.name)
         .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
     let flow = ceremony_flow(&state, request.flow, request.app).await?;
@@ -580,6 +618,7 @@ pub async fn sign_up_options(
             user: Some(user),
             name: Some(name),
             flow,
+            invitation: request.invitation,
             state: b64(&started.state),
         },
     );
@@ -597,12 +636,10 @@ pub async fn sign_up(
 ) -> ApiResult<Response> {
     limit(&state, &ctx, "passkey")?;
     let party = party(&state)?;
-    if !sign_up_open(&state) {
-        return Err(ApiError::forbidden("this server does not take sign-ups"));
-    }
     let request: CeremonyRequest = parse(&body)?;
     let now = state.now();
     let ceremony = open_ceremony(&state, &request.token)?;
+    admit_sign_up(&state, ceremony.invitation.as_deref()).await?;
     let server_state = ceremony.state(CeremonyKind::SignUp, now)?;
     let user = ceremony.user.ok_or_else(ApiError::internal)?;
     let name = ceremony.name.clone().ok_or_else(ApiError::internal)?;
@@ -655,6 +692,16 @@ pub async fn sign_up(
             ErrorCode::Conflict,
             "this passkey is registered already",
         ));
+    }
+    // The account exists from here on, and its recovery codes are shown
+    // only in this answer. A redemption that another one won in between
+    // leaves the account without an organization, as a sign-up without an
+    // invitation would, instead of withholding the codes.
+    if let Some(invitation) = &ceremony.invitation
+        && let Err(error) =
+            crate::api::invitations::redeem_token(&state, Some(&ctx), invitation, user).await
+    {
+        tracing::warn!(message = %error.message, "a sign-up could not redeem its invitation");
     }
     let (next, extra) = proceed(
         &state,
@@ -716,6 +763,7 @@ async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiRes
                 user: Some(user),
                 name: None,
                 flow,
+                invitation: None,
                 state: b64(&started.state),
             },
         ),

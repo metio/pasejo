@@ -21,6 +21,7 @@ pub mod import;
 pub mod jwt;
 pub mod net;
 pub mod oidc;
+pub mod plans;
 pub mod policy;
 pub mod scim;
 pub mod state;

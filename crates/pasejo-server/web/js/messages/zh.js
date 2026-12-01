@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "截至事件 {seq} 的链包含在审计树头 {tree} 中。",
   "audit-not-anchored": "服务器尚未签署包含此链的审计树头。",
   "forbidden": "你无权查看此内容。",
+  "plan-limit": "组织的套餐不允许再增加。管理员可以更改套餐。",
+  "plan-lapsed": "组织的订阅已失效。在重新付款之前为只读。",
+  "plan-disabled": "由于订阅失效，组织已被停用。只能导出其数据。",
   "bg-title": "紧急访问",
   "bg-intro": "供单点登录不可用时的服务器运维人员使用。该账户可以停用用户、结束会话并开启紧急登录窗口，但不能读取机密、名称或成员日志。每次使用都会被审计。",
   "bg-username": "用户名",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "服务器未接受该通行密钥或恢复码。",
   "pk-forbidden": "服务器拒绝了此操作。",
   "pk-rate-limited": "尝试次数过多。请等待一分钟后重试。",
+  "pk-invitation-closed": "此邀请已被使用、撤销或已过期。请索取新的邀请。",
   "pk-bad-request": "请求无效。请重新加载页面后重试。",
   "pk-failed": "出现问题。请重新加载页面后重试。",
 };

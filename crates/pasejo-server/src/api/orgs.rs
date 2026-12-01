@@ -98,11 +98,21 @@ pub async fn create(
         ));
     }
     crate::policy::admit_genesis(&entry, &crate::policy::operator(&state.config))?;
+    if let Err(error) = crate::plans::require_org_slot(&state, user).await {
+        audit::record(
+            &state,
+            Some(&authed.ctx),
+            Event::denied("org.create").detail(error.message.clone()),
+        )
+        .await?;
+        return Err(error);
+    }
     let log = state
         .logs
         .create(&state.db, request.genesis, state.now())
         .await?;
     let org = log.state().org;
+    crate::plans::assign_default(&state, org).await?;
     authed.ctx.set_device(Some(device.id));
     audit::record(&state, Some(&authed.ctx), Event::ok("org.create").org(org)).await?;
     Ok((
@@ -199,6 +209,13 @@ async fn append_entry(
             }
         }
         other => other,
+    };
+    let admitted = match admitted {
+        Ok(()) => match state.logs.get(&state.db, org).await {
+            Ok(log) => crate::plans::admit_entry(state, &log, &entry.body).await,
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
     };
     let result = match admitted {
         Ok(()) => {
@@ -326,6 +343,7 @@ pub async fn propose(
     crate::policy::admit_network(&entry, authed.ctx.ip)?;
     crate::policy::admit_machine(&state, &entry).await?;
     crate::policy::admit_attestation(&state, &access.log, &entry)?;
+    crate::plans::admit_entry(&state, &access.log, &entry.body).await?;
     let proposal = Proposal {
         id: Id::random(),
         entry: request.entry,

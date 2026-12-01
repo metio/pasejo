@@ -160,6 +160,8 @@ function tabs(t, current, onSelect) {
   );
 }
 
+const PLAN_ERRORS = new Set(["plan_limit", "plan_lapsed", "plan_disabled"]);
+
 const VERIFICATION_ERRORS = new Set(["ProtocolError", "Rejection", "EncodingError", "DecryptionError"]);
 
 /** The message for an error: refused access, failed verification or anything else. */
@@ -169,6 +171,9 @@ export function errorText(t, error) {
   }
   if (error.code === "policy" && error.policy) {
     return t("policy-forbidden", { policy: error.policy });
+  }
+  if (PLAN_ERRORS.has(error.code)) {
+    return t(error.code.replace("_", "-"));
   }
   if (error.status === 403) {
     return t("forbidden");

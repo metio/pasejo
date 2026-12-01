@@ -165,6 +165,9 @@ export default {
   "audit-anchored": "The chain up to event {seq} is part of audit tree head {tree}.",
   "audit-not-anchored": "The server has signed no audit tree head that includes this chain yet.",
   "forbidden": "You may not see this.",
+  "plan-limit": "The organization's plan allows no more of this. An admin can change the plan.",
+  "plan-lapsed": "The organization's subscription lapsed. It is read-only until it is paid again.",
+  "plan-disabled": "The organization is disabled because its subscription lapsed. Only its data export remains.",
   "bg-title": "Break-glass access",
   "bg-intro": "For server operators while single sign-on is unavailable. The account can suspend users, end sessions and open an emergency sign-in window, but it cannot read secrets, names or the membership log. Every use is audited.",
   "bg-username": "Username",
@@ -266,6 +269,7 @@ export default {
   "pk-refused": "The server did not accept the passkey or the code.",
   "pk-forbidden": "The server refused this.",
   "pk-rate-limited": "Too many attempts. Wait a minute and try again.",
+  "pk-invitation-closed": "This invitation was used, revoked or has expired. Ask for a new one.",
   "pk-bad-request": "The request was invalid. Reload the page and try again.",
   "pk-failed": "Something went wrong. Reload the page and try again.",
 };
