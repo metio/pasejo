@@ -138,6 +138,11 @@ pub enum Protection {
     /// A device of a machine user, which the server admits only from a
     /// machine session.
     Machine,
+    /// A paper device: keys generated offline for an admin and kept
+    /// printed, which sign in only to approve or revoke devices of the same
+    /// person. Its identity is a plain file, so it meets no requirement
+    /// above `any`.
+    Paper,
 }
 
 impl Protection {
@@ -163,6 +168,7 @@ impl Protection {
             Self::Hardware => "hardware",
             Self::Browser => "browser",
             Self::Machine => "machine",
+            Self::Paper => "paper",
         }
     }
 }

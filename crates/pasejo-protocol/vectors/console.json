@@ -8234,6 +8234,284 @@
           "serialized": true
         }
       ]
+    },
+    {
+      "genesis": {
+        "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MCwicHJldiI6bnVsbCwidGltZSI6MTAwMCwiYXV0aG9yIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJraW5kIjoib3JnLmdlbmVzaXMiLCJib2R5Ijp7Im5hbWUiOiJFeGFtcGxlIiwiZm91bmRlciI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwiZGV2aWNlIjp7ImlkIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJ1c2VyIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJraW5kIjoiYWdlIiwicmVjaXBpZW50IjoiYWdlMXFsM3o3aGp5NTRwdzNoeXd3NWF5eWZnN3pxZ3ZjN3czajJlbHc4em1yajJrZzVzZm45YXFtY2FjOHAiLCJzaWduaW5nX2tleSI6ImlvamozWFFKOFpYOVV0c3RQTHBkY3NwbkNiOGRsQkliODNTSUFiUVBiMXciLCJsYWJlbCI6ImRldmljZSAxIn0sInNldHRpbmdzIjp7ImRldmljZV9hcHByb3ZhbCI6Im1hbnVhbCIsInR3b19hZG1pbiI6ZmFsc2UsImF1dG9fam9pbiI6ZmFsc2V9fX0",
+        "signatures": [
+          {
+            "device": "01010101010101010101010101010101",
+            "signature": "LxvxuqcCzfBCV9Usvdgj2eQ2kW2v4TnIi1MYX6xrSzxyIAIc0hWw8zOrk3vYQ4DsVPnkMH3aNjVkwZrBdfCfCQ"
+          }
+        ]
+      },
+      "name": "paper",
+      "policy": {
+        "clipboard_allowed": true,
+        "clipboard_clear_seconds": null,
+        "device_approval": "manual",
+        "export_allowed": true,
+        "file_stores_allowed": true,
+        "key_protection": "any",
+        "min_client_version": null,
+        "offline_reads": false,
+        "server_only": {},
+        "sources": {
+          "device_approval": {
+            "organization": {
+              "author": "01010101010101010101010101010101",
+              "seq": 0,
+              "time": 1000
+            }
+          },
+          "offline_reads": {
+            "organization": {
+              "author": "01010101010101010101010101010101",
+              "seq": 0,
+              "time": 1000
+            }
+          }
+        },
+        "stdout_reveal_allowed": true,
+        "unlock_max_seconds": null,
+        "unsupported": []
+      },
+      "state": {
+        "devices": {
+          "01010101010101010101010101010101": {
+            "active": false,
+            "kind": "age",
+            "user": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          },
+          "02020202020202020202020202020202": {
+            "active": true,
+            "kind": "age",
+            "user": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+          },
+          "03030303030303030303030303030303": {
+            "active": true,
+            "kind": "age",
+            "user": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+          },
+          "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e": {
+            "active": true,
+            "kind": "age",
+            "user": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          },
+          "21212121212121212121212121212121": {
+            "active": true,
+            "kind": "age",
+            "user": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          }
+        },
+        "head": "epOAdV_qKvrgfyElcAt6cqluP4q2B7fq86xFQO16KG8",
+        "last_time": 1130,
+        "members": {
+          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": "admin",
+          "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2": "admin",
+          "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3": "member"
+        },
+        "name": "Example",
+        "next_seq": 8,
+        "org": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "policy": {},
+        "recovery": null,
+        "settings": {
+          "auto_join": false,
+          "device_approval": "manual",
+          "two_admin": false
+        },
+        "stores": {},
+        "teams": {}
+      },
+      "steps": [
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MSwicHJldiI6IldwWmNJcXNSel9DR1ViekJWSHcwSEszaTNSaklRcG55SlpMY2xxa3RVMUkiLCJ0aW1lIjoxMDEwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJtZW1iZXIucm9sZSIsImJvZHkiOnsidXNlciI6ImEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyIiwicm9sZSI6ImFkbWluIn19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "H1Z592eRAKB7JhliLpnjARgUp1G7MItQAboxBDbMwChMDAhKnK8KYtJLRcaAJVNRuKaUClYSWw5e3X7nUgEZBw"
+              }
+            ]
+          },
+          "note": "add member",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MiwicHJldiI6IjJDVGlWY0ptc0YtanphWDBldG9fXzNtY0Q5dVlsV0NpSndqZFdkYTlLaE0iLCJ0aW1lIjoxMDIwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiZ1RsM0RxaDlGMTlXbzFSbXcweC16TXVOaXBHMDdqZWlYZllQVzRfSnM1USIsImxhYmVsIjoiZGV2aWNlIDIifX19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "wVRZdg_u_GBNTKKxT-EZ6XqMHV9of4TrpvpC8jU4yE11x21VcRd4m-f6nQBV_eT4bCAWcnzkDoT7R0aACqMoCQ"
+              }
+            ]
+          },
+          "note": "add member device",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MywicHJldiI6IjlvV1ZtME56bzNoSW5QS29TZHZHRmM2dnNaNXROTHgtenliTXE5MF83OTQiLCJ0aW1lIjoxMDMwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJtZW1iZXIucm9sZSIsImJvZHkiOnsidXNlciI6ImEzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzIiwicm9sZSI6Im1lbWJlciJ9fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "kKXs4PM79ooI-kAO0zFrcY_qqYi1rM3Wo3yknvNW0ogbbb8tAEc3JPzzPLOgxCJl9nbgbOr8siqcG982OtZmAQ"
+              }
+            ]
+          },
+          "note": "add member",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NCwicHJldiI6IkZwVFNUV1NMVE9DSWM0aEFHcWxPanVhX2hNZEpyTU9wOUtaaFN3bFpwMW8iLCJ0aW1lIjoxMDQwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsInVzZXIiOiJhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhMyIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiN1Vrb3hpalJ3c2JxNlFNNGtGbVZZU2xaSnpwY1lfazJOc0ZHRkt5SE45RSIsImxhYmVsIjoiZGV2aWNlIDMifX19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "a7NyO_mI_7W5nGCWOBW7s5fik4aHnChd7xfYAGRQc56BynF5BK-9cU4duJw8nZKCHymh0xTJNaqQ4-J4tys1Bw"
+              }
+            ]
+          },
+          "note": "add member device",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NSwicHJldiI6IncxNTBoc01xV1YyWWQwdHJUWnluLVEzZUdjNEU2UzFzdloxTlR5ZlBiTFkiLCJ0aW1lIjoxMDUwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsInVzZXIiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5Ijoick5zT0tYUV9ETXVHaHRDaEJNdVc0RnEtX3NGVGgyWG5XVmhwOTl5TVNhbyIsImxhYmVsIjoiZGV2aWNlIDMwIiwicHJvdGVjdGlvbiI6InBhcGVyIn19fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "Sr1u34g7oDn1C637XlScdarRAsxAVef4RlVL3DSbvP46TLu1Yilr_OZr1NkiCfnNKmhijnpnXu7CFvSZD8DZBA"
+              }
+            ]
+          },
+          "note": "an admin adds a paper device of their own",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NiwicHJldiI6IlJfdXVrUWluTmhQVnVCeGpOSUtfaHhxbzF2TW50bVY3UXZBcFk5SF9nQlkiLCJ0aW1lIjoxMDYwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZiIsInVzZXIiOiJhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhMyIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiUXdScl9rQ1NzLWxKbE9yYUZkekNEWXFxQjdaWV9UbFU2NDRPLTR2Y3BkNCIsImxhYmVsIjoiZGV2aWNlIDMxIiwicHJvdGVjdGlvbiI6InBhcGVyIn19fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "0wtlfsJjI1J6bObnPRT4r-mkQuVdgBNt1YdM5OxRo--8u_9qNyX8fyzAXsNSVAAQIad9d9ogLROtkWgiFdZtCQ"
+              }
+            ]
+          },
+          "note": "no paper device for a non-admin",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NiwicHJldiI6IlJfdXVrUWluTmhQVnVCeGpOSUtfaHhxbzF2TW50bVY3UXZBcFk5SF9nQlkiLCJ0aW1lIjoxMDcwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMCIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJocGtlIiwicmVjaXBpZW50IjoiSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQSIsInNpZ25pbmdfa2V5IjoiVHRNdlk3ODE4Tzd2eXlYeWlpNGZ2Y2h6cmlnMVp4c01sR0QxOFM1RlZxZyIsImxhYmVsIjoiZGV2aWNlIDMyIiwicHJvdGVjdGlvbiI6InBhcGVyIn19fQ",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "MmpdU36UQq4R4AUg__x9X0PWExPTYgMyNrkSEH266mOA5FL6bDTDZVavlZTi6LJ1hS2IXtSjsi1bCUoH0ZMdBw"
+              }
+            ]
+          },
+          "note": "a paper device is an age device",
+          "result": "InvalidDevice",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NiwicHJldiI6IlJfdXVrUWluTmhQVnVCeGpOSUtfaHhxbzF2TW50bVY3UXZBcFk5SF9nQlkiLCJ0aW1lIjoxMDgwLCJhdXRob3IiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMSIsInVzZXIiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiaUV1SVZfVHFvV0U4WVZCTnMwMUw2dk5HVVhvT01kNDgzZFRadENBZG5RcyIsImxhYmVsIjoiZGV2aWNlIDMzIn19fQ",
+            "signatures": [
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "1O-3DbVBSyUQJRPjNUF_ZTn6LljzrdQVVV9RYwrPlqn4zIYIyUY7k__kRvV2gpDZZhzJ98CNFhSCy57My_AHCQ"
+              }
+            ]
+          },
+          "note": "the paper device adds a device of its user",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6IjNpR0puQzYwM3dwNzVsMVBCeWRkU2o5NkF3VXZxV2QwNGFvcXFYMmd1alkiLCJ0aW1lIjoxMDkwLCJhdXRob3IiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInVzZXIiOiJhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhMyIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5Ijoib0pxbDlIcG5XWUF2LVZYNDNDMHFGS1hKblNPLWxfaGtFbl81T0RSVnBQQSIsImxhYmVsIjoiZGV2aWNlIDM0In19fQ",
+            "signatures": [
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "f6i_735SQ8r1O7VnQ5URkeGVZB_hZmOiA8c7m8x7nqwwoYQQaTkheg3OrhVZa5J-8iQLSUx28gzc-olambaVCw"
+              }
+            ]
+          },
+          "note": "the paper device adds no device of another user",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6IjNpR0puQzYwM3dwNzVsMVBCeWRkU2o5NkF3VXZxV2QwNGFvcXFYMmd1alkiLCJ0aW1lIjoxMTAwLCJhdXRob3IiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsImtpbmQiOiJkZXZpY2UucmV2b2tlIiwiYm9keSI6eyJkZXZpY2UiOiIwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyJ9fQ",
+            "signatures": [
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "hivoocK5qO8M4nuyhSglVsd_PblrCPY0oWDa8klF3X1sa1tSYOzX7wTImqt1rcDM3wKmM7EfqGokZxkgRjUdDw"
+              }
+            ]
+          },
+          "note": "the paper device revokes no device of another user",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6IjNpR0puQzYwM3dwNzVsMVBCeWRkU2o5NkF3VXZxV2QwNGFvcXFYMmd1alkiLCJ0aW1lIjoxMTEwLCJhdXRob3IiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsImtpbmQiOiJtZW1iZXIucm9sZSIsImJvZHkiOnsidXNlciI6ImEzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzYTNhM2EzIiwicm9sZSI6ImFkbWluIn19",
+            "signatures": [
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "MuGiKCuGvKiFkDO_EdeIXgdMXZDQFRZo-MQYKDEns1BPgLw8fxhTYgbKXjJ2mPglTE0xkPYFtrIHy5IZ1YHAAQ"
+              }
+            ]
+          },
+          "note": "the paper device changes no role",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6IjNpR0puQzYwM3dwNzVsMVBCeWRkU2o5NkF3VXZxV2QwNGFvcXFYMmd1alkiLCJ0aW1lIjoxMTIwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIyMzIzMjMyMzIzMjMyMzIzMjMyMzIzMjMyMzIzMjMyMyIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiZFBoYzJqVFJ3bnhHSVVoSE1la1ZlY1BaeHNfQTJVc29HcUVla1dJRmlxayIsImxhYmVsIjoiZGV2aWNlIDM1In19fQ",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "WowMXHG0uC_GzlRXIL3nx_kQO3vKOs_G8gmdZs_WwjATwtLg4YP0gBgpOILL3GobkPOAe8-SL1af9Wgkz9ZCDA"
+              },
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "Kf8Kn4p7TGxd5vZHoWhlUCVKce65ej8TIhjApmqev9-Iq1WyIPRm0Q2duRtRD2MruIp4nh7AVYjs7E5ELwfuDg"
+              }
+            ]
+          },
+          "note": "the paper device co-signs nothing",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6IjNpR0puQzYwM3dwNzVsMVBCeWRkU2o5NkF3VXZxV2QwNGFvcXFYMmd1alkiLCJ0aW1lIjoxMTMwLCJhdXRob3IiOiIxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZTFlMWUxZSIsImtpbmQiOiJkZXZpY2UucmV2b2tlIiwiYm9keSI6eyJkZXZpY2UiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSJ9fQ",
+            "signatures": [
+              {
+                "device": "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+                "signature": "tej_Gc7wwGLX7ZKvO0Kl7WWMO814dQT_ALpnctmcjJMxFUWhUwHiCM07_rY2Wx2rbSzFiX0A2hsDZM6SqY0qDg"
+              }
+            ]
+          },
+          "note": "the paper device revokes a device of its user",
+          "result": "ok",
+          "serialized": true
+        }
+      ]
     }
   ],
   "store": {

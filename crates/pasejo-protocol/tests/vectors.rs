@@ -1349,6 +1349,86 @@ fn recovery_scenario() -> Value {
     s.finish()
 }
 
+fn paper_scenario() -> Value {
+    let admin = founder();
+    let mut s = Scenario::new("paper", &admin, Settings::default());
+    let second = s.member(&admin, 2, RoleChange::Admin);
+    let member = s.member(&admin, 3, RoleChange::Member);
+    let mut sheet = Dev::new(30, admin.user(), DeviceKind::Age);
+    sheet.record.protection = Some(Protection::Paper);
+    s.ok(
+        "an admin adds a paper device of their own",
+        &admin,
+        Body::DeviceAdd {
+            device: sheet.record.clone(),
+        },
+    );
+    let mut foreign = Dev::new(31, member.user(), DeviceKind::Age);
+    foreign.record.protection = Some(Protection::Paper);
+    s.refused(
+        "no paper device for a non-admin",
+        &admin,
+        Body::DeviceAdd {
+            device: foreign.record,
+        },
+    );
+    let mut browser = Dev::new(32, second.user(), DeviceKind::Hpke);
+    browser.record.protection = Some(Protection::Paper);
+    s.refused(
+        "a paper device is an age device",
+        &second,
+        Body::DeviceAdd {
+            device: browser.record,
+        },
+    );
+    let phone = Dev::new(33, admin.user(), DeviceKind::Age);
+    s.ok(
+        "the paper device adds a device of its user",
+        &sheet,
+        Body::DeviceAdd {
+            device: phone.record.clone(),
+        },
+    );
+    let other = Dev::new(34, member.user(), DeviceKind::Age);
+    s.refused(
+        "the paper device adds no device of another user",
+        &sheet,
+        Body::DeviceAdd {
+            device: other.record,
+        },
+    );
+    s.refused(
+        "the paper device revokes no device of another user",
+        &sheet,
+        Body::DeviceRevoke {
+            device: member.id(),
+        },
+    );
+    s.refused(
+        "the paper device changes no role",
+        &sheet,
+        Body::MemberRole {
+            user: member.user(),
+            role: RoleChange::Admin,
+        },
+    );
+    let laptop = Dev::new(35, second.user(), DeviceKind::Age);
+    assert!(!s.cosigned(
+        "the paper device co-signs nothing",
+        &second,
+        &[&sheet],
+        Body::DeviceAdd {
+            device: laptop.record,
+        },
+    ));
+    s.ok(
+        "the paper device revokes a device of its user",
+        &sheet,
+        Body::DeviceRevoke { device: admin.id() },
+    );
+    s.finish()
+}
+
 fn teams_scenario() -> Value {
     let admin = founder();
     let mut s = Scenario::new("teams", &admin, Settings::default());
@@ -2276,6 +2356,7 @@ fn generate() -> Value {
             stores_scenario(),
             epochs_scenario(),
             policies_scenario(),
+            paper_scenario(),
         ],
         "policy": policy_vectors(),
         "geneses": geneses(),
@@ -2547,7 +2628,7 @@ fn replay(scenario: &Value) -> OrgLog {
 
 fn verify_scenarios(scenarios: &Value) {
     let scenarios = scenarios.as_array().unwrap();
-    assert_eq!(scenarios.len(), 9);
+    assert_eq!(scenarios.len(), 10);
     for scenario in scenarios {
         let log = replay(scenario);
         assert_eq!(
