@@ -519,7 +519,8 @@ async fn the_webhook_receives_signed_batches_and_keeps_its_position() {
     loop {
         let count = audit::deliver_webhook(&harness.state, b"s3cret")
             .await
-            .unwrap();
+            .unwrap()
+            .events;
         if count == 0 {
             break;
         }
@@ -543,6 +544,12 @@ async fn the_webhook_receives_signed_batches_and_keeps_its_position() {
         let batch: Value = serde_json::from_slice(body).unwrap();
         assert!(batch["events"].as_array().unwrap().len() <= 2);
         let chain = batch["chain"].as_str().unwrap().to_owned();
+        for event in batch["events"].as_array().unwrap() {
+            assert_eq!(
+                event["id"],
+                format!("{chain}:{}", event["seq"].as_u64().unwrap())
+            );
+        }
         seen.extend(
             batch["events"]
                 .as_array()
@@ -579,7 +586,8 @@ async fn the_webhook_receives_signed_batches_and_keeps_its_position() {
     assert_eq!(
         audit::deliver_webhook(&harness.state, b"s3cret")
             .await
-            .unwrap(),
+            .unwrap()
+            .events,
         1
     );
     let last: Value = serde_json::from_slice(&received.lock().unwrap().requests[0].1).unwrap();

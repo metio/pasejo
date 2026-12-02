@@ -18,6 +18,7 @@ use pasejo_server_core::audit::{
     Origin, Sealer, TreeSealer, add_cosignature, chain_org, checkpoint_chain as checkpoint_with,
     is_alert, proof_for, prune_chains,
 };
+use pasejo_server_core::maintenance::Policy;
 use pasejo_server_core::storage::{AuditStorage, StorageError};
 use pasejo_server_core::webhook;
 
@@ -297,9 +298,12 @@ impl webhook::Transport for Reqwest<'_> {
 /// # Errors
 ///
 /// Fails when the webhook refuses a batch; positions stay where they were.
-pub async fn deliver_webhook(state: &AppState, secret: &[u8]) -> anyhow::Result<usize> {
+pub async fn deliver_webhook(
+    state: &AppState,
+    secret: &[u8],
+) -> anyhow::Result<webhook::Delivered> {
     let Some(config) = &state.config.audit.webhook else {
-        return Ok(0);
+        return Ok(webhook::Delivered::default());
     };
     let transport = Reqwest {
         client: &state.http,
@@ -311,7 +315,8 @@ pub async fn deliver_webhook(state: &AppState, secret: &[u8]) -> anyhow::Result<
     .await
 }
 
-/// Runs webhook delivery until the process ends, backing off on failure.
+/// Runs webhook delivery until the process ends, backing off on failure
+/// as the periodic tasks do.
 pub async fn webhook_loop(state: AppState) {
     let Some(webhook) = state.config.audit.webhook.clone() else {
         return;
@@ -323,12 +328,13 @@ pub async fn webhook_loop(state: AppState) {
             return;
         }
     };
-    let mut backoff = Duration::from_secs(1);
+    let policy = Policy::default();
+    let mut failures = 0;
     loop {
         match deliver_webhook(&state, &secret).await {
             Ok(delivered) => {
-                backoff = Duration::from_secs(1);
-                if delivered == 0 {
+                failures = 0;
+                if !delivered.more {
                     tokio::select! {
                         () = state.webhook_wake.notified() => {}
                         () = tokio::time::sleep(Duration::from_secs(5)) => {}
@@ -337,8 +343,8 @@ pub async fn webhook_loop(state: AppState) {
             }
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), "audit webhook delivery failed");
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(300));
+                failures += 1;
+                tokio::time::sleep(Duration::from_millis(policy.backoff(failures))).await;
             }
         }
     }

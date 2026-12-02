@@ -6,16 +6,24 @@
 //! Each round sends one batch per chain, signed with HMAC-SHA256 over the
 //! timestamp and the body, and advances the chain's position only after the
 //! webhook accepted the batch. The HTTP client is the caller's: reqwest in
-//! the self-hosted server, `fetch` in the Worker.
+//! the self-hosted server, `fetch` in the Worker. Retries follow the
+//! backoff of [`crate::maintenance::Policy`] in both.
+//!
+//! Delivery is at least once: a batch the webhook accepted whose answer
+//! was lost, or whose position could not be stored, is sent again. Every
+//! event carries an `id`, its chain and sequence number, which stays the
+//! same across retries, so receivers drop the events they already have.
 
 use std::fmt::Write as _;
 
 use hmac::{Hmac, Mac};
 use pasejo_protocol::Millis;
 use pasejo_protocol::checkpoint::AuditEvent;
+use serde::Serialize;
 use sha2::Sha256;
 
 use crate::audit::is_alert;
+use crate::maintenance::Outcome;
 use crate::storage::AuditStorage;
 
 /// The sink name under which the webhook's positions are stored.
@@ -39,6 +47,21 @@ pub fn signature(secret: &[u8], timestamp: Millis, body: &[u8]) -> String {
     text
 }
 
+/// The identifier of event `seq` of `chain`, which receivers deduplicate
+/// by.
+#[must_use]
+pub fn event_id(chain: &str, seq: u64) -> String {
+    format!("{chain}:{seq}")
+}
+
+/// One event of a batch: the audit event with its identifier.
+#[derive(Serialize)]
+struct Identified<'a> {
+    id: String,
+    #[serde(flatten)]
+    event: &'a AuditEvent,
+}
+
 /// The JSON body of one chain's batch.
 ///
 /// # Errors
@@ -46,6 +69,13 @@ pub fn signature(secret: &[u8], timestamp: Millis, body: &[u8]) -> String {
 /// Fails when the events cannot be serialized.
 pub fn body(chain: &str, events: &[AuditEvent]) -> serde_json::Result<Vec<u8>> {
     let alert = events.iter().any(is_alert);
+    let events: Vec<_> = events
+        .iter()
+        .map(|event| Identified {
+            id: event_id(chain, event.seq),
+            event,
+        })
+        .collect();
     serde_json::to_vec(&serde_json::json!({"chain": chain, "alert": alert, "events": events}))
 }
 
@@ -71,9 +101,30 @@ pub trait Transport {
     async fn post(&self, delivery: Delivery) -> anyhow::Result<bool>;
 }
 
+/// What a round of [`deliver`] sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Delivered {
+    /// How many events the webhook accepted.
+    pub events: usize,
+    /// Whether a chain filled its batch and may hold more events.
+    pub more: bool,
+}
+
+impl Delivered {
+    /// The outcome of the round as a periodic task: run again at once
+    /// while a chain may hold more events.
+    #[must_use]
+    pub const fn outcome(self) -> Outcome {
+        if self.more {
+            Outcome::More
+        } else {
+            Outcome::Done
+        }
+    }
+}
+
 /// Delivers at most `batch` events per chain of `storage` and advances
-/// each chain's position after the webhook accepted its batch. Answers how
-/// many events it delivered.
+/// each chain's position after the webhook accepted its batch.
 ///
 /// # Errors
 ///
@@ -85,12 +136,12 @@ pub async fn deliver<A, T>(
     secret: &[u8],
     batch: u64,
     now: impl Fn() -> Millis,
-) -> anyhow::Result<usize>
+) -> anyhow::Result<Delivered>
 where
     A: AuditStorage,
     T: Transport,
 {
-    let mut delivered = 0;
+    let mut delivered = Delivered::default();
     for chain in storage.audit_chains().await? {
         let since = storage.sink_position(SINK, &chain).await?.unwrap_or(0);
         let events = storage.audit_events(&chain, since, batch).await?;
@@ -111,7 +162,8 @@ where
             anyhow::bail!("the webhook refused the batch of chain {chain}");
         }
         storage.set_sink_position(SINK, &chain, last).await?;
-        delivered += events.len();
+        delivered.events += events.len();
+        delivered.more |= events.len() as u64 >= batch;
     }
     Ok(delivered)
 }
@@ -137,5 +189,15 @@ mod tests {
         assert_eq!(body["chain"], "server");
         assert_eq!(body["alert"], false);
         assert_eq!(body["events"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn rounds_with_a_full_batch_run_again_at_once() {
+        assert_eq!(Delivered::default().outcome(), Outcome::Done);
+        let more = Delivered {
+            events: 2,
+            more: true,
+        };
+        assert_eq!(more.outcome(), Outcome::More);
     }
 }

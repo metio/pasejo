@@ -4167,6 +4167,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "worker",
+ "zeroize",
 ]
 
 [[package]]
