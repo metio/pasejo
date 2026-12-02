@@ -971,6 +971,24 @@ export function parseIndexPayload(payload) {
   }
 }
 
+/** The settings an organization starts with, as `pasejo_protocol::log::Settings::default`. */
+export function defaultSettings() {
+  return { device_approval: "manual", two_admin: false, auto_join: false, offline_reads: false };
+}
+
+/** The genesis entry founding `org`, with `device` as its founder's first device. */
+export function genesisEntry(org, name, device, orgSettings, time) {
+  return {
+    org,
+    seq: 0,
+    prev: null,
+    time,
+    author: device.id,
+    kind: "org.genesis",
+    body: { name, founder: device.user, device, settings: orgSettings },
+  };
+}
+
 /** Builds the next entry for `body`; its time never goes below the head's. */
 export function nextEntry(log, author, time, kind, body) {
   const state = log.state;

@@ -40,6 +40,19 @@ export function enrollmentRequest(device) {
   return { id: device.id, kind: "hpke", recipient: b64(device.hpkePublic), label: device.label };
 }
 
+/** The browser's record as a device of `user`, as the log carries it. */
+export function deviceRecord(device, user) {
+  return {
+    id: device.id,
+    user,
+    kind: "hpke",
+    recipient: b64(device.hpkePublic),
+    signingKey: device.signingPublic,
+    label: device.label,
+    protection: "browser",
+  };
+}
+
 export function deviceFingerprint(device) {
   return fingerprint("hpke", b64(device.hpkePublic), device.signingPublic);
 }

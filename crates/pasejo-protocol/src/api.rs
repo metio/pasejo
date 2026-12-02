@@ -180,6 +180,19 @@ pub struct Me {
     pub email: String,
     pub machine: bool,
     pub orgs: Vec<OrgSummary>,
+    /// Whether the account may found an organization now. Absent from
+    /// servers that do not answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_creation: Option<OrgCreation>,
+}
+
+/// The server's answer to whether an account may found an organization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OrgCreation {
+    Allowed,
+    /// The operator does not let this account found organizations.
+    Forbidden,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -11,11 +11,14 @@ use common::{Harness, Member, Options};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentStatus, Enrollments, LogPage, Me,
-    Proposal, Proposals, ScimTokenCreated, Users,
+    OrgCreation, Proposal, Proposals, ScimTokenCreated, Users,
 };
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::device::DeviceKind;
+use pasejo_protocol::encoding::{Fixed, b64};
 use pasejo_protocol::envelope::{Context, Signature, sign};
-use pasejo_protocol::log::{Body, RoleChange, Settings, genesis, next_entry, seal_entry};
+use pasejo_protocol::log::{Body, Role, RoleChange, Settings, genesis, next_entry, seal_entry};
+use pasejo_protocol::policy::Protection;
+use pasejo_protocol::wrapping::hpke_keypair;
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -137,6 +140,102 @@ async fn the_creation_policy_limits_founders() {
         .post("/v1/orgs", &CreateOrg { genesis: envelope })
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn me_says_whether_the_account_may_found_an_organization() {
+    let open = Harness::start().await;
+    let alice = open.member("alice").await;
+    let me: Me = alice.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Allowed));
+
+    let listed = Harness::start_with(Options {
+        extra: "[orgs]\ncreation = \"listed\"\ncreators = [\"Alice@Example.com\"]\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = listed.member("alice").await;
+    let me: Me = alice.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Allowed));
+    let bob = listed.member("bob").await;
+    let me: Me = bob.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Forbidden));
+
+    let closed = Harness::start_with(Options {
+        extra: "[orgs]\ncreation = \"nobody\"\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let carol = closed.member("carol").await;
+    let me: Me = carol.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Forbidden));
+}
+
+/// A browser device founds the organization, as the console does, then
+/// approves the founder's CLI device, which reads and writes stores.
+#[tokio::test]
+async fn a_browser_device_founds_an_organization_and_approves_the_founders_next_device() {
+    let harness = Harness::start().await;
+    let mut browser = Member::new(harness.sign_in("alice").await);
+    let (_, hpke_public) = hpke_keypair();
+    browser.record.kind = DeviceKind::Hpke;
+    browser.record.recipient = b64(&hpke_public);
+    browser.record.label = "Firefox".into();
+    browser.record.protection = Some(Protection::Browser);
+    let org = harness.org(&browser, Settings::default()).await;
+    let log = browser.log(org).await;
+    assert_eq!(log.state().members.get(&browser.user()), Some(&Role::Admin));
+    let founding = log.state().devices.get(&browser.record.id).unwrap();
+    assert!(founding.active);
+    assert_eq!(founding.record.kind, DeviceKind::Hpke);
+
+    let cli = harness.member("alice").await;
+    cli.enroll(org).await.ok::<Value>();
+    browser
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: cli.record.clone(),
+            },
+        )
+        .await
+        .ok::<Appended>();
+    let log = cli.log(org).await;
+    assert!(log.state().devices.get(&cli.record.id).unwrap().active);
+    let store = cli.create_store(org).await;
+    assert!(cli.log(org).await.state().stores.contains_key(&store));
+}
+
+#[tokio::test]
+async fn a_refused_founding_creates_nothing() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\ncreation = \"nobody\"\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = harness.member("alice").await;
+    let org = Id::random();
+    let envelope = genesis(
+        org,
+        "Acme",
+        alice.record.clone(),
+        Settings::default(),
+        harness.now(),
+        &alice.client.key,
+    )
+    .unwrap();
+    alice
+        .client
+        .post("/v1/orgs", &CreateOrg { genesis: envelope })
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    let me: Me = alice.client.get("/v1/me").await.ok();
+    assert!(me.orgs.is_empty());
+    alice
+        .client
+        .get(&format!("/v1/orgs/{org}/log"))
+        .await
+        .expect(StatusCode::NOT_FOUND, "unknown_org");
 }
 
 #[tokio::test]

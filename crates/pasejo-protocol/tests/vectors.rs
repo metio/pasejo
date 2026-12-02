@@ -60,6 +60,7 @@ fn the_committed_vectors_verify() {
     verify_scenarios(&vectors["scenarios"]);
     verify_policy_vectors(&vectors["policy"]);
     verify_geneses(&vectors["geneses"]);
+    verify_browser_genesis(&vectors["browser_genesis"]);
     verify_store(&vectors["store"]);
     verify_audit(&vectors["audit"]);
     verify_request(&vectors["request"]);
@@ -1825,6 +1826,32 @@ fn geneses() -> Value {
     )
 }
 
+/// A genesis founded by a browser device, as the console builds it: an HPKE
+/// device declaring browser protection, under the default settings.
+fn browser_genesis() -> Value {
+    let mut browser = Dev::new(21, user(1), DeviceKind::Hpke);
+    browser.record.label = "Firefox".into();
+    browser.record.protection = Some(Protection::Browser);
+    let org = Id([0x0f; 16]);
+    let envelope = genesis(
+        org,
+        "Example",
+        browser.record.clone(),
+        Settings::default(),
+        1_000,
+        &browser.key,
+    )
+    .unwrap();
+    json!({
+        "seed": b64(&[21; 32]),
+        "device": browser.record,
+        "org": org,
+        "name": "Example",
+        "time": 1_000,
+        "envelope": envelope,
+    })
+}
+
 /// A store with two epochs, a chain link, a browser wrapping per epoch and
 /// index versions by authorized and unauthorized authors.
 fn store() -> Value {
@@ -2279,6 +2306,7 @@ fn generate() -> Value {
         ],
         "policy": policy_vectors(),
         "geneses": geneses(),
+        "browser_genesis": browser_genesis(),
         "store": store(),
         "audit": audit(),
         "request": request(),
@@ -2585,6 +2613,23 @@ fn verify_geneses(cases: &Value) {
             case["name"]
         );
     }
+}
+
+fn verify_browser_genesis(vectors: &Value) {
+    let key = SigningKey::from_bytes(&key32(&vectors["seed"]));
+    let device: DeviceRecord = serde_json::from_value(vectors["device"].clone()).unwrap();
+    assert_eq!(device.kind, DeviceKind::Hpke);
+    let sealed = genesis(
+        id(&vectors["org"]),
+        vectors["name"].as_str().unwrap(),
+        device,
+        Settings::default(),
+        vectors["time"].as_u64().unwrap(),
+        &key,
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_value(&sealed).unwrap(), vectors["envelope"]);
+    OrgLog::genesis(sealed).unwrap();
 }
 
 fn verify_store(vectors: &Value) {

@@ -17,6 +17,7 @@ pub mod error;
 #[cfg(test)]
 mod fixtures;
 pub mod flows;
+pub mod founding;
 pub mod keys;
 pub mod log;
 pub mod orgs;

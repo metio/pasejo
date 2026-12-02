@@ -202,6 +202,19 @@ pub struct Orgs {
     pub creators: Vec<String>,
 }
 
+impl Orgs {
+    /// The founding grant `[orgs]` describes.
+    #[must_use]
+    pub fn grant(&self) -> pasejo_server_core::founding::Grant<'_> {
+        use pasejo_server_core::founding::Grant;
+        match self.creation {
+            Creation::Anyone => Grant::Anyone,
+            Creation::Nobody => Grant::Nobody,
+            Creation::Listed => Grant::Listed(&self.creators),
+        }
+    }
+}
+
 /// Native apps signing in through the system browser.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

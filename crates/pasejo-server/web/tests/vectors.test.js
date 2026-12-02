@@ -7,8 +7,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
-import { parseEnvelope, Context, sign } from "../js/envelope.js";
-import { OrgLog, entitled, entryJson, parseEntry, settingsJson } from "../js/log.js";
+import { parseEnvelope, Context, envelopeJson, seal, sign } from "../js/envelope.js";
+import { OrgLog, defaultSettings, entitled, entryJson, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
+import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
 import { importPrivate } from "../js/hpke.js";
@@ -187,6 +188,23 @@ test("session claims: the sealed envelope matches byte for byte", async () => {
   const { claim: fields, device, seed, envelope } = vectors.claim;
   const browser = { id: device, signingKey: await signingKey(seed), signingPublic: await publicKey(seed) };
   assert.deepEqual(await claim(browser, fields.purpose, fields.value, fields.time), envelope);
+});
+
+test("browser genesis: the console's genesis matches byte for byte and founds the log", async () => {
+  const { seed, device, org, name, time, envelope } = vectors.browser_genesis;
+  const browser = {
+    id: device.id,
+    label: device.label,
+    signingKey: await signingKey(seed),
+    signingPublic: await publicKey(seed),
+    hpkePublic: unb64(device.recipient),
+  };
+  const entry = genesisEntry(org, name, deviceRecord(browser, device.user), defaultSettings(), time);
+  const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, browser.signingKey);
+  assert.deepEqual(envelopeJson(sealed), envelope);
+  const log = await OrgLog.genesis(sealed);
+  assert.equal(log.state.members.get(device.user), "admin");
+  assert.equal(log.state.devices.get(device.id).record.protection, "browser");
 });
 
 test("padding lengths match", () => {

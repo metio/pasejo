@@ -7,10 +7,10 @@
 // so the views stay independent of the transport.
 
 import { ApiError } from "./api.js";
-import { b64, sha256, unb64Fixed } from "./encoding.js";
+import { b64, randomId, sha256, unb64Fixed } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseEnvelope, seal } from "./envelope.js";
-import { claim, enrollmentRequest } from "./devicekeys.js";
-import { OrgLog, ProtocolError, Rejection, entryJson, nextEntry, parseEntry } from "./log.js";
+import { claim, deviceRecord, enrollmentRequest } from "./devicekeys.js";
+import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
 import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
@@ -47,6 +47,20 @@ export async function serverKey(api, store) {
     await store.put("server-key", key);
   }
   return { key, info };
+}
+
+/**
+ * Founds an organization named `name` with this browser as its founder's
+ * first device and returns its summary and log. The genesis is replayed
+ * locally before it is sent, so the console never sends one its own rules
+ * refuse.
+ */
+export async function createOrg(api, device, name, org = randomId()) {
+  const entry = genesisEntry(org, name, deviceRecord(device, api.session.user), defaultSettings(), api.now());
+  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, device.signingKey);
+  const log = await OrgLog.genesis(envelope);
+  const summary = await api.post("/v1/orgs", { genesis: envelopeJson(envelope) });
+  return { org: summary, log };
 }
 
 /**

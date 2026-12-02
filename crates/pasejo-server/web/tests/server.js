@@ -99,6 +99,9 @@ export async function fakeServer(options = {}) {
     emergencyUntil: null,
     operatorPolicy: {},
     users: structuredClone(USERS),
+    orgs: [{ id: ORG, name: "store" }],
+    orgCreation: "allowed",
+    founded: new Map(),
     ...options,
   };
   state.envelopes = logEnvelopes();
@@ -169,7 +172,38 @@ export async function fakeServer(options = {}) {
     state.token = null;
     return undefined;
   });
-  route("GET /v1/me", () => ({ user: ADMIN, name: "Ada", email: "ada@example.com", machine: false, orgs: [{ id: ORG, name: "store" }] }));
+  route("GET /v1/me", () => ({
+    user: ADMIN,
+    name: "Ada",
+    email: "ada@example.com",
+    machine: false,
+    orgs: state.orgs,
+    org_creation: state.orgCreation,
+  }));
+  // Founding checks what the real server checks: the seam's verdict, a
+  // genesis that replays, naming the session's user and device key.
+  route("POST /v1/orgs", async (request, body) => {
+    if (state.orgCreation !== "allowed") {
+      return errorResponse(403, "forbidden", "you may not create organizations");
+    }
+    let log;
+    try {
+      log = await OrgLog.genesis(parseEnvelope(body.genesis));
+    } catch (error) {
+      return errorResponse(400, "invalid", error.message);
+    }
+    const founder = log.state.devices.values().next().value.record;
+    if (founder.user !== ADMIN || b64(founder.signingKey) !== b64(state.sessionKey)) {
+      return errorResponse(403, "forbidden", "the genesis must name your user and this device");
+    }
+    const org = log.state.org;
+    state.founded.set(org, { log, envelopes: [body.genesis] });
+    state.orgs = [...state.orgs, { id: org, name: log.state.name }];
+    route(`GET /v1/orgs/${org}/log`, () => ({ entries: state.founded.get(org).envelopes }));
+    route(`GET /v1/orgs/${org}/users`, () => ({ users: [USERS[0]] }));
+    route(`GET /v1/orgs/${org}/enrollments/${founder.id}`, () => ({ pending: false, active: true }));
+    return json(201, { id: org, name: log.state.name });
+  });
   const activeSession = () =>
     [...state.log.state.devices.values()].some(
       (device) => device.active && b64(device.record.signingKey) === b64(state.sessionKey),

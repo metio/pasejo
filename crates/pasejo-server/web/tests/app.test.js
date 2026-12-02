@@ -8,7 +8,7 @@ import { appendFresh } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { orgFingerprint, recordFingerprint } from "../js/device.js";
 import { deviceFingerprint } from "../js/devicekeys.js";
-import { b64, unb64 } from "../js/encoding.js";
+import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
 import { memoryStore, vectors } from "./helpers.js";
@@ -118,6 +118,83 @@ describe("signing in", () => {
     assert.equal(app.model.screen, "sign-in");
     assert.equal(server.state.token, null);
     assert.equal(await kv.get("session"), undefined);
+  });
+});
+
+describe("founding an organization", () => {
+  const postedGenesis = (server) => {
+    const request = server.requests.find((candidate) => candidate.method === "POST" && candidate.path === "/v1/orgs");
+    return request ? JSON.parse(fromUtf8(unb64(JSON.parse(request.body).genesis.payload))) : null;
+  };
+
+  test("an account without organization founds one with this browser as its first device", async () => {
+    const { app, server, kv, device, view } = await setup({ orgs: [] });
+    await app.start();
+    assert.equal(app.model.screen, "start");
+    assert.match(text(view()), /Create your organization/);
+    await submit(view(), { name: "  Acme  " });
+    assert.equal(app.model.screen, "org", alerts(view()).join());
+    assert.equal(app.model.org.name, "Acme");
+    const genesis = postedGenesis(server);
+    assert.equal(genesis.kind, "org.genesis");
+    assert.equal(genesis.body.name, "Acme");
+    assert.equal(genesis.body.founder, ADMIN);
+    assert.deepEqual(genesis.body.device, {
+      id: device.id,
+      user: ADMIN,
+      kind: "hpke",
+      recipient: b64(device.hpkePublic),
+      signing_key: b64(device.signingPublic),
+      label: device.label,
+      protection: "browser",
+    });
+    const { log } = app.model;
+    assert.equal(log.state.members.get(ADMIN), "admin");
+    assert.ok(log.state.devices.get(device.id).active);
+    assert.equal(await kv.get(`genesis:${log.state.org}`), log.genesisHash);
+    assert.match(text(view()), /Acme is ready\. Enroll the CLI or the app next/);
+  });
+
+  test("a founded organization opens again without asking for its fingerprint", async () => {
+    const { app, view } = await setup({ orgs: [] });
+    await app.start();
+    await submit(view(), { name: "Acme" });
+    await app.organizations();
+    assert.equal(app.model.screen, "orgs");
+    const open = buttons(view()).filter((node) => text(node) === "Open");
+    assert.equal(open.length, 1);
+    await open[0].attributes.on.click();
+    assert.equal(app.model.screen, "org", alerts(view()).join());
+    assert.equal(app.model.org.name, "Acme");
+  });
+
+  test("an account the server does not let found an organization sees why and no form", async () => {
+    const { app, view } = await setup({ orgs: [], orgCreation: "forbidden" });
+    await app.start();
+    assert.equal(app.model.screen, "start");
+    assert.match(text(view()), /does not let your account create organizations/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+  });
+
+  test("a refusal of the server is explained on the start screen", async () => {
+    const { app, server, view } = await setup({ orgs: [], forbid: new Set(["POST /v1/orgs"]) });
+    await app.start();
+    await submit(view(), { name: "Acme" });
+    assert.equal(app.model.screen, "start");
+    assert.match(alerts(view()).join(), /does not let your account create organizations/);
+    assert.deepEqual(server.state.founded.size, 0);
+  });
+
+  test("a blank or overlong name is refused before anything is signed", async () => {
+    const { app, server, view } = await setup({ orgs: [] });
+    await app.start();
+    await submit(view(), { name: "   " });
+    assert.match(alerts(view()).join(), /at most 200 bytes/);
+    await submit(view(), { name: "é".repeat(101) });
+    assert.match(alerts(view()).join(), /at most 200 bytes/);
+    assert.equal(postedGenesis(server), null);
+    await submit(view(), { name: "é".repeat(100) });
+    assert.equal(app.model.screen, "org", alerts(view()).join());
   });
 });
 
