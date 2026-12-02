@@ -15,6 +15,13 @@ pub const ACCOUNTS: &str = "ACCOUNTS";
 /// The D1 database of the directory.
 pub const DIRECTORY: &str = "DIRECTORY";
 
+/// The path of the watchdog's check, sent to objects by the cron trigger.
+///
+/// [`route`] keeps it at the front, so no client request reaches an
+/// object with it; an object that received it anyway would only re-arm an
+/// alarm that stopped.
+pub const WATCHDOG_PATH: &str = "/_pasejo/watchdog";
+
 /// Where every object is created and kept.
 pub const JURISDICTION: &str = "eu";
 
@@ -68,6 +75,7 @@ mod tests {
             "/v1/server".to_owned(),
             format!("/v2/orgs/{org}/log"),
             "/auth/verify".to_owned(),
+            WATCHDOG_PATH.to_owned(),
         ] {
             assert_eq!(route(&path), Route::Front, "{path}");
         }

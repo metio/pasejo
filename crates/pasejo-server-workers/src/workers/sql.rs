@@ -120,10 +120,6 @@ impl Connection for ObjectSql {
 }
 
 /// A D1 database. It answers text, integers and nulls.
-#[expect(
-    dead_code,
-    reason = "the front Worker's handlers that open the directory do not run yet"
-)]
 pub struct D1(pub D1Database);
 
 impl AsyncConnection for D1 {

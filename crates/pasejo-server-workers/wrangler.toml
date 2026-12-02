@@ -30,3 +30,66 @@ binding = "DIRECTORY"
 database_name = "pasejo-directory"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
+
+# The watchdog: each run checks the alarms of the next page of
+# organizations in the directory (`crate::maintenance::WATCHDOG_BATCH`).
+[triggers]
+crons = ["23 * * * *"]
+
+# Staging, deployed with `wrangler deploy --env staging`. Bindings do not
+# inherit into an environment, so each is repeated here. The file names
+# resources only; the account comes from CLOUDFLARE_ACCOUNT_ID, and the
+# D1 database_id is filled in once the database exists. Secrets are set
+# with `wrangler secret put --env staging`:
+#   MASTER_KEY        the server's master key, base64url of 32 bytes
+#   TURNSTILE_SECRET  the secret of the staging Turnstile widget
+# staging.pasejo.org lies outside app.pasejo.org, so a staging page cannot
+# ask for the production relying party's passkeys.
+[env.staging]
+name = "pasejo-staging"
+routes = [{ pattern = "staging.pasejo.org", custom_domain = true }]
+
+[env.staging.vars]
+CHECKPOINT_INTERVAL_SECONDS = "3600"
+AUDIT_RETENTION_DAYS = "30"
+TURNSTILE_HOSTNAME = "staging.pasejo.org"
+
+[[env.staging.durable_objects.bindings]]
+name = "ORGANIZATIONS"
+class_name = "Organization"
+
+[[env.staging.durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "Account"
+
+[[env.staging.d1_databases]]
+binding = "DIRECTORY"
+database_name = "pasejo-staging-directory"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[env.staging.analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "pasejo_staging"
+
+# namespace_id is an identifier chosen per account; limits count per
+# client address over 60 seconds.
+[[env.staging.ratelimits]]
+name = "RATE_LIMIT_SIGNUP"
+namespace_id = "1001"
+simple = { limit = 5, period = 60 }
+
+[[env.staging.ratelimits]]
+name = "RATE_LIMIT_SIGNIN"
+namespace_id = "1002"
+simple = { limit = 30, period = 60 }
+
+[[env.staging.ratelimits]]
+name = "RATE_LIMIT_RECOVERY"
+namespace_id = "1003"
+simple = { limit = 5, period = 60 }
+
+[[env.staging.ratelimits]]
+name = "RATE_LIMIT_REDEEM"
+namespace_id = "1004"
+simple = { limit = 10, period = 60 }

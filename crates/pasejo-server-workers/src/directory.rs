@@ -24,6 +24,7 @@ use crate::params;
 use crate::sql::{AsyncConnection, query_async};
 
 const EMERGENCY_UNTIL: &str = "emergency_until";
+const WATCHDOG_CURSOR: &str = "watchdog_cursor";
 
 /// The directory over a D1 database.
 #[derive(Debug, Clone)]
@@ -58,6 +59,61 @@ impl<C: AsyncConnection> DirectoryDatabase<C> {
             "DELETE FROM enrolling WHERE user_id = $1 AND org = $2"
         };
         query_async(&self.db, statement, params![user, org]).await?;
+        Ok(())
+    }
+}
+
+impl<C: AsyncConnection> DirectoryDatabase<C> {
+    /// At most `limit` organizations whose identifiers sort after `after`,
+    /// in identifier order: one page of the watchdog's round.
+    pub async fn orgs_after(&self, after: Option<Id>, limit: u64) -> StorageResult<Vec<Id>> {
+        let after = after.map_or_else(String::new, |org| org.to_string());
+        Ok(query_async(
+            &self.db,
+            "SELECT id FROM orgs WHERE id > $1 ORDER BY id LIMIT $2",
+            params![after, limit],
+        )
+        .await?
+        .iter()
+        .map(|row| row.id("id"))
+        .collect::<anyhow::Result<_>>()?)
+    }
+
+    /// The last organization the watchdog looked at, after which its next
+    /// round starts.
+    pub async fn watchdog_cursor(&self) -> StorageResult<Option<Id>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT value AS id FROM settings WHERE name = $1",
+            params![WATCHDOG_CURSOR],
+        )
+        .await?
+        .first()
+        .map(|row| row.id("id"))
+        .transpose()?)
+    }
+
+    /// Records where the watchdog's next round starts; `None` starts it
+    /// from the first organization.
+    pub async fn set_watchdog_cursor(&self, cursor: Option<Id>) -> StorageResult<()> {
+        match cursor {
+            Some(org) => {
+                query_async(
+                    &self.db,
+                    "INSERT INTO settings (name, value) VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                    params![WATCHDOG_CURSOR, org],
+                )
+                .await?;
+            }
+            None => {
+                query_async(
+                    &self.db,
+                    "DELETE FROM settings WHERE name = $1",
+                    params![WATCHDOG_CURSOR],
+                )
+                .await?;
+            }
+        }
         Ok(())
     }
 }
@@ -273,5 +329,41 @@ mod tests {
                 granted: 7,
             }]
         );
+    }
+
+    #[test]
+    fn organizations_are_paged_in_identifier_order() {
+        let directory = open();
+        let mut orgs: Vec<Id> = (0..5).map(|_| Id::random()).collect();
+        for (created, org) in orgs.iter().enumerate() {
+            ready(directory.put_org(*org, "Org", created as u64)).unwrap();
+        }
+        orgs.sort_by_key(ToString::to_string);
+        assert_eq!(ready(directory.orgs_after(None, 2)).unwrap(), orgs[..2]);
+        assert_eq!(
+            ready(directory.orgs_after(Some(orgs[1]), 2)).unwrap(),
+            orgs[2..4]
+        );
+        assert_eq!(
+            ready(directory.orgs_after(Some(orgs[3]), 2)).unwrap(),
+            orgs[4..]
+        );
+        assert!(
+            ready(directory.orgs_after(Some(orgs[4]), 2))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_watchdog_cursor_is_kept_until_cleared() {
+        let directory = open();
+        assert_eq!(ready(directory.watchdog_cursor()).unwrap(), None);
+        let org = Id::random();
+        ready(directory.set_watchdog_cursor(Some(Id::random()))).unwrap();
+        ready(directory.set_watchdog_cursor(Some(org))).unwrap();
+        assert_eq!(ready(directory.watchdog_cursor()).unwrap(), Some(org));
+        ready(directory.set_watchdog_cursor(None)).unwrap();
+        assert_eq!(ready(directory.watchdog_cursor()).unwrap(), None);
     }
 }

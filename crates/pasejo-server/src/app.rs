@@ -16,8 +16,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::audit::retention_cutoff;
+use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{audit as audit_api, export, orgs, reviews, stores};
@@ -319,23 +321,70 @@ pub async fn prune_expired(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One round of periodic maintenance.
+/// How often [`maintain`] runs, and how long a failed task waits at most.
+const MAINTENANCE_INTERVAL: Millis = 60_000;
+
+/// The periodic tasks of the self-hosted server: checkpoints, expiry and,
+/// when configured, audit retention, each once a minute. The checkpoint
+/// task itself only writes for chains whose configured interval passed.
+#[must_use]
+fn maintenance_policy(state: &AppState) -> Policy {
+    let policy = Policy::default()
+        .every(Task::Checkpoint, MAINTENANCE_INTERVAL)
+        .every(Task::Expiry, MAINTENANCE_INTERVAL)
+        .max_backoff(MAINTENANCE_INTERVAL);
+    if state.config.audit.retention_days.is_some() {
+        policy.every(Task::Retention, MAINTENANCE_INTERVAL)
+    } else {
+        policy
+    }
+}
+
+/// Runs one periodic task.
+async fn run_task(state: &AppState, task: Task) -> anyhow::Result<Outcome> {
+    match task {
+        Task::Checkpoint => {
+            audit::checkpoint_due(state)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+        }
+        Task::Expiry => prune_expired(state).await?,
+        Task::Retention => {
+            if let Some(days) = state.config.audit.retention_days {
+                audit::prune(state, retention_cutoff(state.now(), days))
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?;
+            }
+        }
+        // The webhook runs in its own loop, woken by alerts.
+        Task::Webhook => {}
+    }
+    Ok(Outcome::Done)
+}
+
+/// One round of periodic maintenance: runs the tasks that are due.
 ///
 /// # Errors
 ///
-/// Fails when the database does.
+/// Fails when a task did, naming each; the failed tasks are retried with
+/// backoff in a later round, and the others ran.
 pub async fn maintain(state: &AppState) -> anyhow::Result<()> {
-    audit::checkpoint_due(state)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.message))?;
-    prune_expired(state).await?;
-    if let Some(days) = state.config.audit.retention_days {
-        let before = state.now().saturating_sub(days * 86_400_000);
-        audit::prune(state, before)
-            .await
-            .map_err(|error| anyhow::anyhow!(error.message))?;
+    let policy = maintenance_policy(state);
+    let mut schedule = state.maintenance.lock().await;
+    let report = run_due(&mut schedule, &policy, state.now(), |task| {
+        run_task(state, task)
+    })
+    .await;
+    drop(schedule);
+    let failures = report
+        .failures()
+        .map(|(task, error)| format!("{task:?}: {error}"))
+        .collect::<Vec<_>>();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        anyhow::bail!("maintenance failed: {}", failures.join("; "))
     }
-    Ok(())
 }
 
 /// Starts the background tasks of a serving process.

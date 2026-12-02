@@ -8,8 +8,14 @@
 
 // Rule errors are the documented HTTP error responses.
 #![allow(clippy::missing_errors_doc)]
+// The storage traits ask for no `Send` future, because a Workers backend
+// answers over JavaScript values, and the generic functions over them
+// inherit that. The self-hosted backend's futures are `Send` anyway.
+#![allow(clippy::future_not_send)]
 
+pub mod abuse;
 pub mod actions;
+pub mod analytics;
 pub mod audit;
 pub mod auth;
 pub mod clock;
@@ -21,6 +27,7 @@ pub mod flows;
 pub mod founding;
 pub mod keys;
 pub mod log;
+pub mod maintenance;
 pub mod orgs;
 pub mod paper;
 pub mod passkeys;
@@ -29,6 +36,7 @@ pub mod storage;
 pub mod stores;
 pub mod time;
 pub mod users;
+pub mod webhook;
 
 use std::str::FromStr;
 

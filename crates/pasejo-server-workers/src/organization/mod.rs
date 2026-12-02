@@ -37,7 +37,7 @@ use crate::sql::{Connection, Database, Row};
 /// The storage of one organization, over its object's database.
 #[derive(Debug, Clone)]
 pub struct OrganizationDatabase<C> {
-    db: Database<C>,
+    pub(crate) db: Database<C>,
 }
 
 impl<C: Connection> OrganizationDatabase<C> {
