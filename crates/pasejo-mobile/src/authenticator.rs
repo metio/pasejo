@@ -26,6 +26,9 @@ pub struct Creation {
     pub user_name: String,
     pub user_display_name: String,
     pub challenge: String,
+    /// How long the relying party waits for the answer, in milliseconds,
+    /// when the options say.
+    pub timeout: Option<u64>,
 }
 
 /// What request options ask the authenticator for.
@@ -81,6 +84,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
             .to_owned(),
         user_name,
         challenge: text(options, "challenge")?.to_owned(),
+        timeout: options.get("timeout").and_then(Value::as_u64),
     })
 }
 
@@ -252,6 +256,7 @@ mod tests {
             "rp": {"id": "app.pasejo.org", "name": "pasejo"},
             "user": {"id": "BQUF", "name": "Alice", "displayName": "Alice A."},
             "challenge": "Y2hhbGxlbmdl",
+            "timeout": 300_000,
             "pubKeyCredParams": [{"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -7}],
         }});
         assert_eq!(
@@ -262,6 +267,7 @@ mod tests {
                 user_name: "Alice".into(),
                 user_display_name: "Alice A.".into(),
                 challenge: "Y2hhbGxlbmdl".into(),
+                timeout: Some(300_000),
             }
         );
         let mut eddsa_only = options.clone();

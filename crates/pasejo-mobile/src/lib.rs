@@ -25,7 +25,8 @@ mod policy;
 
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
-    Device, Enrollment, OrgInfo, PasskeyClient, PasskeySignUp, ServerInfo, StoreView,
+    Device, Enrollment, OrgInfo, PasskeyClient, PasskeySignUp, PasskeySignUpStart,
+    PendingPasskeySignUp, ServerInfo, StoreView,
 };
 pub use error::{
     FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,

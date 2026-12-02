@@ -73,8 +73,21 @@ pub enum PasskeyRefusal {
     StoreRefuses,
     /// The passkey belongs to another relying party than the server's.
     OtherRelyingParty,
-    /// The server does not accept the passkey or the app's origin.
+    /// The server does not accept the passkey or the app's origin. After
+    /// [`crate::Device::finish_passkey_sign_up`] this also means that no
+    /// account holds the passkey.
     NotAccepted,
+    /// The server refused the registration of a sign-up whose earlier
+    /// answer may have been lost, or that continued in a restored state:
+    /// the account may exist. Signing in with the passkey tells; when that
+    /// is refused too, no account holds it.
+    Unconfirmed,
+    /// No passkey sign-up is in progress.
+    NoSignUp,
+    /// The store does not hold the sign-up's passkey as written, so the
+    /// save was never written or the file was replaced since. The sign-up
+    /// is over and no account exists.
+    NotSaved,
 }
 
 impl From<PasskeyRefusal> for MobileError {
