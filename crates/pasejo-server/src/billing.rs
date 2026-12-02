@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_server_core::billing::paddle::Paddle;
-use pasejo_server_core::billing::{Notification, Provider, Reconciled, Subscription, reconcile};
+use pasejo_server_core::billing::{Notification, Provider, Subscription, Update, reconcile};
 use pasejo_server_core::plans::PlanRecord;
 use pasejo_server_core::storage::Directory;
 use pasejo_server_core::storage::billing::BillingStorage;
@@ -131,14 +131,13 @@ pub async fn receive(
             Some(org) => state.db.plan(org).await?,
             None => None,
         };
-        let (subscription, plan) = match reconcile(
+        let Some(Update { subscription, plan }) = reconcile(
             provider,
             stored.as_ref(),
             current_plan.as_ref(),
             event.clone(),
-        ) {
-            Reconciled::Stale => return Ok(Received::Stale),
-            Reconciled::Updated { subscription, plan } => (subscription, plan),
+        ) else {
+            return Ok(Received::Stale);
         };
         let replaces = stored.as_ref().map(|stored| &stored.stamp);
         if state

@@ -19,10 +19,11 @@ pub fn rfc3339(millis: Millis) -> String {
     )
 }
 
-/// Parses an RFC 3339 timestamp, such as `2024-04-12T10:18:49.621022Z`,
-/// into microseconds since the Unix epoch. Fractions finer than a
-/// microsecond are cut off; times before the epoch and malformed text
-/// answer `None`.
+/// Parses an RFC 3339 timestamp into microseconds since the Unix epoch.
+///
+/// Fractions finer than a microsecond are cut off, as in
+/// `2024-04-12T10:18:49.621022999Z`; times before the epoch and malformed
+/// text answer `None`.
 #[must_use]
 pub fn parse_rfc3339_micros(text: &str) -> Option<u64> {
     let bytes = text.as_bytes();
