@@ -21,3 +21,4 @@ pub mod secrets;
 pub mod server;
 pub mod store_op;
 pub mod stores;
+pub mod systemd_credentials;

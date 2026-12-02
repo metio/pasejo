@@ -502,3 +502,18 @@ policy-show-server = { $policy } = { $value } (enforced by the server)
 policy-history-change = Log entry { $seq } on { $date }, signed by { $signers }:
 policy-history-set =   set { $policy } = { $value } ({ $direction })
 policy-history-unset =   unset { $policy } ({ $direction })
+error-systemd-credential-not-a-socket = Standard input is not a connected unix socket. Run 'pasejo systemd-credential serve' from a socket unit with Accept=yes.
+error-systemd-credential-output-is-connection = Standard output or standard error is the connection itself, so a log line would reach the unit as its credential. Set StandardOutput=journal and StandardError=journal in the service unit.
+error-systemd-credential-unsupported-os = systemd credentials can only be served on Linux.
+error-systemd-credential-address-absent = The peer is not bound to an abstract address, so it is not systemd loading a credential.
+error-systemd-credential-address-malformed = The peer's address '{ $address }' is not the address systemd binds to load a credential.
+error-systemd-credential-peer-unverifiable = Could not verify which unit the peer process runs in.
+error-systemd-credential-peer-user = The peer runs as user { $peer }, not as user { $own }.
+error-systemd-credential-cgroup-not-a-unit = The peer's control group '{ $cgroup }' is not a unit of this user's service manager.
+error-systemd-credential-cgroup-mismatch = The peer asks for a credential of { $unit } but runs in the control group '{ $cgroup }'.
+error-systemd-credential-not-allowed = The credential '{ $credential }' of { $unit } is not in the allowlist.
+error-systemd-credential-ambiguous = The allowlist names the credential '{ $credential }' of { $unit } more than once.
+error-systemd-credential-remote-store = The store '{ $store }' lives on a server; systemd credentials are served from file stores only.
+error-systemd-credential-identity-passphrase-protected = Nobody can type the passphrase of an encrypted identity for a systemd credential. Use an unencrypted or plugin-backed identity for this store.
+error-systemd-credential-write-failed = Could not send the credential '{ $credential }' to { $unit }.
+systemd-credential-released = Sent the credential '{ $credential }' to { $unit }.

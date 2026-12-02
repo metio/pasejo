@@ -502,3 +502,18 @@ policy-show-server = { $policy } = { $value } (appliquée par le serveur)
 policy-history-change = Entrée { $seq } du journal le { $date }, signée par { $signers } :
 policy-history-set =   { $policy } = { $value } définie ({ $direction })
 policy-history-unset =   { $policy } supprimée ({ $direction })
+error-systemd-credential-not-a-socket = L'entrée standard n'est pas un socket unix connecté. Lancez 'pasejo systemd-credential serve' depuis une unité socket avec Accept=yes.
+error-systemd-credential-output-is-connection = La sortie standard ou la sortie d'erreur est la connexion elle-même : une ligne de journal arriverait à l'unité comme identifiant. Définissez StandardOutput=journal et StandardError=journal dans l'unité de service.
+error-systemd-credential-unsupported-os = Les identifiants systemd ne peuvent être servis que sous Linux.
+error-systemd-credential-address-absent = Le pair n'est lié à aucune adresse abstraite ; ce n'est donc pas systemd qui charge un identifiant.
+error-systemd-credential-address-malformed = L'adresse '{ $address }' du pair n'est pas celle que systemd lie pour charger un identifiant.
+error-systemd-credential-peer-unverifiable = Impossible de vérifier dans quelle unité s'exécute le processus du pair.
+error-systemd-credential-peer-user = Le pair s'exécute en tant qu'utilisateur { $peer }, et non en tant qu'utilisateur { $own }.
+error-systemd-credential-cgroup-not-a-unit = Le groupe de contrôle '{ $cgroup }' du pair n'est pas une unité du gestionnaire de services de cet utilisateur.
+error-systemd-credential-cgroup-mismatch = Le pair demande un identifiant de { $unit } mais s'exécute dans le groupe de contrôle '{ $cgroup }'.
+error-systemd-credential-not-allowed = L'identifiant '{ $credential }' de { $unit } ne figure pas dans la liste d'autorisation.
+error-systemd-credential-ambiguous = La liste d'autorisation nomme l'identifiant '{ $credential }' de { $unit } plus d'une fois.
+error-systemd-credential-remote-store = Le magasin '{ $store }' se trouve sur un serveur ; les identifiants systemd ne sont servis qu'à partir de magasins de fichiers.
+error-systemd-credential-identity-passphrase-protected = Personne ne peut saisir la phrase secrète d'une identité chiffrée pour un identifiant systemd. Utilisez une identité non chiffrée ou fournie par un plugin pour ce magasin.
+error-systemd-credential-write-failed = Impossible d'envoyer l'identifiant '{ $credential }' à { $unit }.
+systemd-credential-released = Identifiant '{ $credential }' envoyé à { $unit }.

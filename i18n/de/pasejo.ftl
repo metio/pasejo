@@ -502,3 +502,18 @@ policy-show-server = { $policy } = { $value } (vom Server durchgesetzt)
 policy-history-change = Logeintrag { $seq } am { $date }, signiert von { $signers }:
 policy-history-set =   { $policy } = { $value } gesetzt ({ $direction })
 policy-history-unset =   { $policy } entfernt ({ $direction })
+error-systemd-credential-not-a-socket = Die Standardeingabe ist kein verbundener Unix-Socket. Starte 'pasejo systemd-credential serve' aus einer Socket-Unit mit Accept=yes.
+error-systemd-credential-output-is-connection = Standardausgabe oder Standardfehlerausgabe ist die Verbindung selbst, sodass eine Protokollzeile als Credential bei der Unit ankäme. Setze StandardOutput=journal und StandardError=journal in der Service-Unit.
+error-systemd-credential-unsupported-os = systemd-Credentials können nur unter Linux ausgeliefert werden.
+error-systemd-credential-address-absent = Die Gegenstelle ist an keine abstrakte Adresse gebunden, also lädt dort nicht systemd ein Credential.
+error-systemd-credential-address-malformed = Die Adresse '{ $address }' der Gegenstelle ist nicht die Adresse, die systemd zum Laden eines Credentials bindet.
+error-systemd-credential-peer-unverifiable = Konnte nicht prüfen, in welcher Unit der Prozess der Gegenstelle läuft.
+error-systemd-credential-peer-user = Die Gegenstelle läuft als Benutzer { $peer }, nicht als Benutzer { $own }.
+error-systemd-credential-cgroup-not-a-unit = Die Control Group '{ $cgroup }' der Gegenstelle ist keine Unit des Service-Managers dieses Benutzers.
+error-systemd-credential-cgroup-mismatch = Die Gegenstelle fragt nach einem Credential von { $unit }, läuft aber in der Control Group '{ $cgroup }'.
+error-systemd-credential-not-allowed = Das Credential '{ $credential }' von { $unit } steht nicht in der Freigabeliste.
+error-systemd-credential-ambiguous = Die Freigabeliste nennt das Credential '{ $credential }' von { $unit } mehr als einmal.
+error-systemd-credential-remote-store = Der Store '{ $store }' liegt auf einem Server; systemd-Credentials werden nur aus Datei-Stores ausgeliefert.
+error-systemd-credential-identity-passphrase-protected = Für ein systemd-Credential kann niemand die Passphrase einer verschlüsselten Identität eingeben. Verwende für diesen Store eine unverschlüsselte oder Plugin-gestützte Identität.
+error-systemd-credential-write-failed = Konnte das Credential '{ $credential }' nicht an { $unit } senden.
+systemd-credential-released = Credential '{ $credential }' an { $unit } gesendet.

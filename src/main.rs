@@ -15,6 +15,8 @@ mod recipients;
 mod remote;
 mod secrets;
 mod secretspec;
+#[cfg(target_os = "linux")]
+mod systemd_credentials;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
@@ -83,5 +85,8 @@ fn main() -> Result<()> {
         }
         Commands::Server { command } => commands::server::dispatch(command, configuration),
         Commands::Store { command } => stores::dispatch(command, configuration, cli.offline),
+        Commands::SystemdCredential { command } => {
+            commands::systemd_credentials::dispatch(command, configuration)
+        }
     }
 }

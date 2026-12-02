@@ -155,6 +155,16 @@ fn cli_tests_store() {
     english_test_cases().case("tests/cmd/store/*/*.md");
 }
 
+/// `systemd-credential serve` runs only on Linux, so its cases, in every
+/// language, stay out of the suites the other platforms run.
+#[test]
+#[cfg(target_os = "linux")]
+fn cli_tests_linux() {
+    for lang in ["en", "de", "es", "fr", "it", "ja", "ko", "zh"] {
+        test_cases(lang).case(format!("tests/cmd-linux/{lang}/*.md"));
+    }
+}
+
 #[test]
 #[cfg(not(windows))]
 fn cli_tests_docs() {

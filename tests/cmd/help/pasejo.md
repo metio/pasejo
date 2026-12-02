@@ -5,22 +5,23 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit      Read and verify an organization's audit trail
-  browser    Browser integration
-  config     Manage pasejo configuration
-  exec       Run a command with values from secrets in its environment
-  export     Export passwords
-  hook       Manage hooks
-  identity   Manage identities
-  import     Import passwords
-  org        Manage organizations on a pasejo server
-  otp        Manage one-time passwords
-  provider   Serve secrets to secretspec as its provider (secretspec starts this)
-  recipient  Manage recipients
-  secret     Manage secrets
-  server     Sign in to pasejo servers
-  store      Manage stores
-  help       Print this message or the help of the given subcommand(s)
+  audit               Read and verify an organization's audit trail
+  browser             Browser integration
+  config              Manage pasejo configuration
+  exec                Run a command with values from secrets in its environment
+  export              Export passwords
+  hook                Manage hooks
+  identity            Manage identities
+  import              Import passwords
+  org                 Manage organizations on a pasejo server
+  otp                 Manage one-time passwords
+  provider            Serve secrets to secretspec as its provider (secretspec starts this)
+  recipient           Manage recipients
+  secret              Manage secrets
+  server              Sign in to pasejo servers
+  store               Manage stores
+  systemd-credential  Hand secrets to systemd units as credentials
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -38,22 +39,23 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit      Read and verify an organization's audit trail
-  browser    Browser integration
-  config     Manage pasejo configuration
-  exec       Run a command with values from secrets in its environment
-  export     Export passwords
-  hook       Manage hooks
-  identity   Manage identities
-  import     Import passwords
-  org        Manage organizations on a pasejo server
-  otp        Manage one-time passwords
-  provider   Serve secrets to secretspec as its provider (secretspec starts this)
-  recipient  Manage recipients
-  secret     Manage secrets
-  server     Sign in to pasejo servers
-  store      Manage stores
-  help       Print this message or the help of the given subcommand(s)
+  audit               Read and verify an organization's audit trail
+  browser             Browser integration
+  config              Manage pasejo configuration
+  exec                Run a command with values from secrets in its environment
+  export              Export passwords
+  hook                Manage hooks
+  identity            Manage identities
+  import              Import passwords
+  org                 Manage organizations on a pasejo server
+  otp                 Manage one-time passwords
+  provider            Serve secrets to secretspec as its provider (secretspec starts this)
+  recipient           Manage recipients
+  secret              Manage secrets
+  server              Sign in to pasejo servers
+  store               Manage stores
+  systemd-credential  Hand secrets to systemd units as credentials
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -71,22 +73,23 @@ age-backed password manager for teams
 Usage: pasejo [OPTIONS] <COMMAND>
 
 Commands:
-  audit      Read and verify an organization's audit trail
-  browser    Browser integration
-  config     Manage pasejo configuration
-  exec       Run a command with values from secrets in its environment
-  export     Export passwords
-  hook       Manage hooks
-  identity   Manage identities
-  import     Import passwords
-  org        Manage organizations on a pasejo server
-  otp        Manage one-time passwords
-  provider   Serve secrets to secretspec as its provider (secretspec starts this)
-  recipient  Manage recipients
-  secret     Manage secrets
-  server     Sign in to pasejo servers
-  store      Manage stores
-  help       Print this message or the help of the given subcommand(s)
+  audit               Read and verify an organization's audit trail
+  browser             Browser integration
+  config              Manage pasejo configuration
+  exec                Run a command with values from secrets in its environment
+  export              Export passwords
+  hook                Manage hooks
+  identity            Manage identities
+  import              Import passwords
+  org                 Manage organizations on a pasejo server
+  otp                 Manage one-time passwords
+  provider            Serve secrets to secretspec as its provider (secretspec starts this)
+  recipient           Manage recipients
+  secret              Manage secrets
+  server              Sign in to pasejo servers
+  store               Manage stores
+  systemd-credential  Hand secrets to systemd units as credentials
+  help                Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity

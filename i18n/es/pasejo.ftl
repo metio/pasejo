@@ -502,3 +502,18 @@ policy-show-server = { $policy } = { $value } (aplicada por el servidor)
 policy-history-change = Entrada { $seq } del registro el { $date }, firmada por { $signers }:
 policy-history-set =   { $policy } = { $value } establecida ({ $direction })
 policy-history-unset =   { $policy } eliminada ({ $direction })
+error-systemd-credential-not-a-socket = La entrada estándar no es un socket unix conectado. Ejecuta 'pasejo systemd-credential serve' desde una unidad de socket con Accept=yes.
+error-systemd-credential-output-is-connection = La salida estándar o la salida de error es la propia conexión, así que una línea de registro llegaría a la unidad como su credencial. Configura StandardOutput=journal y StandardError=journal en la unidad de servicio.
+error-systemd-credential-unsupported-os = Las credenciales de systemd solo pueden servirse en Linux.
+error-systemd-credential-address-absent = El otro extremo no está vinculado a una dirección abstracta, así que no es systemd cargando una credencial.
+error-systemd-credential-address-malformed = La dirección '{ $address }' del otro extremo no es la que systemd vincula para cargar una credencial.
+error-systemd-credential-peer-unverifiable = No se pudo verificar en qué unidad se ejecuta el proceso del otro extremo.
+error-systemd-credential-peer-user = El otro extremo se ejecuta como el usuario { $peer }, no como el usuario { $own }.
+error-systemd-credential-cgroup-not-a-unit = El grupo de control '{ $cgroup }' del otro extremo no es una unidad del gestor de servicios de este usuario.
+error-systemd-credential-cgroup-mismatch = El otro extremo pide una credencial de { $unit } pero se ejecuta en el grupo de control '{ $cgroup }'.
+error-systemd-credential-not-allowed = La credencial '{ $credential }' de { $unit } no está en la lista de permitidos.
+error-systemd-credential-ambiguous = La lista de permitidos nombra la credencial '{ $credential }' de { $unit } más de una vez.
+error-systemd-credential-remote-store = El almacén '{ $store }' reside en un servidor; las credenciales de systemd solo se sirven desde almacenes de archivo.
+error-systemd-credential-identity-passphrase-protected = Nadie puede escribir la frase de contraseña de una identidad cifrada para una credencial de systemd. Usa una identidad sin cifrar o respaldada por un plugin para este almacén.
+error-systemd-credential-write-failed = No se pudo enviar la credencial '{ $credential }' a { $unit }.
+systemd-credential-released = Credencial '{ $credential }' enviada a { $unit }.
