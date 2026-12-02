@@ -65,7 +65,7 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    steps: &check-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -330,7 +330,7 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    steps: &build-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -371,6 +371,54 @@ jobs:
           path: target/${{ matrix.target }}/release/pasejo.exe
           if-no-files-found: error
           retention-days: 1
+  # The macOS share of the check and build jobs, in one job on one runner
+  # that Verify does not need: GitHub cancels macOS jobs it cannot place on a
+  # runner, and such a cancellation must not fail Verify or the merge queue,
+  # and every further macOS job of a run is one more chance of it. The job
+  # runs when the change detection selects check or build, so on every
+  # merge-queue run, each half only for its own selection, and a macOS
+  # failure shows on the pull request without blocking it. The check steps
+  # test the workspace on aarch64-apple-darwin as the check job does on its
+  # targets; the build steps build both Apple targets in release mode as the
+  # build job does, x86_64-apple-darwin cross-compiled on the arm64 runner.
+  # One target directory holds all three, so the release builds share their
+  # build scripts and procedural macros, and one cache keeps it.
+  macos:
+    name: macOS
+    needs: changes
+    if: needs.changes.outputs.check == 'true' || needs.changes.outputs.build == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CHECK: ${{ needs.changes.outputs.check }}
+      BUILD: ${{ needs.changes.outputs.build }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
+        with:
+          name: macos
+      - name: Set up Rust Targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Check Code
+        if: env.CHECK == 'true'
+        run: cargo check --workspace --release --target aarch64-apple-darwin
+      - name: Test Code
+        if: env.CHECK == 'true'
+        run: cargo test --workspace --exclude pasejo-server
+      # The yubikey feature links the PCSC framework on macOS.
+      - name: Test the yubikey feature
+        if: env.CHECK == 'true'
+        run: cargo test --features yubikey --bin pasejo
+      - name: Build aarch64-apple-darwin
+        if: env.BUILD == 'true'
+        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build x86_64-apple-darwin
+        if: env.BUILD == 'true'
+        run: cargo build --release --target x86_64-apple-darwin
   # Runs each Windows release binary, built as the release builds it, on a
   # runner of its architecture: file stores, secrets, exec, and the
   # native-messaging host started through the .cmd wrapper that
@@ -487,38 +535,3 @@ jobs:
             | select(.value.result != "skipped" or ($wanted[$job] // "true") != "false")
             | "\(.key)=\(.value.result)"')
           [ -z "$bad" ] || { echo "::error::$bad"; exit 1; }
-  # The macOS entries of the check and build matrices, as jobs of their own
-  # that Verify does not need: GitHub cancels macOS jobs it cannot place on a
-  # runner, and such a cancellation must not fail Verify or the merge queue.
-  # They run whenever the check and build jobs run, so on every merge-queue
-  # run and on each pull request the change detection selects them for, with
-  # the steps of the check and build jobs, so a macOS failure shows on the
-  # pull request without blocking it.
-  check-macos:
-    name: Check ${{ matrix.target }}
-    needs: changes
-    if: needs.changes.outputs.check == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps: *check-steps
-  build-macos:
-    name: Build ${{ matrix.target }}
-    needs: [changes, check, check-macos]
-    if: needs.changes.outputs.build == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps: *build-steps

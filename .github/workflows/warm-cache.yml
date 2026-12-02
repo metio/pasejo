@@ -41,7 +41,7 @@ jobs:
          {"runs-on": "ubuntu-26.04", "project": "web-extension",
           "repository": "metio/pasejo-web-extension", "path": "web-extension"}]
   # The check and build jobs of Verify share the key of a target. The build
-  # job needs the check job, so for the three checked targets the cache holds
+  # job needs the check job, so for the two checked targets the cache holds
   # what the check job built; the other targets hold the release build.
   targets:
     name: Cargo ${{ matrix.target }}
@@ -49,17 +49,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            checked: true
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             checked: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             checked: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
           - target: x86_64-pc-windows-gnu
@@ -100,6 +95,32 @@ jobs:
           TARGET: ${{ matrix.target }}
         shell: bash
         run: cargo build --release --target "${TARGET}"
+  # Verify's macOS job checks, tests and builds both Apple targets in one
+  # target directory, so its cache holds all three.
+  macos:
+    name: Cargo macOS
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        id: cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
+        with:
+          name: macos
+          lookup-only: true
+      - name: Build as the macOS job does
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo check --workspace --release --target aarch64-apple-darwin
+          cargo test --workspace --exclude pasejo-server --no-run
+          cargo test --features yubikey --bin pasejo --no-run
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
   server:
     name: Cargo server
     runs-on: ubuntu-latest
