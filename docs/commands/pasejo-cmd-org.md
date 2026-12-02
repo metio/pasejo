@@ -27,6 +27,7 @@ Commands:
   settings      Change the organization's settings
   stores        List the organization's stores
   team          Manage teams
+  webhook       Manage the webhook the organization's audit events are posted to
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -105,6 +106,14 @@ Device management can tighten the policy of one computer with a TOML file of the
 ## SCIM tokens
 
 `org scim-token create` creates a bearer token for the identity provider's SCIM client, which provisions users and groups at `/scim/v2/<org>` on the server. The token goes to standard output and is shown only this once; the server keeps its hash. `org scim-token list` lists the live tokens by identifier and creation time, and `org scim-token revoke TOKEN` revokes one. Only admins manage SCIM tokens. SCIM changes become pending actions that `org actions --run` applies.
+
+## Webhook
+
+`org webhook set URL` posts the organization's audit events to `URL`, signed with HMAC-SHA256. When the organization has no webhook yet, the server generates its signing secret and pasejo prints it to standard output this once; the server keeps it sealed and never returns it again. Setting another URL later keeps the secret. `org webhook rotate` generates a new secret and prints it once; deliveries are signed with the new secret from then on. `org webhook show` prints the URL and when the webhook was created and its secret generated, and `org webhook remove` removes the webhook and stops its deliveries. Only admins manage the webhook, and each change is recorded in the organization's audit log, naming the URL's host.
+
+A new webhook receives the events recorded from the moment it was set; earlier events stay available through `pasejo audit log`. The webhook receives this organization's events only. Each request is a `POST` with a JSON body `{"chain", "alert", "events"}`, a `pasejo-timestamp` header (milliseconds since the Unix epoch) and a `pasejo-signature` header, `sha256=` followed by the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret. Any 2xx answer accepts the batch; any other answer, including a redirect, is retried with a backoff from one second up to five minutes. Delivery is at least once: a batch whose answer was lost is sent again, and every event carries an `id` (`<chain>:<seq>`) that stays the same across retries, so receivers drop events whose `id` they already have.
+
+On the hosted service, events go out within about a minute of being recorded, since each organization checks for new events once a minute; on a self-hosted server they go out within seconds. A self-hosted server accepts only `https` URLs naming public hosts unless its operator sets `org_webhook_targets = "any"` in `[audit]`; the hosted service accepts only those.
 
 ## Recovery
 

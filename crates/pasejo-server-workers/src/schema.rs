@@ -29,8 +29,8 @@ const MAINTENANCE: &str =
 ///
 /// It holds the membership log and proposals, enrollments and join
 /// requests, stores, objects, wrappings and chain links, the organization's
-/// audit chain, reviews and SCIM provisioning, and the users who act in the
-/// organization as the account objects describe them.
+/// audit chain and webhook, reviews and SCIM provisioning, and the users who
+/// act in the organization as the account objects describe them.
 pub const ORGANIZATION: &[Version] = &[
     (
         1,
@@ -59,6 +59,12 @@ pub const ORGANIZATION: &[Version] = &[
         ],
     ),
     (2, &[MAINTENANCE]),
+    (
+        3,
+        &[
+            "CREATE TABLE org_webhooks (org TEXT PRIMARY KEY, url TEXT NOT NULL, sealed_secret BLOB NOT NULL, created INTEGER NOT NULL, rotated INTEGER NOT NULL)",
+        ],
+    ),
     (
         5,
         &[

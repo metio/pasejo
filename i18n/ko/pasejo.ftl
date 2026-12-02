@@ -300,6 +300,7 @@ browser-log-kind-passkey = 패스키
 
 ## Remote stores
 error-invalid-date = '{ $value }'은(는) YYYY-MM-DD 형식의 날짜가 아닙니다.
+error-invalid-webhook-url = '{ $value }'은(는) http 또는 https URL이 아닙니다.
 error-remote-actions-failed = 대기 중인 작업 일부가 실패했습니다.
 error-remote-bad-request = 서버가 요청을 받아들이지 않았습니다.
 error-remote-checkpoint-key-changed = { $url }의 체크포인트 키가 첫 로그인 때 고정한 키와 다릅니다. 서버가 교체되었을 수 있으니 다시 로그인하기 전에 운영자에게 확인하세요.
@@ -459,6 +460,12 @@ remote-scim-token-created = SCIM 토큰 { $id }을(를) 만들었습니다. 아�
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 유효한 SCIM 토큰이 없습니다.
 remote-scim-token-revoked = SCIM 토큰 { $id }을(를) 폐기했습니다.
+remote-webhook-set = 조직의 웹훅은 { $url }(으)로 전송합니다.
+remote-webhook-secret = 아래에 출력된 서명 비밀을 지금 보관하세요. 다시 표시할 수 없습니다.
+remote-webhook-line = { $url }  생성 { $created }  비밀 생성 { $rotated }
+remote-no-webhook = 조직에 웹훅이 없습니다.
+remote-webhook-removed = 조직의 웹훅을 제거했습니다. 더 이상 이벤트를 보내지 않습니다.
+remote-webhook-rotated = 새 서명 비밀을 생성했으며 아래에 한 번만 출력합니다. 이전 비밀은 더 이상 전송에 서명하지 않습니다.
 remote-review-opened = 저장소 { $store }에 대한 접근 검토 { $review }을(를) 열었습니다. 기한은 { $due }입니다.
 remote-review-line = { $review }  { $store }  { $due }  { $state }
 remote-review-item = - { $principal }  { $role }  { $decision }

@@ -300,6 +300,7 @@ browser-log-kind-passkey = 通行密钥
 
 ## Remote stores
 error-invalid-date = '{ $value }' 不是 YYYY-MM-DD 格式的日期。
+error-invalid-webhook-url = '{ $value }' 不是 http 或 https URL。
 error-remote-actions-failed = 部分待处理操作失败。
 error-remote-bad-request = 服务器未接受该请求。
 error-remote-checkpoint-key-changed = { $url } 的检查点密钥与首次登录时固定的密钥不同。服务器可能已被替换；请在再次登录前询问其运维人员。
@@ -459,6 +460,12 @@ remote-scim-token-created = 已创建 SCIM 令牌 { $id }。它仅在下方显�
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 没有有效的 SCIM 令牌。
 remote-scim-token-revoked = 已吊销 SCIM 令牌 { $id }。
+remote-webhook-set = 组织的 Webhook 发送到 { $url }。
+remote-webhook-secret = 请立即保存下面打印的签名密钥；它无法再次显示。
+remote-webhook-line = { $url }  创建于 { $created }  密钥生成于 { $rotated }
+remote-no-webhook = 该组织没有 Webhook。
+remote-webhook-removed = 已移除组织的 Webhook；不会再向其发送事件。
+remote-webhook-rotated = 已生成新的签名密钥，并在下方仅打印一次；之前的密钥不再为投递签名。
 remote-review-opened = 已为存储 { $store } 开启访问审查 { $review }，截止日期 { $due }。
 remote-review-line = { $review }  { $store }  { $due }  { $state }
 remote-review-item = - { $principal }  { $role }  { $decision }

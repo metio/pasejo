@@ -22,7 +22,7 @@ use pasejo_server_core::audit::retention_cutoff;
 use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
-use crate::api::{audit as audit_api, export, orgs, reviews, stores};
+use crate::api::{audit as audit_api, export, orgs, reviews, stores, webhooks};
 use crate::audit::{self, Event};
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
@@ -105,6 +105,13 @@ pub fn router(state: AppState) -> Router {
             "/orgs/{org}/scim-tokens/{id}",
             delete(orgs::delete_scim_token),
         )
+        .route(
+            "/orgs/{org}/webhook",
+            get(webhooks::get)
+                .put(webhooks::put)
+                .delete(webhooks::delete),
+        )
+        .route("/orgs/{org}/webhook/rotate", post(webhooks::rotate))
         .route("/audit", get(audit_api::server_events))
         .route("/audit/checkpoints", get(audit_api::server_checkpoints))
         .route("/audit/tree", get(audit_api::server_tree))
@@ -410,6 +417,7 @@ pub fn spawn_background(state: &AppState) {
         }
     });
     tokio::spawn(audit::webhook_loop(state.clone()));
+    tokio::spawn(audit::org_webhook_loop(state.clone()));
 }
 
 #[cfg(test)]

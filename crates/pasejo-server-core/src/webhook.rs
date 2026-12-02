@@ -3,6 +3,10 @@
 
 //! Delivery of the audit chains to a webhook.
 //!
+//! The self-hosted server's operator webhook receives every chain; an
+//! organization's own webhook ([`crate::org_webhook`]) receives that
+//! organization's chain.
+//!
 //! Each round sends one batch per chain, signed with HMAC-SHA256 over the
 //! timestamp and the body, and advances the chain's position only after the
 //! webhook accepted the batch. The HTTP client is the caller's: reqwest in
@@ -26,7 +30,7 @@ use crate::audit::is_alert;
 use crate::maintenance::Outcome;
 use crate::storage::AuditStorage;
 
-/// The sink name under which the webhook's positions are stored.
+/// The sink name under which the operator webhook's positions are stored.
 pub const SINK: &str = "webhook";
 
 type HmacSha256 = Hmac<Sha256>;
@@ -89,16 +93,16 @@ pub struct Delivery {
     pub signature: String,
 }
 
-/// Sends a delivery to the webhook.
+/// Sends a delivery to a webhook.
 #[allow(async_fn_in_trait)]
 pub trait Transport {
-    /// Posts `delivery` as `application/json` and answers whether the
-    /// webhook accepted it with a 2xx status.
+    /// Posts `delivery` to `url` as `application/json` and answers whether
+    /// the webhook accepted it with a 2xx status.
     ///
     /// # Errors
     ///
     /// Fails when the request cannot be sent.
-    async fn post(&self, delivery: Delivery) -> anyhow::Result<bool>;
+    async fn post(&self, url: &str, delivery: Delivery) -> anyhow::Result<bool>;
 }
 
 /// What a round of [`deliver`] sent.
@@ -123,8 +127,68 @@ impl Delivered {
     }
 }
 
-/// Delivers at most `batch` events per chain of `storage` and advances
-/// each chain's position after the webhook accepted its batch.
+/// Where a round delivers: the webhook's URL, the secret its requests are
+/// signed with, the sink name its positions are stored under and the most
+/// events of one chain per request.
+#[derive(Debug, Clone, Copy)]
+pub struct Endpoint<'a> {
+    pub url: &'a str,
+    pub secret: &'a [u8],
+    pub sink: &'a str,
+    pub batch: u64,
+}
+
+/// Delivers at most one batch of `chain` to `endpoint` and advances the
+/// chain's position after the webhook accepted it.
+///
+/// # Errors
+///
+/// Fails when the storage does, the request fails, or the webhook refuses
+/// the batch; the position then stays where it was.
+pub async fn deliver_chain<A, T>(
+    storage: &A,
+    transport: &T,
+    endpoint: Endpoint<'_>,
+    chain: &str,
+    now: Millis,
+) -> anyhow::Result<Delivered>
+where
+    A: AuditStorage,
+    T: Transport,
+{
+    let since = storage
+        .sink_position(endpoint.sink, chain)
+        .await?
+        .unwrap_or(0);
+    let events = storage.audit_events(chain, since, endpoint.batch).await?;
+    let Some(last) = events.last().map(|event| event.seq) else {
+        return Ok(Delivered::default());
+    };
+    let body = body(chain, &events)?;
+    let signature = signature(endpoint.secret, now, &body);
+    if !transport
+        .post(
+            endpoint.url,
+            Delivery {
+                body,
+                timestamp: now,
+                signature,
+            },
+        )
+        .await?
+    {
+        anyhow::bail!("the webhook refused the batch of chain {chain}");
+    }
+    storage
+        .set_sink_position(endpoint.sink, chain, last)
+        .await?;
+    Ok(Delivered {
+        events: events.len(),
+        more: events.len() as u64 >= endpoint.batch,
+    })
+}
+
+/// Delivers at most one batch of every chain of `storage` to `endpoint`.
 ///
 /// # Errors
 ///
@@ -133,9 +197,8 @@ impl Delivered {
 pub async fn deliver<A, T>(
     storage: &A,
     transport: &T,
-    secret: &[u8],
-    batch: u64,
-    now: impl Fn() -> Millis,
+    endpoint: Endpoint<'_>,
+    now: Millis,
 ) -> anyhow::Result<Delivered>
 where
     A: AuditStorage,
@@ -143,27 +206,9 @@ where
 {
     let mut delivered = Delivered::default();
     for chain in storage.audit_chains().await? {
-        let since = storage.sink_position(SINK, &chain).await?.unwrap_or(0);
-        let events = storage.audit_events(&chain, since, batch).await?;
-        let Some(last) = events.last().map(|event| event.seq) else {
-            continue;
-        };
-        let body = body(&chain, &events)?;
-        let timestamp = now();
-        let signature = signature(secret, timestamp, &body);
-        if !transport
-            .post(Delivery {
-                body,
-                timestamp,
-                signature,
-            })
-            .await?
-        {
-            anyhow::bail!("the webhook refused the batch of chain {chain}");
-        }
-        storage.set_sink_position(SINK, &chain, last).await?;
-        delivered.events += events.len();
-        delivered.more |= events.len() as u64 >= batch;
+        let round = deliver_chain(storage, transport, endpoint, &chain, now).await?;
+        delivered.events += round.events;
+        delivered.more |= round.more;
     }
     Ok(delivered)
 }

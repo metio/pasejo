@@ -613,6 +613,30 @@ pub struct ScimTokens {
     pub tokens: Vec<ScimTokenInfo>,
 }
 
+/// The body of `PUT /v1/orgs/{org}/webhook`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookTarget {
+    pub url: String,
+}
+
+/// An organization's webhook, without its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookInfo {
+    pub url: String,
+    pub created: Millis,
+    /// When the signing secret was last generated.
+    pub rotated: Millis,
+}
+
+/// The answer to setting a webhook or rotating its secret. `secret` is
+/// present when the server generated one, and it is never answered again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookSecret {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BreakGlassLogin {
     pub username: String,

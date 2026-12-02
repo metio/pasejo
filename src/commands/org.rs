@@ -21,7 +21,7 @@ use crate::models::cli::{
     ApprovalArg, OrgActionsArgs, OrgApproveArgs, OrgCommands, OrgCosignArgs, OrgCreateArgs,
     OrgJoinArgs, OrgRecoveryCommands, OrgReviewCommands, OrgReviewDecideArgs, OrgReviewOpenArgs,
     OrgRevokeArgs, OrgRoleArg, OrgRoleArgs, OrgScimTokenCommands, OrgSettingsArgs, OrgTeamCommands,
-    ReviewDecisionArg,
+    OrgWebhookCommands, ReviewDecisionArg,
 };
 use crate::models::configuration::{Configuration, OrgRegistration};
 use crate::remote::connect::{self, Remote, parse_id};
@@ -61,6 +61,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Revoke(args) => revoke(configuration, args),
         OrgCommands::Role(args) => role(configuration, args),
         OrgCommands::ScimToken { command } => scim_token(configuration, command),
+        OrgCommands::Webhook { command } => webhook(configuration, command),
         OrgCommands::Settings(args) => settings(configuration, args),
         OrgCommands::Stores(args) => {
             crate::commands::remote_stores::list(configuration, args.org.as_deref())
@@ -844,6 +845,62 @@ fn scim_token(configuration: &Configuration, command: &OrgScimTokenCommands) -> 
                 .revoke_scim_token(context.id(), id)
                 .localized()?;
             i18n::remote_scim_token_revoked(&args.token);
+        }
+    }
+    Ok(())
+}
+
+fn webhook(configuration: &Configuration, command: &OrgWebhookCommands) -> Result<()> {
+    match command {
+        OrgWebhookCommands::Set(args) => {
+            let context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
+            let set = context
+                .remote
+                .client
+                .set_org_webhook(context.id(), &args.url)
+                .localized()?;
+            i18n::remote_webhook_set(&set.url);
+            if let Some(secret) = set.secret {
+                i18n::remote_webhook_secret();
+                println!("{secret}");
+            }
+        }
+        OrgWebhookCommands::Show(args) => {
+            let context = OrgContext::open(configuration, args.org.as_deref())?;
+            match context
+                .remote
+                .client
+                .org_webhook(context.id())
+                .localized()?
+            {
+                Some(webhook) => i18n::remote_webhook_line(
+                    &webhook.url,
+                    &crate::commands::audit::rfc3339(webhook.created),
+                    &crate::commands::audit::rfc3339(webhook.rotated),
+                ),
+                None => i18n::remote_no_webhook(),
+            }
+        }
+        OrgWebhookCommands::Rotate(args) => {
+            let context = OrgContext::open(configuration, args.org.as_deref())?;
+            let rotated = context
+                .remote
+                .client
+                .rotate_org_webhook(context.id())
+                .localized()?;
+            i18n::remote_webhook_rotated();
+            if let Some(secret) = rotated.secret {
+                println!("{secret}");
+            }
+        }
+        OrgWebhookCommands::Remove(args) => {
+            let context = OrgContext::open(configuration, args.org.as_deref())?;
+            context
+                .remote
+                .client
+                .remove_org_webhook(context.id())
+                .localized()?;
+            i18n::remote_webhook_removed();
         }
     }
     Ok(())

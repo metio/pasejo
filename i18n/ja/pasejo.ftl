@@ -300,6 +300,7 @@ browser-log-kind-passkey = パスキー
 
 ## Remote stores
 error-invalid-date = '{ $value }' は YYYY-MM-DD 形式の日付ではありません。
+error-invalid-webhook-url = '{ $value }' は http または https の URL ではありません。
 error-remote-actions-failed = 保留中のアクションの一部が失敗しました。
 error-remote-bad-request = サーバーはリクエストを受け付けませんでした。
 error-remote-checkpoint-key-changed = { $url } のチェックポイント鍵が初回サインイン時に固定したものと異なります。サーバーが置き換えられた可能性があります。再度サインインする前に運用者に確認してください。
@@ -459,6 +460,12 @@ remote-scim-token-created = SCIM トークン { $id } を作成しました。�
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 有効な SCIM トークンはありません。
 remote-scim-token-revoked = SCIM トークン { $id } を失効させました。
+remote-webhook-set = 組織の Webhook は { $url } に送信します。
+remote-webhook-secret = 下に表示される署名シークレットを今すぐ保管してください。再表示はできません。
+remote-webhook-line = { $url }  作成 { $created }  シークレット生成 { $rotated }
+remote-no-webhook = 組織には Webhook がありません。
+remote-webhook-removed = 組織の Webhook を削除しました。今後イベントは送信されません。
+remote-webhook-rotated = 新しい署名シークレットを生成し、下に一度だけ表示します。以前のシークレットは配信に署名しなくなります。
 remote-review-opened = ストア { $store } のアクセスレビュー { $review } を開始しました。期限は { $due } です。
 remote-review-line = { $review }  { $store }  { $due }  { $state }
 remote-review-item = - { $principal }  { $role }  { $decision }

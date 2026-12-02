@@ -149,7 +149,12 @@ pub struct Audit {
     pub retention_days: Option<u64>,
     #[serde(default)]
     pub stdout: bool,
+    /// The operator's webhook, which receives every chain.
     pub webhook: Option<Webhook>,
+    /// Which URLs organization admins may point their organization's
+    /// webhook at: `public` (https to public hosts) or `any`.
+    #[serde(default)]
+    pub org_webhook_targets: pasejo_server_core::org_webhook::Targets,
 }
 
 impl Default for Audit {
@@ -161,6 +166,7 @@ impl Default for Audit {
             retention_days: None,
             stdout: false,
             webhook: None,
+            org_webhook_targets: pasejo_server_core::org_webhook::Targets::default(),
         }
     }
 }

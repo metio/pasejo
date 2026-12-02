@@ -8,22 +8,25 @@
 //! to the schedule's next time. An alarm runs the due tasks through
 //! [`run_due`], which never fails, saves the schedule and answers the time
 //! the next alarm has to fire. The functions here take the time, the
-//! checkpoint key and the webhook as arguments, so the tests drive them
-//! with a clock and a transport of their own; the Worker passes
-//! `Date.now()`, the key from its secret and a webhook over `fetch`.
+//! server's keys and the webhook transport as arguments, so the tests drive
+//! them with a clock and a transport of their own; the Worker passes
+//! `Date.now()`, the keys derived from its secret and `fetch`.
 
 use ed25519_dalek::SigningKey;
 use pasejo_protocol::{Hash, Id, Millis};
 use pasejo_server_core::audit::{
     Sealer, chain_org, checkpoint_chain, prune_chains, retention_cutoff,
 };
+use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::catch_up;
 use pasejo_server_core::maintenance::{
     DAY, MINUTE, Outcome, Policy, Report, Schedule, Task, run_due,
 };
-use pasejo_server_core::storage::{AccountStorage, AuditStorage, ExpiryCutoffs, LogStorage};
-use pasejo_server_core::webhook::{self, Transport};
-use zeroize::Zeroizing;
+use pasejo_server_core::org_webhook::{self, Targets};
+use pasejo_server_core::storage::{
+    AccountStorage, AuditStorage, ExpiryCutoffs, LogStorage, WebhookStorage,
+};
+use pasejo_server_core::webhook::{Delivered, Transport};
 
 use crate::params;
 use crate::sql::{Connection, Database};
@@ -85,45 +88,6 @@ impl Settings {
 /// audit events. A round that fills a batch runs again at once.
 pub const WEBHOOK_INTERVAL: Millis = MINUTE;
 
-/// How many events of one chain a webhook request carries by default, as
-/// in the self-hosted server.
-pub const WEBHOOK_BATCH: u64 = 100;
-
-/// Where an organization object delivers its audit events: the request to
-/// the webhook, the HMAC key requests are signed with and the most events
-/// of one chain per request.
-pub struct Webhook<T> {
-    pub transport: T,
-    pub secret: Zeroizing<Vec<u8>>,
-    pub batch: u64,
-}
-
-impl<T> Webhook<T> {
-    /// The webhook from the Worker's secret and the optional batch size.
-    /// The secret is used without surrounding whitespace, as the
-    /// self-hosted server reads its secret file.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the secret is empty or the batch is not a positive whole
-    /// number.
-    pub fn from_vars(transport: T, secret: &str, batch: Option<&str>) -> anyhow::Result<Self> {
-        let secret = secret.trim();
-        if secret.is_empty() {
-            anyhow::bail!("the webhook secret is empty");
-        }
-        let batch = match batch {
-            Some(text) => positive("the webhook batch", text)?,
-            None => WEBHOOK_BATCH,
-        };
-        Ok(Self {
-            transport,
-            secret: Zeroizing::new(secret.as_bytes().to_vec()),
-            batch,
-        })
-    }
-}
-
 /// The schedule stored in `db`, or an empty one.
 fn load(db: &Database<impl Connection>) -> anyhow::Result<Schedule> {
     db.optional("SELECT schedule FROM maintenance WHERE id = 1", &[])?
@@ -137,9 +101,11 @@ fn save(db: &Database<impl Connection>, schedule: &Schedule) -> anyhow::Result<(
     )
 }
 
-/// The tasks of an organization object. Without a checkpoint key the
-/// object writes no checkpoints, without a retention period it prunes
-/// nothing, and without a webhook it delivers nothing.
+/// The tasks of an organization object.
+///
+/// Without the server's keys the object writes no checkpoints, without a
+/// retention period it prunes nothing, and without a webhook, or without
+/// the keys that open its secret, it delivers nothing.
 #[must_use]
 pub fn organization_policy(settings: &Settings, signs: bool, delivers: bool) -> Policy {
     let mut policy = Policy::default();
@@ -182,6 +148,37 @@ impl<C: Connection> OrganizationDatabase<C> {
         Ok(Some(catch_up(org, None, entries)?.head()))
     }
 
+    /// Whether the organization has a webhook.
+    fn has_webhook(&self) -> anyhow::Result<bool> {
+        self.db.exists("SELECT 1 FROM org_webhooks", &[])
+    }
+
+    /// Delivers a batch of each organization's chain to its webhook. Hosted
+    /// webhooks may only name public `https` hosts.
+    async fn deliver_webhooks<T: Transport>(
+        &self,
+        transport: &T,
+        keys: &ServerKeys,
+        now: Millis,
+    ) -> anyhow::Result<Delivered> {
+        let mut delivered = Delivered::default();
+        for (org, _) in self.org_webhooks().await? {
+            let round = org_webhook::deliver(
+                self,
+                transport,
+                &keys.webhooks,
+                org,
+                org_webhook::BATCH,
+                Targets::Public,
+                now,
+            )
+            .await?;
+            delivered.events += round.events;
+            delivered.more |= round.more;
+        }
+        Ok(delivered)
+    }
+
     async fn checkpoint_due(
         &self,
         settings: &Settings,
@@ -215,27 +212,21 @@ impl<C: Connection> OrganizationDatabase<C> {
     pub async fn alarm<T: Transport>(
         &self,
         settings: &Settings,
-        key: Option<&SigningKey>,
-        webhook: Option<&Webhook<T>>,
+        keys: Option<&ServerKeys>,
+        transport: &T,
         now: Millis,
     ) -> anyhow::Result<(Report, Option<Millis>)> {
-        let policy = organization_policy(settings, key.is_some(), webhook.is_some());
+        let delivers = keys.is_some() && self.has_webhook()?;
+        let policy = organization_policy(settings, keys.is_some(), delivers);
         let mut schedule = self.schedule()?;
         let report = run_due(&mut schedule, &policy, now, |task| async move {
-            match (task, key) {
-                (Task::Checkpoint, Some(key)) => self.checkpoint_due(settings, key, now).await,
-                (Task::Webhook, _) => match webhook {
-                    Some(webhook) => Ok(webhook::deliver(
-                        self,
-                        &webhook.transport,
-                        &webhook.secret,
-                        webhook.batch,
-                        || now,
-                    )
-                    .await?
-                    .outcome()),
-                    None => Ok(Outcome::Done),
-                },
+            match (task, keys) {
+                (Task::Checkpoint, Some(keys)) => {
+                    self.checkpoint_due(settings, &keys.checkpoint, now).await
+                }
+                (Task::Webhook, Some(keys)) => {
+                    Ok(self.deliver_webhooks(transport, keys, now).await?.outcome())
+                }
                 (Task::Retention, _) => {
                     if let Some(days) = settings.retention_days {
                         prune_chains(self, retention_cutoff(now, days)).await?;
@@ -250,18 +241,18 @@ impl<C: Connection> OrganizationDatabase<C> {
         Ok((report, schedule.next()))
     }
 
-    /// The time the alarm has to fire for the schedule as `settings` and
-    /// the presence of a key and a webhook would run it, without running
-    /// anything.
+    /// The time the alarm has to fire for the schedule as `settings`, the
+    /// presence of the server's keys and the stored webhook would run it,
+    /// without running anything.
     pub fn wanted_alarm(
         &self,
         settings: &Settings,
-        signs: bool,
-        delivers: bool,
+        keyed: bool,
         now: Millis,
     ) -> anyhow::Result<Option<Millis>> {
+        let delivers = keyed && self.has_webhook()?;
         let mut schedule = self.schedule()?;
-        schedule.reconcile(&organization_policy(settings, signs, delivers), now);
+        schedule.reconcile(&organization_policy(settings, keyed, delivers), now);
         Ok(schedule.next())
     }
 }
@@ -336,45 +327,54 @@ mod tests {
 
     const T0: Millis = 1_800_000_000_000;
 
-    /// A webhook receiver that keeps every request and accepts them while
-    /// `accept` is set.
+    /// A webhook receiver that keeps every request with its URL and
+    /// accepts them unless `refuse` is set.
+    #[derive(Default)]
     struct Receiver {
-        requests: RefCell<Vec<Delivery>>,
-        accept: Cell<bool>,
+        requests: RefCell<Vec<(String, Delivery)>>,
+        refuse: Cell<bool>,
     }
 
     impl Transport for Receiver {
-        async fn post(&self, delivery: Delivery) -> anyhow::Result<bool> {
-            self.requests.borrow_mut().push(delivery);
-            Ok(self.accept.get())
+        async fn post(&self, url: &str, delivery: Delivery) -> anyhow::Result<bool> {
+            self.requests.borrow_mut().push((url.to_owned(), delivery));
+            Ok(!self.refuse.get())
         }
     }
 
-    const NO_WEBHOOK: Option<&Webhook<Receiver>> = None;
+    const URL: &str = "https://hooks.example.com/pasejo";
 
-    fn webhook(batch: u64) -> Webhook<Receiver> {
-        Webhook {
-            transport: Receiver {
-                requests: RefCell::new(Vec::new()),
-                accept: Cell::new(true),
-            },
-            secret: Zeroizing::new(b"s3cret".to_vec()),
-            batch,
-        }
+    fn keys() -> ServerKeys {
+        ServerKeys::derive(&[9; 32])
+    }
+
+    /// Configures the organization's webhook and answers its secret.
+    fn configure(db: &OrganizationDatabase<Memory>, org: Id) -> String {
+        ready(org_webhook::set(
+            db,
+            &keys().webhooks,
+            org,
+            URL.to_owned(),
+            T0,
+        ))
+        .unwrap()
+        .unwrap()
+        .as_str()
+        .to_owned()
     }
 
     /// The event ids of every request the receiver got, after checking
-    /// each request's signature.
-    fn received(webhook: &Webhook<Receiver>) -> Vec<Vec<String>> {
-        webhook
-            .transport
+    /// each request's URL and signature.
+    fn received(receiver: &Receiver, secret: &str) -> Vec<Vec<String>> {
+        receiver
             .requests
             .borrow()
             .iter()
-            .map(|delivery| {
+            .map(|(url, delivery)| {
+                assert_eq!(url, URL);
                 assert_eq!(
                     delivery.signature,
-                    signature(b"s3cret", delivery.timestamp, &delivery.body)
+                    signature(secret.as_bytes(), delivery.timestamp, &delivery.body)
                 );
                 let body: serde_json::Value = serde_json::from_slice(&delivery.body).unwrap();
                 body["events"]
@@ -460,14 +460,20 @@ mod tests {
         record(&db, org, &key, T0);
 
         // A chain is due one interval after its first event.
-        let (report, next) = ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0)).unwrap();
+        let (report, next) =
+            ready(db.alarm(&settings, Some(&keys()), &Receiver::default(), T0)).unwrap();
         assert_eq!(report.ran.len(), 1);
         assert_eq!(report.failures().count(), 0);
         assert_eq!(next, Some(T0 + 60 * MINUTE));
         assert!(checkpoints(&db, org).is_empty());
 
-        let (_, next) =
-            ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0 + 60 * MINUTE)).unwrap();
+        let (_, next) = ready(db.alarm(
+            &settings,
+            Some(&keys()),
+            &Receiver::default(),
+            T0 + 60 * MINUTE,
+        ))
+        .unwrap();
         assert_eq!(next, Some(T0 + 120 * MINUTE));
         let written = checkpoints(&db, org);
         assert_eq!(written.len(), 1);
@@ -477,14 +483,31 @@ mod tests {
 
         record(&db, org, &key, T0 + 61 * MINUTE);
         // Before the alarm is due nothing runs.
-        let (report, _) =
-            ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0 + 90 * MINUTE)).unwrap();
+        let (report, _) = ready(db.alarm(
+            &settings,
+            Some(&keys()),
+            &Receiver::default(),
+            T0 + 90 * MINUTE,
+        ))
+        .unwrap();
         assert!(report.ran.is_empty());
-        ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0 + 120 * MINUTE)).unwrap();
+        ready(db.alarm(
+            &settings,
+            Some(&keys()),
+            &Receiver::default(),
+            T0 + 120 * MINUTE,
+        ))
+        .unwrap();
         assert_eq!(checkpoints(&db, org).len(), 2);
 
         // No new events, no new checkpoint.
-        ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0 + 180 * MINUTE)).unwrap();
+        ready(db.alarm(
+            &settings,
+            Some(&keys()),
+            &Receiver::default(),
+            T0 + 180 * MINUTE,
+        ))
+        .unwrap();
         assert_eq!(checkpoints(&db, org).len(), 2);
     }
 
@@ -493,13 +516,13 @@ mod tests {
         let key = SigningKey::generate(&mut OsRng);
         let (db, org) = founded(&key);
         record(&db, org, &key, T0);
-        let (report, next) = ready(db.alarm(&Settings::default(), None, NO_WEBHOOK, T0)).unwrap();
+        let (report, next) =
+            ready(db.alarm(&Settings::default(), None, &Receiver::default(), T0)).unwrap();
         assert!(report.ran.is_empty());
         assert_eq!(next, None);
         assert!(checkpoints(&db, org).is_empty());
         assert_eq!(
-            db.wanted_alarm(&Settings::default(), false, false, T0)
-                .unwrap(),
+            db.wanted_alarm(&Settings::default(), false, T0).unwrap(),
             None
         );
     }
@@ -514,7 +537,13 @@ mod tests {
         };
         record(&db, org, &key, T0);
         record(&db, org, &key, T0 + 1);
-        ready(db.alarm(&settings, Some(&key), NO_WEBHOOK, T0 + 60 * MINUTE)).unwrap();
+        ready(db.alarm(
+            &settings,
+            Some(&keys()),
+            &Receiver::default(),
+            T0 + 60 * MINUTE,
+        ))
+        .unwrap();
         assert_eq!(checkpoints(&db, org).len(), 1);
         record(&db, org, &key, T0 + 61 * MINUTE);
         let before = ready(db.audit_events(&org.to_string(), 0, 100))
@@ -526,8 +555,8 @@ mod tests {
         // it stays, so the chain verifies from that checkpoint.
         let (report, _) = ready(db.alarm(
             &settings,
-            Some(&key),
-            NO_WEBHOOK,
+            Some(&keys()),
+            &Receiver::default(),
             T0 + 61 * MINUTE + 2 * DAY,
         ))
         .unwrap();
@@ -549,13 +578,29 @@ mod tests {
             .run("UPDATE log_entries SET envelope = '{}'", &[])
             .unwrap();
         let due = T0 + 60 * MINUTE;
-        ready(db.alarm(&Settings::default(), Some(&key), NO_WEBHOOK, T0)).unwrap();
-        let (report, next) =
-            ready(db.alarm(&Settings::default(), Some(&key), NO_WEBHOOK, due)).unwrap();
+        ready(db.alarm(
+            &Settings::default(),
+            Some(&keys()),
+            &Receiver::default(),
+            T0,
+        ))
+        .unwrap();
+        let (report, next) = ready(db.alarm(
+            &Settings::default(),
+            Some(&keys()),
+            &Receiver::default(),
+            due,
+        ))
+        .unwrap();
         assert_eq!(report.failures().count(), 1);
         assert_eq!(next, Some(due + 1_000));
-        let (_, next) =
-            ready(db.alarm(&Settings::default(), Some(&key), NO_WEBHOOK, due + 1_000)).unwrap();
+        let (_, next) = ready(db.alarm(
+            &Settings::default(),
+            Some(&keys()),
+            &Receiver::default(),
+            due + 1_000,
+        ))
+        .unwrap();
         assert_eq!(next, Some(due + 1_000 + 2_000));
         assert_eq!(
             db.schedule()
@@ -598,64 +643,60 @@ mod tests {
     }
 
     #[test]
-    fn alarms_deliver_signed_batches_and_run_again_while_a_batch_is_full() {
+    fn alarms_deliver_the_organization_chain_and_run_again_while_a_batch_is_full() {
         let key = SigningKey::generate(&mut OsRng);
         let (db, org) = founded(&key);
-        for offset in 0..3 {
-            record(&db, org, &key, T0 + offset);
+        record(&db, org, &key, T0);
+        let secret = configure(&db, org);
+        let count = org_webhook::BATCH + 1;
+        for offset in 0..count {
+            record(&db, org, &key, T0 + 1 + offset);
         }
-        let webhook = webhook(2);
+        let receiver = Receiver::default();
         let settings = Settings::default();
+        let now = T0 + 1_000;
 
-        let (report, next) = ready(db.alarm(&settings, None, Some(&webhook), T0 + 10)).unwrap();
+        let (report, next) = ready(db.alarm(&settings, Some(&keys()), &receiver, now)).unwrap();
         assert_eq!(report.failures().count(), 0);
-        assert_eq!(next, Some(T0 + 10), "a full batch runs again at once");
-        let (_, next) = ready(db.alarm(&settings, None, Some(&webhook), T0 + 10)).unwrap();
-        assert_eq!(next, Some(T0 + 10 + WEBHOOK_INTERVAL));
-        assert_eq!(
-            received(&webhook),
-            vec![
-                vec![format!("{org}:1"), format!("{org}:2")],
-                vec![format!("{org}:3")],
-            ]
-        );
-        assert_eq!(
-            ready(db.sink_position(webhook::SINK, &org.to_string())).unwrap(),
-            Some(3)
-        );
+        assert_eq!(next, Some(now), "a full batch runs again at once");
+        let (_, next) = ready(db.alarm(&settings, Some(&keys()), &receiver, now)).unwrap();
+        assert_eq!(next, Some(now + WEBHOOK_INTERVAL));
+        // The event recorded before the webhook existed is not sent.
+        let ids: Vec<String> = received(&receiver, &secret).concat();
+        let expected: Vec<String> = (2..=count + 1).map(|seq| format!("{org}:{seq}")).collect();
+        assert_eq!(ids, expected);
+        assert_eq!(receiver.requests.borrow().len(), 2);
 
         // Nothing new: the round sends nothing.
-        ready(db.alarm(&settings, None, Some(&webhook), T0 + 10 + WEBHOOK_INTERVAL)).unwrap();
-        assert_eq!(webhook.transport.requests.borrow().len(), 2);
+        ready(db.alarm(&settings, Some(&keys()), &receiver, now + WEBHOOK_INTERVAL)).unwrap();
+        assert_eq!(receiver.requests.borrow().len(), 2);
     }
 
     #[test]
     fn a_refused_batch_backs_off_and_is_sent_again_with_the_same_ids() {
         let key = SigningKey::generate(&mut OsRng);
         let (db, org) = founded(&key);
+        let secret = configure(&db, org);
         record(&db, org, &key, T0);
-        let webhook = webhook(WEBHOOK_BATCH);
-        webhook.transport.accept.set(false);
+        let receiver = Receiver::default();
+        receiver.refuse.set(true);
         let settings = Settings::default();
 
-        let (report, next) = ready(db.alarm(&settings, None, Some(&webhook), T0)).unwrap();
+        let (report, next) = ready(db.alarm(&settings, Some(&keys()), &receiver, T0)).unwrap();
         assert_eq!(report.failures().count(), 1);
         assert_eq!(next, Some(T0 + 1_000));
-        let (_, next) = ready(db.alarm(&settings, None, Some(&webhook), T0 + 1_000)).unwrap();
+        let (_, next) = ready(db.alarm(&settings, Some(&keys()), &receiver, T0 + 1_000)).unwrap();
         assert_eq!(next, Some(T0 + 1_000 + 2_000));
-        assert_eq!(
-            ready(db.sink_position(webhook::SINK, &org.to_string())).unwrap(),
-            None
-        );
 
-        webhook.transport.accept.set(true);
+        receiver.refuse.set(false);
         record(&db, org, &key, T0 + 2_000);
-        let (report, next) = ready(db.alarm(&settings, None, Some(&webhook), T0 + 3_000)).unwrap();
+        let (report, next) =
+            ready(db.alarm(&settings, Some(&keys()), &receiver, T0 + 3_000)).unwrap();
         assert_eq!(report.failures().count(), 0);
         assert_eq!(next, Some(T0 + 3_000 + WEBHOOK_INTERVAL));
         let first = format!("{org}:1");
         assert_eq!(
-            received(&webhook),
+            received(&receiver, &secret),
             vec![
                 vec![first.clone()],
                 vec![first.clone()],
@@ -669,33 +710,44 @@ mod tests {
     }
 
     #[test]
-    fn a_webhook_alone_wants_an_alarm() {
+    fn a_removed_or_local_webhook_sends_nothing() {
         let key = SigningKey::generate(&mut OsRng);
-        let (db, _) = founded(&key);
-        let settings = Settings::default();
-        assert_eq!(db.wanted_alarm(&settings, false, false, T0).unwrap(), None);
+        let (db, org) = founded(&key);
+        configure(&db, org);
+        let mut stored = ready(db.org_webhook(org)).unwrap().unwrap();
+        stored.url = "https://10.0.0.1/hook".to_owned();
+        assert!(!ready(db.put_org_webhook(org, &stored)).unwrap());
+        record(&db, org, &key, T0);
+        let receiver = Receiver::default();
+        let (report, _) =
+            ready(db.alarm(&Settings::default(), Some(&keys()), &receiver, T0)).unwrap();
         assert_eq!(
-            db.wanted_alarm(&settings, false, true, T0).unwrap(),
-            Some(T0)
+            report.failures().count(),
+            1,
+            "a stored local URL is refused"
         );
+        assert!(receiver.requests.borrow().is_empty());
+
+        assert!(ready(db.delete_org_webhook(org)).unwrap());
+        assert!(!ready(db.delete_org_webhook(org)).unwrap());
+        assert_eq!(
+            ready(db.sink_position(org_webhook::SINK, &org.to_string())).unwrap(),
+            None
+        );
+        let (report, _) =
+            ready(db.alarm(&Settings::default(), Some(&keys()), &receiver, T0 + DAY)).unwrap();
+        assert!(report.ran.iter().all(|(task, _)| *task != Task::Webhook));
+        assert!(receiver.requests.borrow().is_empty());
     }
 
     #[test]
-    fn webhooks_read_their_secret_and_batch() {
-        let webhook = Webhook::from_vars((), " s3cret\n", None).unwrap();
-        assert_eq!(webhook.secret.as_slice(), b"s3cret");
-        assert_eq!(webhook.batch, WEBHOOK_BATCH);
-        assert_eq!(
-            Webhook::from_vars((), "s3cret", Some("25")).unwrap().batch,
-            25
-        );
-        assert!(Webhook::from_vars((), " ", None).is_err());
-        for bad in ["0", "-1", "many"] {
-            assert!(
-                Webhook::from_vars((), "s3cret", Some(bad)).is_err(),
-                "{bad}"
-            );
-        }
+    fn a_webhook_wants_an_alarm_only_with_the_keys_to_sign() {
+        let key = SigningKey::generate(&mut OsRng);
+        let (db, org) = founded(&key);
+        let settings = Settings::default();
+        configure(&db, org);
+        assert_eq!(db.wanted_alarm(&settings, false, T0).unwrap(), None);
+        assert_eq!(db.wanted_alarm(&settings, true, T0).unwrap(), Some(T0));
     }
 
     #[test]

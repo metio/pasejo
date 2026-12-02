@@ -30,6 +30,7 @@ sha2 = { version = "0.10.9" }
 sqlx = { version = "0.8.6", default-features = false, optional = true }
 thiserror = { version = "2.0.17" }
 tracing = { version = "0.1.41" }
+url = { version = "2.5.4" }
 webauthn_rp = { version = "0.3.0", default-features = false, features = ["bin", "serde_relaxed", "serializable_server_state"] }
 zeroize = { version = "1.8.2" }
 

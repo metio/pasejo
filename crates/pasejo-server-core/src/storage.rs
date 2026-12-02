@@ -16,6 +16,7 @@ mod members;
 pub mod passkeys;
 mod reviews;
 mod scim;
+mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +35,7 @@ pub use self::log::{LogStorage, NewOrg};
 pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
+pub use self::webhooks::{StoredWebhook, WebhookStorage};
 use crate::auth::{SessionKind, SessionRecord};
 use crate::error::ApiError;
 use crate::flows::DeviceGrant;

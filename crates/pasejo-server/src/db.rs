@@ -29,6 +29,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/sqlite/0005_founding_grants.sql"),
     ),
     (7, include_str!("../migrations/sqlite/0007_audit_tree.sql")),
+    (
+        9,
+        include_str!("../migrations/sqlite/0009_org_webhooks.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -48,6 +52,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (
         7,
         include_str!("../migrations/postgres/0007_audit_tree.sql"),
+    ),
+    (
+        9,
+        include_str!("../migrations/postgres/0009_org_webhooks.sql"),
     ),
 ];
 

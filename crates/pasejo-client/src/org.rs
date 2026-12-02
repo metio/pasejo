@@ -8,7 +8,7 @@ use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Action, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
     Enrollments, LogPage, OrgSummary, Proposal, Proposals, ScimTokenCreated, ScimTokenInfo,
-    ScimTokens, UserSummary, Users,
+    ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
 };
 use pasejo_protocol::encoding::{Fixed, Hash};
 use pasejo_protocol::envelope::{Context, Signature, try_sign};
@@ -289,6 +289,54 @@ impl Client {
             &format!("/v1/orgs/{org}/scim-tokens/{token}"),
             None,
         )
+    }
+
+    /// The organization's webhook, or `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins.
+    pub fn org_webhook(&self, org: Id) -> Result<Option<WebhookInfo>> {
+        match self.get::<WebhookInfo>(&format!("/v1/orgs/{org}/webhook")) {
+            Ok(webhook) => Ok(Some(webhook)),
+            Err(error) if error.is(pasejo_protocol::api::ErrorCode::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Points the organization's webhook at `url`. The answer carries the
+    /// signing secret when the server generated one, which happens once,
+    /// when the webhook is created.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins or URLs the server does not allow.
+    pub fn set_org_webhook(&self, org: Id, url: &str) -> Result<WebhookSecret> {
+        self.call(
+            "PUT",
+            &format!("/v1/orgs/{org}/webhook"),
+            &WebhookTarget {
+                url: url.to_owned(),
+            },
+        )
+    }
+
+    /// Replaces the webhook's signing secret and answers the new one.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins or when the organization has no webhook.
+    pub fn rotate_org_webhook(&self, org: Id) -> Result<WebhookSecret> {
+        self.call("POST", &format!("/v1/orgs/{org}/webhook/rotate"), &())
+    }
+
+    /// Removes the organization's webhook, which stops its deliveries.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins or when the organization has no webhook.
+    pub fn remove_org_webhook(&self, org: Id) -> Result<()> {
+        self.call_empty::<()>("DELETE", &format!("/v1/orgs/{org}/webhook"), None)
     }
 }
 

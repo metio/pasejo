@@ -16,7 +16,9 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use common::{Harness, Options};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{AuditPage, Checkpoints, Cosign, ServerInfo};
+use pasejo_protocol::api::{
+    AuditPage, Checkpoints, Cosign, ServerInfo, WebhookInfo, WebhookSecret, WebhookTarget,
+};
 use pasejo_protocol::checkpoint::verify_chain;
 use pasejo_protocol::encoding::{Fixed, Hash};
 use pasejo_protocol::envelope::{Context, Signature, sign};
@@ -617,4 +619,178 @@ async fn break_glass_logins_raise_a_webhook_alert() {
     let body: Value = serde_json::from_slice(&received.lock().unwrap().requests[0].1).unwrap();
     assert_eq!(body["alert"], true);
     assert_eq!(body["chain"], SERVER_CHAIN);
+}
+
+#[tokio::test]
+async fn organization_webhooks_are_configured_by_admins_and_receive_their_chain_only() {
+    let (url, received) = receiver().await;
+    let harness = Harness::start_with(Options {
+        extra: "[audit]\norg_webhook_targets = \"any\"\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+    let other = harness.org(&bob, Settings::default()).await;
+    let path = format!("/v1/orgs/{org}/webhook");
+    let client = audit::org_webhook_client(harness.state.config.audit.org_webhook_targets).unwrap();
+
+    // Only admins see or change it, and an organization starts without one.
+    bob.client
+        .put(&path, &WebhookTarget { url: url.clone() })
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    bob.client
+        .get(&path)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    alice
+        .client
+        .get(&path)
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+    alice
+        .client
+        .put(
+            &path,
+            &WebhookTarget {
+                url: "ftp://example.com/".into(),
+            },
+        )
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
+
+    // Events before the webhook existed are not sent.
+    let set: WebhookSecret = alice
+        .client
+        .put(&path, &WebhookTarget { url: url.clone() })
+        .await
+        .ok();
+    assert_eq!(set.url, url);
+    let secret = set.secret.unwrap();
+    assert!(secret.starts_with("pasejo-whsec-"));
+    let shown: WebhookInfo = alice.client.get(&path).await.ok();
+    assert_eq!(shown.url, url);
+    // Another organization's events never reach it.
+    audit::record(&harness.state, None, Event::ok("test.other").org(other))
+        .await
+        .unwrap();
+    audit::record(&harness.state, None, Event::ok("test.mine").org(org))
+        .await
+        .unwrap();
+    let delivered = audit::deliver_org_webhook(&harness.state, &client, org)
+        .await
+        .unwrap();
+    assert!(!delivered.more);
+    let requests = std::mem::take(&mut received.lock().unwrap().requests);
+    assert_eq!(requests.len(), 1);
+    let (headers, body) = &requests[0];
+    let timestamp: u64 = headers["pasejo-timestamp"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        headers["pasejo-signature"].to_str().unwrap(),
+        audit::webhook_signature(secret.as_bytes(), timestamp, body)
+    );
+    let batch: Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(batch["chain"], org.to_string());
+    let actions: Vec<&str> = batch["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["org.webhook.set", "test.mine"]);
+    assert_eq!(batch["events"][0]["detail"], "127.0.0.1");
+
+    // Changing the URL keeps the secret; rotating answers a new one once.
+    let changed: WebhookSecret = alice
+        .client
+        .put(&path, &WebhookTarget { url: url.clone() })
+        .await
+        .ok();
+    assert_eq!(changed.secret, None);
+    let rotated: WebhookSecret = alice
+        .client
+        .post_empty(&format!("{path}/rotate"))
+        .await
+        .ok();
+    let rotated = rotated.secret.unwrap();
+    assert_ne!(rotated, secret);
+    audit::deliver_org_webhook(&harness.state, &client, org)
+        .await
+        .unwrap();
+    let requests = std::mem::take(&mut received.lock().unwrap().requests);
+    let (headers, body) = &requests[0];
+    let timestamp: u64 = headers["pasejo-timestamp"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        headers["pasejo-signature"].to_str().unwrap(),
+        audit::webhook_signature(rotated.as_bytes(), timestamp, body)
+    );
+
+    // Removing it stops delivery.
+    assert_eq!(
+        alice.client.delete(&path).await.status,
+        StatusCode::NO_CONTENT
+    );
+    audit::record(&harness.state, None, Event::ok("test.after").org(org))
+        .await
+        .unwrap();
+    let delivered = audit::deliver_org_webhook(&harness.state, &client, org)
+        .await
+        .unwrap();
+    assert_eq!(delivered.events, 0);
+    assert!(received.lock().unwrap().requests.is_empty());
+    alice
+        .client
+        .delete(&path)
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+    alice
+        .client
+        .post_empty(&format!("{path}/rotate"))
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+    let events = audit::events(&harness.state, &org.to_string(), 0, 1000)
+        .await
+        .unwrap();
+    for action in [
+        "org.webhook.set",
+        "org.webhook.rotate",
+        "org.webhook.remove",
+    ] {
+        assert!(
+            events.iter().any(|event| event.action == action),
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn public_targets_refuse_local_webhooks() {
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    for url in [
+        "http://hooks.example.com/",
+        "https://127.0.0.1/",
+        "https://localhost/",
+    ] {
+        alice
+            .client
+            .put(
+                &format!("/v1/orgs/{org}/webhook"),
+                &WebhookTarget { url: url.into() },
+            )
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+    }
 }
