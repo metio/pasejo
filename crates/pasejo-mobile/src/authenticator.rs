@@ -1,0 +1,382 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! The WebAuthn client and authenticator the core is for the account
+//! passkey: it reads the server's options, builds the client data with the
+//! app's origin, and answers with a passkey kept in a file store, in the
+//! form `PublicKeyCredential.toJSON()` takes.
+//!
+//! The authenticator primitives (authenticator data, attestation `none`,
+//! signatures) are `pasejo_protocol::passkey`'s, the same the browser host
+//! uses. Every platform's app runs this code; only the origin it passes
+//! differs, and [`AppOrigin`] names the platforms the core knows.
+
+use pasejo_protocol::encoding::{b64, sha256};
+use pasejo_protocol::passkey::{AppOrigin, ES256, Passkey};
+use serde_json::{Value, json};
+
+use crate::error::{MobileError, PasskeyRefusal};
+
+/// What creation options ask the authenticator for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Creation {
+    pub rp_id: String,
+    /// The account's user handle, base64url.
+    pub user_handle: String,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub challenge: String,
+}
+
+/// What request options ask the authenticator for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub rp_id: String,
+    pub challenge: String,
+    /// The credentials the server accepts, base64url; empty for a
+    /// discoverable sign-in.
+    pub allow: Vec<String>,
+}
+
+fn malformed() -> MobileError {
+    MobileError::verification("the server's passkey options do not parse")
+}
+
+/// The options themselves, with or without their `publicKey` wrapper.
+fn public_key(options: &Value) -> &Value {
+    options.get("publicKey").unwrap_or(options)
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, MobileError> {
+    value.get(key).and_then(Value::as_str).ok_or_else(malformed)
+}
+
+/// Reads creation options, refusing ones that offer no ES256.
+///
+/// # Errors
+///
+/// `Verification` for options that do not parse, and
+/// [`PasskeyRefusal::Algorithm`] without ES256.
+pub fn creation(options: &Value) -> Result<Creation, MobileError> {
+    let options = public_key(options);
+    let rp = options.get("rp").ok_or_else(malformed)?;
+    let user = options.get("user").ok_or_else(malformed)?;
+    let offers_es256 = options
+        .get("pubKeyCredParams")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?
+        .iter()
+        .any(|param| param.get("alg").and_then(Value::as_i64) == Some(ES256));
+    if !offers_es256 {
+        return Err(PasskeyRefusal::Algorithm.into());
+    }
+    let user_name = text(user, "name")?.to_owned();
+    Ok(Creation {
+        rp_id: text(rp, "id")?.to_owned(),
+        user_handle: text(user, "id")?.to_owned(),
+        user_display_name: user
+            .get("displayName")
+            .and_then(Value::as_str)
+            .unwrap_or(&user_name)
+            .to_owned(),
+        user_name,
+        challenge: text(options, "challenge")?.to_owned(),
+    })
+}
+
+/// Reads request options.
+///
+/// # Errors
+///
+/// `Verification` for options that do not parse.
+pub fn request(options: &Value) -> Result<Request, MobileError> {
+    let options = public_key(options);
+    let allow = options
+        .get("allowCredentials")
+        .and_then(Value::as_array)
+        .map_or_default(|credentials| {
+            credentials
+                .iter()
+                .filter_map(|credential| credential.get("id").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .collect()
+        });
+    Ok(Request {
+        rp_id: text(options, "rpId")?.to_owned(),
+        challenge: text(options, "challenge")?.to_owned(),
+        allow,
+    })
+}
+
+/// The app origin `origin` names.
+///
+/// # Errors
+///
+/// [`PasskeyRefusal::AppOrigin`] for anything else.
+pub fn app_origin(origin: &str) -> Result<AppOrigin, MobileError> {
+    AppOrigin::parse(origin.trim()).ok_or_else(|| PasskeyRefusal::AppOrigin.into())
+}
+
+/// Whether `rp_id` may scope passkeys for a server at `host`: the host
+/// itself or a domain above it, as WebAuthn allows a page on that host.
+#[must_use]
+pub fn covers(rp_id: &str, host: &str) -> bool {
+    !rp_id.is_empty() && (host == rp_id || host.ends_with(&format!(".{rp_id}")))
+}
+
+/// The client data of a ceremony of `kind` (`webauthn.create` or
+/// `webauthn.get`), in the order WebAuthn's serialization prescribes.
+#[must_use]
+pub fn client_data(kind: &str, challenge: &str, origin: AppOrigin) -> Vec<u8> {
+    format!(
+        "{{\"type\":{},\"challenge\":{},\"origin\":{},\"crossOrigin\":false}}",
+        json!(kind),
+        json!(challenge),
+        json!(origin.to_string()),
+    )
+    .into_bytes()
+}
+
+fn unusable(error: &pasejo_protocol::passkey::PasskeyError) -> MobileError {
+    MobileError::key(error.to_string())
+}
+
+/// The registration of `passkey` for the client data `client_data`, as
+/// `PublicKeyCredential.toJSON()` writes it.
+///
+/// # Errors
+///
+/// A key error for a passkey that does not check.
+pub fn registration(
+    passkey: &Passkey,
+    client_data: &[u8],
+    user_verified: bool,
+) -> Result<Value, MobileError> {
+    let authenticator_data = passkey
+        .registration_authenticator_data(user_verified)
+        .map_err(|error| unusable(&error))?;
+    let attestation = passkey
+        .attestation_object(user_verified)
+        .map_err(|error| unusable(&error))?;
+    let public_key = passkey.public_key_der().map_err(|error| unusable(&error))?;
+    Ok(json!({
+        "id": passkey.credential_id,
+        "rawId": passkey.credential_id,
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": b64(client_data),
+            "attestationObject": b64(&attestation),
+            "authenticatorData": b64(&authenticator_data),
+            "publicKey": b64(&public_key),
+            "publicKeyAlgorithm": passkey.algorithm,
+            "transports": ["internal"],
+        },
+        "clientExtensionResults": {},
+        "authenticatorAttachment": "platform",
+    }))
+}
+
+/// The assertion of `passkey` over `client_data`, as
+/// `PublicKeyCredential.toJSON()` writes it.
+///
+/// # Errors
+///
+/// A key error for a passkey that does not check.
+pub fn assertion(
+    passkey: &Passkey,
+    client_data: &[u8],
+    user_verified: bool,
+) -> Result<Value, MobileError> {
+    let signed = passkey
+        .assert(&sha256(client_data), user_verified)
+        .map_err(|error| unusable(&error))?;
+    Ok(json!({
+        "id": passkey.credential_id,
+        "rawId": passkey.credential_id,
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": b64(client_data),
+            "authenticatorData": b64(&signed.authenticator_data),
+            "signature": b64(&signed.signature),
+            "userHandle": passkey.user_handle,
+        },
+        "clientExtensionResults": {},
+        "authenticatorAttachment": "platform",
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use p256::ecdsa::signature::Verifier as _;
+    use p256::pkcs8::DecodePublicKey as _;
+    use pasejo_protocol::encoding::unb64;
+
+    use super::*;
+
+    const UP: u8 = 0x01;
+    const UV: u8 = 0x04;
+    const BE: u8 = 0x08;
+    const BS: u8 = 0x10;
+    const AT: u8 = 0x40;
+    /// The AAGUID of pasejo's authenticator, spelled out here so the test
+    /// does not read it from the code under test.
+    const AAGUID: &str = "408d07d2-5c4f-4100-a237-880e7f9efd10";
+
+    fn origin() -> AppOrigin {
+        AppOrigin::Android {
+            certificate_sha256: sha256(b"signing certificate"),
+        }
+    }
+
+    fn passkey() -> Passkey {
+        Passkey::generate("app.pasejo.org", &b64(&[5; 16]), "Alice", "Alice", 1).unwrap()
+    }
+
+    fn field(value: &Value, path: &[&str]) -> Vec<u8> {
+        let mut value = value;
+        for key in path {
+            value = &value[*key];
+        }
+        unb64(value.as_str().unwrap()).unwrap()
+    }
+
+    fn key(public_key: &[u8]) -> p256::ecdsa::VerifyingKey {
+        p256::PublicKey::from_public_key_der(public_key)
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn creation_options_name_the_account_and_need_es256() {
+        let options = json!({"publicKey": {
+            "rp": {"id": "app.pasejo.org", "name": "pasejo"},
+            "user": {"id": "BQUF", "name": "Alice", "displayName": "Alice A."},
+            "challenge": "Y2hhbGxlbmdl",
+            "pubKeyCredParams": [{"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -7}],
+        }});
+        assert_eq!(
+            creation(&options).unwrap(),
+            Creation {
+                rp_id: "app.pasejo.org".into(),
+                user_handle: "BQUF".into(),
+                user_name: "Alice".into(),
+                user_display_name: "Alice A.".into(),
+                challenge: "Y2hhbGxlbmdl".into(),
+            }
+        );
+        let mut eddsa_only = options.clone();
+        eddsa_only["publicKey"]["pubKeyCredParams"] = json!([{"type": "public-key", "alg": -8}]);
+        assert_eq!(creation(&eddsa_only), Err(PasskeyRefusal::Algorithm.into()));
+        let mut no_user = options;
+        no_user["publicKey"]["user"] = Value::Null;
+        assert!(matches!(
+            creation(&no_user),
+            Err(MobileError::Verification { .. })
+        ));
+    }
+
+    #[test]
+    fn request_options_name_the_relying_party_and_the_allowed_credentials() {
+        let options = json!({"publicKey": {"rpId": "app.pasejo.org", "challenge": "Yw", "userVerification": "required"}});
+        assert_eq!(
+            request(&options).unwrap(),
+            Request {
+                rp_id: "app.pasejo.org".into(),
+                challenge: "Yw".into(),
+                allow: Vec::new(),
+            }
+        );
+        let listed = json!({"rpId": "a.org", "challenge": "Yw", "allowCredentials": [{"type": "public-key", "id": "AQ"}]});
+        assert_eq!(request(&listed).unwrap().allow, vec!["AQ"]);
+    }
+
+    #[test]
+    fn relying_parties_cover_their_host_and_hosts_below_them() {
+        assert!(covers("app.pasejo.org", "app.pasejo.org"));
+        assert!(covers("pasejo.org", "app.pasejo.org"));
+        assert!(!covers("app.pasejo.org", "pasejo.org"));
+        assert!(!covers("sejo.org", "app.pasejo.org"));
+        assert!(!covers("", "app.pasejo.org"));
+    }
+
+    #[test]
+    fn client_data_follows_webauthns_serialization_with_the_app_origin() {
+        let data = client_data("webauthn.get", "Yw", origin());
+        let expected = format!(
+            "{{\"type\":\"webauthn.get\",\"challenge\":\"Yw\",\"origin\":\"android:apk-key-hash:{}\",\"crossOrigin\":false}}",
+            b64(&sha256(b"signing certificate"))
+        );
+        assert_eq!(String::from_utf8(data).unwrap(), expected);
+        assert!(app_origin("https://app.pasejo.org").is_err());
+        assert_eq!(app_origin(&origin().to_string()), Ok(origin()));
+    }
+
+    #[test]
+    fn a_registration_carries_the_attested_credential_in_its_authenticator_data() {
+        let passkey = passkey();
+        let data = client_data("webauthn.create", "Yw", origin());
+        let response = registration(&passkey, &data, true).unwrap();
+        assert_eq!(field(&response, &["response", "clientDataJSON"]), data);
+        let authenticator_data = field(&response, &["response", "authenticatorData"]);
+        assert_eq!(authenticator_data[..32], sha256(b"app.pasejo.org"));
+        assert_eq!(authenticator_data[32], UP | UV | BE | BS | AT);
+        assert_eq!(authenticator_data[33..37], [0, 0, 0, 0]);
+        let aaguid: Vec<u8> = (0..16)
+            .map(|index| {
+                let hex = AAGUID.replace('-', "");
+                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
+            })
+            .collect();
+        assert_eq!(authenticator_data[37..53], aaguid);
+        let credential_id = unb64(&passkey.credential_id).unwrap();
+        assert_eq!(authenticator_data[53..55], [0, 16]);
+        assert_eq!(authenticator_data[55..71], credential_id);
+        let attestation = field(&response, &["response", "attestationObject"]);
+        assert!(attestation.ends_with(&authenticator_data));
+        // The COSE key after the credential carries the SPKI's point.
+        let point = key(&field(&response, &["response", "publicKey"])).to_encoded_point(false);
+        let cose = &authenticator_data[71..];
+        assert!(
+            cose.windows(32)
+                .any(|window| window == point.x().unwrap().as_slice())
+        );
+        assert!(
+            cose.windows(32)
+                .any(|window| window == point.y().unwrap().as_slice())
+        );
+        assert_eq!(response["response"]["publicKeyAlgorithm"], -7);
+        assert_eq!(
+            field(&response, &["rawId"]),
+            unb64(&passkey.credential_id).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_assertion_verifies_with_the_registered_public_key() {
+        let passkey = passkey();
+        let registered = registration(
+            &passkey,
+            &client_data("webauthn.create", "Yw", origin()),
+            true,
+        )
+        .unwrap();
+        let public_key = key(&field(&registered, &["response", "publicKey"]));
+        let data = client_data("webauthn.get", "Zg", origin());
+        let response = assertion(&passkey, &data, false).unwrap();
+        let authenticator_data = field(&response, &["response", "authenticatorData"]);
+        assert_eq!(authenticator_data.len(), 37);
+        assert_eq!(authenticator_data[..32], sha256(b"app.pasejo.org"));
+        assert_eq!(authenticator_data[32], UP | BE | BS);
+        assert_eq!(authenticator_data[33..], [0, 0, 0, 0]);
+        let signature =
+            p256::ecdsa::Signature::from_der(&field(&response, &["response", "signature"]))
+                .unwrap();
+        let mut message = authenticator_data;
+        message.extend(sha256(&data));
+        assert!(public_key.verify(&message, &signature).is_ok());
+        let mut other = message;
+        other[0] ^= 1;
+        assert!(public_key.verify(&other, &signature).is_err());
+        assert_eq!(field(&response, &["response", "userHandle"]), vec![5; 16]);
+    }
+}

@@ -16,6 +16,7 @@ pub mod error;
 mod fixtures;
 pub mod keys;
 pub mod org;
+pub mod passkey;
 pub mod recipient;
 pub mod reviews;
 pub mod session;

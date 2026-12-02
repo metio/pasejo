@@ -251,6 +251,12 @@ pub struct Passkeys {
     /// `public_url` by default.
     #[serde(default)]
     pub origins: Vec<String>,
+    /// The origins of native apps that run ceremonies as their own WebAuthn
+    /// clients, such as `android:apk-key-hash:<base64url SHA-256 of the
+    /// signing certificate>` for the Android app. Empty by default: an app
+    /// signs in through the browser unless its origin is listed.
+    #[serde(default)]
+    pub app_origins: Vec<String>,
     /// Who may create an account with a passkey.
     #[serde(default)]
     pub registration: RegistrationPolicy,
@@ -382,7 +388,7 @@ impl Config {
                 bail!("passkeys origin {origin} is not an origin on {rp_id}");
             }
         }
-        RelyingParty::new(&rp_id, origins)
+        RelyingParty::new(&rp_id, origins)?.with_app_origins(&self.passkeys.app_origins)
     }
 
     /// An absolute URL below the public URL.
@@ -468,6 +474,33 @@ master_key_file = "k""#
             );
         }
         assert!(Config::parse(&format!("{MINIMAL}\n[passkeys]\nregistration = \"some\"")).is_err());
+    }
+
+    #[test]
+    fn app_origins_must_be_app_origins() {
+        let android = format!(
+            "android:apk-key-hash:{}",
+            pasejo_protocol::encoding::b64(&[0xff; 32])
+        );
+        assert!(
+            Config::parse(&format!(
+                "{MINIMAL}\n[passkeys]\nenabled = true\napp_origins = [\"{android}\"]"
+            ))
+            .is_ok()
+        );
+        for refused in [
+            "https://pasejo.example.com",
+            "android:apk-key-hash:short",
+            "*",
+        ] {
+            assert!(
+                Config::parse(&format!(
+                    "{MINIMAL}\n[passkeys]\nenabled = true\napp_origins = [\"{refused}\"]"
+                ))
+                .is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

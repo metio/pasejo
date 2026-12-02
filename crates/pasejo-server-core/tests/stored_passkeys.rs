@@ -36,40 +36,50 @@ fn passkey(user: Id, algorithm: i64, key: &str) -> Passkey {
     passkey
 }
 
-fn client_data(kind: &str, options: &Value) -> Vec<u8> {
+fn client_data(kind: &str, options: &Value, origin: &str) -> Vec<u8> {
     let options = options.get("publicKey").unwrap_or(options);
     format!(
         "{{\"type\":{},\"challenge\":{},\"origin\":{},\"crossOrigin\":false}}",
         json!(kind),
         options["challenge"],
-        json!(ORIGIN),
+        json!(origin),
     )
     .into_bytes()
 }
 
 fn register(party: &RelyingParty, user: Id, passkey: &Passkey) -> StoredCredential {
+    try_register(party, user, passkey, ORIGIN).unwrap()
+}
+
+/// Registers `passkey` from a client whose client data names `origin`.
+fn try_register(
+    party: &RelyingParty,
+    user: Id,
+    passkey: &Passkey,
+    origin: &str,
+) -> Option<StoredCredential> {
     let started = start_registration(party, user, "alice", &[]).unwrap();
     let response = json!({
         "id": passkey.credential_id,
         "rawId": passkey.credential_id,
         "type": "public-key",
         "response": {
-            "clientDataJSON": b64(&client_data("webauthn.create", &started.options)),
+            "clientDataJSON": b64(&client_data("webauthn.create", &started.options, origin)),
             "attestationObject": b64(&passkey.attestation_object(true).unwrap()),
             "transports": ["internal", "hybrid"],
         },
         "clientExtensionResults": {},
     });
     let (credential, _) =
-        finish_registration(party, &started.state, response.to_string().as_bytes()).unwrap();
+        finish_registration(party, &started.state, response.to_string().as_bytes()).ok()?;
     assert_eq!(b64(&credential.id), passkey.credential_id);
     assert_eq!(credential.user, user);
-    StoredCredential {
+    Some(StoredCredential {
         id: credential.id,
         user: credential.user,
         static_state: credential.static_state,
         dynamic_state: credential.dynamic_state,
-    }
+    })
 }
 
 /// Signs in with `passkey`, letting `tamper` change the signed answer.
@@ -79,8 +89,19 @@ fn sign_in(
     stored: &StoredCredential,
     tamper: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>),
 ) -> bool {
+    sign_in_from(party, passkey, stored, ORIGIN, tamper)
+}
+
+/// Signs in from a client whose client data names `origin`.
+fn sign_in_from(
+    party: &RelyingParty,
+    passkey: &Passkey,
+    stored: &StoredCredential,
+    origin: &str,
+    tamper: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>),
+) -> bool {
     let started = start_assertion(party).unwrap();
-    let client_data = client_data("webauthn.get", &started.options);
+    let client_data = client_data("webauthn.get", &started.options, origin);
     let assertion = passkey.assert(&sha256(&client_data), true).unwrap();
     let mut authenticator_data = assertion.authenticator_data.clone();
     let mut signature = assertion.signature.clone();
@@ -128,4 +149,47 @@ fn the_relying_party_refuses_altered_answers_and_other_keys() {
     let mut other = passkey.clone();
     other.key = String::from(OTHER_P256_KEY);
     assert!(!sign_in(&party, &other, &stored, |_, _| {}));
+}
+
+/// `webauthn_rp` compares the client data's origin with the allowed
+/// origins as exact strings, so an Android app's
+/// `android:apk-key-hash:` origin verifies once the relying party lists
+/// it, and only then.
+#[test]
+fn a_listed_app_origin_registers_and_signs_in_and_an_unlisted_one_does_not() {
+    let app = format!(
+        "android:apk-key-hash:{}",
+        b64(&sha256(b"signing certificate"))
+    );
+    let other = format!(
+        "android:apk-key-hash:{}",
+        b64(&sha256(b"another certificate"))
+    );
+    let listed = party()
+        .with_app_origins(std::slice::from_ref(&app))
+        .unwrap();
+    let user = Id::random();
+    let passkey = passkey(user, ES256, P256_KEY);
+    let stored = try_register(&listed, user, &passkey, &app).expect("a listed app registers");
+    assert!(sign_in_from(&listed, &passkey, &stored, &app, |_, _| {}));
+    assert!(sign_in_from(&listed, &passkey, &stored, ORIGIN, |_, _| {}));
+    assert!(!sign_in_from(&listed, &passkey, &stored, &other, |_, _| {}));
+    assert!(!sign_in_from(&party(), &passkey, &stored, &app, |_, _| {}));
+    assert!(try_register(&party(), Id::random(), &passkey, &app).is_none());
+    assert!(try_register(&listed, Id::random(), &passkey, &other).is_none());
+}
+
+#[test]
+fn only_app_origins_are_accepted_as_app_origins() {
+    for refused in [
+        "https://evil.test",
+        "android:apk-key-hash:*",
+        "android:apk-key-hash:",
+        "ios:example",
+    ] {
+        assert!(
+            party().with_app_origins(&[refused.to_owned()]).is_err(),
+            "{refused}"
+        );
+    }
 }

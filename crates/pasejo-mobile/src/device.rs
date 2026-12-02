@@ -27,14 +27,17 @@ use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, Signer};
-use pasejo_protocol::log::{OrgLog, PolicySetting, StoreRole, StoreState};
+use pasejo_protocol::log::{OrgLog, PolicySetting, Settings, StoreRole, StoreState};
+use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
 use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::error::{InvalidReason, MobileError, WriteRefusal};
+use crate::authenticator::{self, covers};
+use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
+use crate::files::FileStores;
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
@@ -69,6 +72,31 @@ impl ServerInfo {
             passkeys: info.passkeys,
         }
     }
+}
+
+/// How the app takes part in a passkey ceremony as its own WebAuthn client.
+/// Every platform's app passes its own origin; nothing else differs.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyClient {
+    /// The app's WebAuthn origin, which the server must list among its app
+    /// origins: on Android `android:apk-key-hash:` and the base64url
+    /// SHA-256 of the app's signing certificate.
+    pub origin: String,
+    /// One of the server's `[apps] redirect_uris`. The ceremony ends with a
+    /// redirect to it, which the core exchanges itself; nothing opens it.
+    pub redirect_uri: String,
+    /// Whether the app verified the person for this ceremony, with a
+    /// biometric or the device credential. The server requires it.
+    pub user_verified: bool,
+}
+
+/// An account created with a passkey.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeySignUp {
+    /// The account's identifier, which an operator grants founding to.
+    pub account: String,
+    /// The recovery codes, which the server shows only this once.
+    pub recovery_codes: Vec<String>,
 }
 
 /// Whether the organization has approved this device yet.
@@ -210,6 +238,25 @@ fn check_server_url(url: &str) -> Result<String, MobileError> {
         return Err(MobileError::invalid(InvalidReason::ServerWithPath));
     }
     Ok(url.to_owned())
+}
+
+/// The host of the server at `url`, as [`check_server_url`] accepted it.
+fn server_host(url: &str) -> String {
+    ureq::http::Uri::try_from(url)
+        .ok()
+        .and_then(|uri| uri.host().map(ToOwned::to_owned))
+        .unwrap_or_default()
+}
+
+/// A client error of a passkey ceremony. The server answers a passkey or
+/// origin it does not accept as `unauthorized`, which elsewhere means an
+/// ended session.
+fn passkey_error(error: pasejo_client::Error) -> MobileError {
+    if error.is(ErrorCode::Unauthorized) {
+        PasskeyRefusal::NotAccepted.into()
+    } else {
+        error.into()
+    }
 }
 
 fn parse_id(text: &str) -> Result<Id, MobileError> {
@@ -1086,6 +1133,153 @@ impl Device {
         inner.state.login = None;
         inner.remember_session(&session);
         Ok(())
+    }
+
+    /// Creates an account named `display_name` with a new passkey and signs
+    /// this device in with it, without a browser: the core is the WebAuthn
+    /// client and the authenticator, and keeps the passkey under `name` in
+    /// the edits of the open file store `store`. The app saves that store
+    /// right after, since the passkey is the account's way in; the recovery
+    /// codes are the other.
+    ///
+    /// # Errors
+    ///
+    /// `Passkey` when the origin is no app origin, the server's relying
+    /// party does not cover its host, it offers no ES256 or does not accept
+    /// the registration, or the store does not accept passkeys; `File` for
+    /// a name that is empty or taken; `Refused` when the server takes no
+    /// sign-ups. Nothing stays in the store on failure.
+    pub fn sign_up_with_passkey(
+        &self,
+        client: PasskeyClient,
+        display_name: String,
+        passkeys: Arc<FileStores>,
+        store: String,
+        name: String,
+    ) -> Result<PasskeySignUp, MobileError> {
+        let origin = authenticator::app_origin(&client.origin)?;
+        let mut inner = self.lock_inner();
+        let login = inner.client.start_app_login(&client.redirect_uri);
+        let ceremony = inner
+            .client
+            .passkey_sign_up_options(&display_name, &login, &client.redirect_uri)
+            .map_err(passkey_error)?;
+        let creation = authenticator::creation(&ceremony.options)?;
+        if !covers(&creation.rp_id, &server_host(&inner.state.server)) {
+            return Err(PasskeyRefusal::RelyingParty.into());
+        }
+        let passkey = Passkey::generate(
+            &creation.rp_id,
+            &creation.user_handle,
+            &creation.user_name,
+            &creation.user_display_name,
+            inner.client.now(),
+        )
+        .map_err(|error| MobileError::verification(error.to_string()))?;
+        let data = authenticator::client_data("webauthn.create", &creation.challenge, origin);
+        let credential = authenticator::registration(&passkey, &data, client.user_verified)?;
+        let edited = passkeys.add_passkey(&store, &name, passkey)?;
+        let label = inner.state.label.clone();
+        let signed_up = inner
+            .client
+            .passkey_sign_up(&login, &ceremony, &credential, Some(&label))
+            .map_err(passkey_error)
+            .and_then(|signed_up| {
+                let account = signed_up
+                    .session
+                    .user
+                    .ok_or_else(|| MobileError::verification("the session names no account"))?;
+                Ok((signed_up, account))
+            });
+        match signed_up {
+            Ok((signed_up, account)) => {
+                inner.remember_session(&signed_up.session);
+                Ok(PasskeySignUp {
+                    account: account.to_string(),
+                    recovery_codes: signed_up.recovery_codes,
+                })
+            }
+            Err(error) => {
+                passkeys.discard_passkey(&store, &name, edited);
+                Err(error)
+            }
+        }
+    }
+
+    /// Signs this device in with the passkey `name` of the open file store
+    /// `store`, without a browser, as [`Device::sign_up_with_passkey`]
+    /// created it.
+    ///
+    /// # Errors
+    ///
+    /// `Passkey` when the origin is no app origin, the server's relying
+    /// party does not cover its host or is not the passkey's, or the server
+    /// does not accept the assertion; `NotFound` for an unknown passkey.
+    pub fn sign_in_with_passkey(
+        &self,
+        client: PasskeyClient,
+        passkeys: Arc<FileStores>,
+        store: String,
+        name: String,
+    ) -> Result<(), MobileError> {
+        let origin = authenticator::app_origin(&client.origin)?;
+        let passkey = passkeys.passkey(&store, &name)?;
+        let mut inner = self.lock_inner();
+        let login = inner.client.start_app_login(&client.redirect_uri);
+        let ceremony = inner
+            .client
+            .passkey_sign_in_options(&login, &client.redirect_uri)
+            .map_err(passkey_error)?;
+        let request = authenticator::request(&ceremony.options)?;
+        if !covers(&request.rp_id, &server_host(&inner.state.server)) {
+            return Err(PasskeyRefusal::RelyingParty.into());
+        }
+        if passkey.rp_id != request.rp_id {
+            return Err(PasskeyRefusal::OtherRelyingParty.into());
+        }
+        if !request.allow.is_empty() && !request.allow.contains(&passkey.credential_id) {
+            return Err(PasskeyRefusal::NotAccepted.into());
+        }
+        let data = authenticator::client_data("webauthn.get", &request.challenge, origin);
+        let credential = authenticator::assertion(&passkey, &data, client.user_verified)?;
+        let session = inner
+            .client
+            .passkey_sign_in(&login, &ceremony, &credential)
+            .map_err(passkey_error)?;
+        inner.remember_session(&session);
+        Ok(())
+    }
+
+    /// Founds the organization `name` with this device as its founder's
+    /// first device, and joins it. The server decides whether the signed-in
+    /// account may found one: through its `[orgs]` configuration, an
+    /// operator's founding grant, or a subscription.
+    ///
+    /// # Errors
+    ///
+    /// `OtherOrganization` once this device joined one, and `Refused` when
+    /// the server does not let the account found an organization.
+    pub fn found_organization(&self, name: String) -> Result<OrgInfo, MobileError> {
+        let mut inner = self.lock_inner();
+        if inner.state.org.is_some() {
+            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
+        }
+        let org = Id::random();
+        let created = inner
+            .client
+            .create_org(org, name.trim(), Settings::default());
+        let log = inner.checked(created)?;
+        inner.state.org = Some(org);
+        inner.state.genesis = Some(log.genesis_hash());
+        inner.state.log = log.entries().to_vec();
+        let device = inner.state.device;
+        let info = OrgInfo {
+            name: log.state().name.clone(),
+            active: log.state().active_device(device).is_some(),
+            offline_reads: inner.merged(&log).offline_reads,
+        };
+        inner.log = Some(log);
+        Ok(info)
     }
 
     #[must_use]

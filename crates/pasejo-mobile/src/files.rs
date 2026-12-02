@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{OtpParams, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
@@ -23,7 +24,7 @@ use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordTyp
 use zeroize::Zeroizing;
 
 use crate::device::StoreView;
-use crate::error::{FileRefusal, MobileError};
+use crate::error::{FileRefusal, MobileError, PasskeyRefusal};
 use crate::fill::{
     self, DomainVerifier, FillCredential, FillRequest, HotpFill, QueryResult, Source,
 };
@@ -140,6 +141,15 @@ impl OpenFile {
     }
 }
 
+/// A passkey of a store file, as a list may show it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FilePasskey {
+    pub name: String,
+    /// The relying party the passkey signs in to, a domain.
+    pub rp_id: String,
+    pub user_name: String,
+}
+
 /// A recipient of a store file.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FileRecipient {
@@ -186,6 +196,62 @@ impl FileStores {
         let view = opened.view(&id);
         self.lock_files().insert(id, opened);
         view
+    }
+
+    /// Adds `passkey` to the edits of store `id` under `name`. The store must
+    /// accept passkeys, which a store more than one recipient reads does
+    /// only when its setting allows them. Answers whether the store held
+    /// edits before, for [`Self::discard_passkey`].
+    pub(crate) fn add_passkey(
+        &self,
+        id: &str,
+        name: &str,
+        passkey: Passkey,
+    ) -> Result<bool, MobileError> {
+        self.require_allowed()?;
+        if name.trim().is_empty() {
+            return Err(FileRefusal::NameMissing.into());
+        }
+        let mut files = self.lock_files();
+        let opened = file(&mut files, id)?;
+        if opened.store.passkeys.contains_key(name) {
+            return Err(FileRefusal::NameTaken.into());
+        }
+        if !opened.store.accepts_passkeys() {
+            return Err(PasskeyRefusal::StoreRefuses.into());
+        }
+        let edited = opened.edited;
+        opened
+            .edit_entries()?
+            .passkeys
+            .insert(name.to_owned(), passkey);
+        drop(files);
+        Ok(edited)
+    }
+
+    /// Takes the passkey [`Self::add_passkey`] added back out of the edits,
+    /// when the account it was created for did not come about. `edited`
+    /// is what [`Self::add_passkey`] answered.
+    pub(crate) fn discard_passkey(&self, id: &str, name: &str, edited: bool) {
+        let mut files = self.lock_files();
+        if let Ok(opened) = file(&mut files, id)
+            && opened.pending.is_none()
+        {
+            opened.store.passkeys.remove(name);
+            opened.edited = edited;
+        }
+    }
+
+    /// The passkey `name` of store `id`.
+    pub(crate) fn passkey(&self, id: &str, name: &str) -> Result<Passkey, MobileError> {
+        self.require_allowed()?;
+        let mut files = self.lock_files();
+        file(&mut files, id)?
+            .store
+            .passkeys
+            .get(name)
+            .cloned()
+            .ok_or(MobileError::NotFound)
     }
 
     /// Refuses while the organization's policy forbids file stores.
@@ -646,6 +712,25 @@ impl FileStores {
             return Err(FileRefusal::HotpNotWritten.into());
         }
         Err(FileRefusal::HotpNotAdvanced.into())
+    }
+
+    /// The passkeys of store `id`, without their keys.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn passkeys(&self, id: String) -> Result<Vec<FilePasskey>, MobileError> {
+        let mut files = self.lock_files();
+        Ok(file(&mut files, &id)?
+            .store
+            .passkeys
+            .iter()
+            .map(|(name, passkey)| FilePasskey {
+                name: name.clone(),
+                rp_id: passkey.rp_id.clone(),
+                user_name: passkey.user_name.clone(),
+            })
+            .collect())
     }
 
     /// Adds or replaces a secret.
@@ -1388,6 +1473,82 @@ mod tests {
             );
         }
         assert!(!files.edited("f".into()).unwrap());
+    }
+
+    fn account_passkey() -> Passkey {
+        Passkey::generate("app.pasejo.org", "BQUFBQ", "Alice", "Alice", 1).unwrap()
+    }
+
+    #[test]
+    fn a_passkey_added_to_a_store_one_person_reads_is_written_and_reads_back() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[]));
+        let passkey = account_passkey();
+        assert!(!files.add_passkey("f", "account", passkey.clone()).unwrap());
+        assert_eq!(
+            files.add_passkey("f", "account", account_passkey()),
+            Err(FileRefusal::NameTaken.into())
+        );
+        assert_eq!(
+            files.add_passkey("f", " ", account_passkey()),
+            Err(FileRefusal::NameMissing.into())
+        );
+        let listed = files.passkeys("f".into()).unwrap();
+        assert_eq!(
+            listed,
+            vec![FilePasskey {
+                name: "account".into(),
+                rp_id: "app.pasejo.org".into(),
+                user_name: "Alice".into(),
+            }]
+        );
+        let written = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(decrypted(&phone, &written).passkeys["account"], passkey);
+        assert_eq!(files.passkey("f", "account").unwrap(), passkey);
+        assert_eq!(files.passkey("f", "other"), Err(MobileError::NotFound));
+    }
+
+    #[test]
+    fn a_store_two_people_read_refuses_the_passkey_unless_its_setting_allows() {
+        let phone = phone();
+        let (_, laptop) = laptop();
+        let shared = store(&[&phone.recipient, &laptop], &[]);
+        let (files, _) = opened(&phone, &shared);
+        assert_eq!(
+            files.add_passkey("f", "account", account_passkey()),
+            Err(PasskeyRefusal::StoreRefuses.into())
+        );
+        let mut allowing = shared;
+        allowing.settings.passkeys = Some(true);
+        let (files, _) = opened(&phone, &allowing);
+        assert!(files.add_passkey("f", "account", account_passkey()).is_ok());
+    }
+
+    #[test]
+    fn a_discarded_passkey_leaves_the_store_as_it_was() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &store(&[&phone.recipient], &[]));
+        let edited = files
+            .add_passkey("f", "account", account_passkey())
+            .unwrap();
+        files.discard_passkey("f", "account", edited);
+        assert!(files.passkeys("f".into()).unwrap().is_empty());
+        assert_eq!(
+            files.save("f".into(), bytes.clone(), None).unwrap(),
+            SaveOutcome::Unchanged
+        );
+        files
+            .set_secret("f".into(), "mail".into(), "hunter2".into())
+            .unwrap();
+        let edited = files
+            .add_passkey("f", "account", account_passkey())
+            .unwrap();
+        assert!(edited);
+        files.discard_passkey("f", "account", edited);
+        let written = written(files.save("f".into(), bytes, None).unwrap());
+        let saved = decrypted(&phone, &written);
+        assert!(saved.passkeys.is_empty());
+        assert_eq!(saved.secrets["mail"], "hunter2");
     }
 
     #[test]
