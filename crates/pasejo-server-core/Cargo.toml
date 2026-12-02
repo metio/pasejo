@@ -44,4 +44,5 @@ getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"
 js-sys = { version = "0.3.107" }
 
 [dev-dependencies]
+futures = { version = "0.3.31", default-features = false, features = ["executor"] }
 rand_core = { version = "0.6.4", features = ["getrandom"] }

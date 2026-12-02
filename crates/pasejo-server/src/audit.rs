@@ -4,18 +4,19 @@
 //! The hash-chained audit log. Each organization has a chain of its own,
 //! and events outside any organization go to the server's chain.
 
-use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use hmac::{Hmac, Mac};
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
 use pasejo_protocol::envelope::Signature;
 use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::audit::{Event, SERVER_CHAIN, chain};
-use pasejo_server_core::audit::{Origin, Sealer, add_cosignature, chain_org, is_alert};
+use pasejo_server_core::audit::{
+    Origin, Sealer, add_cosignature, chain_org, checkpoint_chain as checkpoint_with, is_alert,
+    prune_chains,
+};
 use pasejo_server_core::storage::{AuditStorage, StorageError};
-use sha2::Sha256;
+use pasejo_server_core::webhook;
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{Actor, AppState, RequestCtx};
@@ -137,18 +138,9 @@ pub async fn checkpoint_due(state: &AppState) -> ApiResult<usize> {
 ///
 /// Fails when the database does.
 pub async fn checkpoint_chain(state: &AppState, chain: &str) -> ApiResult<bool> {
-    let org = chain_org(chain);
-    let log_head = log_head(state, org).await;
+    let log_head = log_head(state, chain_org(chain)).await;
     let _guard = state.audit.lock.lock().await;
-    let sealer = sealer(state, log_head);
-    Ok(state
-        .db
-        .checkpoint_head(chain, |head| {
-            sealer
-                .checkpoint_head(org, head)
-                .map_err(|error| StorageError::from(anyhow::Error::from(error)))
-        })
-        .await?)
+    Ok(checkpoint_with(&state.db, chain, &sealer(state, log_head)).await?)
 }
 
 /// Events of a chain after `since`, at most `limit`.
@@ -212,32 +204,31 @@ pub async fn cosign(
 /// Fails when the database does.
 pub async fn prune(state: &AppState, before: Millis) -> ApiResult<u64> {
     let _guard = state.audit.lock.lock().await;
-    let mut removed = 0;
-    for chain in state.db.audit_chains().await? {
-        removed += state.db.prune_audit(&chain, before).await?;
-    }
-    Ok(removed)
+    Ok(prune_chains(&state.db, before).await?)
 }
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// The sink name under which the webhook's positions are stored.
-const WEBHOOK_SINK: &str = "webhook";
-
 /// The webhook signature header value over `timestamp.body`.
-#[must_use]
-pub fn webhook_signature(secret: &[u8], timestamp: Millis, body: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret)
-        .unwrap_or_else(|_| unreachable!("HMAC takes any key length"));
-    mac.update(timestamp.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    let digest = mac.finalize().into_bytes();
-    let mut text = String::from("sha256=");
-    for byte in digest {
-        let _ = write!(text, "{byte:02x}");
+pub use pasejo_server_core::webhook::signature as webhook_signature;
+
+/// Posts deliveries to the configured webhook with the server's client.
+struct Reqwest<'a> {
+    client: &'a reqwest::Client,
+    url: &'a reqwest::Url,
+}
+
+impl webhook::Transport for Reqwest<'_> {
+    async fn post(&self, delivery: webhook::Delivery) -> anyhow::Result<bool> {
+        let response = self
+            .client
+            .post(self.url.clone())
+            .header("content-type", "application/json")
+            .header("pasejo-timestamp", delivery.timestamp.to_string())
+            .header("pasejo-signature", delivery.signature)
+            .body(delivery.body)
+            .send()
+            .await?;
+        Ok(response.status().is_success())
     }
-    text
 }
 
 /// Delivers one batch per chain to the webhook and advances its position.
@@ -246,46 +237,17 @@ pub fn webhook_signature(secret: &[u8], timestamp: Millis, body: &[u8]) -> Strin
 ///
 /// Fails when the webhook refuses a batch; positions stay where they were.
 pub async fn deliver_webhook(state: &AppState, secret: &[u8]) -> anyhow::Result<usize> {
-    let Some(webhook) = &state.config.audit.webhook else {
+    let Some(config) = &state.config.audit.webhook else {
         return Ok(0);
     };
-    let mut delivered = 0;
-    for chain in state.db.audit_chains().await? {
-        let position = state.db.sink_position(WEBHOOK_SINK, &chain).await?;
-        let since = position.unwrap_or(0);
-        let batch = events(state, &chain, since, webhook.batch as u64)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let Some(last) = batch.last().map(|event| event.seq) else {
-            continue;
-        };
-        let alert = batch.iter().any(is_alert);
-        let body = serde_json::to_vec(
-            &serde_json::json!({"chain": chain, "alert": alert, "events": batch}),
-        )?;
-        let timestamp = state.now();
-        let response = state
-            .http
-            .post(webhook.url.clone())
-            .header("content-type", "application/json")
-            .header("pasejo-timestamp", timestamp.to_string())
-            .header(
-                "pasejo-signature",
-                webhook_signature(secret, timestamp, &body),
-            )
-            .body(body)
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            anyhow::bail!("webhook answered {}", response.status());
-        }
-        state
-            .db
-            .set_sink_position(WEBHOOK_SINK, &chain, last)
-            .await?;
-        delivered += batch.len();
-    }
-    Ok(delivered)
+    let transport = Reqwest {
+        client: &state.http,
+        url: &config.url,
+    };
+    webhook::deliver(&state.db, &transport, secret, config.batch as u64, || {
+        state.now()
+    })
+    .await
 }
 
 /// Runs webhook delivery until the process ends, backing off on failure.
@@ -318,20 +280,5 @@ pub async fn webhook_loop(state: AppState) {
                 backoff = (backoff * 2).min(Duration::from_secs(300));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn webhook_signatures_cover_timestamp_and_body() {
-        let first = webhook_signature(b"secret", 1, b"{}");
-        assert!(first.starts_with("sha256="));
-        assert_eq!(first.len(), 7 + 64);
-        assert_ne!(first, webhook_signature(b"secret", 2, b"{}"));
-        assert_ne!(first, webhook_signature(b"secret", 1, b"{ }"));
-        assert_ne!(first, webhook_signature(b"other", 1, b"{}"));
     }
 }

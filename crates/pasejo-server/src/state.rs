@@ -296,6 +296,8 @@ pub struct Inner {
     pub passkeys: Option<pasejo_server_core::passkeys::RelyingParty>,
     pub workload: Vec<(crate::config::WorkloadIssuer, JwksCache)>,
     pub webhook_wake: Notify,
+    /// When each periodic task of [`crate::app::maintain`] is next due.
+    pub maintenance: tokio::sync::Mutex<pasejo_server_core::maintenance::Schedule>,
     /// The roots and revocations device attestations are checked against.
     pub attestation: pasejo_protocol::attestation::Anchors,
 }
@@ -366,6 +368,7 @@ impl AppState {
             passkeys,
             workload,
             webhook_wake: Notify::new(),
+            maintenance: tokio::sync::Mutex::default(),
             attestation: pasejo_protocol::attestation::Anchors::bundled(),
         })))
     }

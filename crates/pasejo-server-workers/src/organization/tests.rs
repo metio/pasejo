@@ -77,7 +77,7 @@ fn schemas_apply_twice_without_harm() {
             .unwrap()
             .uint("n")
             .unwrap(),
-        1
+        schema::ORGANIZATION.len() as u64
     );
 }
 

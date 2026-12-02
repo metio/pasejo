@@ -27,7 +27,7 @@ use crate::sql::{Connection, Database, Row, Value};
 /// The storage of one account, over its object's database.
 #[derive(Debug, Clone)]
 pub struct AccountDatabase<C> {
-    db: Database<C>,
+    pub(crate) db: Database<C>,
 }
 
 impl<C: Connection> AccountDatabase<C> {

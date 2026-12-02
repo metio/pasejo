@@ -12,7 +12,9 @@ use pasejo_protocol::envelope::{Context, Signature, Signer, try_sign, verify};
 use pasejo_protocol::{Hash, Id, Millis};
 
 use crate::error::ApiResult;
-use crate::storage::{AuditHead, NewCheckpoint, SealedEvent};
+use crate::storage::{
+    AuditHead, AuditStorage, NewCheckpoint, SealedEvent, StorageError, StorageResult,
+};
 
 pub const SERVER_CHAIN: &str = "server";
 
@@ -224,6 +226,54 @@ pub fn add_cosignature(
 #[must_use]
 pub fn is_alert(event: &AuditEvent) -> bool {
     event.outcome == "ok" && matches!(event.action.as_str(), "break-glass.login" | "auth.paper")
+}
+
+/// Checkpoints `chain` when events follow its last checkpoint, reading the
+/// head and storing the checkpoint atomically. Answers whether it wrote
+/// one.
+///
+/// # Errors
+///
+/// Fails when the storage does or the checkpoint key cannot sign.
+pub async fn checkpoint_chain<A, S>(
+    storage: &A,
+    chain: &str,
+    sealer: &Sealer<'_, S>,
+) -> StorageResult<bool>
+where
+    A: AuditStorage,
+    S: Signer + ?Sized,
+{
+    let org = chain_org(chain);
+    storage
+        .checkpoint_head(chain, |head| {
+            sealer
+                .checkpoint_head(org, head)
+                .map_err(|error| StorageError::from(anyhow::Error::from(error)))
+        })
+        .await
+}
+
+/// The time before which audit events are pruned when they are kept for
+/// `days` days.
+#[must_use]
+pub const fn retention_cutoff(now: Millis, days: u64) -> Millis {
+    now.saturating_sub(days.saturating_mul(86_400_000))
+}
+
+/// Prunes every chain of `storage` to `before`, keeping each chain
+/// verifiable from the last checkpoint before the cut. Answers how many
+/// events it removed.
+///
+/// # Errors
+///
+/// Fails when the storage does.
+pub async fn prune_chains<A: AuditStorage>(storage: &A, before: Millis) -> StorageResult<u64> {
+    let mut removed = 0;
+    for chain in storage.audit_chains().await? {
+        removed += storage.prune_audit(&chain, before).await?;
+    }
+    Ok(removed)
 }
 
 #[cfg(test)]
