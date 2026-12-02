@@ -491,3 +491,18 @@ policy-show-server = { $policy } = { $value }（サーバーが適用）
 policy-history-change = ログエントリ { $seq }（{ $date }、署名者 { $signers }）:
 policy-history-set =   { $policy } = { $value } を設定（{ $direction }）
 policy-history-unset =   { $policy } を解除（{ $direction }）
+error-systemd-credential-not-a-socket = 標準入力が接続済みの Unix ソケットではありません。Accept=yes のソケットユニットから 'pasejo systemd-credential serve' を実行してください。
+error-systemd-credential-output-is-connection = 標準出力または標準エラー出力が接続そのものであるため、ログ行が認証情報としてユニットに届いてしまいます。サービスユニットで StandardOutput=journal と StandardError=journal を設定してください。
+error-systemd-credential-unsupported-os = systemd の認証情報は Linux でのみ提供できます。
+error-systemd-credential-address-absent = 接続相手が抽象アドレスにバインドされていないため、認証情報を読み込む systemd ではありません。
+error-systemd-credential-address-malformed = 接続相手のアドレス '{ $address }' は、systemd が認証情報の読み込みにバインドするアドレスではありません。
+error-systemd-credential-peer-unverifiable = 接続相手のプロセスがどのユニットで実行されているか確認できませんでした。
+error-systemd-credential-peer-user = 接続相手はユーザー { $own } ではなくユーザー { $peer } として実行されています。
+error-systemd-credential-cgroup-not-a-unit = 接続相手のコントロールグループ '{ $cgroup }' は、このユーザーのサービスマネージャーのユニットではありません。
+error-systemd-credential-cgroup-mismatch = 接続相手は { $unit } の認証情報を要求していますが、コントロールグループ '{ $cgroup }' で実行されています。
+error-systemd-credential-not-allowed = { $unit } の認証情報 '{ $credential }' は許可リストにありません。
+error-systemd-credential-ambiguous = 許可リストに { $unit } の認証情報 '{ $credential }' が複数回記載されています。
+error-systemd-credential-remote-store = ストア '{ $store }' はサーバー上にあります。systemd の認証情報はファイルストアからのみ提供されます。
+error-systemd-credential-identity-passphrase-protected = systemd の認証情報のために暗号化されたアイデンティティのパスフレーズを入力できる人はいません。このストアには暗号化されていないアイデンティティかプラグインのアイデンティティを使用してください。
+error-systemd-credential-write-failed = 認証情報 '{ $credential }' を { $unit } に送信できませんでした。
+systemd-credential-released = 認証情報 '{ $credential }' を { $unit } に送信しました。

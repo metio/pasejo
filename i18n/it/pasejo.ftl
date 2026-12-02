@@ -491,3 +491,18 @@ policy-show-server = { $policy } = { $value } (applicata dal server)
 policy-history-change = Voce { $seq } del registro il { $date }, firmata da { $signers }:
 policy-history-set =   { $policy } = { $value } impostata ({ $direction })
 policy-history-unset =   { $policy } rimossa ({ $direction })
+error-systemd-credential-not-a-socket = Lo standard input non è un socket unix connesso. Esegui 'pasejo systemd-credential serve' da un'unità socket con Accept=yes.
+error-systemd-credential-output-is-connection = Lo standard output o lo standard error è la connessione stessa, quindi una riga di log arriverebbe all'unità come sua credenziale. Imposta StandardOutput=journal e StandardError=journal nell'unità di servizio.
+error-systemd-credential-unsupported-os = Le credenziali systemd possono essere servite solo su Linux.
+error-systemd-credential-address-absent = Il peer non è associato a un indirizzo astratto, quindi non è systemd che carica una credenziale.
+error-systemd-credential-address-malformed = L'indirizzo '{ $address }' del peer non è quello che systemd associa per caricare una credenziale.
+error-systemd-credential-peer-unverifiable = Impossibile verificare in quale unità viene eseguito il processo del peer.
+error-systemd-credential-peer-user = Il peer viene eseguito come utente { $peer }, non come utente { $own }.
+error-systemd-credential-cgroup-not-a-unit = Il gruppo di controllo '{ $cgroup }' del peer non è un'unità del gestore dei servizi di questo utente.
+error-systemd-credential-cgroup-mismatch = Il peer chiede una credenziale di { $unit } ma viene eseguito nel gruppo di controllo '{ $cgroup }'.
+error-systemd-credential-not-allowed = La credenziale '{ $credential }' di { $unit } non è nell'elenco consentito.
+error-systemd-credential-ambiguous = L'elenco consentito nomina la credenziale '{ $credential }' di { $unit } più di una volta.
+error-systemd-credential-remote-store = L'archivio '{ $store }' si trova su un server; le credenziali systemd vengono servite solo da archivi su file.
+error-systemd-credential-identity-passphrase-protected = Nessuno può digitare la passphrase di un'identità cifrata per una credenziale systemd. Usa un'identità non cifrata o basata su plugin per questo archivio.
+error-systemd-credential-write-failed = Impossibile inviare la credenziale '{ $credential }' a { $unit }.
+systemd-credential-released = Credenziale '{ $credential }' inviata a { $unit }.

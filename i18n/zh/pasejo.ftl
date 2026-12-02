@@ -491,3 +491,18 @@ policy-show-server = { $policy } = { $value }（由服务器执行）
 policy-history-change = 日志条目 { $seq }，{ $date }，签名者 { $signers }：
 policy-history-set =   设置 { $policy } = { $value }（{ $direction }）
 policy-history-unset =   取消 { $policy }（{ $direction }）
+error-systemd-credential-not-a-socket = 标准输入不是已连接的 Unix 套接字。请从设置了 Accept=yes 的套接字单元运行 'pasejo systemd-credential serve'。
+error-systemd-credential-output-is-connection = 标准输出或标准错误就是该连接本身，日志行会作为凭据送达单元。请在服务单元中设置 StandardOutput=journal 和 StandardError=journal。
+error-systemd-credential-unsupported-os = systemd 凭据只能在 Linux 上提供。
+error-systemd-credential-address-absent = 对端未绑定抽象地址，因此不是 systemd 在加载凭据。
+error-systemd-credential-address-malformed = 对端的地址 '{ $address }' 不是 systemd 加载凭据时绑定的地址。
+error-systemd-credential-peer-unverifiable = 无法验证对端进程运行在哪个单元中。
+error-systemd-credential-peer-user = 对端以用户 { $peer } 而不是用户 { $own } 运行。
+error-systemd-credential-cgroup-not-a-unit = 对端的控制组 '{ $cgroup }' 不是此用户服务管理器的单元。
+error-systemd-credential-cgroup-mismatch = 对端请求 { $unit } 的凭据，却运行在控制组 '{ $cgroup }' 中。
+error-systemd-credential-not-allowed = { $unit } 的凭据 '{ $credential }' 不在允许列表中。
+error-systemd-credential-ambiguous = 允许列表多次列出了 { $unit } 的凭据 '{ $credential }'。
+error-systemd-credential-remote-store = 存储 '{ $store }' 位于服务器上；systemd 凭据只从文件存储提供。
+error-systemd-credential-identity-passphrase-protected = 没有人能为 systemd 凭据输入加密身份的口令。请为此存储使用未加密或基于插件的身份。
+error-systemd-credential-write-failed = 无法将凭据 '{ $credential }' 发送给 { $unit }。
+systemd-credential-released = 已将凭据 '{ $credential }' 发送给 { $unit }。

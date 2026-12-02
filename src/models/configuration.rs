@@ -85,6 +85,10 @@ pub struct Configuration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<ServerRegistration>,
 
+    /// The secrets `systemd-credential serve` may hand to which unit
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systemd_credentials: Vec<SystemdCredential>,
+
     /// Keys this version does not know, kept so saving the configuration
     /// does not drop options written by a newer pasejo.
     #[serde(flatten)]
@@ -117,6 +121,20 @@ pub struct StoreRegistration {
     /// does not drop options written by a newer pasejo.
     #[serde(flatten)]
     pub extra: Table,
+}
+
+/// One unit's permission to load one credential from one secret: the
+/// credential `credential` of the unit `unit` is the secret `secret` of
+/// the store `store`. Every field must be given, and unknown fields are
+/// refused, so a misspelt entry fails to load rather than widening what a
+/// unit receives.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SystemdCredential {
+    pub unit: String,
+    pub credential: String,
+    pub store: String,
+    pub secret: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]

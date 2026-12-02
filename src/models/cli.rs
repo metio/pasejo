@@ -118,6 +118,18 @@ pub enum Commands {
         #[command(subcommand)]
         command: StoreCommands,
     },
+
+    /// Hand secrets to systemd units as credentials
+    SystemdCredential {
+        #[command(subcommand)]
+        command: SystemdCredentialCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SystemdCredentialCommands {
+    /// Answer one systemd credential request on standard input
+    Serve,
 }
 
 #[derive(Subcommand)]

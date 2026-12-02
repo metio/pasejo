@@ -1988,6 +1988,98 @@ fl_log!(
     "remote-review-revokes-pending"
 );
 
+// `systemd-credential serve` runs only on Linux, so its messages are unused
+// on the other targets.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod systemd_credential {
+    use i18n_embed_fl::fl;
+    use log::info;
+
+    use super::LANGUAGE_LOADER;
+
+    fl_string!(
+        error_systemd_credential_not_a_socket,
+        "error-systemd-credential-not-a-socket"
+    );
+    fl_string!(
+        error_systemd_credential_output_is_connection,
+        "error-systemd-credential-output-is-connection"
+    );
+    fl_string!(
+        error_systemd_credential_address_absent,
+        "error-systemd-credential-address-absent"
+    );
+    fl_string!(
+        error_systemd_credential_address_malformed,
+        "error-systemd-credential-address-malformed",
+        address
+    );
+    fl_string!(
+        error_systemd_credential_peer_unverifiable,
+        "error-systemd-credential-peer-unverifiable"
+    );
+    fl_string!(
+        error_systemd_credential_peer_user,
+        "error-systemd-credential-peer-user",
+        peer,
+        own
+    );
+    fl_string!(
+        error_systemd_credential_cgroup_not_a_unit,
+        "error-systemd-credential-cgroup-not-a-unit",
+        cgroup
+    );
+    fl_string!(
+        error_systemd_credential_cgroup_mismatch,
+        "error-systemd-credential-cgroup-mismatch",
+        unit,
+        cgroup
+    );
+    fl_string!(
+        error_systemd_credential_not_allowed,
+        "error-systemd-credential-not-allowed",
+        unit,
+        credential
+    );
+    fl_string!(
+        error_systemd_credential_ambiguous,
+        "error-systemd-credential-ambiguous",
+        unit,
+        credential
+    );
+    fl_string!(
+        error_systemd_credential_remote_store,
+        "error-systemd-credential-remote-store",
+        store
+    );
+    fl_string!(
+        error_systemd_credential_identity_passphrase_protected,
+        "error-systemd-credential-identity-passphrase-protected"
+    );
+    fl_string!(
+        error_systemd_credential_write_failed,
+        "error-systemd-credential-write-failed",
+        unit,
+        credential
+    );
+    fl_log!(
+        info,
+        systemd_credential_released,
+        "systemd-credential-released",
+        credential,
+        unit
+    );
+}
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+pub use systemd_credential::*;
+
+// Reached only off Linux, where `systemd-credential serve` cannot run, so it
+// is hand-rolled to carry the dead-code allowance on Linux.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn error_systemd_credential_unsupported_os() -> String {
+    fl!(LANGUAGE_LOADER, "error-systemd-credential-unsupported-os")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};

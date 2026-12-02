@@ -18,6 +18,7 @@ The following commands are available in `pasejo`:
 - [secret](./pasejo-cmd-secret.md): Manage secrets
 - [server](./pasejo-cmd-server.md): Sign in to pasejo servers
 - [store](./pasejo-cmd-store.md): Manage stores
+- [systemd-credential](./pasejo-cmd-systemd-credential.md): Hand secrets to systemd services as credentials (Linux)
 
 ## Environment variables
 

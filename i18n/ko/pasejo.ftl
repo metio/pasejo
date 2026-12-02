@@ -491,3 +491,18 @@ policy-show-server = { $policy } = { $value } (서버가 적용)
 policy-history-change = 로그 항목 { $seq } ({ $date }, 서명자 { $signers }):
 policy-history-set =   { $policy } = { $value } 설정 ({ $direction })
 policy-history-unset =   { $policy } 해제 ({ $direction })
+error-systemd-credential-not-a-socket = 표준 입력이 연결된 유닉스 소켓이 아닙니다. Accept=yes인 소켓 유닛에서 'pasejo systemd-credential serve'를 실행하세요.
+error-systemd-credential-output-is-connection = 표준 출력 또는 표준 오류가 연결 자체이므로 로그 줄이 자격 증명으로 유닛에 전달됩니다. 서비스 유닛에 StandardOutput=journal과 StandardError=journal을 설정하세요.
+error-systemd-credential-unsupported-os = systemd 자격 증명은 Linux에서만 제공할 수 있습니다.
+error-systemd-credential-address-absent = 상대방이 추상 주소에 바인딩되어 있지 않으므로 자격 증명을 불러오는 systemd가 아닙니다.
+error-systemd-credential-address-malformed = 상대방의 주소 '{ $address }'는 systemd가 자격 증명을 불러오기 위해 바인딩하는 주소가 아닙니다.
+error-systemd-credential-peer-unverifiable = 상대방 프로세스가 어느 유닛에서 실행되는지 확인할 수 없습니다.
+error-systemd-credential-peer-user = 상대방은 사용자 { $own }이(가) 아니라 사용자 { $peer }(으)로 실행됩니다.
+error-systemd-credential-cgroup-not-a-unit = 상대방의 컨트롤 그룹 '{ $cgroup }'은(는) 이 사용자의 서비스 관리자의 유닛이 아닙니다.
+error-systemd-credential-cgroup-mismatch = 상대방은 { $unit }의 자격 증명을 요청하지만 컨트롤 그룹 '{ $cgroup }'에서 실행됩니다.
+error-systemd-credential-not-allowed = { $unit }의 자격 증명 '{ $credential }'은(는) 허용 목록에 없습니다.
+error-systemd-credential-ambiguous = 허용 목록에 { $unit }의 자격 증명 '{ $credential }'이(가) 두 번 이상 있습니다.
+error-systemd-credential-remote-store = 저장소 '{ $store }'은(는) 서버에 있습니다. systemd 자격 증명은 파일 저장소에서만 제공됩니다.
+error-systemd-credential-identity-passphrase-protected = systemd 자격 증명을 위해 암호화된 신원의 암호 문구를 입력할 사람이 없습니다. 이 저장소에는 암호화되지 않았거나 플러그인 기반인 신원을 사용하세요.
+error-systemd-credential-write-failed = 자격 증명 '{ $credential }'을(를) { $unit }에 보낼 수 없습니다.
+systemd-credential-released = 자격 증명 '{ $credential }'을(를) { $unit }에 보냈습니다.
