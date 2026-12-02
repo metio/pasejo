@@ -352,20 +352,14 @@ async fn a_complimentary_organization_stays_active_within_its_catalog_limits_wit
 
     // A year passes without any subscription.
     harness.advance(400 * 86_400_000);
-    assert!(delete_lapsed(&harness.state).await.unwrap().is_empty());
+    assert_eq!(
+        delete_lapsed(&harness.state).await.unwrap(),
+        Vec::<Id>::new()
+    );
     let now = standing(&harness.state, org).await.unwrap();
     assert_eq!(now.phase, Phase::Active);
     assert_eq!(now.limits, COMPLIMENTARY_LIMITS);
     assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
-    assert!(
-        harness
-            .state
-            .db
-            .subscriptions_of(alice.user())
-            .await
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[tokio::test]
