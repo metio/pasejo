@@ -3,8 +3,9 @@
 
 //! Paddle notifications against the real router: the signature check, the
 //! subscription events from Paddle's documentation samples folded into
-//! subscriptions and plan records in any order, and attaching a
-//! subscription to an organization.
+//! subscriptions and plan records in any order, attaching a subscription
+//! to an organization, and an organization on an operator-set plan that no
+//! subscription pays for.
 //!
 //! The samples under `crates/pasejo-server-core/tests/fixtures/paddle` are
 //! reduced from the example payloads in Paddle's developer documentation,
@@ -18,10 +19,10 @@ use common::{Harness, Options, Reply};
 use pasejo_protocol::Id;
 use pasejo_protocol::log::Settings;
 use pasejo_server::billing::attach;
-use pasejo_server::plans::standing;
+use pasejo_server::plans::{delete_lapsed, set_plan, standing};
 use pasejo_server_core::billing::SubscriptionStatus;
 use pasejo_server_core::billing::paddle::{ACCOUNT_KEY, sign};
-use pasejo_server_core::plans::Status;
+use pasejo_server_core::plans::{Limits, Phase, Status};
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::time::parse_rfc3339_micros;
@@ -36,13 +37,37 @@ const CATALOG: &str = "[plans.catalog.team]
 seats = 2
 ";
 
+/// A complimentary plan with a team's limits and no Paddle price, and
+/// deletion of lapsed organizations switched on, so a lapse would show.
+const COMPLIMENTARY: &str = "[plans]
+delete_lapsed = true
+[plans.catalog.team]
+seats = 2
+[plans.catalog.complimentary]
+seats = 10
+devices_per_person = 5
+stores = 50
+storage_bytes = 1073741824
+";
+
+const COMPLIMENTARY_LIMITS: Limits = Limits {
+    seats: Some(10),
+    devices_per_person: Some(5),
+    stores: Some(50),
+    storage_bytes: Some(1_073_741_824),
+};
+
 async fn start() -> Harness {
+    start_with_plans(CATALOG).await
+}
+
+async fn start_with_plans(plans: &str) -> Harness {
     let secrets = tempfile::tempdir().unwrap();
     let secret_file = secrets.path().join("paddle.key");
     std::fs::write(&secret_file, format!("{SECRET}\n")).unwrap();
     let harness = Harness::start_with(Options {
         extra: format!(
-            "{CATALOG}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\npri_01gsz8x8sawmvhz1pv30nge1ke = \"team\"\n",
+            "{plans}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\npri_01gsz8x8sawmvhz1pv30nge1ke = \"team\"\n",
             secret_file.display()
         ),
         ..Options::default()
@@ -297,4 +322,105 @@ async fn a_paused_subscription_lapses_its_organization_and_resuming_restores_it(
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Active);
     assert_eq!(record.lapsed_at, None);
+}
+
+/// Founds an organization for `founder` and gives it the complimentary
+/// plan, as an operator does with `pasejo-server plan set`.
+async fn complimentary_org(harness: &Harness, founder: &common::Member) -> Id {
+    let org = harness.org(founder, Settings::default()).await;
+    let record = set_plan(
+        &harness.state,
+        org,
+        Some("complimentary"),
+        Some(Status::Active),
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.plan, "complimentary");
+    assert_eq!(record.status, Status::Active);
+    assert_eq!(record.seats, None);
+    org
+}
+
+#[tokio::test]
+async fn a_complimentary_organization_stays_active_within_its_catalog_limits_without_a_subscription()
+ {
+    let harness = start_with_plans(COMPLIMENTARY).await;
+    let alice = harness.member("alice").await;
+    let org = complimentary_org(&harness, &alice).await;
+    let record = harness.state.db.plan(org).await.unwrap();
+
+    // A year passes without any subscription.
+    harness.advance(400 * 86_400_000);
+    assert!(delete_lapsed(&harness.state).await.unwrap().is_empty());
+    let now = standing(&harness.state, org).await.unwrap();
+    assert_eq!(now.phase, Phase::Active);
+    assert_eq!(now.limits, COMPLIMENTARY_LIMITS);
+    assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
+    assert!(
+        harness
+            .state
+            .db
+            .subscriptions_of(alice.user())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn notifications_about_unattached_subscriptions_leave_a_complimentary_organization_alone() {
+    let harness = start_with_plans(COMPLIMENTARY).await;
+    let alice = harness.member("alice").await;
+    let org = complimentary_org(&harness, &alice).await;
+    let record = harness.state.db.plan(org).await.unwrap();
+
+    // Its founder buys a subscription that pays for no organization, and
+    // the subscription runs through every state, cancellation included.
+    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    for name in [
+        "subscription.activated",
+        "subscription.updated",
+        "subscription.past_due",
+        "subscription.paused",
+        "subscription.canceled",
+    ] {
+        delivered(&harness, &sample(name)).await;
+    }
+    let stored = harness
+        .state
+        .db
+        .subscription("paddle", SUBSCRIPTION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.org, None);
+    assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
+    let now = standing(&harness.state, org).await.unwrap();
+    assert_eq!(now.phase, Phase::Active);
+    assert_eq!(now.limits, COMPLIMENTARY_LIMITS);
+}
+
+#[tokio::test]
+async fn attaching_a_subscription_is_the_only_way_billing_changes_a_complimentary_organization() {
+    let harness = start_with_plans(COMPLIMENTARY).await;
+    let alice = harness.member("alice").await;
+    let org = complimentary_org(&harness, &alice).await;
+    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    assert_eq!(
+        harness.state.db.plan(org).await.unwrap().unwrap().plan,
+        "complimentary"
+    );
+
+    let record = attach(&harness.state, org, "paddle", SUBSCRIPTION)
+        .await
+        .unwrap();
+    assert_eq!(record.plan, "team");
+    assert_eq!(record.seats, Some(10));
+    // From now on the subscription decides, a cancellation included.
+    let canceled = sample("subscription.canceled");
+    delivered(&harness, &canceled).await;
+    let record = harness.state.db.plan(org).await.unwrap().unwrap();
+    assert_eq!(record.status, Status::Lapsed);
+    assert_eq!(record.lapsed_at, Some(millis_of(&canceled)));
 }
