@@ -24,6 +24,7 @@ pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
 pasejo-server-core = { path = "../pasejo-server-core" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
+zeroize = { version = "1.8.2" }
 
 # The Workers runtime exists only on wasm32-unknown-unknown; natively the
 # crate builds its storage alone, over any SQLite connection.

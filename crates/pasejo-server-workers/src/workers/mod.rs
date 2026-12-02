@@ -15,6 +15,10 @@
 //! is reached as well. Account objects have no directory to page through;
 //! their own requests keep them armed.
 //!
+//! With `AUDIT_WEBHOOK_URL` and the `AUDIT_WEBHOOK_SECRET` secret set, each
+//! organization object posts its audit events to that webhook from its
+//! alarm, signed as the self-hosted server signs them.
+//!
 //! The server's handlers do not run here yet, so every API route answers
 //! `unavailable`. The request a route will hand an object, carrying the
 //! actor the account object resolved, is not defined yet either.
@@ -22,6 +26,7 @@
 mod abuse;
 mod analytics;
 mod sql;
+mod webhook;
 
 use ed25519_dalek::SigningKey;
 use js_sys::{Function, Reflect};
@@ -234,6 +239,7 @@ impl DurableObject for Organization {
             .wanted_alarm(
                 &settings(&self.env),
                 checkpoint_key(&self.env).is_some(),
+                webhook::webhook(&self.env).is_some(),
                 now,
             )
             .map_err(failed)?;
@@ -250,9 +256,10 @@ impl DurableObject for Organization {
         if key.is_none() {
             console_error!("organization alarm: no {MASTER_KEY}, no checkpoints written");
         }
+        let webhook = webhook::webhook(&self.env);
         let (ran, next) = self
             .storage
-            .alarm(&settings(&self.env), key.as_ref(), now)
+            .alarm(&settings(&self.env), key.as_ref(), webhook.as_ref(), now)
             .await
             .map_err(failed)?;
         report(&self.env, "organization", &ran);
