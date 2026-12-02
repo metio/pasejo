@@ -8,6 +8,12 @@ on:
     branches: [ main ]
 permissions:
   contents: read
+# One run per pull request: a newer push or reopen cancels the older run, so
+# runs of superseded heads do not queue up. Merge-queue runs are grouped by
+# their own ref and never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
