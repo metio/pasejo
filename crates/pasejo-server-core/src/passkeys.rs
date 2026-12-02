@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 
 use hmac::{Hmac, Mac};
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
+use pasejo_protocol::passkey::AppOrigin;
 use pasejo_protocol::{Hash, Id, Millis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -73,8 +74,9 @@ impl RegistrationPolicy {
     }
 }
 
-/// The relying party: the domain passkeys are scoped to and the origins
-/// whose pages may run its ceremonies.
+/// The relying party: the domain passkeys are scoped to, the origins whose
+/// pages may run its ceremonies, and the native apps that may run them as
+/// their own WebAuthn clients.
 #[derive(Debug, Clone)]
 pub struct RelyingParty {
     id: RpId,
@@ -97,6 +99,26 @@ impl RelyingParty {
             id: RpId::Domain(domain),
             origins,
         })
+    }
+
+    /// Also accepts ceremonies whose client data names one of `app_origins`,
+    /// the origins of apps that are their own WebAuthn clients. Each must be
+    /// an [`AppOrigin`] in its canonical spelling, so no web origin and no
+    /// pattern enters this way.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an entry that is not an app origin.
+    pub fn with_app_origins(mut self, app_origins: &[String]) -> anyhow::Result<Self> {
+        for origin in app_origins {
+            if AppOrigin::parse(origin).is_none() {
+                anyhow::bail!("{origin} is not an app origin such as android:apk-key-hash:<hash>");
+            }
+            if !self.origins.contains(origin) {
+                self.origins.push(origin.clone());
+            }
+        }
+        Ok(self)
     }
 
     #[must_use]

@@ -51,6 +51,36 @@ pub enum MobileError {
     /// A file to import does not read; the app words the reason.
     #[error("the file does not import: {refusal:?}")]
     Import { refusal: ImportRefusal },
+    /// The account passkey could not be created or used; the app words the
+    /// reason.
+    #[error("the passkey was refused: {refusal:?}")]
+    Passkey { refusal: PasskeyRefusal },
+}
+
+/// Why the account passkey could not be created or used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PasskeyRefusal {
+    /// The app passed an origin that is no app origin of a platform the
+    /// core knows, such as `android:apk-key-hash:<hash>`.
+    AppOrigin,
+    /// The server's relying party is neither its own host nor a domain
+    /// above it.
+    RelyingParty,
+    /// The server offers no algorithm the core creates keys for (ES256).
+    Algorithm,
+    /// The store does not accept passkeys, because more than one person
+    /// reads it and its setting does not allow them.
+    StoreRefuses,
+    /// The passkey belongs to another relying party than the server's.
+    OtherRelyingParty,
+    /// The server does not accept the passkey or the app's origin.
+    NotAccepted,
+}
+
+impl From<PasskeyRefusal> for MobileError {
+    fn from(refusal: PasskeyRefusal) -> Self {
+        Self::Passkey { refusal }
+    }
 }
 
 /// Why a write to a server store was refused.

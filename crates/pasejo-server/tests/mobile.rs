@@ -16,9 +16,10 @@ use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{Laptop, Phone, REDIRECT, approve, laptop, phone, sign_in, sync};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
-    AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FillRequest, InvalidReason,
-    KeyAgreement, MobileError, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
-    WriteRefusal, autofill_secret, generate_secret, software_agreement,
+    AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
+    InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PolicyDenial,
+    PolicyEntry, PolicyReason, PolicySource, PolicyValue, SaveOutcome, WriteRefusal,
+    autofill_secret, generate_secret, software_agreement,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -1800,4 +1801,276 @@ async fn stores_say_whether_a_write_is_accepted() {
     // Locked stores show nothing, so nothing is shown as writable.
     phone.lock();
     assert!(phone.stores().is_empty());
+}
+
+/// The Android app's origin: `android:apk-key-hash:` and the base64url
+/// SHA-256 of a signing certificate.
+fn app_origin(certificate: &[u8]) -> String {
+    format!(
+        "android:apk-key-hash:{}",
+        b64(&pasejo_protocol::encoding::sha256(certificate))
+    )
+}
+
+/// A passkey-only server open to sign-ups that accepts the app origins of
+/// `certificates`.
+async fn app_server(certificates: &[&[u8]]) -> Harness {
+    let origins: Vec<String> = certificates
+        .iter()
+        .map(|certificate| format!("\"{}\"", app_origin(certificate)))
+        .collect();
+    let mut options = common::passkeys::options();
+    options.extra = format!("{}app_origins = [{}]\n", options.extra, origins.join(", "));
+    Harness::start_with(options).await
+}
+
+fn app_client(certificate: &[u8]) -> PasskeyClient {
+    PasskeyClient {
+        origin: app_origin(certificate),
+        redirect_uri: REDIRECT.into(),
+        user_verified: true,
+    }
+}
+
+/// A phone's local `passkeys` store, created empty.
+fn passkeys_store(phone: &Phone) -> (Arc<FileStores>, Vec<u8>) {
+    let files = FileStores::new();
+    let bytes = files
+        .create(
+            "passkeys".into(),
+            "passkeys".into(),
+            "phone".into(),
+            Arc::clone(&phone.agreement),
+        )
+        .unwrap();
+    (files, bytes)
+}
+
+/// Saves the edits of the `passkeys` store, whose file holds `current`, and
+/// answers what the file holds afterwards.
+fn save_passkeys(files: &FileStores, current: Vec<u8>) -> Vec<u8> {
+    match files.save("passkeys".into(), current, None).unwrap() {
+        SaveOutcome::Write { bytes } => {
+            files.committed("passkeys".into(), bytes.clone()).unwrap();
+            bytes
+        }
+        other => panic!("expected bytes to write, got {other:?}"),
+    }
+}
+
+const SIGNING_CERTIFICATE: &[u8] = b"the app's signing certificate";
+
+/// The app-first sign-up: the phone creates the account passkey into its
+/// local `passkeys` store, creates the account, founds the organization as
+/// its first device, and after signing out signs in again with the stored
+/// passkey, read back from the written file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_signs_up_with_a_passkey_it_keeps_founds_and_signs_in_again() {
+    let harness = app_server(&[SIGNING_CERTIFICATE]).await;
+    let phone = phone(&harness);
+    assert!(sync(|| phone.device.connect(None)).unwrap().passkeys);
+    let (files, created) = passkeys_store(&phone);
+
+    let signed_up = sync(|| {
+        phone.device.sign_up_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            "Alice".into(),
+            Arc::clone(&files),
+            "passkeys".into(),
+            "pasejo account".into(),
+        )
+    })
+    .unwrap();
+    assert!(phone.device.signed_in());
+    assert_eq!(signed_up.recovery_codes.len(), 10);
+    let passkeys = files.passkeys("passkeys".into()).unwrap();
+    assert_eq!(passkeys.len(), 1);
+    assert_eq!(passkeys[0].name, "pasejo account");
+    assert_eq!(passkeys[0].rp_id, "127.0.0.1");
+    assert_eq!(passkeys[0].user_name, "Alice");
+    let written = save_passkeys(&files, created);
+
+    let founded = sync(|| phone.device.found_organization("Acme".into())).unwrap();
+    assert_eq!(founded.name, "Acme");
+    assert!(founded.active);
+    assert!(phone.device.organization().is_some());
+    assert!(signed_up.account.parse::<Id>().is_ok());
+    // The log the server hands out names the phone as an active device.
+    assert!(sync(|| phone.device.refresh()).unwrap().active);
+
+    sync(|| phone.device.sign_out()).unwrap();
+    assert!(!phone.device.signed_in());
+
+    // The app starts again: the store opens from the file it wrote.
+    let reopened = FileStores::new();
+    reopened
+        .open(
+            "passkeys".into(),
+            "passkeys".into(),
+            written,
+            Arc::clone(&phone.agreement),
+        )
+        .unwrap();
+    sync(|| {
+        phone.device.sign_in_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            Arc::clone(&reopened),
+            "passkeys".into(),
+            "pasejo account".into(),
+        )
+    })
+    .unwrap();
+    assert!(phone.device.signed_in());
+    let info = sync(|| phone.device.refresh()).unwrap();
+    assert!(info.active);
+}
+
+/// An origin the server does not list is refused at sign-up, the passkey
+/// leaves the store again and nobody is signed in; an origin of no known
+/// platform never reaches the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_up_from_an_unlisted_or_foreign_origin_is_refused() {
+    let harness = app_server(&[SIGNING_CERTIFICATE]).await;
+    let phone = phone(&harness);
+    let (files, created) = passkeys_store(&phone);
+    let sign_up = |client: PasskeyClient| {
+        sync(|| {
+            phone.device.sign_up_with_passkey(
+                client,
+                "Mallory".into(),
+                Arc::clone(&files),
+                "passkeys".into(),
+                "account".into(),
+            )
+        })
+    };
+
+    let error = sign_up(app_client(b"a repackaged app's certificate")).unwrap_err();
+    assert_eq!(
+        error,
+        MobileError::Passkey {
+            refusal: PasskeyRefusal::NotAccepted
+        }
+    );
+    assert!(files.passkeys("passkeys".into()).unwrap().is_empty());
+    assert_eq!(
+        files.save("passkeys".into(), created, None).unwrap(),
+        SaveOutcome::Unchanged
+    );
+    assert!(!phone.device.signed_in());
+
+    let mut web = app_client(SIGNING_CERTIFICATE);
+    web.origin = harness.url.clone();
+    assert_eq!(
+        sign_up(web).unwrap_err(),
+        MobileError::Passkey {
+            refusal: PasskeyRefusal::AppOrigin
+        }
+    );
+
+    // A server that lists no app origins takes the app's sign-up from the
+    // browser only.
+    let browser_only = Harness::start_with(common::passkeys::options()).await;
+    let elsewhere = common::phones::phone(&browser_only);
+    let (other_files, _) = passkeys_store(&elsewhere);
+    let error = sync(|| {
+        elsewhere.device.sign_up_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            "Alice".into(),
+            Arc::clone(&other_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MobileError::Passkey {
+            refusal: PasskeyRefusal::NotAccepted
+        }
+    );
+    assert!(other_files.passkeys("passkeys".into()).unwrap().is_empty());
+}
+
+/// A passkey from another store, registered at another server with the
+/// same relying party, is unknown here and signs nobody in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assertion_with_another_stores_passkey_is_refused() {
+    let harness = app_server(&[SIGNING_CERTIFICATE]).await;
+    let alice = phone(&harness);
+    let (alice_files, _) = passkeys_store(&alice);
+    sync(|| {
+        alice.device.sign_up_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            "Alice".into(),
+            Arc::clone(&alice_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap();
+
+    let other = app_server(&[SIGNING_CERTIFICATE]).await;
+    let mallory = phone(&other);
+    let (mallory_files, _) = passkeys_store(&mallory);
+    sync(|| {
+        mallory.device.sign_up_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            "Mallory".into(),
+            Arc::clone(&mallory_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        mallory_files.passkeys("passkeys".into()).unwrap()[0].rp_id,
+        alice_files.passkeys("passkeys".into()).unwrap()[0].rp_id
+    );
+
+    let phone = phone(&harness);
+    let error = sync(|| {
+        phone.device.sign_in_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            Arc::clone(&mallory_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MobileError::Passkey {
+            refusal: PasskeyRefusal::NotAccepted
+        }
+    );
+    assert!(!phone.device.signed_in());
+
+    // Alice's own passkey, from a phone whose origin the server does not
+    // list, is refused as well.
+    let error = sync(|| {
+        phone.device.sign_in_with_passkey(
+            app_client(b"a repackaged app's certificate"),
+            Arc::clone(&alice_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MobileError::Passkey {
+            refusal: PasskeyRefusal::NotAccepted
+        }
+    );
+    sync(|| {
+        phone.device.sign_in_with_passkey(
+            app_client(SIGNING_CERTIFICATE),
+            Arc::clone(&alice_files),
+            "passkeys".into(),
+            "account".into(),
+        )
+    })
+    .unwrap();
+    assert!(phone.device.signed_in());
 }

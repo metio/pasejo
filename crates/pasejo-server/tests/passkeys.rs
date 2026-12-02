@@ -617,3 +617,49 @@ async fn suspended_accounts_cannot_sign_in_with_a_passkey() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
 }
+
+/// An app that runs the ceremony itself names its sign-in in the options
+/// request; the values are checked as `/auth/app/start` checks them, and a
+/// request naming a page's flow as well is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_sign_in_named_in_the_options_is_checked_like_the_app_start() {
+    let harness = start().await;
+    let challenge = b64(&sha256(b"verifier"));
+    let app =
+        |redirect: &str| json!({"challenge": challenge, "redirect_uri": redirect, "state": "s1"});
+    for path in [
+        "/auth/passkey/sign-in/options",
+        "/auth/passkey/sign-up/options",
+    ] {
+        let accepted = harness
+            .passkey_post(
+                path,
+                &json!({"name": "Alice", "app": app("wtf.metio.pasejo:/auth")}),
+                &[],
+            )
+            .await;
+        assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.text());
+        harness
+            .passkey_post(
+                path,
+                &json!({"name": "Alice", "app": app("https://evil.test/")}),
+                &[],
+            )
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+        let flow = harness
+            .passkey_flow(&format!(
+                "{}/auth/app/start?challenge={challenge}&redirect_uri=wtf.metio.pasejo%3A%2Fauth&state=s1",
+                harness.url
+            ))
+            .await;
+        harness
+            .passkey_post(
+                path,
+                &json!({"name": "Alice", "flow": flow, "app": app("wtf.metio.pasejo:/auth")}),
+                &[],
+            )
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+    }
+}

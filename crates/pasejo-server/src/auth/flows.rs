@@ -284,23 +284,39 @@ pub async fn web_start(State(state): State<AppState>) -> Response {
     }
 }
 
-fn app_return(state: &AppState, query: &HashMap<String, String>) -> ApiResult<AppReturn> {
-    let challenge = query
-        .get("challenge")
+/// The return of an app sign-in from the `challenge`, `redirect_uri` and
+/// `state` the app sent: a base64url SHA-256, one of `[apps]
+/// redirect_uris`, and 1 to 128 URL-safe characters.
+///
+/// # Errors
+///
+/// Fails with `bad_request` naming the first value that does not hold.
+pub fn app_return(
+    state: &AppState,
+    challenge: Option<&str>,
+    redirect: Option<&str>,
+    app_state: Option<&str>,
+) -> ApiResult<AppReturn> {
+    let challenge = challenge
         .filter(|challenge| unb64(challenge).is_ok_and(|bytes| bytes.len() == 32))
         .ok_or_else(|| ApiError::bad_request("the challenge must be a base64url SHA-256"))?;
-    let redirect = query
-        .get("redirect_uri")
-        .filter(|redirect| state.config.apps.redirect_uris.contains(redirect))
+    let redirect = redirect
+        .filter(|redirect| {
+            state
+                .config
+                .apps
+                .redirect_uris
+                .iter()
+                .any(|allowed| allowed == redirect)
+        })
         .ok_or_else(|| ApiError::bad_request("the redirect URI is not allowed"))?;
-    let app_state = query
-        .get("state")
+    let app_state = app_state
         .filter(|value| unreserved(value, 128))
         .ok_or_else(|| ApiError::bad_request("the state must be 1 to 128 URL-safe characters"))?;
     Ok(AppReturn {
-        challenge: challenge.clone(),
-        redirect: redirect.clone(),
-        state: app_state.clone(),
+        challenge: challenge.to_owned(),
+        redirect: redirect.to_owned(),
+        state: app_state.to_owned(),
     })
 }
 
@@ -318,7 +334,12 @@ pub async fn app_start(
             "Wait a minute and try again.",
         );
     }
-    let app = match app_return(&state, &query) {
+    let app = match app_return(
+        &state,
+        query.get("challenge").map(String::as_str),
+        query.get("redirect_uri").map(String::as_str),
+        query.get("state").map(String::as_str),
+    ) {
         Ok(app) => app,
         Err(error) => return message(StatusCode::BAD_REQUEST, "Sign-in failed", &error.message),
     };

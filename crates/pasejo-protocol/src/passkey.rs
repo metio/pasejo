@@ -369,6 +369,49 @@ fn authenticator_data(rp_id: &str, flags: u8) -> Vec<u8> {
     data
 }
 
+/// The WebAuthn origin of a native app that acts as its own WebAuthn
+/// client, as the client data of its ceremonies names it.
+///
+/// A relying party accepts an app origin only when its operator lists it,
+/// because nothing in the origin itself proves which app sent it; the app's
+/// platform binds the origin to the app's signing key. Each platform has
+/// its own form, and a platform pasejo has no app for yet gets its variant
+/// when that app exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppOrigin {
+    /// `android:apk-key-hash:` followed by the base64url SHA-256 of the
+    /// certificate the APK is signed with, the origin Android's Credential
+    /// Manager gives an app's own requests.
+    Android { certificate_sha256: [u8; 32] },
+}
+
+impl AppOrigin {
+    const ANDROID: &'static str = "android:apk-key-hash:";
+
+    /// The app origin `origin` names, in its one canonical spelling.
+    #[must_use]
+    pub fn parse(origin: &str) -> Option<Self> {
+        let hash = origin.strip_prefix(Self::ANDROID)?;
+        let bytes = unb64(hash).ok()?;
+        let certificate_sha256: [u8; 32] = bytes.try_into().ok()?;
+        let parsed = Self::Android { certificate_sha256 };
+        (parsed.to_string() == origin).then_some(parsed)
+    }
+}
+
+impl fmt::Display for AppOrigin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Android { certificate_sha256 } => write!(
+                formatter,
+                "{}{}",
+                Self::ANDROID,
+                crate::encoding::b64(certificate_sha256)
+            ),
+        }
+    }
+}
+
 /// Whether a store accepts passkeys.
 ///
 /// The store's own `setting` decides when it has one; without it, only a store
@@ -477,6 +520,33 @@ mod tests {
         let mut passkey = es256();
         change(&mut passkey);
         passkey
+    }
+
+    #[test]
+    fn android_app_origins_parse_only_in_their_canonical_form() {
+        let hash = crate::encoding::b64(&[0xff; 32]);
+        let origin = format!("android:apk-key-hash:{hash}");
+        assert_eq!(
+            AppOrigin::parse(&origin),
+            Some(AppOrigin::Android {
+                certificate_sha256: [0xff; 32]
+            })
+        );
+        assert_eq!(
+            AppOrigin::parse(&origin).map(|parsed| parsed.to_string()),
+            Some(origin.clone())
+        );
+        for refused in [
+            String::from("https://app.pasejo.org"),
+            format!("android:apk-key-hash:{}", crate::encoding::b64(&[0xff; 31])),
+            format!("{origin}="),
+            format!("{origin} "),
+            format!("ios:{hash}"),
+            String::from("android:apk-key-hash:"),
+            origin.replace('_', "/"),
+        ] {
+            assert_eq!(AppOrigin::parse(&refused), None, "{refused}");
+        }
     }
 
     #[test]

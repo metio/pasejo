@@ -10,6 +10,12 @@
 //! through [`flows::complete`]. Ceremony state travels sealed in the page,
 //! so issuing a challenge writes nothing; answering one spends it.
 //!
+//! An app that is its own WebAuthn client, such as the Android app with the
+//! account passkey in a local store, calls the same endpoints without a
+//! page: its options request names an app sign-in in place of a flow, and
+//! the ceremony ends with that sign-in's redirect. Its client data carries
+//! the app's origin, which `[passkeys] app_origins` must list.
+//!
 //! A finished ceremony leaves an account grant in an `HttpOnly` cookie
 //! scoped to these endpoints, which lets the page add a passkey or replace
 //! the recovery codes. A recovery code signs the account in only through
@@ -229,16 +235,31 @@ pub struct Finished {
     pub next: Step,
 }
 
+/// An app that runs the ceremony itself as a native WebAuthn client
+/// instead of through a page: the PKCE challenge, redirect URI and state of
+/// an app sign-in, as `GET /auth/app/start` takes them. The ceremony then
+/// ends with the redirect that sign-in would end with.
+#[derive(Debug, Deserialize)]
+struct AppRequest {
+    challenge: String,
+    redirect_uri: String,
+    state: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct SignInOptionsRequest {
     #[serde(default)]
     flow: Option<String>,
+    #[serde(default)]
+    app: Option<AppRequest>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SignUpOptionsRequest {
     #[serde(default)]
     flow: Option<String>,
+    #[serde(default)]
+    app: Option<AppRequest>,
     name: String,
 }
 
@@ -255,6 +276,36 @@ struct RecoverRequest {
     #[serde(default)]
     flow: Option<String>,
     code: String,
+}
+
+/// The flow a ceremony continues: the page's `flow`, or a new app sign-in
+/// flow for an app that runs the ceremony itself. Naming both is refused.
+async fn ceremony_flow(
+    state: &AppState,
+    flow: Option<String>,
+    app: Option<AppRequest>,
+) -> ApiResult<Option<String>> {
+    match (flow, app) {
+        (Some(_), Some(_)) => Err(ApiError::bad_request(
+            "a ceremony continues a flow or an app sign-in, not both",
+        )),
+        (flow, None) => {
+            live_flow(state, flow.as_deref()).await?;
+            Ok(flow)
+        }
+        (None, Some(app)) => {
+            let app = flows::app_return(
+                state,
+                Some(&app.challenge),
+                Some(&app.redirect_uri),
+                Some(&app.state),
+            )?;
+            let flow =
+                SignInFlow::passkey(b64(&random::<24>()), "app", None, Some(app), state.now());
+            state.db.insert_flow(&flow).await?;
+            Ok(Some(flow.state))
+        }
+    }
 }
 
 fn seal_ceremony(state: &AppState, ceremony: &Ceremony) -> String {
@@ -408,7 +459,7 @@ pub async fn sign_in_options(
     limit(&state, &ctx, "passkey")?;
     let party = party(&state)?;
     let request: SignInOptionsRequest = parse(&body)?;
-    live_flow(&state, request.flow.as_deref()).await?;
+    let flow = ceremony_flow(&state, request.flow, request.app).await?;
     let started = rules::start_assertion(party)?;
     let token = seal_ceremony(
         &state,
@@ -417,7 +468,7 @@ pub async fn sign_in_options(
             expires: state.now() + CEREMONY_LIFETIME,
             user: None,
             name: None,
-            flow: request.flow,
+            flow,
             state: b64(&started.state),
         },
     );
@@ -518,7 +569,7 @@ pub async fn sign_up_options(
     let request: SignUpOptionsRequest = parse(&body)?;
     let name = clean_name(&request.name)
         .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
-    live_flow(&state, request.flow.as_deref()).await?;
+    let flow = ceremony_flow(&state, request.flow, request.app).await?;
     let user = Id::random();
     let started = rules::start_registration(party, user, &name, &[])?;
     let token = seal_ceremony(
@@ -528,7 +579,7 @@ pub async fn sign_up_options(
             expires: state.now() + CEREMONY_LIFETIME,
             user: Some(user),
             name: Some(name),
-            flow: request.flow,
+            flow,
             state: b64(&started.state),
         },
     );

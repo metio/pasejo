@@ -10,6 +10,7 @@
 //! protocol logic.
 
 mod attestation;
+mod authenticator;
 mod device;
 mod error;
 mod files;
@@ -23,12 +24,14 @@ mod otp;
 mod policy;
 
 pub use attestation::{AttestationReport, attestation_report};
-pub use device::{Device, Enrollment, OrgInfo, ServerInfo, StoreView};
-pub use error::{
-    FileRefusal, ImportRefusal, InvalidReason, MobileError, PasswordRefusal, PlanRefusal,
-    WriteRefusal,
+pub use device::{
+    Device, Enrollment, OrgInfo, PasskeyClient, PasskeySignUp, ServerInfo, StoreView,
 };
-pub use files::{FileConflict, FileRecipient, FileStores, SaveOutcome};
+pub use error::{
+    FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,
+    PlanRefusal, WriteRefusal,
+};
+pub use files::{FileConflict, FilePasskey, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
     autofill_secret, package_domains,
