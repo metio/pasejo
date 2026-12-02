@@ -112,7 +112,7 @@ class Paths(unittest.TestCase):
 
     def test_the_release_build_runs_only_for_build_inputs(self):
         self.assertNotIn("build", running("src/main.rs", "crates/pasejo-server/src/app.rs"))
-        self.assertEqual(running("dev/verify-windows-e2e.ps1"), {"build"})
+        self.assertEqual(running("dev/verify-windows-e2e.ps1"), {"check", "build"})
 
     def test_container_inputs(self):
         self.assertEqual(running(".dockerignore"), {"container"})
