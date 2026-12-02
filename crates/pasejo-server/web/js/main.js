@@ -28,5 +28,6 @@ if (kv === null) {
 } else {
   const device = await loadOrCreateDevice(kv, t("device-label", { browser: browserName(navigator.userAgent) }));
   const api = new Api({ signingKey: device.signingKey });
-  await new Console({ t, api, kv, device, show }).start();
+  const copy = (text) => navigator.clipboard.writeText(text);
+  await new Console({ t, api, kv, device, show, copy }).start();
 }

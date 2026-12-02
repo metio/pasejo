@@ -470,6 +470,28 @@ pub trait Directory {
     async fn emergency_until(&self) -> StorageResult<Option<Millis>>;
 
     async fn set_emergency_until(&self, until: Millis) -> StorageResult<()>;
+
+    /// Whether the operator let `account` found organizations.
+    async fn founding_granted(&self, account: Id) -> StorageResult<bool>;
+
+    /// Lets `account` found organizations from `now` on; answers `false`
+    /// when it already could.
+    async fn grant_founding(&self, account: Id, now: Millis) -> StorageResult<bool>;
+
+    /// Takes the founding grant of `account` back; answers `false` when it
+    /// had none.
+    async fn revoke_founding(&self, account: Id) -> StorageResult<bool>;
+
+    /// Every account the operator let found organizations, oldest grant
+    /// first.
+    async fn founding_grants(&self) -> StorageResult<Vec<FoundingGrant>>;
+}
+
+/// An account the operator let found organizations, and since when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundingGrant {
+    pub account: Id,
+    pub granted: Millis,
 }
 
 #[cfg(test)]

@@ -50,6 +50,7 @@ export class Console {
     now = () => Date.now(),
     schedule = (step, ms) => setTimeout(step, ms),
     cancel = (handle) => clearTimeout(handle),
+    copy = () => Promise.reject(new Error("no clipboard")),
   }) {
     this.t = t;
     this.api = api;
@@ -59,6 +60,7 @@ export class Console {
     this.now = now;
     this.schedule = schedule;
     this.cancel = cancel;
+    this.copy = copy;
     this.lockTimer = null;
     this.operator = {};
     this.model = { screen: "loading" };
@@ -94,6 +96,7 @@ export class Console {
       case "start":
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
+          copyAccount: () => this.copyAccount(),
           signOut: () => this.signOut(),
         });
       case "confirm":
@@ -191,6 +194,20 @@ export class Console {
       await this.enterOrg(org, log);
       return this.t("org-created", { org: org.name });
     });
+  }
+
+  /**
+   * Copies the account identifier, which the operator needs to let this
+   * account found an organization. A browser that refuses the clipboard
+   * leaves the identifier on screen to copy by hand.
+   */
+  async copyAccount() {
+    try {
+      await this.copy(this.model.me.user);
+      this.set({ notice: { text: this.t("start-account-copied"), error: false } });
+    } catch {
+      this.set({ notice: { text: this.t("start-account-copy-failed"), error: true } });
+    }
   }
 
   signOut() {

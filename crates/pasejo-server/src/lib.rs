@@ -16,6 +16,7 @@ pub mod auth;
 pub mod config;
 pub mod console;
 pub mod db;
+pub mod founding;
 pub mod html;
 pub mod jwt;
 pub mod net;
