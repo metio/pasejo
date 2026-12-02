@@ -24,7 +24,9 @@ use zeroize::Zeroizing;
 
 use crate::device::StoreView;
 use crate::error::{FileRefusal, MobileError};
-use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
+use crate::fill::{
+    self, DomainVerifier, FillCredential, FillRequest, HotpFill, QueryResult, Source,
+};
 use crate::google::{self, CsvExport, CsvImportOutcome, CsvImportPreview};
 use crate::keys::{AgreementIdentity, KeyAgreement, Shared, recipient};
 use crate::otp::{TotpCode, now_seconds, totp_at};
@@ -108,6 +110,25 @@ impl OpenFile {
         }
         self.edited = true;
         Ok(&mut self.store)
+    }
+
+    /// Advances HOTP entry `name`'s counter in the edits and holds back the
+    /// code at the counter it leaves.
+    fn advance_hotp(&mut self, name: &str) -> Result<(), MobileError> {
+        let current = self.otp(name)?;
+        if current.otp_type != OneTimePasswordType::Hotp {
+            return Err(FileRefusal::NotHotp.into());
+        }
+        let mut next = current.clone();
+        let code = next
+            .generate()
+            .map_err(|_| MobileError::from(FileRefusal::OneTimePasswordInvalid))?;
+        let digits = usize::from(next.digits);
+        self.edit_entries()?.otp.insert(name.to_owned(), next);
+        self.released.remove(name);
+        self.held
+            .insert(name.to_owned(), Zeroizing::new(format!("{code:0digits$}")));
+        Ok(())
     }
 
     fn secret(&self, name: &str) -> Result<&String, MobileError> {
@@ -602,22 +623,7 @@ impl FileStores {
     /// store lists a recipient this device cannot encrypt to.
     pub fn advance_hotp(&self, id: String, name: String) -> Result<(), MobileError> {
         let mut files = self.lock_files();
-        let opened = file(&mut files, &id)?;
-        let current = opened.otp(&name)?;
-        if current.otp_type != OneTimePasswordType::Hotp {
-            return Err(FileRefusal::NotHotp.into());
-        }
-        let mut next = current.clone();
-        let code = next
-            .generate()
-            .map_err(|_| MobileError::from(FileRefusal::OneTimePasswordInvalid))?;
-        let digits = usize::from(next.digits);
-        opened.edit_entries()?.otp.insert(name.clone(), next);
-        opened.released.remove(&name);
-        opened
-            .held
-            .insert(name, Zeroizing::new(format!("{code:0digits$}")));
-        Ok(())
+        file(&mut files, &id)?.advance_hotp(&name)
     }
 
     /// The code of HOTP entry `name`'s last advance, once its save is
@@ -881,8 +887,14 @@ impl FileStores {
     }
 
     /// The credential of one secret, released only when it still matches
-    /// `request`. A TOTP entry of the same name is attached only when a URL
-    /// field names the requested host itself.
+    /// `request`. When a URL field names the requested host itself, the
+    /// one-time password of the same name gives a code: a TOTP entry's
+    /// current code is attached, and a HOTP entry's counter advances in the
+    /// edits as [`Self::advance_hotp`] does, which
+    /// [`FillCredential::hotp`] reports. Its code comes from
+    /// [`Self::hotp_code`] once a save of the advance is written; a store
+    /// this device cannot write, a save not yet written or a counter at its
+    /// maximum leaves the counter as it is, and the refusal says so.
     ///
     /// # Errors
     ///
@@ -897,21 +909,35 @@ impl FileStores {
         let mut files = self.lock_files();
         let opened = file(&mut files, &store)?;
         let secret = Zeroizing::new(opened.secret(&name)?.clone());
-        let totp = || {
+        let label = opened.label.clone();
+        let mut hotp = None;
+        let code = || {
             let otp = opened.store.otp.get(&name)?;
+            if otp.otp_type == OneTimePasswordType::Hotp {
+                hotp = Some(match opened.advance_hotp(&name) {
+                    Ok(()) => HotpFill::Advanced,
+                    Err(MobileError::File { refusal }) => HotpFill::Refused { refusal },
+                    Err(_) => HotpFill::Refused {
+                        refusal: FileRefusal::OneTimePasswordInvalid,
+                    },
+                });
+                return None;
+            }
             totp_at(&params(otp), now_seconds())
                 .ok()
                 .map(|code| code.code)
         };
-        fill::release(
+        let mut credential = fill::release(
             &name,
             &secret,
-            &opened.label,
+            &label,
             &StoreSettings::default(),
             &request,
-            totp,
+            code,
         )
-        .ok_or(MobileError::NotFound)
+        .ok_or(MobileError::NotFound)?;
+        credential.hotp = hotp;
+        Ok(credential)
     }
 }
 
@@ -1506,6 +1532,164 @@ mod tests {
             files.hotp_code("f".into(), "bank".into()),
             Err(FileRefusal::HotpNotAdvanced.into())
         );
+    }
+
+    fn hotp_login(phone: &Phone) -> PasswordStore {
+        let mut file = hotp_store(phone);
+        file.secrets
+            .insert("bank".into(), "pw\nurl: https://bank.example".into());
+        file
+    }
+
+    fn web(domain: &str) -> FillRequest {
+        FillRequest {
+            domains: vec![domain.into()],
+            app: None,
+        }
+    }
+
+    #[test]
+    fn an_exact_fill_advances_the_hotp_counter_and_the_code_follows_the_write() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &hotp_login(&phone));
+        let credential = files
+            .fill(web("bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.totp, None);
+        assert_eq!(credential.hotp, Some(HotpFill::Advanced));
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(decrypted(&phone, &next).otp["bank"].counter, 1);
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotWritten.into())
+        );
+        files.committed("f".into(), next).unwrap();
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()).unwrap(),
+            "755224"
+        );
+    }
+
+    #[test]
+    fn a_fill_without_an_exact_host_leaves_the_hotp_counter() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &hotp_login(&phone));
+        let credential = files
+            .fill(web("www.bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.hotp, None);
+        assert!(!files.edited("f".into()).unwrap());
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotAdvanced.into())
+        );
+    }
+
+    #[test]
+    fn a_fill_for_several_domains_advances_the_hotp_counter_when_one_is_exact() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &hotp_login(&phone));
+        let request = FillRequest {
+            domains: vec![
+                "example".into(),
+                "www.bank.example".into(),
+                "bank.example".into(),
+            ],
+            app: None,
+        };
+        assert!(files.query(request.clone(), None).matches[0].exact);
+        let credential = files.fill(request, "f".into(), "bank".into()).unwrap();
+        assert_eq!(credential.hotp, Some(HotpFill::Advanced));
+    }
+
+    #[test]
+    fn a_fill_while_a_save_is_not_written_says_why_it_carries_no_hotp_code() {
+        let phone = phone();
+        let (files, bytes) = opened(&phone, &hotp_login(&phone));
+        files
+            .set_secret("f".into(), "mail".into(), "y".into())
+            .unwrap();
+        written(files.save("f".into(), bytes, None).unwrap());
+        let credential = files
+            .fill(web("bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.password, "pw");
+        assert_eq!(
+            credential.hotp,
+            Some(HotpFill::Refused {
+                refusal: FileRefusal::SaveNotWritten
+            })
+        );
+        assert_eq!(
+            files.hotp_code("f".into(), "bank".into()),
+            Err(FileRefusal::HotpNotAdvanced.into())
+        );
+    }
+
+    #[test]
+    fn a_fill_from_a_read_only_store_says_why_it_carries_no_hotp_code() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &hotp_login(&phone));
+        let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
+        let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
+        files
+            .lock_files()
+            .get_mut("f")
+            .unwrap()
+            .store
+            .recipients
+            .push(Recipient {
+                name: "token".into(),
+                public_key: plugin,
+            });
+        let credential = files
+            .fill(web("bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.password, "pw");
+        assert_eq!(
+            credential.hotp,
+            Some(HotpFill::Refused {
+                refusal: FileRefusal::ReadOnly
+            })
+        );
+        assert!(!files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_fill_at_the_last_hotp_counter_says_why_it_carries_no_hotp_code() {
+        let phone = phone();
+        let mut file = hotp_login(&phone);
+        file.otp.get_mut("bank").unwrap().counter = u64::MAX;
+        let (files, _) = opened(&phone, &file);
+        let credential = files
+            .fill(web("bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(
+            credential.hotp,
+            Some(HotpFill::Refused {
+                refusal: FileRefusal::OneTimePasswordInvalid
+            })
+        );
+    }
+
+    #[test]
+    fn a_fill_attaches_the_totp_code_of_an_exact_host() {
+        let phone = phone();
+        let mut file = hotp_login(&phone);
+        file.otp.get_mut("bank").unwrap().otp_type = OneTimePasswordType::Totp;
+        let (files, _) = opened(&phone, &file);
+        let credential = files
+            .fill(web("bank.example"), "f".into(), "bank".into())
+            .unwrap();
+        assert_eq!(credential.totp.as_deref().map(str::len), Some(6));
+        assert_eq!(credential.hotp, None);
+        assert!(!files.edited("f".into()).unwrap());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use pasejo_match::parser::fields;
 use pasejo_protocol::store::StoreSettings;
 use zeroize::Zeroize;
 
-use crate::error::{MobileError, WriteRefusal};
+use crate::error::{FileRefusal, MobileError, WriteRefusal};
 use crate::links::normalize_fingerprint;
 
 /// The lookup texts of one store, with what matching needs around them.
@@ -203,7 +203,26 @@ pub fn with_candidates(
 pub struct FillCredential {
     pub username: String,
     pub password: String,
+    /// The current code of the TOTP entry of the same name, attached only
+    /// when a URL field names the requested host itself.
     pub totp: Option<String>,
+    /// What became of the HOTP entry of the same name when the fill admits
+    /// a code; `None` when it admits none, when there is no such entry, and
+    /// for server stores, which never advance HOTP counters.
+    pub hotp: Option<HotpFill>,
+}
+
+/// The HOTP entry of a filled secret, in a store file, when the fill admits
+/// a code. A HOTP code is never part of a fill: the code of an advanced
+/// counter is released only once the counter is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HotpFill {
+    /// The counter advanced in the edits. Save the store, write the bytes,
+    /// report them with `FileStores::committed`, then read the code with
+    /// `FileStores::hotp_code`.
+    Advanced,
+    /// The counter did not advance, so the fill carries no code.
+    Refused { refusal: FileRefusal },
 }
 
 impl std::fmt::Debug for FillCredential {
@@ -211,6 +230,7 @@ impl std::fmt::Debug for FillCredential {
         formatter
             .debug_struct("FillCredential")
             .field("username", &self.username)
+            .field("hotp", &self.hotp)
             .finish_non_exhaustive()
     }
 }
@@ -397,21 +417,25 @@ pub fn lookalikes(
 }
 
 /// The credential of the fetched `secret` named `name`, released only when
-/// it matches `request`. `totp` runs only for a match whose URL field names
-/// the requested host itself.
+/// it matches `request`. `code` runs only for a match whose URL field names
+/// the requested host itself, and at most once.
+///
+/// Every requested domain, and the app's package for a secret naming the
+/// app, is tried, and an exact-host match among them is preferred, so
+/// `code` runs exactly when [`matches`] marks the secret
+/// [`FillMatch::exact`].
 pub fn release(
     name: &str,
     secret: &str,
     label: &str,
     settings: &StoreSettings,
     request: &FillRequest,
-    totp: impl FnOnce() -> Option<String>,
+    code: impl FnOnce() -> Option<String>,
 ) -> Option<FillCredential> {
     let secrets = BTreeMap::from([(name.to_owned(), secret.to_owned())]);
-    let mut totp = Some(totp);
-    let mut reveal = |domain: &str| -> Option<Credential> {
+    let reveal = |domain: &str| -> Option<(Credential, bool)> {
         let mut exact = false;
-        let mut credential = matcher::reveal(
+        let credential = matcher::reveal(
             &secrets,
             label,
             domain,
@@ -423,28 +447,36 @@ pub fn release(
                 None
             },
         )?;
-        if exact {
-            credential.otp = totp.take().and_then(|totp| totp());
-        }
-        Some(credential)
+        Some((credential, exact))
     };
-    let credential = request
-        .domains
-        .iter()
-        .find_map(|domain| reveal(domain))
-        .or_else(|| {
-            let app = request.app.as_ref()?;
-            if names_app(secret, app, settings) {
-                reveal(&app.package)
-            } else {
-                None
+    let app = request
+        .app
+        .as_ref()
+        .filter(|app| names_app(secret, app, settings))
+        .map(|app| app.package.as_str());
+    let mut first = None;
+    for domain in request.domains.iter().map(String::as_str).chain(app) {
+        match reveal(domain) {
+            Some((mut credential, true)) => {
+                credential.otp = code();
+                return Some(FillCredential::from(&credential));
             }
-        })?;
-    Some(FillCredential {
-        username: credential.username.clone(),
-        password: credential.password.clone(),
-        totp: credential.otp.clone(),
-    })
+            Some((credential, false)) if first.is_none() => first = Some(credential),
+            _ => {}
+        }
+    }
+    first.as_ref().map(FillCredential::from)
+}
+
+impl From<&Credential> for FillCredential {
+    fn from(credential: &Credential) -> Self {
+        Self {
+            username: credential.username.clone(),
+            password: credential.password.clone(),
+            totp: credential.otp.clone(),
+            hotp: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -518,6 +550,76 @@ mod tests {
         let found = matches(&lookup, "s", "l", &StoreSettings::default(), &request);
         assert_eq!(found.len(), 1);
         assert!(found[0].exact);
+    }
+
+    /// Whether the query marks secret `name` exact and whether its fill
+    /// asks for a code, for one request.
+    fn exact_in_query_and_fill(name: &str, secret: &str, request: &FillRequest) -> (bool, bool) {
+        let settings = StoreSettings::default();
+        let lookup = texts(&[(name, lookup_text(secret))]);
+        let found = matches(&lookup, "s", "l", &settings, request);
+        let mut asked = false;
+        let released = release(name, secret, "l", &settings, request, || {
+            asked = true;
+            Some("123456".into())
+        })
+        .unwrap_or_else(|| panic!("no fill for {request:?}"));
+        assert_eq!(released.totp.is_some(), asked);
+        (found[0].exact, asked)
+    }
+
+    #[test]
+    fn a_fill_carries_a_code_exactly_when_the_query_marks_the_match_exact() {
+        let mail = "pw\nurl: https://mail.example.com";
+        let pinned = format!("pw\nurl: androidapp://com.example.mail\nandroid-cert: {CERT}");
+        let domains = |domains: &[&str]| FillRequest {
+            domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+            app: None,
+        };
+        let with_app = |package: &str| FillRequest {
+            domains: vec!["example.com".into()],
+            app: app(package, CERT).app,
+        };
+        let cases = [
+            (
+                "a",
+                mail,
+                domains(&["example.com", "mail.example.com"]),
+                true,
+            ),
+            (
+                "a",
+                mail,
+                domains(&["mail.example.com", "example.com"]),
+                true,
+            ),
+            (
+                "a",
+                mail,
+                domains(&["example.com", "www.example.com"]),
+                false,
+            ),
+            // The name matches the domain, and the app's URL its package.
+            (
+                "example.com/mail",
+                &pinned,
+                with_app("com.example.mail"),
+                true,
+            ),
+            (
+                "example.com/mail",
+                &pinned,
+                with_app("com.example.other"),
+                false,
+            ),
+        ];
+        for (name, secret, request, exact) in cases {
+            assert_eq!(
+                exact_in_query_and_fill(name, secret, &request),
+                (exact, exact),
+                "{request:?}"
+            );
+        }
     }
 
     #[test]
@@ -875,6 +977,7 @@ mod tests {
             username: "alice".into(),
             password: "hunter2".into(),
             totp: Some("123456".into()),
+            hotp: Some(HotpFill::Advanced),
         };
         let shown = format!("{credential:?}");
         assert!(
