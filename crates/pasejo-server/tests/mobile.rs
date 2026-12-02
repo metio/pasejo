@@ -19,7 +19,8 @@ use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
     InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PasskeySignUp,
     PendingPasskeySignUp, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
-    SaveOutcome, WriteRefusal, autofill_secret, generate_secret, software_agreement,
+    SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
+    TransferRequest, WriteRefusal, autofill_secret, generate_secret, software_agreement,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -2341,4 +2342,253 @@ async fn an_assertion_with_another_stores_passkey_is_refused() {
     })
     .unwrap();
     assert!(phone.device.signed_in());
+}
+
+fn server_store(id: &str) -> StoreRef {
+    StoreRef::Server { id: id.into() }
+}
+
+fn file_store(id: &str) -> StoreRef {
+    StoreRef::File { id: id.into() }
+}
+
+fn move_or_copy(
+    from: StoreRef,
+    name: &str,
+    to: StoreRef,
+    entry: TransferEntry,
+    mode: TransferMode,
+) -> TransferRequest {
+    TransferRequest {
+        from,
+        name: name.into(),
+        to,
+        new_name: name.into(),
+        entry,
+        mode,
+        overwrite: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files() {
+    let mut w = world().await;
+    let (ops_ring, _) = sync(|| w.alice.client.create_store(&mut w.log, "Ops")).unwrap();
+    let phone = Arc::clone(&w.phone.device);
+    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let work = w.store.to_string();
+    let ops = ops_ring.store.to_string();
+    let files = FileStores::new();
+    let file_bytes = files
+        .create(
+            "f".into(),
+            "personal".into(),
+            "phone".into(),
+            Arc::clone(&w.phone.agreement),
+        )
+        .unwrap();
+
+    // The confirmation screen: a store file is read by other keys than a
+    // server store, two server stores of the same people are not.
+    let readers =
+        sync(|| phone.transfer_readers(Arc::clone(&files), server_store(&work), file_store("f")))
+            .unwrap();
+    assert!(readers.differ);
+    assert_eq!(readers.target.len(), 1);
+    assert_eq!(readers.target[0].name, "phone");
+    let readers = sync(|| {
+        phone.transfer_readers(Arc::clone(&files), server_store(&work), server_store(&ops))
+    })
+    .unwrap();
+    assert!(!readers.differ);
+    assert_eq!(readers.target[0].name, "alice@example.com");
+
+    // Between two server stores a move is done once both commits are.
+    let outcome = sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            move_or_copy(
+                server_store(&work),
+                "login",
+                server_store(&ops),
+                TransferEntry::Secret,
+                TransferMode::Move,
+            ),
+        )
+    })
+    .unwrap();
+    assert_eq!(outcome, TransferOutcome::Done { save: vec![] });
+    assert!(!read_back(&w).contains_key("login"));
+    assert!(
+        sync(|| phone.reveal(ops.clone(), "login".into()))
+            .unwrap()
+            .starts_with("pw2\n")
+    );
+
+    // A one-time password copies into the store file with its parameters.
+    let outcome = sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            move_or_copy(
+                server_store(&work),
+                "example",
+                file_store("f"),
+                TransferEntry::OneTimePassword,
+                TransferMode::Copy,
+            ),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        outcome,
+        TransferOutcome::Done {
+            save: vec!["f".into()]
+        }
+    );
+    assert_eq!(
+        files.totp("f".into(), "example".into()).unwrap().code,
+        sync(|| phone.totp(work.clone(), "example".into()))
+            .unwrap()
+            .code
+    );
+
+    // A move into the store file keeps the server's copy until the file
+    // holding the entry is written.
+    let TransferOutcome::SaveTarget { target, pending } = sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            move_or_copy(
+                server_store(&work),
+                "mail",
+                file_store("f"),
+                TransferEntry::Secret,
+                TransferMode::Move,
+            ),
+        )
+    })
+    .unwrap() else {
+        panic!("a move into a store file waits for its save");
+    };
+    assert_eq!(target, "f");
+    assert_eq!(
+        sync(|| phone.finish_move(Arc::clone(&files), pending.clone())),
+        Err(MobileError::Transfer {
+            refusal: TransferRefusal::TargetNotSaved
+        })
+    );
+    assert!(read_back(&w).contains_key("mail"));
+    let SaveOutcome::Write { bytes } = files.save("f".into(), file_bytes, None).unwrap() else {
+        panic!("expected bytes to write");
+    };
+    files.committed("f".into(), bytes).unwrap();
+    assert_eq!(
+        sync(|| phone.finish_move(Arc::clone(&files), pending)).unwrap(),
+        TransferOutcome::Done { save: vec![] }
+    );
+    assert!(!read_back(&w).contains_key("mail"));
+    assert!(
+        files
+            .reveal("f".into(), "mail".into())
+            .unwrap()
+            .starts_with("mailpw\n")
+    );
+
+    // Out of the store file into a server store the move is immediate,
+    // and the app saves the file without the entry.
+    let outcome = sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            move_or_copy(
+                file_store("f"),
+                "mail",
+                server_store(&ops),
+                TransferEntry::Secret,
+                TransferMode::Move,
+            ),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        outcome,
+        TransferOutcome::Done {
+            save: vec!["f".into()]
+        }
+    );
+    assert_eq!(
+        files.reveal("f".into(), "mail".into()),
+        Err(MobileError::NotFound)
+    );
+    assert!(
+        sync(|| phone.reveal(ops.clone(), "mail".into()))
+            .unwrap()
+            .starts_with("mailpw\n")
+    );
+
+    // A taken name stays unless the request overwrites it.
+    let taken = move_or_copy(
+        server_store(&work),
+        "example",
+        server_store(&ops),
+        TransferEntry::Secret,
+        TransferMode::Copy,
+    );
+    sync(|| phone.set_secret(ops.clone(), "example".into(), "ops".into())).unwrap();
+    assert_eq!(
+        sync(|| phone.transfer(Arc::clone(&files), taken.clone())),
+        Err(MobileError::Transfer {
+            refusal: TransferRefusal::TargetTaken
+        })
+    );
+    assert_eq!(
+        sync(|| phone.reveal(ops.clone(), "example".into())).unwrap(),
+        "ops"
+    );
+    sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            TransferRequest {
+                overwrite: true,
+                ..taken
+            },
+        )
+    })
+    .unwrap();
+    assert!(
+        sync(|| phone.reveal(ops.clone(), "example".into()))
+            .unwrap()
+            .starts_with("hunter2\n")
+    );
+
+    // Leaving the organization's stores for a store file is an export.
+    set_policy(&mut w, "export_allowed", serde_json::json!(false));
+    sync(|| phone.refresh()).unwrap();
+    let denial = denied(sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            move_or_copy(
+                server_store(&work),
+                "example",
+                file_store("f"),
+                TransferEntry::Secret,
+                TransferMode::Copy,
+            ),
+        )
+    }));
+    assert_eq!(denial.key, "export_allowed");
+    sync(|| {
+        phone.transfer(
+            Arc::clone(&files),
+            TransferRequest {
+                new_name: "example-copy".into(),
+                ..move_or_copy(
+                    server_store(&work),
+                    "example",
+                    server_store(&ops),
+                    TransferEntry::Secret,
+                    TransferMode::Copy,
+                )
+            },
+        )
+    })
+    .unwrap();
 }

@@ -594,3 +594,11 @@ secret-service-log-action-read = lecture
 secret-service-log-action-create = création
 secret-service-log-action-write = écriture
 secret-service-log-action-delete = suppression
+
+transfer-secret-copied = Secret '{ $source_path }' copié du coffre '{ $source_store }' vers '{ $target_path }' dans le coffre '{ $target_store }'
+transfer-secret-moved = Secret '{ $source_path }' déplacé du coffre '{ $source_store }' vers '{ $target_path }' dans le coffre '{ $target_store }'
+transfer-one-time-password-copied = Mot de passe à usage unique '{ $source_path }' copié du coffre '{ $source_store }' vers '{ $target_path }' dans le coffre '{ $target_store }'
+transfer-one-time-password-moved = Mot de passe à usage unique '{ $source_path }' déplacé du coffre '{ $source_store }' vers '{ $target_path }' dans le coffre '{ $target_store }'
+transfer-target-readers = Le coffre '{ $target_store }' a d'autres lecteurs que le coffre '{ $source_store }' : { $readers }
+error-transfer-same-store-file = Les coffres '{ $source_store }' et '{ $target_store }' utilisent le même fichier '{ $path }'. Copiez au sein d'un seul coffre en omettant --to-store.
+error-transfer-source-kept = '{ $target_path }' a été écrit dans le coffre '{ $target_store }', mais '{ $source_path }' n'a pas pu être supprimé du coffre '{ $source_store }' : l'entrée existe maintenant dans les deux coffres.

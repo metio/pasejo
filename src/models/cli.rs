@@ -1393,6 +1393,10 @@ pub struct OtpCopyArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
 
+    /// Copy the one-time password into this store instead of the selected one
+    #[arg(long, add = completer::store_name(), value_parser = parser::store_name)]
+    pub to_store: Option<String>,
+
     /// Overwrite an existing one-time password without prompting
     #[arg(short, long)]
     pub force: bool,
@@ -1408,6 +1412,10 @@ pub struct OtpCopyArgs {
 pub struct OtpMoveArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
+
+    /// Move the one-time password into this store instead of the selected one
+    #[arg(long, add = completer::store_name(), value_parser = parser::store_name)]
+    pub to_store: Option<String>,
 
     /// Overwrite an existing one-time password without prompting
     #[arg(short, long)]
@@ -1646,6 +1654,10 @@ pub struct SecretCopyArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
 
+    /// Copy the secret into this store instead of the selected one
+    #[arg(long, add = completer::store_name(), value_parser = parser::store_name)]
+    pub to_store: Option<String>,
+
     /// Overwrite an existing secrets without prompting
     #[arg(short, long)]
     pub force: bool,
@@ -1817,6 +1829,10 @@ pub struct SecretListArgs {
 pub struct SecretMoveArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
+
+    /// Move the secret into this store instead of the selected one
+    #[arg(long, add = completer::store_name(), value_parser = parser::store_name)]
+    pub to_store: Option<String>,
 
     /// Overwrite an existing secrets without prompting
     #[arg(short, long)]

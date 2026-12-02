@@ -22,6 +22,7 @@ mod links;
 mod offline;
 mod otp;
 mod policy;
+mod transfer;
 
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
@@ -30,7 +31,7 @@ pub use device::{
 };
 pub use error::{
     FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,
-    PlanRefusal, WriteRefusal,
+    PlanRefusal, TransferRefusal, WriteRefusal,
 };
 pub use files::{FileConflict, FilePasskey, FileRecipient, FileStores, SaveOutcome};
 pub use fill::{
@@ -49,6 +50,10 @@ pub use links::{verify_app_domain, verify_statements_at};
 pub use otp::TotpCode;
 pub use policy::{
     DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
+};
+pub use transfer::{
+    PendingMove, StoreReader, StoreRef, TransferEntry, TransferMode, TransferOutcome,
+    TransferReaders, TransferRequest,
 };
 
 uniffi::setup_scaffolding!();

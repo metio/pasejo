@@ -342,6 +342,50 @@ fl_log!(warn, export_plaintext_warning, "export-plaintext-warning");
 fl_log!(warn, export_hotp_omitted, "export-hotp-omitted", names);
 fl_log!(
     warn,
+    transfer_target_readers,
+    "transfer-target-readers",
+    target_store,
+    source_store,
+    readers
+);
+fl_log!(
+    info,
+    transfer_secret_copied,
+    "transfer-secret-copied",
+    source_path,
+    source_store,
+    target_path,
+    target_store
+);
+fl_log!(
+    info,
+    transfer_secret_moved,
+    "transfer-secret-moved",
+    source_path,
+    source_store,
+    target_path,
+    target_store
+);
+fl_log!(
+    info,
+    transfer_one_time_password_copied,
+    "transfer-one-time-password-copied",
+    source_path,
+    source_store,
+    target_path,
+    target_store
+);
+fl_log!(
+    info,
+    transfer_one_time_password_moved,
+    "transfer-one-time-password-moved",
+    source_path,
+    source_store,
+    target_path,
+    target_store
+);
+fl_log!(
+    warn,
     export_orphaned_otp_omitted,
     "export-orphaned-otp-omitted",
     names
@@ -1342,6 +1386,21 @@ fl_string!(
     name
 );
 fl_string!(error_remote_conflict, "error-remote-conflict");
+fl_string!(
+    error_transfer_same_store_file,
+    "error-transfer-same-store-file",
+    source_store,
+    target_store,
+    path
+);
+fl_string!(
+    error_transfer_source_kept,
+    "error-transfer-source-kept",
+    target_path,
+    target_store,
+    source_path,
+    source_store
+);
 fl_string!(
     error_remote_attestation_file,
     "error-remote-attestation-file",

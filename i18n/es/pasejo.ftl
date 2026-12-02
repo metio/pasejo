@@ -594,3 +594,11 @@ secret-service-log-action-read = lectura
 secret-service-log-action-create = creación
 secret-service-log-action-write = escritura
 secret-service-log-action-delete = borrado
+
+transfer-secret-copied = Secreto '{ $source_path }' copiado del almacén '{ $source_store }' a '{ $target_path }' en el almacén '{ $target_store }'
+transfer-secret-moved = Secreto '{ $source_path }' movido del almacén '{ $source_store }' a '{ $target_path }' en el almacén '{ $target_store }'
+transfer-one-time-password-copied = Contraseña de un solo uso '{ $source_path }' copiada del almacén '{ $source_store }' a '{ $target_path }' en el almacén '{ $target_store }'
+transfer-one-time-password-moved = Contraseña de un solo uso '{ $source_path }' movida del almacén '{ $source_store }' a '{ $target_path }' en el almacén '{ $target_store }'
+transfer-target-readers = El almacén '{ $target_store }' tiene otros lectores que el almacén '{ $source_store }': { $readers }
+error-transfer-same-store-file = Los almacenes '{ $source_store }' y '{ $target_store }' usan el mismo archivo '{ $path }'. Copie dentro de un almacén omitiendo --to-store.
+error-transfer-source-kept = Se escribió '{ $target_path }' en el almacén '{ $target_store }', pero no se pudo eliminar '{ $source_path }' del almacén '{ $source_store }': la entrada existe ahora en ambos almacenes.
