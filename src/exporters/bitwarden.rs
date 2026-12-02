@@ -184,7 +184,17 @@ fn extract_fields(
     uri_keys: &[String],
 ) -> (String, Vec<BitwardenUri>, Vec<BitwardenField>) {
     let mut username: Option<(&String, &String)> = None;
-    let mut uris: Vec<BitwardenUri> = vec![];
+    // A Bitwarden login holds a list of URIs, so every URL line of the
+    // secret becomes one, in the order of the secret.
+    let uris: Vec<BitwardenUri> = parsed
+        .uris
+        .iter()
+        .filter(|(key, _)| !username_keys.contains(key))
+        .map(|(_, value)| BitwardenUri {
+            uri_match: None,
+            uri: value.clone(),
+        })
+        .collect();
     let mut fields: Vec<BitwardenField> = vec![];
     for (key, value) in &parsed.fields {
         if username_keys.contains(key) {
@@ -195,12 +205,7 @@ fn extract_fields(
                     field_type: TEXT_FIELD_TYPE,
                 });
             }
-        } else if uri_keys.contains(key) {
-            uris.push(BitwardenUri {
-                uri_match: None,
-                uri: value.clone(),
-            });
-        } else {
+        } else if !uri_keys.contains(key) {
             fields.push(BitwardenField {
                 name: key.clone(),
                 value: value.clone(),
@@ -758,6 +763,29 @@ mod tests {
         let uri_values: Vec<&str> = uris.iter().map(|u| u.uri.as_str()).collect();
         assert!(uri_values.contains(&"https://example.com"));
         assert!(uri_values.contains(&"https://backup.example.com"));
+    }
+
+    #[test]
+    fn every_line_of_a_repeated_uri_key_becomes_a_uri_in_order() {
+        let store = store_with(&[(
+            "login",
+            "hunter2\nurl: https://example.com\nurl: androidapp://com.example.mail",
+        )]);
+        let uri_keys = vec![String::from("url")];
+
+        let payload = build_individual(&store, &[], &uri_keys);
+
+        let uri_values: Vec<&str> = payload.items[0]
+            .login
+            .uris
+            .iter()
+            .map(|u| u.uri.as_str())
+            .collect();
+        assert_eq!(
+            uri_values,
+            ["https://example.com", "androidapp://com.example.mail"]
+        );
+        assert!(payload.items[0].fields.is_empty());
     }
 
     #[test]

@@ -6,7 +6,13 @@ use std::collections::BTreeMap;
 pub struct ParsedSecret {
     pub password: Option<String>,
     pub notes: Vec<String>,
+    /// Every field by key. A repeated key keeps its last value, the value
+    /// `field` reads.
     pub fields: BTreeMap<String, String>,
+    /// Every line of a field named in `uri_keys`, as key and trimmed value,
+    /// in the order of the secret. A secret may name several URLs under one
+    /// key, and each of them counts, while `fields` holds only the last.
+    pub uris: Vec<(String, String)>,
 }
 
 /// The `key: value` fields of a secret. `pasejo_protocol::secret` holds the
@@ -26,6 +32,7 @@ pub fn parse_secret(secret: &str, username_keys: &[String], uri_keys: &[String])
     let mut password: Option<String> = None;
     let mut notes: Vec<String> = vec![];
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    let mut uris: Vec<(String, String)> = vec![];
 
     for line in secret.lines() {
         // Skip lines that contain only whitespace — they are visual padding,
@@ -43,6 +50,9 @@ pub fn parse_secret(secret: &str, username_keys: &[String], uri_keys: &[String])
             } else {
                 value
             };
+            if uri_keys.contains(&key) {
+                uris.push((key.clone(), value.to_owned()));
+            }
             fields.insert(key, value.to_owned());
         } else {
             notes.push(line.to_owned());
@@ -53,6 +63,7 @@ pub fn parse_secret(secret: &str, username_keys: &[String], uri_keys: &[String])
         password,
         notes,
         fields,
+        uris,
     }
 }
 
@@ -134,6 +145,27 @@ mod tests {
         assert_eq!(
             parsed.fields.get("note").map(String::as_str),
             Some(" kept  ")
+        );
+    }
+
+    #[test]
+    fn every_uri_line_is_kept_in_order_while_fields_keep_the_last() {
+        let parsed = parse_secret(
+            "pw\nurl:  https://a.example \nsite: b.example\nuser: alice\nurl: https://c.example",
+            &[String::from("user")],
+            &[String::from("url"), String::from("site")],
+        );
+        assert_eq!(
+            parsed.uris,
+            [
+                (String::from("url"), String::from("https://a.example")),
+                (String::from("site"), String::from("b.example")),
+                (String::from("url"), String::from("https://c.example")),
+            ]
+        );
+        assert_eq!(
+            parsed.fields.get("url").map(String::as_str),
+            Some("https://c.example")
         );
     }
 
