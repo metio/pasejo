@@ -37,20 +37,20 @@ const CATALOG: &str = "[plans.catalog.team]
 seats = 2
 ";
 
-/// A complimentary plan with a team's limits and no Paddle price, and
+/// A plan with a team's limits that no Paddle price maps to, and
 /// deletion of lapsed organizations switched on, so a lapse would show.
-const COMPLIMENTARY: &str = "[plans]
+const MANUAL: &str = "[plans]
 delete_lapsed = true
 [plans.catalog.team]
 seats = 2
-[plans.catalog.complimentary]
+[plans.catalog.manual]
 seats = 10
 devices_per_person = 5
 stores = 50
 storage_bytes = 1073741824
 ";
 
-const COMPLIMENTARY_LIMITS: Limits = Limits {
+const MANUAL_LIMITS: Limits = Limits {
     seats: Some(10),
     devices_per_person: Some(5),
     stores: Some(50),
@@ -324,30 +324,24 @@ async fn a_paused_subscription_lapses_its_organization_and_resuming_restores_it(
     assert_eq!(record.lapsed_at, None);
 }
 
-/// Founds an organization for `founder` and gives it the complimentary
-/// plan, as an operator does with `pasejo-server plan set`.
-async fn complimentary_org(harness: &Harness, founder: &common::Member) -> Id {
+/// Founds an organization for `founder` and gives it the plan no price
+/// maps to, as an operator does with `pasejo-server plan set`.
+async fn manual_org(harness: &Harness, founder: &common::Member) -> Id {
     let org = harness.org(founder, Settings::default()).await;
-    let record = set_plan(
-        &harness.state,
-        org,
-        Some("complimentary"),
-        Some(Status::Active),
-    )
-    .await
-    .unwrap();
-    assert_eq!(record.plan, "complimentary");
+    let record = set_plan(&harness.state, org, Some("manual"), Some(Status::Active))
+        .await
+        .unwrap();
+    assert_eq!(record.plan, "manual");
     assert_eq!(record.status, Status::Active);
     assert_eq!(record.seats, None);
     org
 }
 
 #[tokio::test]
-async fn a_complimentary_organization_stays_active_within_its_catalog_limits_without_a_subscription()
- {
-    let harness = start_with_plans(COMPLIMENTARY).await;
+async fn a_manual_organization_stays_active_within_its_catalog_limits_without_a_subscription() {
+    let harness = start_with_plans(MANUAL).await;
     let alice = harness.member("alice").await;
-    let org = complimentary_org(&harness, &alice).await;
+    let org = manual_org(&harness, &alice).await;
     let record = harness.state.db.plan(org).await.unwrap();
 
     // A year passes without any subscription.
@@ -358,15 +352,15 @@ async fn a_complimentary_organization_stays_active_within_its_catalog_limits_wit
     );
     let now = standing(&harness.state, org).await.unwrap();
     assert_eq!(now.phase, Phase::Active);
-    assert_eq!(now.limits, COMPLIMENTARY_LIMITS);
+    assert_eq!(now.limits, MANUAL_LIMITS);
     assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
 }
 
 #[tokio::test]
-async fn notifications_about_unattached_subscriptions_leave_a_complimentary_organization_alone() {
-    let harness = start_with_plans(COMPLIMENTARY).await;
+async fn notifications_about_unattached_subscriptions_leave_a_manual_organization_alone() {
+    let harness = start_with_plans(MANUAL).await;
     let alice = harness.member("alice").await;
-    let org = complimentary_org(&harness, &alice).await;
+    let org = manual_org(&harness, &alice).await;
     let record = harness.state.db.plan(org).await.unwrap();
 
     // Its founder buys a subscription that pays for no organization, and
@@ -392,18 +386,18 @@ async fn notifications_about_unattached_subscriptions_leave_a_complimentary_orga
     assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
     let now = standing(&harness.state, org).await.unwrap();
     assert_eq!(now.phase, Phase::Active);
-    assert_eq!(now.limits, COMPLIMENTARY_LIMITS);
+    assert_eq!(now.limits, MANUAL_LIMITS);
 }
 
 #[tokio::test]
-async fn attaching_a_subscription_is_the_only_way_billing_changes_a_complimentary_organization() {
-    let harness = start_with_plans(COMPLIMENTARY).await;
+async fn attaching_a_subscription_is_the_only_way_billing_changes_a_manual_organization() {
+    let harness = start_with_plans(MANUAL).await;
     let alice = harness.member("alice").await;
-    let org = complimentary_org(&harness, &alice).await;
+    let org = manual_org(&harness, &alice).await;
     delivered(&harness, &bought_by("subscription.created", alice.user())).await;
     assert_eq!(
         harness.state.db.plan(org).await.unwrap().unwrap().plan,
-        "complimentary"
+        "manual"
     );
 
     let record = attach(&harness.state, org, "paddle", SUBSCRIPTION)
