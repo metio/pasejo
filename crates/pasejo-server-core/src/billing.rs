@@ -199,22 +199,20 @@ impl Subscription {
     }
 }
 
-/// What an event does to the stored state.
+/// The state an event leaves behind when it is newer than the stored one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reconciled {
-    /// The event is not newer than the stored state: a repeat, or an event
-    /// that a newer one overtook.
-    Stale,
-    /// The subscription's new state, and the plan record of the
-    /// organization it pays for, if any.
-    Updated {
-        subscription: Subscription,
-        plan: Option<PlanRecord>,
-    },
+pub struct Update {
+    pub subscription: Subscription,
+    /// The plan record of the organization the subscription pays for, if
+    /// any.
+    pub plan: Option<PlanRecord>,
 }
 
-/// Folds `event` from `provider` into the `stored` subscription, whose
-/// organization's plan record is `current_plan`.
+/// Folds `event` from `provider` into the `stored` subscription.
+///
+/// `current_plan` is the plan record of the stored subscription's
+/// organization. Answers `None` when the event is not newer than the stored
+/// state: a repeat, or an event that a newer one overtook.
 ///
 /// The account that first bought the subscription stays its account, and
 /// the organization the server attached stays its organization; neither
@@ -225,9 +223,9 @@ pub fn reconcile(
     stored: Option<&Subscription>,
     current_plan: Option<&PlanRecord>,
     event: SubscriptionEvent,
-) -> Reconciled {
+) -> Option<Update> {
     if stored.is_some_and(|stored| stored.stamp >= event.stamp) {
-        return Reconciled::Stale;
+        return None;
     }
     let subscription = Subscription {
         provider: provider.to_owned(),
@@ -243,7 +241,7 @@ pub fn reconcile(
     let plan = subscription
         .org
         .map(|_| subscription.plan_record(current_plan));
-    Reconciled::Updated { subscription, plan }
+    Some(Update { subscription, plan })
 }
 
 /// What a verified notification asks of the server.
@@ -301,11 +299,11 @@ mod tests {
         event: SubscriptionEvent,
     ) -> (Option<Subscription>, Option<PlanRecord>) {
         match reconcile("paddle", stored.as_ref(), plan.as_ref(), event) {
-            Reconciled::Stale => (stored, plan),
-            Reconciled::Updated {
+            None => (stored, plan),
+            Some(Update {
                 subscription,
                 plan: new,
-            } => (Some(subscription), new.or(plan)),
+            }) => (Some(subscription), new.or(plan)),
         }
     }
 
@@ -333,10 +331,7 @@ mod tests {
     fn a_repeated_event_changes_nothing() {
         let first = event(T0, "evt_a", SubscriptionStatus::Active);
         let (stored, _) = apply(None, None, first.clone());
-        assert_eq!(
-            reconcile("paddle", stored.as_ref(), None, first),
-            Reconciled::Stale
-        );
+        assert_eq!(reconcile("paddle", stored.as_ref(), None, first), None);
     }
 
     #[test]
@@ -353,7 +348,7 @@ mod tests {
                 None,
                 event(T0 + 1, "evt_a", SubscriptionStatus::Active)
             ),
-            Reconciled::Stale
+            None
         );
     }
 
@@ -367,7 +362,7 @@ mod tests {
                 None,
                 event(T0, "evt_a", SubscriptionStatus::Active)
             ),
-            Reconciled::Stale
+            None
         );
         let (stored, _) = apply(stored, None, event(T0, "evt_c", SubscriptionStatus::Active));
         assert_eq!(stored.unwrap().status, SubscriptionStatus::Active);
@@ -420,11 +415,11 @@ mod tests {
             None,
             event(T0, "evt_a", SubscriptionStatus::Active),
         ) {
-            Reconciled::Updated { subscription, plan } => {
+            Some(Update { subscription, plan }) => {
                 assert_eq!(plan, None);
                 assert!(subscription.may_found());
             }
-            Reconciled::Stale => panic!("a first event is never stale"),
+            None => panic!("a first event is never stale"),
         }
     }
 
