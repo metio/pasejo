@@ -19,6 +19,8 @@ use pasejo_protocol::envelope::{Context, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, Settings, genesis, next_entry, seal_entry};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::wrapping::hpke_keypair;
+use pasejo_server::audit::{self, SERVER_CHAIN};
+use pasejo_server::founding;
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -204,6 +206,75 @@ async fn a_browser_device_founds_an_organization_and_approves_the_founders_next_
     assert!(log.state().devices.get(&cli.record.id).unwrap().active);
     let store = cli.create_store(org).await;
     assert!(cli.log(org).await.state().stores.contains_key(&store));
+}
+
+/// A passkey account has no email address, so on a server that lets nobody
+/// found organizations only the operator's grant by account lets it.
+#[tokio::test]
+async fn an_operator_grant_lets_a_passkey_account_found_an_organization() {
+    let mut options = common::passkeys::options();
+    options.extra.push_str("[orgs]\ncreation = \"nobody\"\n");
+    let harness = Harness::start_with(options).await;
+    let mut authenticator =
+        common::passkeys::Authenticator::new(&harness, common::passkeys::Algorithm::EdDsa);
+    let ada = Member::new(harness.passkey_client(&mut authenticator, "Ada").await);
+    let account = ada.user();
+    let me: Me = ada.client.get("/v1/me").await.ok();
+    assert_eq!(me.email, "");
+    assert_eq!(me.org_creation, Some(OrgCreation::Forbidden));
+
+    assert!(founding::allow(&harness.state, account).await.unwrap());
+    assert!(!founding::allow(&harness.state, account).await.unwrap());
+    let grants = founding::grants(&harness.state).await.unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].account, account);
+    let me: Me = ada.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Allowed));
+    let org = harness.org(&ada, Settings::default()).await;
+
+    assert!(founding::revoke(&harness.state, account).await.unwrap());
+    assert!(!founding::revoke(&harness.state, account).await.unwrap());
+    assert!(founding::grants(&harness.state).await.unwrap().is_empty());
+    let me: Me = ada.client.get("/v1/me").await.ok();
+    assert_eq!(me.org_creation, Some(OrgCreation::Forbidden));
+    assert_eq!(me.orgs.len(), 1);
+    assert_eq!(me.orgs[0].id, org);
+    let envelope = genesis(
+        Id::random(),
+        "Second",
+        ada.record.clone(),
+        Settings::default(),
+        harness.now(),
+        &ada.client.key,
+    )
+    .unwrap();
+    ada.client
+        .post("/v1/orgs", &CreateOrg { genesis: envelope })
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    let events = audit::events(&harness.state, SERVER_CHAIN, 0, 1000)
+        .await
+        .unwrap();
+    let grants: Vec<&str> = events
+        .iter()
+        .filter(|event| event.action.starts_with("founding."))
+        .map(|event| {
+            assert_eq!(event.detail.as_deref(), Some(account.to_string().as_str()));
+            event.action.as_str()
+        })
+        .collect();
+    assert_eq!(grants, ["founding.allow", "founding.revoke"]);
+}
+
+#[tokio::test]
+async fn an_operator_grant_names_an_existing_account() {
+    let harness = Harness::start().await;
+    let error = founding::allow(&harness.state, Id::random())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("no account "), "{error}");
+    assert!(founding::grants(&harness.state).await.unwrap().is_empty());
 }
 
 #[tokio::test]

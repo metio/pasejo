@@ -17,7 +17,6 @@ use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, verify};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
-use pasejo_server_core::founding::{Founder, may_create_org};
 use pasejo_server_core::log::cosign_proposal;
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
 use pasejo_server_core::storage::{Directory, LogStorage, MemberStorage, ScimStorage};
@@ -27,7 +26,7 @@ use crate::auth::flows::emergency_until;
 use crate::auth::{Authed, OrgAccess, SessionKind, revoke_sessions_of_key};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, parse_id};
-use crate::users;
+use crate::{founding, users};
 
 /// `GET /v1/server`
 pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>> {
@@ -55,18 +54,13 @@ async fn orgs_of(state: &AppState, user: Id) -> ApiResult<Vec<OrgSummary>> {
     Ok(orgs)
 }
 
-/// Whether the account behind `email` may found an organization.
-fn org_creation(state: &AppState, email: &str) -> OrgCreation {
-    may_create_org(Founder { email }, state.config.orgs.grant())
-}
-
 /// `GET /v1/me`
 pub async fn me(State(state): State<AppState>, authed: Authed) -> ApiResult<Json<Me>> {
     let user = authed.user()?;
     let summary = users::summary(&state, user)
         .await?
         .ok_or_else(|| ApiError::unauthorized("unknown user"))?;
-    let org_creation = org_creation(&state, &summary.email);
+    let org_creation = founding::verdict(&state, user, &summary.email).await?;
     Ok(Json(Me {
         user,
         name: summary.name,
@@ -87,7 +81,7 @@ pub async fn create(
     let email = users::summary(&state, user)
         .await?
         .map_or_else(String::new, |summary| summary.email);
-    if org_creation(&state, &email) != OrgCreation::Allowed {
+    if founding::verdict(&state, user, &email).await? != OrgCreation::Allowed {
         audit::record(&state, Some(&authed.ctx), Event::denied("org.create")).await?;
         return Err(ApiError::forbidden("you may not create organizations"));
     }

@@ -93,7 +93,10 @@ export function startOrganization(t, me, status, handlers) {
     header(t, me.name || me.email, handlers.signOut),
     h("h2", {}, t("start-title")),
     forbidden
-      ? h("p", {}, t("start-forbidden"))
+      ? [
+          h("p", {}, t("start-forbidden")),
+          h("p", {}, t("start-account"), " ", code(me.user), " ", button(t("start-account-copy"), handlers.copyAccount)),
+        ]
       : [
           h("p", {}, t("start-intro")),
           h(

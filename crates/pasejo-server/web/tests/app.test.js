@@ -176,6 +176,24 @@ describe("founding an organization", () => {
     assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
   });
 
+  test("an account that may not found an organization copies its identifier for the operator", async () => {
+    const copied = [];
+    const context = await setup({ orgs: [], orgCreation: "forbidden" });
+    context.app.copy = async (value) => {
+      copied.push(value);
+    };
+    await context.app.start();
+    assert.ok(findAll(context.view(), (node) => node.tag === "code" && text(node) === ADMIN).length === 1);
+    await click(context.view(), "Copy");
+    assert.deepEqual(copied, [ADMIN]);
+    assert.match(text(context.view()), /Copied your account identifier/);
+
+    context.app.copy = () => Promise.reject(new Error("denied"));
+    await click(context.view(), "Copy");
+    assert.match(alerts(context.view()).join(), /did not allow copying/);
+    assert.ok(text(context.view()).includes(ADMIN));
+  });
+
   test("a refusal of the server is explained on the start screen", async () => {
     const { app, server, view } = await setup({ orgs: [], forbid: new Set(["POST /v1/orgs"]) });
     await app.start();

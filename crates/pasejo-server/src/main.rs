@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use pasejo_protocol::Id;
 use pasejo_protocol::encoding::{b64, random};
 use pasejo_server::audit::{self, Event};
 use pasejo_server::auth::break_glass;
@@ -15,7 +16,7 @@ use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
 use pasejo_server::state::{AppState, load_keys};
-use pasejo_server::{app, time};
+use pasejo_server::{app, founding, time};
 
 /// Syncs pasejo remote stores, manages organizations and audits access.
 #[derive(Parser)]
@@ -47,6 +48,25 @@ enum Command {
     /// Manages the audit trail.
     #[command(subcommand)]
     Audit(AuditCommand),
+    /// Manages which accounts may found organizations, whatever `[orgs]`
+    /// allows.
+    #[command(subcommand)]
+    Founding(FoundingCommand),
+}
+
+#[derive(Subcommand)]
+enum FoundingCommand {
+    /// Lets an account found organizations, whatever `[orgs]` allows.
+    Allow {
+        /// The account's identifier, which the console shows to a person
+        /// who may not start an organization.
+        account: Id,
+    },
+    /// Takes an account's founding grant back; organizations it founded
+    /// stay.
+    Revoke { account: Id },
+    /// Lists the accounts allowed to found organizations.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -206,6 +226,28 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .await
                 .map_err(|error| anyhow::anyhow!(error.message))?;
             println!("removed {removed} events before {}", time::rfc3339(before));
+        }
+        Command::Founding(FoundingCommand::Allow { account }) => {
+            let state = open(&cli.config).await?;
+            if founding::allow(&state, account).await? {
+                println!("{account} may found organizations");
+            } else {
+                println!("{account} already may found organizations");
+            }
+        }
+        Command::Founding(FoundingCommand::Revoke { account }) => {
+            let state = open(&cli.config).await?;
+            if founding::revoke(&state, account).await? {
+                println!("revoked the founding grant of {account}");
+            } else {
+                println!("{account} had no founding grant");
+            }
+        }
+        Command::Founding(FoundingCommand::List) => {
+            let state = open(&cli.config).await?;
+            for grant in founding::grants(&state).await? {
+                println!("{}\t{}", grant.account, time::rfc3339(grant.granted));
+            }
         }
     }
     Ok(())

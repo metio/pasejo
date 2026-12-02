@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use pasejo_protocol::api::OrgSummary;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::storage::{Directory, StorageResult};
+use pasejo_server_core::storage::{Directory, FoundingGrant, StorageResult};
 use sqlx::Row;
 
-use crate::db::{self, Db};
+use crate::db::{self, Db, to_i64};
 
 const EMERGENCY_UNTIL: &str = "emergency_until";
 
@@ -73,5 +73,52 @@ impl Directory for Db {
             .execute(self.pool())
             .await?;
         Ok(())
+    }
+
+    async fn founding_granted(&self, account: Id) -> StorageResult<bool> {
+        Ok(
+            sqlx::query(self.sql("SELECT 1 AS present FROM founding_grants WHERE user_id = $1"))
+                .bind(account.to_string())
+                .fetch_optional(self.pool())
+                .await?
+                .is_some(),
+        )
+    }
+
+    async fn grant_founding(&self, account: Id, now: Millis) -> StorageResult<bool> {
+        let inserted = sqlx::query(self.sql(
+            "INSERT INTO founding_grants (user_id, granted) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING",
+        ))
+        .bind(account.to_string())
+        .bind(to_i64(now))
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        Ok(inserted > 0)
+    }
+
+    async fn revoke_founding(&self, account: Id) -> StorageResult<bool> {
+        let removed = sqlx::query(self.sql("DELETE FROM founding_grants WHERE user_id = $1"))
+            .bind(account.to_string())
+            .execute(self.pool())
+            .await?
+            .rows_affected();
+        Ok(removed > 0)
+    }
+
+    async fn founding_grants(&self) -> StorageResult<Vec<FoundingGrant>> {
+        let rows =
+            sqlx::query("SELECT user_id, granted FROM founding_grants ORDER BY granted, user_id")
+                .fetch_all(self.pool())
+                .await?;
+        Ok(rows
+            .iter()
+            .map(|row| -> anyhow::Result<_> {
+                Ok(FoundingGrant {
+                    account: db::id(row, "user_id")?,
+                    granted: db::uint(row, "granted")?,
+                })
+            })
+            .collect::<anyhow::Result<_>>()?)
     }
 }
