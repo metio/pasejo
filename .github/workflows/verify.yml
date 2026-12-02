@@ -16,8 +16,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests run the jobs their changed files reach, as
+  # dev/ci_changes.py maps them; merge-queue runs run every job, so main
+  # only ever receives commits that passed all of them.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      check: ${{ steps.detect.outputs.check }}
+      server: ${{ steps.detect.outputs.server }}
+      wasm: ${{ steps.detect.outputs.wasm }}
+      model: ${{ steps.detect.outputs.model }}
+      dependencies: ${{ steps.detect.outputs.dependencies }}
+      git: ${{ steps.detect.outputs.git }}
+      container: ${{ steps.detect.outputs.container }}
+      build: ${{ steps.detect.outputs.build }}
+      web-extension-e2e: ${{ steps.detect.outputs.web-extension-e2e }}
+    steps:
+      # A pull request checks out its merge commit, whose first parent is
+      # the base branch it merges into.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Detect the jobs this change needs
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "${EVENT}" = pull_request ]; then
+            python3 dev/ci_changes.py --base HEAD^1 --head HEAD
+          else
+            python3 dev/ci_changes.py --all
+          fi
   check:
     name: Check ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.check == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +107,8 @@ jobs:
         run: ./dev/verify-windows-install-manifest.ps1
   server:
     name: Server on ${{ matrix.database }}
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +152,8 @@ jobs:
   # Objects, which run on wasm32-unknown-unknown in workerd.
   wasm:
     name: Server core on wasm32
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -138,6 +179,8 @@ jobs:
   # reproduces it.
   model:
     name: Mobile core models
+    needs: changes
+    if: needs.changes.outputs.model == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -183,9 +226,13 @@ jobs:
   # RustSec advisories, banned crates, licences and sources, as deny.toml
   # configures them, for the workspace and for pasejo-git with its own
   # Cargo.lock. The scheduled Advisories workflow runs the advisory check on
-  # main every day, since new advisories appear without a change here.
+  # main every day, since new advisories appear without a change here. The
+  # job also tests the change detection, whose graph it compares with cargo
+  # metadata.
   dependencies:
     name: Dependency checks
+    needs: changes
+    if: needs.changes.outputs.dependencies == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -200,10 +247,16 @@ jobs:
         run: cargo deny --locked check
       - name: Check the Git sync library
         run: cargo deny --manifest-path crates/pasejo-git/Cargo.toml --locked check
+      - name: Test the change detection
+        run: python3 dev/ci_changes_test.py
+        env:
+          CI_CHANGES_REQUIRE_CARGO: "1"
   # pasejo-git sits outside the workspace with its own Cargo.lock, so the
   # workspace jobs never build it. Its SSH tests run the runner's git.
   git:
     name: Git sync library
+    needs: changes
+    if: needs.changes.outputs.git == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -232,6 +285,8 @@ jobs:
         run: cargo test --manifest-path crates/pasejo-git/Cargo.toml --locked
   container:
     name: Container ${{ matrix.image }}
+    needs: changes
+    if: needs.changes.outputs.container == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -253,7 +308,8 @@ jobs:
           push: false
   build:
     name: Build ${{ matrix.target }}
-    needs: check
+    needs: [changes, check]
+    if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -319,7 +375,8 @@ jobs:
   # runner of its architecture: file stores, secrets, exec, and the
   # native-messaging host started through the .cmd wrapper that
   # install-manifest writes for Chrome, Edge and Firefox. What still needs a
-  # person is listed in docs/windows-verification-checklist.md.
+  # person is listed in docs/windows-verification-checklist.md. It runs
+  # whenever the build does.
   windows-e2e:
     name: Windows end-to-end ${{ matrix.target }}
     needs: build
@@ -352,6 +409,8 @@ jobs:
   # The extension's own CI runs the suite against the released host.
   web-extension-e2e:
     name: Web extension e2e
+    needs: changes
+    if: needs.changes.outputs.web-extension-e2e == 'true'
     # The Playwright release the extension pins installs Chromium only on
     # the Ubuntu versions it knows.
     runs-on: ubuntu-26.04
@@ -405,18 +464,28 @@ jobs:
           name: web-extension-e2e-report
           path: web-extension/playwright-report/
           if-no-files-found: ignore
+  # The one required check of this workflow. A job may be skipped only when
+  # the change detection left it out (Windows end-to-end follows the build);
+  # every other result than success fails, including a failed or cancelled
+  # detection, after which every job is skipped.
   verify:
     name: Verify
-    needs: [check, server, wasm, git, dependencies, container, build, windows-e2e, web-extension-e2e]
+    needs: [changes, check, server, wasm, model, dependencies, git, container, build, windows-e2e, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Verify every job succeeded or skipped
+      - name: Verify every job succeeded or was left out
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')
+          bad=$(echo "$NEEDS" | jq -r '
+            (.changes.outputs // {}) as $wanted
+            | to_entries[]
+            | (if .key == "windows-e2e" then "build" else .key end) as $job
+            | select(.value.result != "success")
+            | select(.value.result != "skipped" or ($wanted[$job] // "true") != "false")
+            | "\(.key)=\(.value.result)"')
           [ -z "$bad" ] || { echo "::error::$bad"; exit 1; }
   # The macOS entries of the check and build matrices, as jobs of their own
   # that Verify does not need: GitHub cancels macOS jobs it cannot place on a

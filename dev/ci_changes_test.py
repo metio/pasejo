@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+"""Tests of dev/ci_changes.py: python3 dev/ci_changes_test.py
+
+The graph tests read this repository's manifests. With cargo on PATH, the
+parsed graph is also compared with `cargo metadata`; set
+CI_CHANGES_REQUIRE_CARGO=1 to fail instead of skipping without it.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+# No __pycache__ next to the script, which REUSE would ask a licence for.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import ci_changes  # noqa: E402
+
+PACKAGES = ci_changes.workspace()
+
+
+def running(*paths):
+    run, _ = ci_changes.jobs_for(list(paths), PACKAGES)
+    return {job for job, value in run.items() if value}
+
+
+class Paths(unittest.TestCase):
+    def test_docs_and_prose_run_nothing(self):
+        self.assertEqual(
+            running(
+                "README.md",
+                "CLAUDE.md",
+                "docs/guides/how-to-use-hooks.md",
+                "docs/intro/quickstart.md",
+                "design/server.md",
+                "vhs/demo.tape",
+                "REUSE.toml",
+            ),
+            set(),
+        )
+
+    def test_command_docs_are_snapshot_tests_of_the_check_job(self):
+        self.assertEqual(running("docs/commands/pasejo-cmd-exec.md"), {"check"})
+        self.assertEqual(running("docs/commands/pasejo-cmd-exec.in/.keep"), {"check"})
+
+    def test_cli_snapshot_tests_run_the_check_job(self):
+        self.assertEqual(running("tests/cmd/secret/add/add.md"), {"check"})
+
+    def test_build_inputs_run_everything(self):
+        for path in (
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/workflows/verify.yml",
+            ".github/workflows/release.yml",
+            "dev/build-static.sh",
+            "dev/ci_changes.py",
+            "dev/ci_changes_test.py",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(running(path), set(ci_changes.JOBS))
+
+    def test_an_unknown_path_runs_everything(self):
+        self.assertEqual(running("new-top-level-file"), set(ci_changes.JOBS))
+        self.assertEqual(running("dev/new-script.sh"), set(ci_changes.JOBS))
+
+    def test_markdown_inside_a_crate_belongs_to_the_crate(self):
+        self.assertIn("server", running("crates/pasejo-server/README.md"))
+
+    def test_the_cli_runs_its_consumers(self):
+        self.assertEqual(
+            running("src/main.rs"), {"check", "server", "web-extension-e2e"}
+        )
+        self.assertEqual(
+            running("i18n/de/pasejo.ftl"), {"check", "server", "web-extension-e2e"}
+        )
+
+    def test_the_protocol_runs_every_workspace_job(self):
+        self.assertEqual(
+            running("crates/pasejo-protocol/src/lib.rs"),
+            {"check", "server", "wasm", "model", "container", "web-extension-e2e"},
+        )
+
+    def test_the_mobile_core_skips_the_cli_and_the_images(self):
+        self.assertEqual(
+            running("crates/pasejo-mobile/src/files.rs"), {"check", "server", "model"}
+        )
+
+    def test_the_console_runs_the_server_and_its_image(self):
+        self.assertEqual(
+            running("crates/pasejo-server/web/app.js"),
+            {"check", "server", "model", "container"},
+        )
+
+    def test_the_git_library_runs_its_own_job(self):
+        self.assertEqual(running("crates/pasejo-git/src/lib.rs"), {"git"})
+        self.assertEqual(
+            running("crates/pasejo-git/Cargo.lock"), {"git", "dependencies"}
+        )
+
+    def test_a_crate_manifest_also_runs_the_dependency_checks(self):
+        self.assertIn("dependencies", running("crates/pasejo-match/Cargo.toml"))
+        self.assertEqual(running("deny.toml"), {"dependencies"})
+
+    def test_the_release_build_runs_only_for_build_inputs(self):
+        self.assertNotIn("build", running("src/main.rs", "crates/pasejo-server/src/app.rs"))
+        self.assertEqual(running("dev/verify-windows-e2e.ps1"), {"build"})
+
+    def test_container_inputs(self):
+        self.assertEqual(running(".dockerignore"), {"container"})
+        self.assertEqual(running("LICENSES/AGPL-3.0-or-later.txt"), {"container"})
+        self.assertEqual(running("LICENSES/0BSD.txt"), set())
+
+    def test_no_paths_run_nothing(self):
+        self.assertEqual(running(), set())
+
+
+class Matching(unittest.TestCase):
+    def test_a_pattern_without_a_slash_matches_top_level_paths_only(self):
+        self.assertTrue(ci_changes.matches("README.md", "*.md"))
+        self.assertFalse(ci_changes.matches("tests/cmd/a.md", "*.md"))
+
+    def test_a_star_crosses_directories(self):
+        self.assertTrue(ci_changes.matches(".github/workflows/verify.yml", ".github/*"))
+
+
+class Graph(unittest.TestCase):
+    def write(self, root, directory, text):
+        path = Path(root, directory, "Cargo.toml")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def test_dev_dependencies_count_for_the_roots_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.write(
+                root,
+                ".",
+                '[package]\nname = "top"\n[workspace]\nmembers = ["crates/*"]\n'
+                'exclude = ["crates/out"]\n'
+                '[dependencies]\na = { path = "crates/a" }\n',
+            )
+            self.write(
+                root,
+                "crates/a",
+                '[package]\nname = "a"\n[dev-dependencies]\nb = { path = "../b" }\n',
+            )
+            self.write(
+                root,
+                "crates/b",
+                '[package]\nname = "b"\n[target.\'cfg(unix)\'.dependencies]\n'
+                'renamed = { path = "../c", package = "c" }\n',
+            )
+            self.write(root, "crates/c", '[package]\nname = "c"\n')
+            self.write(root, "crates/out", '[package]\nname = "out"\n')
+            packages = ci_changes.workspace(Path(root))
+            self.assertEqual(set(packages), {"top", "a", "b", "c"})
+            self.assertEqual(packages["b"].dependencies, {"c"})
+            self.assertEqual(ci_changes.closure(packages, {"top"}, True), {"top", "a"})
+            self.assertEqual(
+                ci_changes.closure(packages, {"a"}, True), {"a", "b", "c"}
+            )
+            self.assertEqual(ci_changes.closure(packages, {"a"}, False), {"a"})
+
+
+class CargoMetadata(unittest.TestCase):
+    def test_the_parsed_graph_matches_cargo_metadata(self):
+        if shutil.which("cargo") is None:
+            if os.environ.get("CI_CHANGES_REQUIRE_CARGO"):
+                self.fail("cargo is not on PATH")
+            self.skipTest("cargo is not on PATH")
+        metadata = json.loads(
+            subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                cwd=ci_changes.ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+        root = Path(metadata["workspace_root"])
+        expected = {}
+        for package in metadata["packages"]:
+            directory = Path(package["manifest_path"]).parent.relative_to(root).as_posix()
+            normal, dev = set(), set()
+            for dependency in package["dependencies"]:
+                if dependency.get("path"):
+                    (dev if dependency["kind"] == "dev" else normal).add(dependency["name"])
+            expected[package["name"]] = (directory, normal, dev)
+        actual = {
+            name: (p.directory, p.dependencies, p.dev_dependencies)
+            for name, p in PACKAGES.items()
+        }
+        self.assertEqual(actual, expected)
+
+    def test_every_job_package_exists(self):
+        for job, (roots, _) in ci_changes.JOB_PACKAGES.items():
+            with self.subTest(job=job):
+                self.assertLessEqual(roots, set(PACKAGES))
+
+
+if __name__ == "__main__":
+    unittest.main()
