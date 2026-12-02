@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+
+[package]
+name = "pasejo-secret-service"
+description = "The freedesktop Secret Service protocol layer of pasejo, over pluggable collections"
+version.workspace = true
+authors = ["Sebastian Hoß <seb@xn--ho-hia.de>"]
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["password", "manager", "secret-service", "dbus", "pasejo"]
+categories = ["cryptography", "os::linux-apis"]
+
+[dependencies]
+aes = { version = "0.8.4" }
+cbc = { version = "0.1.2", features = ["alloc"] }
+crypto-bigint = { version = "0.5.5", features = ["zeroize"] }
+hex = { version = "0.4.3" }
+hkdf = { version = "0.12.4" }
+log = { version = "0.4.32" }
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+sha2 = { version = "0.10.9" }
+zeroize = { version = "1.8.2" }
+
+# The D-Bus layer runs on zbus's own async-io executor, so no tokio runtime
+# enters the binaries that host the service.
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = { version = "2.5.0" }
+async-io = { version = "2.6.0" }
+async-lock = { version = "3.5.0" }
+blocking = { version = "1.7.0" }
+futures-lite = { version = "2.6.1" }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }

@@ -28,6 +28,11 @@ pub const DEFAULT_CLIPBOARD_TIMEOUT_SECONDS: u64 = 45;
 pub const DEFAULT_CLIPBOARD_NOTIFY: bool = true;
 pub const DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS: u64 = 30;
 pub const DEFAULT_HOOK_INTERVAL_SECONDS: u64 = 60 * 60 * 24;
+pub const DEFAULT_SECRET_SERVICE_LOCK_AFTER_SECONDS: u64 = 15 * 60;
+pub const DEFAULT_SECRET_SERVICE_PUSH_DEBOUNCE_SECONDS: u64 = 30;
+pub const DEFAULT_SECRET_SERVICE_UNLOCK_AT_START: bool = false;
+pub const DEFAULT_SECRET_SERVICE_LOCK_ON_SCREEN_LOCK: bool = true;
+pub const DEFAULT_SECRET_SERVICE_UNLOCK_ON_SEARCH: bool = true;
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct Configuration {
@@ -89,6 +94,10 @@ pub struct Configuration {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systemd_credentials: Vec<SystemdCredential>,
 
+    /// Which stores `pasejo secret-service serve` exports and how
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_service: Option<SecretServiceConfiguration>,
+
     /// Keys this version does not know, kept so saving the configuration
     /// does not drop options written by a newer pasejo.
     #[serde(flatten)]
@@ -135,6 +144,62 @@ pub struct SystemdCredential {
     pub credential: String,
     pub store: String,
     pub secret: String,
+}
+
+/// The `[secret_service]` table: the stores exported as Secret Service
+/// collections. No store is exported unless it is listed.
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+pub struct SecretServiceConfiguration {
+    /// The store the `default` alias names; it must be listed
+    pub default: Option<String>,
+
+    /// Idle timeout in seconds of every collection that sets none; 0 never
+    /// locks on idle
+    pub lock_after_seconds: Option<u64>,
+
+    /// Seconds without another write before the push hooks run once
+    pub push_debounce_seconds: Option<u64>,
+
+    /// The exported stores
+    #[serde(default)]
+    pub collections: Vec<SecretServiceCollection>,
+
+    /// Keys this version does not know, kept so saving the configuration
+    /// does not drop options written by a newer pasejo.
+    #[serde(flatten)]
+    pub extra: Table,
+}
+
+/// One `[[secret_service.collections]]` entry.
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
+pub struct SecretServiceCollection {
+    /// The name of a registered store
+    pub store: String,
+
+    /// The label clients show; the store name when unset
+    pub label: Option<String>,
+
+    /// Only secrets whose names start with it are items; new items are
+    /// named under it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+
+    /// Unlock when the service starts
+    pub unlock_at_start: Option<bool>,
+
+    /// Idle timeout in seconds; 0 never locks on idle
+    pub lock_after_seconds: Option<u64>,
+
+    /// Lock when the screen locks or the system sleeps
+    pub lock_on_screen_lock: Option<bool>,
+
+    /// Unlock while a search of the locked collection waits
+    pub unlock_on_search: Option<bool>,
+
+    /// Keys this version does not know, kept so saving the configuration
+    /// does not drop options written by a newer pasejo.
+    #[serde(flatten)]
+    pub extra: Table,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]

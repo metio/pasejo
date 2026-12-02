@@ -978,6 +978,7 @@ mod tests {
                 .collect(),
             otp: BTreeMap::new(),
             passkeys: BTreeMap::new(),
+            secret_service: BTreeMap::new(),
             settings: pasejo_store::StoreSettings::default(),
         }
     }

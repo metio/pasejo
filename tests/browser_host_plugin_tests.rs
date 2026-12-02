@@ -9,7 +9,6 @@
 
 #![cfg(unix)]
 
-use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,141 +17,18 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use age::secrecy::ExposeSecret;
-use age_core::format::{FileKey, Stanza};
 use assert_cmd::cargo::cargo_bin;
 use assert_fs::TempDir;
 
 mod common;
+use common::plugin::{
+    FAKE_PLUGIN, PIN_BASE64, PLUGIN_IDENTITY, fake_pinentry, reencrypt_for_plugin, write_executable,
+};
 use common::{TEST_PRIVATE_KEY, TEST_PUBLIC_KEY, pasejo};
 
 /// Long enough for a debug build on a loaded CI runner, short enough that a
 /// host stuck on a prompt fails the test instead of hanging the suite.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
-
-const PLUGIN_IDENTITY: &str = "AGE-PLUGIN-PASEJOTEST-1WPSHXET2DUKHGETNWSKKKETE0JLNWH";
-const PLUGIN_STANZA_TAG: &str = "pasejo-test";
-
-/// The base64 encoding (unpadded) of the PIN `123456` the fake pinentry
-/// answers with.
-const PIN_BASE64: &str = "MTIzNDU2";
-
-/// The identity side of the age plugin protocol. Every stanza body it sends
-/// is a single base64 line shorter than 64 characters, the only shape this
-/// script needs. The file key travels in clear inside the `pasejo-test`
-/// stanza, which [`PlainStanzaRecipient`] writes.
-const FAKE_PLUGIN: &str = r#"#!/bin/sh
-[ "$1" = "--age-plugin=identity-v1" ] || exit 1
-
-read_stanza() {
-  IFS= read -r header || exit 1
-  body=
-  while IFS= read -r line; do
-    body=$body$line
-    [ ${#line} -lt 64 ] && break
-  done
-}
-
-send() {
-  printf '%s\n%s\n' "$1" "$2"
-}
-
-fail() {
-  send '-> error identity 0' "$1"
-  read_stanza
-  send '-> done' ''
-  exit 0
-}
-
-key=
-while read_stanza; do
-  set -- $header
-  case "$2" in
-    done) break ;;
-    recipient-stanza) [ "$4" = pasejo-test ] && key=$body ;;
-  esac
-done
-
-if [ -n "$PASEJO_TEST_PLUGIN_LOG" ]; then
-  echo unwrap >> "$PASEJO_TEST_PLUGIN_LOG"
-fi
-if [ -z "$key" ]; then
-  send '-> done' ''
-  exit 0
-fi
-if [ -n "$PASEJO_TEST_PLUGIN_FAIL" ]; then
-  fail dG91Y2ggdGltZWQgb3V0IQ
-fi
-if [ -n "$PASEJO_TEST_PLUGIN_CONFIRM" ]; then
-  send '-> confirm Q29udGludWU U2tpcA' SW5zZXJ0IHRoZSBrZXk
-  read_stanza
-  [ "$header" = '-> ok yes' ] || fail S2V5IG5vdCBmb3VuZA
-fi
-if [ -n "$PASEJO_TEST_PLUGIN_PIN" ]; then
-  send '-> request-secret' UElO
-  read_stanza
-  [ "$header" = '-> ok' ] && [ "$body" = "$PASEJO_TEST_PLUGIN_PIN" ] || fail UElOIHJlamVjdGVk
-fi
-if [ -n "$PASEJO_TEST_PLUGIN_TOUCH" ]; then
-  send '-> msg' VG91Y2ggeW91ciBrZXk
-  read_stanza
-  while [ ! -e "$PASEJO_TEST_PLUGIN_TOUCH" ]; do
-    /bin/sleep 0.05
-  done
-fi
-send '-> file-key 0' "$key"
-read_stanza
-send '-> done' ''
-"#;
-
-/// A pinentry that answers every request with `OK`, `GETPIN` with the PIN
-/// `123456`, and appends each request line to `log`.
-fn fake_pinentry(dir: &Path, log: &Path) -> PathBuf {
-    let path = dir.join("pinentry-fake");
-    write_executable(
-        &path,
-        &format!(
-            r#"#!/bin/sh
-echo OK
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> '{}'
-  set -- $line
-  case "$1" in
-    GETPIN) echo 'D 123456'; echo OK ;;
-    BYE) echo OK; exit 0 ;;
-    *) echo OK ;;
-  esac
-done
-"#,
-            log.display()
-        ),
-    );
-    path
-}
-
-fn write_executable(path: &Path, contents: &str) {
-    std::fs::write(path, contents).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
-}
-
-/// Wraps the file key in a stanza the fake plugin reads back verbatim.
-struct PlainStanzaRecipient;
-
-impl age::Recipient for PlainStanzaRecipient {
-    fn wrap_file_key(
-        &self,
-        file_key: &FileKey,
-    ) -> Result<(Vec<Stanza>, HashSet<String>), age::EncryptError> {
-        Ok((
-            vec![Stanza {
-                tag: String::from(PLUGIN_STANZA_TAG),
-                args: vec![],
-                body: file_key.expose_secret().to_vec(),
-            }],
-            HashSet::new(),
-        ))
-    }
-}
 
 /// A temp directory holding the config, the stores, their identities, and
 /// a `bin` directory with the fake plugin. The host runs with `bin` as its
@@ -243,25 +119,6 @@ impl World {
             .map(|log| log.lines().count())
             .unwrap_or(0)
     }
-}
-
-fn reencrypt_for_plugin(store: &Path) {
-    let identity: age::x25519::Identity = TEST_PRIVATE_KEY
-        .lines()
-        .find(|line| line.starts_with("AGE-SECRET-KEY-"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    let plaintext = age::decrypt(&identity, &std::fs::read(store).unwrap()).unwrap();
-    let encryptor = age::Encryptor::with_recipients(std::iter::once(
-        &PlainStanzaRecipient as &dyn age::Recipient,
-    ))
-    .unwrap();
-    let mut ciphertext = vec![];
-    let mut writer = encryptor.wrap_output(&mut ciphertext).unwrap();
-    writer.write_all(&plaintext).unwrap();
-    writer.finish().unwrap();
-    std::fs::write(store, ciphertext).unwrap();
 }
 
 /// A running `browser host` whose replies are read on a separate thread, so

@@ -104,6 +104,11 @@ x509-cert = { version = "0.2.5" }
 [target.'cfg(unix)'.dev-dependencies]
 rexpect = { version = "0.7.1" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+async-io = { version = "2.6.0" }
+futures-lite = { version = "2.6.1" }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+
 # Landlock is a Linux-only Linux Security Module (kernel 5.13+). It is used
 # in the QR-code import path to fork a child process that restricts itself
 # to deny all filesystem access before running the `image` + `rqrr` parser
@@ -112,6 +117,9 @@ rexpect = { version = "0.7.1" }
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = { version = "0.4.7" }
 libc = { version = "0.2.186" }
+# The Secret Service exists on Linux desktops only; `secret-service serve`
+# hosts it over store files.
+pasejo-secret-service = { path = "crates/pasejo-secret-service", version = "=1.0.0" }
 
 # Windows registers native-messaging hosts via the registry rather than a
 # file in a known directory, so `browser::install_manifest` writes an HKCU

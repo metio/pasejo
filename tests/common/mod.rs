@@ -10,6 +10,9 @@
 
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod plugin;
+
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command as AssertCommand;

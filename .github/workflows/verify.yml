@@ -43,6 +43,12 @@ jobs:
           target: ${{ matrix.target }}
       - name: Check Code
         run: cargo check --workspace --release --target ${{ matrix.target }}
+      # The Secret Service tests start a private dbus-daemon per test and
+      # drive it with libsecret's secret-tool; with CI set they fail instead
+      # of skipping when either is missing.
+      - name: Install D-Bus and secret-tool
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get -y update && sudo apt-get -y install dbus libsecret-tools
       - name: Test Code
         run: cargo test --workspace --exclude pasejo-server
       # The yubikey feature links the platform's PC/SC library: the PCSC

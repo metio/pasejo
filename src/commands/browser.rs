@@ -53,8 +53,8 @@ fn query(args: &QueryArgs, configuration: &Configuration, offline: bool) -> anyh
 }
 
 fn log() -> anyhow::Result<()> {
-    let release_log =
-        ReleaseLog::in_data_dir().context(i18n::error_browser_release_log_no_data_dir())?;
+    let release_log = ReleaseLog::<Release>::in_data_dir()
+        .context(i18n::error_browser_release_log_no_data_dir())?;
     let entries = release_log.read()?;
     if entries.unreadable_lines > 0 {
         i18n::browser_log_unreadable_lines(&entries.unreadable_lines.to_string());

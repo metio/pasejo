@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::Error;
+use crate::secret_service::ItemMeta;
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct PasswordStore {
@@ -24,6 +25,11 @@ pub struct PasswordStore {
     /// Passkeys available in this store, named like the login they belong to
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub passkeys: BTreeMap<String, Passkey>,
+
+    /// What the Secret Service keeps about secrets it stored: label,
+    /// attributes, content type and timestamps, keyed by secret name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_service: BTreeMap<String, ItemMeta>,
 
     /// Settings of this store
     #[serde(default, skip_serializing_if = "StoreSettings::is_default")]
@@ -49,10 +55,10 @@ impl StoreSettings {
 
 /// The first line of the plaintext of a store in format 2.
 ///
-/// A store holding passkeys or the passkey setting is written in format 2.
-/// Clients that predate it ignore TOML tables they do not know and would
-/// rewrite such a store without its passkeys; the line is no TOML, so they
-/// fail to read the store and refuse it instead. Stores without passkeys
+/// A store holding passkeys, the passkey setting or Secret Service metadata
+/// is written in format 2. Clients that predate it ignore TOML tables they
+/// do not know and would rewrite such a store without them; the line is no
+/// TOML, so they fail to read the store and refuse it instead. Other stores
 /// stay in format 1, plain TOML, which those clients still read.
 const FORMAT_2: &str = "pasejo-store v2\n";
 
@@ -75,6 +81,8 @@ impl Zeroize for PasswordStore {
             .values_mut()
             .for_each(zeroize::Zeroize::zeroize);
         self.passkeys.clear();
+
+        self.secret_service.clear();
     }
 }
 
@@ -102,11 +110,14 @@ impl PasswordStore {
         self.passkeys.keys().cloned().collect()
     }
 
-    /// The format the store is written in: 2 when it holds passkeys or the
-    /// passkey setting, 1 otherwise.
+    /// The format the store is written in: 2 when it holds passkeys, the
+    /// passkey setting or Secret Service metadata, 1 otherwise.
     #[must_use]
     pub fn format(&self) -> u32 {
-        if self.passkeys.is_empty() && self.settings.passkeys.is_none() {
+        if self.passkeys.is_empty()
+            && self.settings.passkeys.is_none()
+            && self.secret_service.is_empty()
+        {
             1
         } else {
             2
@@ -601,6 +612,33 @@ mod tests {
             PasswordStore::from_toml(without_line),
             Err(Error::Format)
         ));
+    }
+
+    #[test]
+    fn secret_service_metadata_writes_format_2_and_reads_back() {
+        let mut store = PasswordStore::default();
+        store
+            .secrets
+            .insert(String::from("generic/token-000001"), String::from("value"));
+        let mut meta = ItemMeta {
+            label: String::from("Token"),
+            created: 1,
+            modified: 2,
+            ..ItemMeta::default()
+        };
+        meta.attributes
+            .insert(String::from("xdg:schema"), String::from("org.git.Password"));
+        store
+            .secret_service
+            .insert(String::from("generic/token-000001"), meta.clone());
+        assert_eq!(store.format(), 2);
+        let plaintext = store.to_toml().unwrap();
+        assert!(plaintext.starts_with(FORMAT_2));
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert_eq!(
+            parsed.secret_service.get("generic/token-000001"),
+            Some(&meta)
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod models;
 mod one_time_passwords;
 mod recipients;
 mod remote;
+mod secret_service;
 mod secrets;
 mod secretspec;
 #[cfg(target_os = "linux")]
@@ -85,6 +86,9 @@ fn main() -> Result<()> {
         }
         Commands::Secret { command } => {
             commands::secrets::dispatch(command, configuration, cli.offline)
+        }
+        Commands::SecretService { command } => {
+            commands::secret_service::dispatch(command, configuration, cli.offline)
         }
         Commands::Server { command } => commands::server::dispatch(command, configuration),
         Commands::Store { command } => stores::dispatch(command, configuration, cli.offline),
