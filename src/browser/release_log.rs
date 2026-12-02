@@ -2,20 +2,39 @@
 // SPDX-License-Identifier: 0BSD
 
 //! A local, append-only record of every credential the browser host hands
-//! to an extension. It names what was released where, never the secret
-//! material itself.
+//! to an extension, and of every value the Secret Service hands to a
+//! client. It names what was released where, never the secret material
+//! itself.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{data_dir, i18n};
 
 const FILE_NAME: &str = "browser-releases.jsonl";
+
+/// The kind of line a log holds: which file in the data directory it is
+/// kept in, and how a failure to lock that file is reported.
+pub trait LogEntry: Serialize + DeserializeOwned {
+    const FILE_NAME: &'static str;
+
+    fn lock_error(path: &str) -> String;
+}
+
+impl LogEntry for Release {
+    const FILE_NAME: &'static str = FILE_NAME;
+
+    fn lock_error(path: &str) -> String {
+        i18n::error_browser_release_log_lock(path)
+    }
+}
 
 /// Once the log would grow past this size it is moved aside to `<log>.1`,
 /// replacing an older rotation, so the two files together stay bounded.
@@ -92,29 +111,50 @@ impl Release {
 
 /// The entries of the log, oldest first, and how many lines could not be
 /// read as an entry.
-#[derive(Debug, Default)]
-pub struct Entries {
-    pub releases: Vec<Release>,
+#[derive(Debug)]
+pub struct Entries<T = Release> {
+    pub releases: Vec<T>,
     pub unreadable_lines: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct ReleaseLog {
-    path: PathBuf,
-    max_bytes: u64,
+impl<T> Default for Entries<T> {
+    fn default() -> Self {
+        Self {
+            releases: vec![],
+            unreadable_lines: 0,
+        }
+    }
 }
 
-impl ReleaseLog {
+#[derive(Debug)]
+pub struct ReleaseLog<T = Release> {
+    path: PathBuf,
+    max_bytes: u64,
+    entry: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for ReleaseLog<T> {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            max_bytes: self.max_bytes,
+            entry: PhantomData,
+        }
+    }
+}
+
+impl<T: LogEntry> ReleaseLog<T> {
     pub const fn new(path: PathBuf) -> Self {
         Self {
             path,
             max_bytes: MAX_LOG_BYTES,
+            entry: PhantomData,
         }
     }
 
     /// The log in pasejo's local data directory.
     pub fn in_data_dir() -> Option<Self> {
-        data_dir::local_data_dir().map(|dir| Self::new(dir.join(FILE_NAME)))
+        data_dir::local_data_dir().map(|dir| Self::new(dir.join(T::FILE_NAME)))
     }
 
     #[cfg(test)]
@@ -134,7 +174,7 @@ impl ReleaseLog {
     /// host or several hosts started by different browsers, serialise on an
     /// advisory lock of a sibling file, so rotation and append cannot
     /// interleave.
-    pub fn append(&self, release: &Release) -> Result<()> {
+    pub fn append(&self, release: &T) -> Result<()> {
         let display = self.path.display().to_string();
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
@@ -143,10 +183,9 @@ impl ReleaseLog {
                 i18n::error_failed_to_create_directory(&parent.display().to_string())
             })?;
         }
-        let lock = open_private(&self.lock_path(), false)
-            .with_context(|| i18n::error_browser_release_log_lock(&display))?;
-        lock.lock()
-            .with_context(|| i18n::error_browser_release_log_lock(&display))?;
+        let lock =
+            open_private(&self.lock_path(), false).with_context(|| T::lock_error(&display))?;
+        lock.lock().with_context(|| T::lock_error(&display))?;
 
         let mut line = serde_json::to_vec(release)?;
         line.push(b'\n');
@@ -173,7 +212,7 @@ impl ReleaseLog {
 
     /// Reads the rotated file, then the current one. Missing files count as
     /// empty.
-    pub fn read(&self) -> Result<Entries> {
+    pub fn read(&self) -> Result<Entries<T>> {
         let mut entries = Entries::default();
         for path in [self.rotated_path(), self.path.clone()] {
             let content = match fs::read_to_string(&path) {
@@ -186,7 +225,7 @@ impl ReleaseLog {
                 }
             };
             for line in content.lines().filter(|line| !line.trim().is_empty()) {
-                match serde_json::from_str::<Release>(line) {
+                match serde_json::from_str::<T>(line) {
                     Ok(release) => entries.releases.push(release),
                     Err(_) => entries.unreadable_lines = entries.unreadable_lines.saturating_add(1),
                 }
@@ -221,7 +260,7 @@ fn open_private(path: &Path, append: bool) -> io::Result<File> {
 
 /// Formats seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`, using the
 /// days-to-civil-date conversion of the proleptic Gregorian calendar.
-fn rfc3339_utc(seconds: u64) -> String {
+pub fn rfc3339_utc(seconds: u64) -> String {
     let days = seconds / 86_400;
     let of_day = seconds % 86_400;
     let (hour, minute, second) = (of_day / 3_600, of_day % 3_600 / 60, of_day % 60);
@@ -320,7 +359,9 @@ mod tests {
     #[test]
     fn a_missing_log_reads_as_empty() {
         let temp = assert_fs::TempDir::new().unwrap();
-        let entries = ReleaseLog::new(temp.path().join(FILE_NAME)).read().unwrap();
+        let entries = ReleaseLog::<Release>::new(temp.path().join(FILE_NAME))
+            .read()
+            .unwrap();
         assert!(entries.releases.is_empty());
         assert_eq!(entries.unreadable_lines, 0);
     }
@@ -328,7 +369,7 @@ mod tests {
     #[test]
     fn unreadable_lines_are_counted_and_skipped() {
         let temp = assert_fs::TempDir::new().unwrap();
-        let log = ReleaseLog::new(temp.path().join(FILE_NAME));
+        let log = ReleaseLog::<Release>::new(temp.path().join(FILE_NAME));
         let valid = serde_json::to_string(&release("alice")).unwrap();
         fs::write(log.path(), format!("{{\"time\":\n{valid}\nnot json\n")).unwrap();
         let entries = log.read().unwrap();
@@ -341,9 +382,10 @@ mod tests {
         crate::cli::i18n::init_for_tests();
         let temp = assert_fs::TempDir::new().unwrap();
         let line_len = serde_json::to_vec(&release("alice")).unwrap().len() as u64 + 1;
-        let log = ReleaseLog {
+        let log = ReleaseLog::<Release> {
             path: temp.path().join(FILE_NAME),
             max_bytes: line_len * 2,
+            entry: PhantomData,
         };
         for name in ["alice", "bob", "carol"] {
             log.append(&release(name)).unwrap();
@@ -367,9 +409,10 @@ mod tests {
         crate::cli::i18n::init_for_tests();
         let temp = assert_fs::TempDir::new().unwrap();
         let line_len = serde_json::to_vec(&release("alice")).unwrap().len() as u64 + 1;
-        let log = ReleaseLog {
+        let log = ReleaseLog::<Release> {
             path: temp.path().join(FILE_NAME),
             max_bytes: line_len,
+            entry: PhantomData,
         };
         for name in ["alice", "bob", "carol"] {
             log.append(&release(name)).unwrap();

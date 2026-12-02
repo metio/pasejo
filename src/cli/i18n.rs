@@ -2228,6 +2228,192 @@ fl_println!(
     rp_id
 );
 
+/// Messages of `pasejo secret-service`. Serving exists on Linux only, so
+/// most of them are unused elsewhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod secret_service_messages {
+    use log::{info, warn};
+
+    use super::{LANGUAGE_LOADER, fl};
+
+    fl_string!(
+        error_secret_service_no_collections,
+        "error-secret-service-no-collections"
+    );
+    fl_string!(
+        error_secret_service_no_default,
+        "error-secret-service-no-default"
+    );
+    fl_string!(
+        error_secret_service_default_not_listed,
+        "error-secret-service-default-not-listed",
+        store
+    );
+    fl_string!(
+        error_secret_service_duplicate_collection,
+        "error-secret-service-duplicate-collection",
+        store
+    );
+    fl_string!(
+        error_secret_service_remote_store,
+        "error-secret-service-remote-store",
+        store
+    );
+    // Reached only off Linux, where the Secret Service cannot be served.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn error_secret_service_unsupported_platform() -> String {
+        fl!(LANGUAGE_LOADER, "error-secret-service-unsupported-platform")
+    }
+    fl_string!(
+        error_secret_service_name_taken,
+        "error-secret-service-name-taken",
+        owner
+    );
+    fl_string!(secret_service_owner_unknown, "secret-service-owner-unknown");
+    fl_string!(
+        error_secret_service_name_lost,
+        "error-secret-service-name-lost"
+    );
+    fl_string!(error_secret_service_bus, "error-secret-service-bus");
+    fl_string!(
+        error_secret_service_signal_handler,
+        "error-secret-service-signal-handler"
+    );
+    fl_string!(
+        error_secret_service_release_log_lock,
+        "error-secret-service-release-log-lock",
+        path
+    );
+    fl_string!(
+        error_secret_service_release_log_no_data_dir,
+        "error-secret-service-release-log-no-data-dir"
+    );
+    fl_string!(
+        error_secret_service_release_log_failed,
+        "error-secret-service-release-log-failed"
+    );
+    fl_string!(
+        error_secret_service_identity_passphrase_protected,
+        "error-secret-service-identity-passphrase-protected"
+    );
+    fl_string!(
+        error_secret_service_current_exe,
+        "error-secret-service-current-exe"
+    );
+    fl_string!(error_secret_service_no_home, "error-secret-service-no-home");
+    fl_log!(info, secret_service_serving, "secret-service-serving");
+    fl_log!(
+        info,
+        secret_service_unlocked,
+        "secret-service-unlocked",
+        collection
+    );
+    fl_log!(
+        warn,
+        secret_service_unlock_failed,
+        "secret-service-unlock-failed",
+        collection,
+        reason
+    );
+    fl_log!(
+        info,
+        secret_service_locked_requested,
+        "secret-service-locked-requested",
+        collection
+    );
+    fl_log!(
+        info,
+        secret_service_locked_idle,
+        "secret-service-locked-idle",
+        collection
+    );
+    fl_log!(
+        info,
+        secret_service_locked_screen_lock,
+        "secret-service-locked-screen-lock",
+        collection
+    );
+    fl_log!(
+        info,
+        secret_service_locked_sleep,
+        "secret-service-locked-sleep",
+        collection
+    );
+    fl_log!(
+        info,
+        secret_service_locked_shutdown,
+        "secret-service-locked-shutdown",
+        collection
+    );
+    fl_log!(
+        warn,
+        secret_service_push_failed,
+        "secret-service-push-failed",
+        store,
+        error
+    );
+    fl_log!(
+        info,
+        secret_service_install_written,
+        "secret-service-install-written",
+        path
+    );
+    fl_log!(
+        info,
+        secret_service_install_hint,
+        "secret-service-install-hint",
+        unit
+    );
+    fl_log!(info, secret_service_log_empty, "secret-service-log-empty");
+    fl_log!(
+        warn,
+        secret_service_log_unreadable_lines,
+        "secret-service-log-unreadable-lines",
+        count
+    );
+    fl_string!(
+        secret_service_log_header_time,
+        "secret-service-log-header-time"
+    );
+    fl_string!(
+        secret_service_log_header_action,
+        "secret-service-log-header-action"
+    );
+    fl_string!(
+        secret_service_log_header_store,
+        "secret-service-log-header-store"
+    );
+    fl_string!(
+        secret_service_log_header_secret,
+        "secret-service-log-header-secret"
+    );
+    fl_string!(
+        secret_service_log_header_label,
+        "secret-service-log-header-label"
+    );
+    fl_string!(
+        secret_service_log_header_process,
+        "secret-service-log-header-process"
+    );
+    fl_string!(
+        secret_service_log_action_read,
+        "secret-service-log-action-read"
+    );
+    fl_string!(
+        secret_service_log_action_create,
+        "secret-service-log-action-create"
+    );
+    fl_string!(
+        secret_service_log_action_write,
+        "secret-service-log-action-write"
+    );
+    fl_string!(
+        secret_service_log_action_delete,
+        "secret-service-log-action-delete"
+    );
+}
+pub use secret_service_messages::*;
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};

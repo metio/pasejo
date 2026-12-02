@@ -3896,6 +3896,7 @@ dependencies = [
  "arboard",
  "assert_cmd",
  "assert_fs",
+ "async-io",
  "async-trait",
  "base64 0.22.1",
  "bech32",
@@ -3906,6 +3907,7 @@ dependencies = [
  "directories",
  "ed25519-dalek",
  "env_logger",
+ "futures-lite",
  "human-panic",
  "i18n-embed",
  "i18n-embed-fl",
@@ -3920,6 +3922,7 @@ dependencies = [
  "pasejo-client",
  "pasejo-match",
  "pasejo-protocol",
+ "pasejo-secret-service",
  "pasejo-store",
  "passwords",
  "pinentry",
@@ -3950,6 +3953,7 @@ dependencies = [
  "winreg",
  "x509-cert",
  "yubikey",
+ "zbus",
  "zeroize",
 ]
 
@@ -4056,6 +4060,27 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "x509-cert",
+ "zeroize",
+]
+
+[[package]]
+name = "pasejo-secret-service"
+version = "1.0.0"
+dependencies = [
+ "aes",
+ "async-channel",
+ "async-io",
+ "async-lock",
+ "blocking",
+ "cbc",
+ "crypto-bigint",
+ "futures-lite",
+ "hex",
+ "hkdf",
+ "log",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "zbus",
  "zeroize",
 ]
 

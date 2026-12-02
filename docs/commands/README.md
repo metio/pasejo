@@ -17,6 +17,7 @@ The following commands are available in `pasejo`:
 - [passkey](./pasejo-cmd-passkey.md): Manage passkeys
 - [recipient](./pasejo-cmd-recipient.md): Manage recipients
 - [secret](./pasejo-cmd-secret.md): Manage secrets
+- [secret-service](./pasejo-cmd-secret-service.md): Serve stores to desktop applications as the freedesktop Secret Service
 - [server](./pasejo-cmd-server.md): Sign in to pasejo servers
 - [store](./pasejo-cmd-store.md): Manage stores
 - [systemd-credential](./pasejo-cmd-systemd-credential.md): Hand secrets to systemd services as credentials (Linux)

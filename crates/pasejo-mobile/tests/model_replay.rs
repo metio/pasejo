@@ -129,6 +129,7 @@ impl Replay {
             secrets: secrets(content),
             otp: BTreeMap::from([(HOTP.to_owned(), hotp(int(&content["counter"])))]),
             passkeys: BTreeMap::new(),
+            secret_service: BTreeMap::new(),
             settings: pasejo_store::StoreSettings::default(),
         }
     }

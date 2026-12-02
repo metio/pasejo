@@ -8,7 +8,9 @@
 //! entry comes back as a [`Conflict`], in the order recipients, secrets,
 //! one-time passwords, passkeys, and within each kind in the order found.
 //! Settings never conflict: where both versions changed one, the more
-//! restrictive value wins.
+//! restrictive value wins. Secret Service metadata never conflicts either;
+//! it follows the merged secrets (see
+//! [`crate::secret_service::merge_item_meta`]).
 
 use std::collections::BTreeMap;
 
@@ -121,6 +123,12 @@ pub fn merge_stores(
         Ok(passkeys) => merged.passkeys = passkeys,
         Err(found) => conflicts.extend(found),
     }
+    merged.secret_service = crate::secret_service::merge_item_meta(
+        &common_ancestor.secret_service,
+        &current_version.secret_service,
+        &other_version.secret_service,
+        &merged.secrets,
+    );
     merged.settings = merge_settings(
         common_ancestor.settings,
         current_version.settings,
@@ -1175,6 +1183,7 @@ mod tests {
                     .collect(),
                 otp: BTreeMap::new(),
                 passkeys: BTreeMap::new(),
+                secret_service: BTreeMap::new(),
                 settings: StoreSettings::default(),
             }
         }

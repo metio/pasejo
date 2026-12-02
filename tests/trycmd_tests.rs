@@ -151,6 +151,12 @@ fn cli_tests_recipient() {
 
 #[test]
 #[cfg(not(windows))]
+fn cli_tests_secret_service() {
+    english_test_cases().case("tests/cmd/secret-service/*/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
 fn cli_tests_secret() {
     english_test_cases().case("tests/cmd/secret/*/*.md");
 }

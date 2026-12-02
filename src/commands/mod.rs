@@ -18,6 +18,7 @@ pub mod provider;
 pub mod recipients;
 pub mod recovery;
 pub mod remote_stores;
+pub mod secret_service;
 pub mod secrets;
 pub mod server;
 pub mod store_op;

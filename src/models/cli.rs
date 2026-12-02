@@ -113,6 +113,13 @@ pub enum Commands {
         command: SecretCommands,
     },
 
+    /// Serve stores to desktop applications as the freedesktop Secret
+    /// Service
+    SecretService {
+        #[command(subcommand)]
+        command: SecretServiceCommands,
+    },
+
     /// Sign in to pasejo servers
     Server {
         #[command(subcommand)]
@@ -744,6 +751,44 @@ pub struct ProviderRegisterArgs {
     pub scheme: String,
 
     /// Print the registration instead of writing it
+    #[arg(long)]
+    pub print: bool,
+}
+
+#[derive(Subcommand)]
+pub enum SecretServiceCommands {
+    /// Own `org.freedesktop.secrets` on the session bus and serve the stores
+    /// listed in the `[secret_service]` table (Linux only)
+    Serve(SecretServiceServeArgs),
+
+    /// Write the D-Bus activation file and the systemd user unit, without
+    /// enabling either (Linux only)
+    Install(SecretServiceInstallArgs),
+
+    /// Show which values the Secret Service released to which process
+    Log,
+}
+
+#[derive(Args)]
+pub struct SecretServiceServeArgs {
+    /// Take `org.freedesktop.secrets` over from the process that owns it,
+    /// such as GNOME Keyring, instead of refusing to start
+    #[arg(long)]
+    pub replace: bool,
+}
+
+#[derive(Args)]
+pub struct SecretServiceInstallArgs {
+    /// The pasejo binary the files start; this binary when unset
+    #[arg(long, value_hint = FilePath)]
+    pub binary: Option<PathBuf>,
+
+    /// The pinentry program identities ask through, written into the
+    /// unit as `PINENTRY_PROGRAM`
+    #[arg(long, value_hint = FilePath)]
+    pub pinentry: Option<PathBuf>,
+
+    /// Print both files instead of writing them
     #[arg(long)]
     pub print: bool,
 }

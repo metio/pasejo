@@ -38,31 +38,47 @@ pub fn read_without_terminal(
     identity_files: Vec<PathBuf>,
     ignore_missing_identities: bool,
 ) -> anyhow::Result<Vec<Box<dyn age::Identity>>> {
+    read_with_callbacks(
+        identity_files,
+        ignore_missing_identities,
+        &PinentryCallbacks,
+    )
+}
+
+/// Reads identity files like [`read_without_terminal`], with a plugin's
+/// requests going to `callbacks`. An identity that asks nothing never
+/// reaches them.
+pub fn read_with_callbacks<C: age::Callbacks>(
+    identity_files: Vec<PathBuf>,
+    ignore_missing_identities: bool,
+    callbacks: &C,
+) -> anyhow::Result<Vec<Box<dyn age::Identity>>> {
     let mut identities: Vec<Box<dyn age::Identity>> = vec![];
     for file in usable_files(identity_files, ignore_missing_identities) {
         let path_display = file.display().to_string();
         let bytes =
             std::fs::read(&file).with_context(|| i18n::error_cannot_read_file(&path_display))?;
-        identities.extend(parse_with_pinentry(&bytes, &path_display)?);
+        identities.extend(parse_with_callbacks(&bytes, &path_display, callbacks)?);
     }
     Ok(identities)
 }
 
 /// Parses one identity file as an SSH private key or, failing that, as a
 /// list of age identities, in the order age's own reader tries them.
-fn parse_with_pinentry(
+fn parse_with_callbacks<C: age::Callbacks>(
     bytes: &[u8],
     filename: &str,
+    callbacks: &C,
 ) -> anyhow::Result<Vec<Box<dyn age::Identity>>> {
     match age::ssh::Identity::from_buffer(bytes, Some(filename.to_owned())) {
         Ok(age::ssh::Identity::Unsupported(key)) => {
             return Err(ReadError::UnsupportedKey(filename.to_owned(), key).into());
         }
-        Ok(identity) => return Ok(vec![Box::new(identity.with_callbacks(PinentryCallbacks))]),
+        Ok(identity) => return Ok(vec![Box::new(identity.with_callbacks(callbacks.clone()))]),
         Err(_) => {}
     }
     let identities = age::IdentityFile::from_buffer(bytes)?
-        .with_callbacks(PinentryCallbacks)
+        .with_callbacks(callbacks.clone())
         .into_identities()?;
     Ok(identities
         .into_iter()

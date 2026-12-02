@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: 0BSD
 
 //! The age-encrypted store file of pasejo: a TOML document holding the
-//! store's recipients, secrets, one-time passwords, passkeys and settings,
+//! store's recipients, secrets, one-time passwords, passkeys, Secret Service
+//! metadata and settings,
 //! encrypted to every recipient. The CLI and the apps read and write it through
 //! this crate, so both produce the same bytes and merge concurrent edits the
 //! same way. The password generator that fills a secret's first line lives here
@@ -17,6 +18,7 @@ pub mod generator;
 pub mod merge;
 mod model;
 pub mod recipient;
+pub mod secret_service;
 pub mod yubikey;
 
 pub use pasejo_protocol::passkey::Passkey;

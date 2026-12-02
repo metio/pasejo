@@ -19,6 +19,7 @@ Commands:
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets
+  secret-service      Serve stores to desktop applications as the freedesktop Secret Service
   server              Sign in to pasejo servers
   store               Manage stores
   systemd-credential  Hand secrets to systemd units as credentials
@@ -54,6 +55,7 @@ Commands:
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets
+  secret-service      Serve stores to desktop applications as the freedesktop Secret Service
   server              Sign in to pasejo servers
   store               Manage stores
   systemd-credential  Hand secrets to systemd units as credentials
@@ -89,6 +91,7 @@ Commands:
   provider            Serve secrets to secretspec as its provider (secretspec starts this)
   recipient           Manage recipients
   secret              Manage secrets
+  secret-service      Serve stores to desktop applications as the freedesktop Secret Service
   server              Sign in to pasejo servers
   store               Manage stores
   systemd-credential  Hand secrets to systemd units as credentials

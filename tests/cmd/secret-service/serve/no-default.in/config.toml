@@ -1,0 +1,34 @@
+identities = []
+pull_commands = []
+push_commands = []
+
+[[stores]]
+path = "desktop.age"
+name = "desktop"
+identities = []
+pull_commands = []
+push_commands = []
+
+[[stores]]
+path = "work.age"
+name = "work"
+identities = []
+pull_commands = []
+push_commands = []
+
+[[stores]]
+path = "data/pasejo/servers/0123456789abcdef0123456789abcdef/stores/00112233445566778899aabbccddeeff"
+name = "team"
+identities = []
+pull_commands = []
+push_commands = []
+
+[stores.remote]
+server = "https://pasejo.example"
+org = "fedcba9876543210fedcba9876543210"
+store = "00112233445566778899aabbccddeeff"
+
+[secret_service]
+
+[[secret_service.collections]]
+store = "desktop"

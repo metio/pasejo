@@ -199,6 +199,9 @@ fn copy(
                     .secrets
                     .insert(target_path.to_owned(), secret.to_owned()),
             );
+            // A copy is a plain secret: Secret Service lookups keep finding
+            // only the original.
+            store.secret_service.remove(target_path);
             i18n::secret_copied(source_path, target_path);
             Ok(((), StoreMutation::Modified))
         },
@@ -229,6 +232,10 @@ fn mv(
                 anyhow::bail!(i18n::error_no_secret_found(current_path))
             };
             scrub_displaced(store.secrets.insert(new_path.to_owned(), secret));
+            store.secret_service.remove(new_path);
+            if let Some(meta) = store.secret_service.remove(current_path) {
+                store.secret_service.insert(new_path.to_owned(), meta);
+            }
             i18n::secret_moved(current_path, new_path);
             Ok(((), StoreMutation::Modified))
         },
@@ -285,6 +292,7 @@ fn remove(
                 anyhow::bail!(i18n::error_no_secret_found(secret_path))
             };
             drop(Zeroizing::new(removed));
+            store.secret_service.remove(secret_path);
             i18n::secret_removed(secret_path);
             Ok(((), StoreMutation::Modified))
         },
