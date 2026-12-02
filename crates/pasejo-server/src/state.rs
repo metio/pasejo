@@ -300,6 +300,8 @@ pub struct Inner {
     pub maintenance: tokio::sync::Mutex<pasejo_server_core::maintenance::Schedule>,
     /// The roots and revocations device attestations are checked against.
     pub attestation: pasejo_protocol::attestation::Anchors,
+    /// The payment providers whose notifications set plan records.
+    pub billing: crate::billing::Providers,
 }
 
 #[derive(Clone)]
@@ -349,6 +351,7 @@ impl AppState {
             })
             .collect();
         let audit = crate::audit::Audit::new(&config.audit);
+        let billing = crate::billing::Providers::from_config(&config)?;
         let passkeys = config
             .passkeys
             .enabled
@@ -370,6 +373,7 @@ impl AppState {
             webhook_wake: Notify::new(),
             maintenance: tokio::sync::Mutex::default(),
             attestation: pasejo_protocol::attestation::Anchors::bundled(),
+            billing,
         })))
     }
 

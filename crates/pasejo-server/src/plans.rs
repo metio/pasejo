@@ -47,7 +47,7 @@ impl Standing {
 pub fn standing_of(state: &AppState, record: Option<&PlanRecord>, now: Millis) -> Standing {
     record.map_or(Standing::UNLIMITED, |record| Standing {
         phase: record.phase(now),
-        limits: state.config.plans.limits(&record.plan),
+        limits: record.limits(state.config.plans.catalog.get(&record.plan).copied()),
     })
 }
 

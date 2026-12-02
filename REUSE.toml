@@ -53,6 +53,12 @@ SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
 
 [[annotations]]
+path = "crates/pasejo-server-core/tests/fixtures/paddle/*.json"
+precedence = "override"
+SPDX-FileCopyrightText = "The pasejo Authors"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
 path = "crates/pasejo-server/web/package.json"
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"

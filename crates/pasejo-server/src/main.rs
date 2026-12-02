@@ -17,7 +17,7 @@ use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
 use pasejo_server::state::{AppState, load_keys};
-use pasejo_server::{app, founding, import, plans, time, tls};
+use pasejo_server::{app, billing, founding, import, plans, time, tls};
 use pasejo_server_core::plans::{PlanRecord, Status};
 use pasejo_server_core::storage::plans::PlanStorage;
 
@@ -100,6 +100,18 @@ enum PlanCommand {
     },
     /// Prints every organization's plan record.
     List,
+    /// Lets a subscription the server was notified about pay for an
+    /// organization, which then takes the subscription's plan.
+    Attach {
+        /// The organization's identifier.
+        org: String,
+        /// The provider's identifier of the subscription, such as
+        /// Paddle's `sub_…`.
+        subscription: String,
+        /// The payment provider.
+        #[arg(long, default_value = "paddle")]
+        provider: String,
+    },
 }
 
 fn parse_status(text: &str) -> Result<Status, String> {
@@ -113,6 +125,9 @@ fn print_plan(org: &str, record: &PlanRecord, now: u64) {
         record.status.as_str(),
         record.phase(now).as_str()
     );
+    if let Some(seats) = record.seats {
+        let _ = write!(line, "\t{seats} seats");
+    }
     if let (Some(disabled), Some(deletable)) = (record.disabled_from(), record.deletable_from()) {
         let _ = write!(
             line,
@@ -326,6 +341,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let id = pasejo_server::state::parse_id(&org)
                 .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
             let record = plans::set_plan(&state, id, plan.as_deref(), status)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            print_plan(&org, &record, state.now());
+        }
+        Command::Plan(PlanCommand::Attach {
+            org,
+            subscription,
+            provider,
+        }) => {
+            let state = open(&cli.config).await?;
+            let id = pasejo_server::state::parse_id(&org)
+                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
+            let record = billing::attach(&state, id, &provider, &subscription)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.message))?;
             print_plan(&org, &record, state.now());

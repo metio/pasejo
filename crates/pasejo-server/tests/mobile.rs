@@ -1894,6 +1894,7 @@ async fn a_disabled_organization_refuses_to_unlock() {
                 status: Status::Lapsed,
                 lapsed_at: Some(lapsed_at),
                 updated: lapsed_at,
+                seats: None,
             },
         )
         .await

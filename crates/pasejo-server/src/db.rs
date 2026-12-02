@@ -42,6 +42,7 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         11,
         include_str!("../migrations/sqlite/0011_hybrid_signatures.sql"),
     ),
+    (12, include_str!("../migrations/sqlite/0012_billing.sql")),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -75,6 +76,7 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
         11,
         include_str!("../migrations/postgres/0011_hybrid_signatures.sql"),
     ),
+    (12, include_str!("../migrations/postgres/0012_billing.sql")),
 ];
 
 #[derive(Debug, Clone)]

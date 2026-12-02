@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The storage of subscriptions bought from a payment provider.
+
+use pasejo_protocol::Id;
+
+use super::StorageResult;
+use crate::billing::{EventStamp, Subscription};
+use crate::plans::PlanRecord;
+
+/// The storage of subscriptions and the plan records they set.
+#[allow(async_fn_in_trait)]
+pub trait BillingStorage {
+    /// The subscription `id` of `provider`.
+    async fn subscription(&self, provider: &str, id: &str) -> StorageResult<Option<Subscription>>;
+
+    /// The subscriptions `account` bought, of every provider.
+    async fn subscriptions_of(&self, account: Id) -> StorageResult<Vec<Subscription>>;
+
+    /// Stores `subscription` in place of the stored one whose stamp is
+    /// `replaces` (`None`: none is stored) and, when given, `plan` as the
+    /// plan record of the subscription's organization, atomically.
+    ///
+    /// Answers `false` and writes nothing when the stored subscription's
+    /// stamp is not `replaces`, because another notification about the same
+    /// subscription was stored in between.
+    async fn put_subscription(
+        &self,
+        subscription: &Subscription,
+        replaces: Option<&EventStamp>,
+        plan: Option<&PlanRecord>,
+    ) -> StorageResult<bool>;
+}
