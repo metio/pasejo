@@ -26,11 +26,36 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 pub struct Release {
     /// UTC timestamp in RFC 3339 form.
     pub time: String,
+    /// The domain a password was released for, or the relying party a
+    /// passkey signed for.
     pub domain: String,
     pub store: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    /// What was released. Lines without it record passwords.
+    #[serde(default, skip_serializing_if = "ReleaseKind::is_password")]
+    pub kind: ReleaseKind,
+    /// The origin of the page a passkey signed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+/// What a release handed out: a password, or a passkey assertion, which
+/// releases a signature and never the key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseKind {
+    #[default]
+    Password,
+    Passkey,
+}
+
+impl ReleaseKind {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    const fn is_password(&self) -> bool {
+        matches!(self, Self::Password)
+    }
 }
 
 impl Release {
@@ -44,6 +69,23 @@ impl Release {
             store: store.to_owned(),
             name: name.to_owned(),
             caller: caller.map(str::to_owned),
+            kind: ReleaseKind::Password,
+            origin: None,
+        }
+    }
+
+    /// An assertion the passkey `name` signed for `rp_id` on `origin`.
+    pub fn passkey_now(
+        rp_id: &str,
+        origin: &str,
+        store: &str,
+        name: &str,
+        caller: Option<&str>,
+    ) -> Self {
+        Self {
+            kind: ReleaseKind::Passkey,
+            origin: Some(origin.to_owned()),
+            ..Self::now(rp_id, store, name, caller)
         }
     }
 }
@@ -212,6 +254,8 @@ mod tests {
             store: "personal".into(),
             name: name.into(),
             caller: Some("chrome-extension://abcdefgh/".into()),
+            kind: ReleaseKind::Password,
+            origin: None,
         }
     }
 
@@ -249,6 +293,28 @@ mod tests {
             content,
             "{\"time\":\"2025-11-06T12:00:00Z\",\"domain\":\"example.com\",\"store\":\"personal\",\"name\":\"alice\"}\n"
         );
+    }
+
+    #[test]
+    fn a_passkey_release_names_its_kind_and_origin() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let log = ReleaseLog::new(temp.path().join(FILE_NAME));
+        let mut passkey = Release::passkey_now(
+            "example.com",
+            "https://login.example.com",
+            "personal",
+            "alice",
+            None,
+        );
+        passkey.time = "2025-11-06T12:00:00Z".into();
+        log.append(&passkey).unwrap();
+        let content = fs::read_to_string(log.path()).unwrap();
+        assert_eq!(
+            content,
+            "{\"time\":\"2025-11-06T12:00:00Z\",\"domain\":\"example.com\",\"store\":\"personal\",\"name\":\"alice\",\"kind\":\"passkey\",\"origin\":\"https://login.example.com\"}\n"
+        );
+        assert_eq!(log.read().unwrap().releases, vec![passkey]);
     }
 
     #[test]

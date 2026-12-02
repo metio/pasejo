@@ -1289,6 +1289,56 @@ async fn the_browser_host_queries_the_lookup_object_and_reveals_one_secret() {
     assert!(browser_log.contains("web/github"), "{browser_log}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\nurl: https://github.com\n");
+    let create = |name: &str| {
+        json!({"request_id": 1, "action": "passkey_create", "store": "team", "name": name,
+               "origin": "https://github.com", "rp_id": "github.com",
+               "user_handle": "AwMDAwMDAwMDAwMDAwMDAw", "user_name": "alice", "algorithms": [-7]})
+    };
+    let hash = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+    let messages = [
+        create("web/github"),
+        json!({"request_id": 2, "action": "passkey_query", "origin": "https://github.com", "rp_id": "github.com"}),
+        json!({"request_id": 3, "action": "passkey_get", "store": "team", "name": "web/github",
+               "origin": "https://github.com", "rp_id": "github.com", "client_data_hash": hash}),
+        json!({"request_id": 4, "action": "passkey_get", "store": "team", "name": "web/github",
+               "origin": "https://gitlab.com", "rp_id": "gitlab.com", "client_data_hash": hash}),
+    ];
+    let mut replies = Vec::new();
+    for message in messages {
+        replies.push(sync(|| exchange(&alice, &message)));
+    }
+    let credential_id = replies[0]["registration"]["credential_id"].clone();
+    assert!(credential_id.is_string(), "{}", replies[0]);
+    let found = replies[1]["passkeys"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{}", replies[1]);
+    assert_eq!(found[0]["credential_id"], credential_id);
+    assert_eq!(
+        replies[2]["assertion"]["credential_id"], credential_id,
+        "{}",
+        replies[2]
+    );
+    assert!(replies[2]["assertion"]["signature"].is_string());
+    assert!(
+        !replies[2].to_string().contains("hunter2"),
+        "an assertion fetches no password"
+    );
+    assert_eq!(replies[3]["error"], "not_matched", "{}", replies[3]);
+    assert!(alice.ok(&["passkey", "list"]).stdout.contains("github.com"));
+    let browser_log = alice.ok(&["browser", "log"]).stdout;
+    assert!(browser_log.contains("passkey"), "{browser_log}");
+
+    let _bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["store", "grant", "bob@example.com", "reader"]);
+    let refused = sync(|| exchange(&alice, &create("web/other")));
+    assert_eq!(refused["error"], "passkeys_refused", "{refused}");
+    assert!(!alice.ok(&["passkey", "list"]).stdout.contains("web/other"));
+}
+
 /// Sends one native-messaging message to a fresh `browser host` and returns
 /// its reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

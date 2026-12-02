@@ -294,6 +294,9 @@ browser-log-header-domain = ドメイン
 browser-log-header-store = ストア
 browser-log-header-secret = シークレット
 browser-log-header-caller = 呼び出し元
+browser-log-header-kind = 種類
+browser-log-kind-password = パスワード
+browser-log-kind-passkey = パスキー
 
 ## Remote stores
 error-invalid-date = '{ $value }' は YYYY-MM-DD 形式の日付ではありません。

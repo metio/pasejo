@@ -1050,7 +1050,7 @@ fn host_records_each_release_and_browser_log_prints_it() {
     let printed = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = printed.lines().collect();
     assert_eq!(lines.len(), 2, "{printed}");
-    assert_eq!(lines[0], "Time\tDomain\tStore\tSecret\tCaller");
+    assert_eq!(lines[0], "Time\tDomain\tStore\tSecret\tCaller\tKind");
     let columns: Vec<&str> = lines[1].split('\t').collect();
     assert_eq!(
         columns[1..],
@@ -1058,7 +1058,8 @@ fn host_records_each_release_and_browser_log_prints_it() {
             "example.com",
             "test",
             "alice",
-            "chrome-extension://abcdefgh/"
+            "chrome-extension://abcdefgh/",
+            "password"
         ],
         "{printed}"
     );
@@ -1139,7 +1140,7 @@ fn host_answers_callers_among_its_allowed_callers() {
         let response = read_response(&mut stdout);
         assert_eq!(
             response,
-            r#"{"request_id":1,"protocol_version":3,"stores":[{"name":"test","default":true}]}"#,
+            r#"{"request_id":1,"protocol_version":3,"features":["passkeys"],"stores":[{"name":"test","default":true}]}"#,
             "{browser_args:?}"
         );
         drop(stdin);
@@ -1284,4 +1285,136 @@ fn installed_wrapper_admits_only_the_extension_its_manifest_lists() {
         assert!(child.wait().unwrap().success());
         assert!(response.contains(expected), "{origin}: {response}");
     }
+}
+
+fn spawn_host_for_extension(temp: &TempDir, language: &str) -> std::process::Child {
+    StdCommand::new(cargo_bin("pasejo"))
+        .args(["browser", "host", "chrome-extension://abcdefgh/"])
+        .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+        .env("PASEJO_DATA_DIR", temp.path())
+        .env_remove("LANGUAGE")
+        .env("LANG", language)
+        .env("LC_ALL", language)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+const PASSKEY_CREATE: &[u8] = br#"{"request_id":1,"action":"passkey_create","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","user_handle":"AwMDAwMDAwMDAwMDAwMDAw","user_name":"alice@example.com","algorithms":[-8,-7]}"#;
+
+#[test]
+fn host_creates_a_passkey_signs_with_it_and_records_the_assertion() {
+    let temp = setup_store_with_secret("example", "hunter2\nurl: https://example.com\n");
+    let config = temp.path().join("config.toml");
+    let mut child = spawn_host_for_extension(&temp, "en");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+
+    write_request(&mut stdin, PASSKEY_CREATE);
+    let created: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    let registration = &created["registration"];
+    assert_eq!(registration["public_key_algorithm"], -7, "{created}");
+    let credential_id = registration["credential_id"].as_str().unwrap().to_owned();
+    for field in ["attestation_object", "authenticator_data", "public_key"] {
+        assert!(registration[field].is_string(), "{field}: {created}");
+    }
+
+    write_request(
+        &mut stdin,
+        br#"{"request_id":2,"action":"passkey_query","origin":"https://login.example.com","rp_id":"example.com"}"#,
+    );
+    let listed = read_response(&mut stdout);
+    assert_eq!(
+        listed,
+        format!(
+            r#"{{"request_id":2,"passkeys":[{{"name":"example","store":"test","rp_id":"example.com","user_name":"alice@example.com","credential_id":"{credential_id}","confirm":false}}]}}"#
+        )
+    );
+
+    let hash = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+    write_request(
+        &mut stdin,
+        format!(
+            r#"{{"request_id":3,"action":"passkey_get","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","client_data_hash":"{hash}"}}"#
+        )
+        .as_bytes(),
+    );
+    let signed: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    let assertion = &signed["assertion"];
+    assert_eq!(
+        assertion["credential_id"],
+        credential_id.as_str(),
+        "{signed}"
+    );
+    assert_eq!(
+        assertion["user_handle"], "AwMDAwMDAwMDAwMDAwMDAw",
+        "{signed}"
+    );
+    assert!(assertion["signature"].is_string(), "{signed}");
+
+    write_request(
+        &mut stdin,
+        format!(
+            r#"{{"request_id":4,"action":"passkey_get","store":"test","name":"example","origin":"https://example.org","rp_id":"example.org","client_data_hash":"{hash}"}}"#
+        )
+        .as_bytes(),
+    );
+    assert_eq!(
+        read_response(&mut stdout),
+        r#"{"request_id":4,"error":"not_matched","store":"test"}"#
+    );
+
+    write_request(&mut stdin, PASSKEY_CREATE);
+    assert_eq!(
+        read_response(&mut stdout),
+        r#"{"request_id":1,"error":"passkey_exists","store":"test"}"#
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    pasejo(&config)
+        .args(["passkey", "list"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("example.com"));
+    let output = pasejo(&config)
+        .args(["browser", "log"])
+        .env("PASEJO_DATA_DIR", temp.path())
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines.len(), 2, "{printed}");
+    assert!(
+        lines[1].ends_with("\texample.com\ttest\texample\tchrome-extension://abcdefgh/\tpasskey"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn host_translates_the_refusal_of_a_passkey_in_a_shared_store() {
+    let temp = setup_store_with_secret("example", "hunter2\n");
+    let config = temp.path().join("config.toml");
+    let other = age::x25519::Identity::generate().to_public().to_string();
+    pasejo(&config)
+        .args(["recipient", "add", "--public-key", &other])
+        .assert()
+        .success();
+    let mut child = spawn_host_for_extension(&temp, "de");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    write_request(&mut stdin, PASSKEY_CREATE);
+    let refused = read_response(&mut stdout);
+    assert!(
+        refused.contains(r#""error":"passkeys_refused""#),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Der Store lehnt Passkeys ab, daher wurde nichts geschrieben: example."),
+        "{refused}"
+    );
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }

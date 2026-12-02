@@ -141,6 +141,39 @@ enum SigningKey {
 }
 
 impl Passkey {
+    /// A new ES256 passkey for `rp_id` with a random 16-byte credential
+    /// identifier, holding the user fields the relying party sent.
+    ///
+    /// # Errors
+    ///
+    /// The first [`PasskeyError`] of [`Self::check`] for the given fields.
+    pub fn generate(
+        rp_id: &str,
+        user_handle: &str,
+        user_name: &str,
+        user_display_name: &str,
+        created: u64,
+    ) -> Result<Self, PasskeyError> {
+        use p256::pkcs8::EncodePrivateKey as _;
+        use rand_core::RngCore as _;
+        let mut credential_id = [0; 16];
+        rand_core::OsRng.fill_bytes(&mut credential_id);
+        let secret = p256::SecretKey::random(&mut rand_core::OsRng);
+        let der = secret.to_pkcs8_der().map_err(|_| PasskeyError::Key)?;
+        let passkey = Self {
+            rp_id: rp_id.to_owned(),
+            credential_id: crate::encoding::b64(&credential_id),
+            user_handle: user_handle.to_owned(),
+            user_name: user_name.to_owned(),
+            user_display_name: user_display_name.to_owned(),
+            algorithm: ES256,
+            key: crate::encoding::b64(der.as_bytes()),
+            created,
+        };
+        passkey.check()?;
+        Ok(passkey)
+    }
+
     /// Checks every field: a domain as relying party, identifiers within
     /// WebAuthn's limits, single-line names, and a key of the passkey's
     /// algorithm.
@@ -222,14 +255,17 @@ impl Passkey {
         Ok(Cbor::Map(map).encode())
     }
 
-    /// The attestation object of a registration of this passkey: format
-    /// `none`, an empty statement, and authenticator data with the attested
+    /// The authenticator data of a registration of this passkey: the
+    /// relying party's hash, the flags, a zero counter and the attested
     /// credential.
     ///
     /// # Errors
     ///
     /// A [`PasskeyError`] for a passkey that does not [`Self::check`].
-    pub fn attestation_object(&self, user_verified: bool) -> Result<Vec<u8>, PasskeyError> {
+    pub fn registration_authenticator_data(
+        &self,
+        user_verified: bool,
+    ) -> Result<Vec<u8>, PasskeyError> {
         self.check()?;
         let credential_id = unb64(&self.credential_id).map_err(|_| PasskeyError::CredentialId)?;
         let mut data = authenticator_data(&self.rp_id, flags(user_verified) | AT);
@@ -238,12 +274,44 @@ impl Passkey {
         data.extend(length.to_be_bytes());
         data.extend(&credential_id);
         data.extend(self.cose_public_key()?);
+        Ok(data)
+    }
+
+    /// The attestation object of a registration of this passkey: format
+    /// `none`, an empty statement, and
+    /// [`Self::registration_authenticator_data`].
+    ///
+    /// # Errors
+    ///
+    /// A [`PasskeyError`] for a passkey that does not [`Self::check`].
+    pub fn attestation_object(&self, user_verified: bool) -> Result<Vec<u8>, PasskeyError> {
+        let data = self.registration_authenticator_data(user_verified)?;
         Ok(Cbor::Map(vec![
             (Cbor::Text("fmt"), Cbor::Text("none")),
             (Cbor::Text("attStmt"), Cbor::Map(Vec::new())),
             (Cbor::Text("authData"), Cbor::Bytes(data)),
         ])
         .encode())
+    }
+
+    /// The public key as DER `SubjectPublicKeyInfo`, the form WebAuthn's
+    /// `getPublicKey()` returns.
+    ///
+    /// # Errors
+    ///
+    /// [`PasskeyError::Key`] or [`PasskeyError::Algorithm`] for an unusable
+    /// key.
+    pub fn public_key_der(&self) -> Result<Vec<u8>, PasskeyError> {
+        use p256::pkcs8::EncodePublicKey as _;
+        let document = match self.signing_key()? {
+            SigningKey::Es256(key) => {
+                p256::PublicKey::from(key.verifying_key()).to_public_key_der()
+            }
+            SigningKey::EdDsa(key) => key.verifying_key().to_public_key_der(),
+        };
+        document
+            .map(|document| document.as_bytes().to_vec())
+            .map_err(|_| PasskeyError::Key)
     }
 
     /// Signs an assertion for the client data whose SHA-256 is
@@ -521,6 +589,52 @@ mod tests {
         assert_eq!(&object[position + 16..position + 18], &[0, 16]);
         assert_eq!(&object[position + 18..position + 34], &[7; 16]);
         assert!(object.ends_with(&passkey.cose_public_key().unwrap()));
+    }
+
+    #[test]
+    fn generated_passkeys_are_es256_with_random_credential_identifiers() {
+        let user_handle = b64(&[9; 16]);
+        let first = Passkey::generate("example.com", &user_handle, "alice", "Alice", 5).unwrap();
+        let second = Passkey::generate("example.com", &user_handle, "alice", "Alice", 5).unwrap();
+        assert_eq!(first.check(), Ok(()));
+        assert_eq!(first.algorithm, ES256);
+        assert_eq!(unb64(&first.credential_id).unwrap().len(), 16);
+        assert_ne!(first.credential_id, second.credential_id);
+        assert_ne!(first.key, second.key);
+        assert_eq!(first.user_handle, user_handle);
+        assert_eq!(first.created, 5);
+        assert_eq!(
+            Passkey::generate("Example.com", &user_handle, "", "", 0),
+            Err(PasskeyError::RpId)
+        );
+        assert_eq!(
+            Passkey::generate("example.com", "", "", "", 0),
+            Err(PasskeyError::UserHandle)
+        );
+    }
+
+    #[test]
+    fn the_attestation_object_carries_the_registration_authenticator_data() {
+        let passkey = es256();
+        let data = passkey.registration_authenticator_data(false).unwrap();
+        let object = passkey.attestation_object(false).unwrap();
+        assert!(object.ends_with(&data));
+        assert_eq!(data[32], UP | BE | BS | AT);
+    }
+
+    #[test]
+    fn the_public_key_der_holds_the_signing_key_s_public_half() {
+        use p256::pkcs8::DecodePublicKey as _;
+        let passkey = es256();
+        let der = passkey.public_key_der().unwrap();
+        let public = p256::ecdsa::VerifyingKey::from_public_key_der(&der).unwrap();
+        let SigningKey::Es256(key) = passkey.signing_key().unwrap() else {
+            panic!("ES256 key expected");
+        };
+        assert_eq!(&public, key.verifying_key());
+        let eddsa = eddsa();
+        let der = eddsa.public_key_der().unwrap();
+        assert!(ed25519_dalek::VerifyingKey::from_public_key_der(&der).is_ok());
     }
 
     #[test]

@@ -294,6 +294,9 @@ browser-log-header-domain = Domaine
 browser-log-header-store = Coffre
 browser-log-header-secret = Secret
 browser-log-header-caller = Appelant
+browser-log-header-kind = Type
+browser-log-kind-password = mot de passe
+browser-log-kind-passkey = clé d'accès
 
 ## Remote stores
 error-invalid-date = '{ $value }' n'est pas une date au format AAAA-MM-JJ.

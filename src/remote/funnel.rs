@@ -50,6 +50,10 @@ pub enum Fetch {
     /// every passkey, from the lookup object, under a placeholder password
     /// and without passkey keys. Commands reading this never write.
     Lookup,
+    /// [`Self::Lookup`] plus the value of one passkey, for signing with it.
+    /// The login it belongs to is read from the lookup object only, so its
+    /// password is not fetched.
+    LookupWithPasskey(String),
 }
 
 impl Fetch {
@@ -210,7 +214,7 @@ pub fn open_with(
         kind,
         action,
     )?;
-    if *fetch == Fetch::Lookup {
+    if matches!(fetch, Fetch::Lookup | Fetch::LookupWithPasskey(_)) {
         let lookup = opened
             .remote
             .client
@@ -229,13 +233,27 @@ pub fn open_with(
                 passkey.credential_id.clone_from(&metadata.credential_id);
             }
         }
+        if let Fetch::LookupWithPasskey(name) = fetch
+            && exists(&opened.snapshot, Kind::Passkey, name)
+        {
+            let wanted = [(Kind::Passkey, name.clone())];
+            let values = opened
+                .remote
+                .client
+                .objects(&opened.log, &opened.ring, &opened.snapshot, &wanted)
+                .localized()?;
+            let fetched = build(&opened.snapshot, &values)?;
+            if let Some(passkey) = fetched.passkeys.get(name) {
+                opened.base.passkeys.insert(name.clone(), passkey.clone());
+            }
+        }
         opened.read_only = true;
         let store = opened.base.clone();
         return Ok((opened, store));
     }
     let snapshot = &opened.snapshot;
     let wanted: Vec<(Kind, String)> = match fetch {
-        Fetch::Names | Fetch::Lookup => Vec::new(),
+        Fetch::Names | Fetch::Lookup | Fetch::LookupWithPasskey(_) => Vec::new(),
         Fetch::Named { secrets, otp } => secrets
             .iter()
             .map(|name| (Kind::Secret, name.clone()))
