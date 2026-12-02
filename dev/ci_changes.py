@@ -265,6 +265,10 @@ def jobs_for(paths: list[str], packages: dict[str, Package]):
         for job, (roots, dev) in JOB_PACKAGES.items():
             if changed & closure(packages, roots, dev):
                 run[job] = True
+    # The build job needs the check job, and GitHub skips a job whose needed
+    # job was skipped, so a build without its check would never run.
+    if run["build"]:
+        run["check"] = True
     return run, reasons
 
 
