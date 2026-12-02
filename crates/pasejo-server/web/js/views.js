@@ -81,6 +81,41 @@ export function organizations(t, me, onOpen, onSignOut) {
   );
 }
 
+/**
+ * The first screen of an account without organization: a form founding
+ * one, or why this account may not.
+ */
+export function startOrganization(t, me, status, handlers) {
+  const forbidden = me.org_creation === "forbidden";
+  return h(
+    "main",
+    {},
+    header(t, me.name || me.email, handlers.signOut),
+    h("h2", {}, t("start-title")),
+    forbidden
+      ? h("p", {}, t("start-forbidden"))
+      : [
+          h("p", {}, t("start-intro")),
+          h(
+            "form",
+            {
+              on: {
+                submit: (event) => {
+                  event.preventDefault();
+                  return handlers.create(fieldValue(event, "name"));
+                },
+              },
+            },
+            h("label", {}, t("start-name"), " ", h("input", { name: "name", required: true, maxlength: 200, autocomplete: "organization" })),
+            " ",
+            h("button", { type: "submit", class: "primary" }, t("start-create")),
+          ),
+          h("p", { class: "muted" }, t("start-browser")),
+        ],
+    notice({ notice: status }),
+  );
+}
+
 export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
   return h(
     "main",

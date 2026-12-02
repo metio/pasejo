@@ -11,7 +11,7 @@ import { plan } from "./actions.js";
 import { bundled as bundledAnchors, requirementOf, shortfall } from "./attestation.js";
 import { fingerprintMatches, orgFingerprint, parseRecord, recordFingerprint } from "./device.js";
 import { deviceFingerprint } from "./devicekeys.js";
-import { unb64 } from "./encoding.js";
+import { unb64, utf8 } from "./encoding.js";
 import { activeDevice } from "./log.js";
 import { readableStores, userDisplay } from "./orgview.js";
 import { effective } from "./policy.js";
@@ -20,6 +20,7 @@ import {
   appendFresh,
   cosignCheckpoint,
   cosignProposal,
+  createOrg,
   enroll,
   fetchLog,
   loadStore,
@@ -30,6 +31,9 @@ import {
   verifyAudit,
 } from "./session.js";
 import * as views from "./views.js";
+
+/** The longest organization name, in UTF-8 bytes, that the log accepts. */
+const MAX_ORG_NAME = 200;
 
 /** Sessions closer than this to their expiry are not reused. */
 const SESSION_MARGIN = 60_000;
@@ -87,6 +91,11 @@ export class Console {
         return views.signIn(t);
       case "orgs":
         return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut());
+      case "start":
+        return views.startOrganization(t, model.me, model.notice, {
+          create: (name) => this.createOrganization(name),
+          signOut: () => this.signOut(),
+        });
       case "confirm":
         return views.confirmOrganization(
           t,
@@ -150,8 +159,37 @@ export class Console {
     return this.guard(async () => {
       const me = await this.api.get("/v1/me");
       this.me = me;
-      this.model = { screen: "orgs", me };
+      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, notice: null };
       this.set({});
+    });
+  }
+
+  /**
+   * Founds an organization with this browser as its first device. The
+   * console made the genesis itself, so it pins it without asking for the
+   * fingerprint.
+   */
+  createOrganization(name) {
+    const trimmed = name.trim();
+    if (trimmed === "" || utf8(trimmed).length > MAX_ORG_NAME) {
+      this.set({ notice: { text: this.t("start-name-invalid"), error: true } });
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      let created;
+      try {
+        created = await createOrg(this.api, this.device, trimmed);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 403) {
+          throw Object.assign(new Error(this.t("start-forbidden")), { localized: true });
+        }
+        throw error;
+      }
+      const { org, log } = created;
+      await this.kv.put(`genesis:${org.id}`, log.genesisHash);
+      this.me = { ...this.me, orgs: [...this.me.orgs, org] };
+      await this.enterOrg(org, log);
+      return this.t("org-created", { org: org.name });
     });
   }
 

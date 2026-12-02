@@ -9,14 +9,15 @@ use axum::http::StatusCode;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
-    Enrollments, ErrorCode, LogPage, Me, OrgSummary, Proposal, Proposals, ScimTokenCreated,
-    ScimTokens, ServerInfo, Users,
+    Enrollments, ErrorCode, LogPage, Me, OrgCreation, OrgSummary, Proposal, Proposals,
+    ScimTokenCreated, ScimTokens, ServerInfo, Users,
 };
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, verify};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
+use pasejo_server_core::founding::{Founder, may_create_org};
 use pasejo_server_core::log::cosign_proposal;
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
 use pasejo_server_core::storage::{Directory, LogStorage, MemberStorage, ScimStorage};
@@ -24,7 +25,6 @@ use pasejo_server_core::storage::{Directory, LogStorage, MemberStorage, ScimStor
 use crate::audit::{self, Event};
 use crate::auth::flows::emergency_until;
 use crate::auth::{Authed, OrgAccess, SessionKind, revoke_sessions_of_key};
-use crate::config::Creation;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, parse_id};
 use crate::users;
@@ -55,18 +55,25 @@ async fn orgs_of(state: &AppState, user: Id) -> ApiResult<Vec<OrgSummary>> {
     Ok(orgs)
 }
 
+/// Whether the account behind `email` may found an organization.
+fn org_creation(state: &AppState, email: &str) -> OrgCreation {
+    may_create_org(Founder { email }, state.config.orgs.grant())
+}
+
 /// `GET /v1/me`
 pub async fn me(State(state): State<AppState>, authed: Authed) -> ApiResult<Json<Me>> {
     let user = authed.user()?;
     let summary = users::summary(&state, user)
         .await?
         .ok_or_else(|| ApiError::unauthorized("unknown user"))?;
+    let org_creation = org_creation(&state, &summary.email);
     Ok(Json(Me {
         user,
         name: summary.name,
         email: summary.email,
         machine: summary.machine,
         orgs: orgs_of(&state, user).await?,
+        org_creation: Some(org_creation),
     }))
 }
 
@@ -77,23 +84,10 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<OrgSummary>)> {
     let user = authed.user()?;
     let request: CreateOrg = authed.json()?;
-    let allowed = match state.config.orgs.creation {
-        Creation::Anyone => true,
-        Creation::Nobody => false,
-        Creation::Listed => {
-            let email = users::summary(&state, user)
-                .await?
-                .map_or_else(String::new, |summary| summary.email);
-            !email.is_empty()
-                && state
-                    .config
-                    .orgs
-                    .creators
-                    .iter()
-                    .any(|creator| creator.eq_ignore_ascii_case(&email))
-        }
-    };
-    if !allowed {
+    let email = users::summary(&state, user)
+        .await?
+        .map_or_else(String::new, |summary| summary.email);
+    if org_creation(&state, &email) != OrgCreation::Allowed {
         audit::record(&state, Some(&authed.ctx), Event::denied("org.create")).await?;
         return Err(ApiError::forbidden("you may not create organizations"));
     }

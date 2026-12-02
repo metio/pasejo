@@ -135,6 +135,30 @@
     "server_key": "gUZkDwJJOvT7xU_jM4jnXcLJN64LdyfMKyr7G3UZmj4",
     "start": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
   },
+  "browser_genesis": {
+    "device": {
+      "id": "15151515151515151515151515151515",
+      "kind": "hpke",
+      "label": "Firefox",
+      "protection": "browser",
+      "recipient": "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRU",
+      "signing_key": "1UIH2hlJd9z0atv-wrwudbUtWopCGE_t_cAAJPDj6No",
+      "user": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "envelope": {
+      "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MCwicHJldiI6bnVsbCwidGltZSI6MTAwMCwiYXV0aG9yIjoiMTUxNTE1MTUxNTE1MTUxNTE1MTUxNTE1MTUxNTE1MTUiLCJraW5kIjoib3JnLmdlbmVzaXMiLCJib2R5Ijp7Im5hbWUiOiJFeGFtcGxlIiwiZm91bmRlciI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwiZGV2aWNlIjp7ImlkIjoiMTUxNTE1MTUxNTE1MTUxNTE1MTUxNTE1MTUxNTE1MTUiLCJ1c2VyIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJraW5kIjoiaHBrZSIsInJlY2lwaWVudCI6IkZSVVZGUlVWRlJVVkZSVVZGUlVWRlJVVkZSVVZGUlVWRlJVVkZSVVZGUlUiLCJzaWduaW5nX2tleSI6IjFVSUgyaGxKZDl6MGF0di13cnd1ZGJVdFdvcENHRV90X2NBQUpQRGo2Tm8iLCJsYWJlbCI6IkZpcmVmb3giLCJwcm90ZWN0aW9uIjoiYnJvd3NlciJ9LCJzZXR0aW5ncyI6eyJkZXZpY2VfYXBwcm92YWwiOiJtYW51YWwiLCJ0d29fYWRtaW4iOmZhbHNlLCJhdXRvX2pvaW4iOmZhbHNlfX19",
+      "signatures": [
+        {
+          "device": "15151515151515151515151515151515",
+          "signature": "HeUs6A0vQx3su6Y9310mdBMJylNY8Es4N5sK0tAV9wS18k44nUrp7TL8yZDTfNDzMUf8jcI5Iy9wxartIFDqBg"
+        }
+      ]
+    },
+    "name": "Example",
+    "org": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+    "seed": "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRU",
+    "time": 1000
+  },
   "claim": {
     "claim": {
       "purpose": "web",

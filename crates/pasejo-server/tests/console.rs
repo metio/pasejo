@@ -19,7 +19,8 @@ use pasejo_protocol::api::{Committed, LogPage};
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::{Fixed, b64};
-use pasejo_protocol::log::{Body, RoleChange, Settings};
+use pasejo_protocol::log::{Body, Role, RoleChange, Settings};
+use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
 use rand_core::{OsRng, RngCore};
@@ -59,10 +60,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     let org = harness.org(&alice, Settings::default()).await;
     harness.join(&alice, &bob, org, RoleChange::Member).await;
 
-    let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
-    let browser_key = SigningKey::from_bytes(&seed);
-    let (hpke_private, hpke_public) = hpke_keypair();
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
     let browser = DeviceRecord {
         id: Id::random(),
         user: alice.user(),
@@ -130,17 +128,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     let phone = Member::new(harness.sign_in("bob").await);
     phone.enroll(org).await.ok::<Value>();
 
-    harness.idp.set_user("alice", "alice@example.com", "Alice");
-    let reply = harness
-        .follow_to_callback(&format!("{}/auth/web/start", harness.url))
-        .await;
-    let cookie = reply
-        .header("set-cookie")
-        .expect("a console sign-in cookie")
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let cookie = console_cookie(&harness, "alice").await;
 
     let break_glass = pasejo_server::auth::break_glass::create(&harness.state, "operator")
         .await
@@ -165,22 +153,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
             "hpke_public": b64(&hpke_public),
         },
     });
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/tests/e2e.js");
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new(node)
-            .arg(script)
-            .env("PASEJO_CONSOLE_E2E", config.to_string())
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "the console failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
+    let stdout = run_console(node, "e2e.js", &config).await;
     assert!(stdout.contains("signed out"), "{stdout}");
     assert!(
         stdout.contains("verified the server audit chain"),
@@ -193,4 +166,141 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
     let last = page.entries.last().unwrap();
     assert_eq!(last.signatures[0].device, browser.id);
+}
+
+/// The single-use console sign-in cookie of `subject`, from the identity
+/// provider's callback.
+async fn console_cookie(harness: &Harness, subject: &str) -> String {
+    harness.idp.set_user(
+        subject,
+        &format!("{subject}@example.com"),
+        &common::capitalize(subject),
+    );
+    let reply = harness
+        .follow_to_callback(&format!("{}/auth/web/start", harness.url))
+        .await;
+    reply
+        .header("set-cookie")
+        .expect("a console sign-in cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// Runs `script` of `web/tests` under Node with `config` and returns its
+/// standard output; a failing script fails the test.
+async fn run_console(node: String, script: &str, config: &Value) -> String {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("web/tests")
+        .join(script);
+    let config = config.to_string();
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(node)
+            .arg(script)
+            .env("PASEJO_CONSOLE_E2E", config)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the console failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    stdout
+}
+
+/// A browser device's keys as the scripts rebuild them: the Ed25519 seed and
+/// the X25519 key pair.
+fn browser_keys() -> (SigningKey, [u8; 32], [u8; 32], [u8; 32]) {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    let (hpke_private, hpke_public) = hpke_keypair();
+    (
+        SigningKey::from_bytes(&seed),
+        seed,
+        hpke_private,
+        hpke_public,
+    )
+}
+
+#[tokio::test]
+async fn the_console_founds_an_organization_and_approves_the_founders_cli_device() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
+    let browser = Id::random();
+    let device = json!({
+        "id": browser,
+        "signing_seed": b64(&seed),
+        "hpke_private": b64(&hpke_private),
+        "hpke_public": b64(&hpke_public),
+    });
+
+    let cookie = console_cookie(&harness, "carol").await;
+    let stdout = run_console(
+        node.clone(),
+        "e2e-found.js",
+        &json!({
+            "phase": "found",
+            "url": harness.url,
+            "cookie": cookie,
+            "name": "Carolco",
+            "device": device,
+        }),
+    )
+    .await;
+    let org: Id = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("founded "))
+        .expect("the founded organization")
+        .parse()
+        .unwrap();
+
+    let cli = harness.member("carol").await;
+    let log = cli.log(org).await;
+    assert_eq!(log.state().name, "Carolco");
+    assert_eq!(log.state().members.get(&cli.user()), Some(&Role::Admin));
+    let founding = &log.state().devices.get(&browser).unwrap().record;
+    assert_eq!(founding.kind, DeviceKind::Hpke);
+    assert_eq!(founding.protection, Some(Protection::Browser));
+    assert_eq!(
+        founding.signing_key.0,
+        browser_key.verifying_key().to_bytes()
+    );
+    cli.enroll(org).await.ok::<Value>();
+
+    let cookie = console_cookie(&harness, "carol").await;
+    let stdout = run_console(
+        node,
+        "e2e-found.js",
+        &json!({
+            "phase": "approve",
+            "url": harness.url,
+            "cookie": cookie,
+            "approve": cli.record.id,
+            "device": device,
+        }),
+    )
+    .await;
+    assert!(
+        stdout.contains("approved the founder's next device"),
+        "{stdout}"
+    );
+    assert!(
+        cli.log(org)
+            .await
+            .state()
+            .devices
+            .get(&cli.record.id)
+            .unwrap()
+            .active
+    );
+    let store = cli.create_store(org).await;
+    assert!(cli.log(org).await.state().stores.contains_key(&store));
 }
