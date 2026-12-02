@@ -88,6 +88,10 @@ pub struct PlanRecord {
     /// `lapsed`.
     pub lapsed_at: Option<Millis>,
     pub updated: Millis,
+    /// The seats bought from the payment provider. Set, they take the
+    /// place of the catalog's seat limit for a plan the catalog names.
+    #[serde(default)]
+    pub seats: Option<u64>,
 }
 
 impl PlanRecord {
@@ -99,6 +103,7 @@ impl PlanRecord {
             status: Status::Active,
             lapsed_at: None,
             updated: now,
+            seats: None,
         }
     }
 
@@ -116,7 +121,20 @@ impl PlanRecord {
             status,
             lapsed_at,
             updated: now,
+            seats: self.seats,
         }
+    }
+
+    /// The limits this record allows under `catalog`, the catalog's limits
+    /// of its plan. Bought seats replace the catalog's seat limit; a plan
+    /// the catalog does not name (`None`) allows nothing to grow, whatever
+    /// was bought.
+    #[must_use]
+    pub fn limits(&self, catalog: Option<Limits>) -> Limits {
+        catalog.map_or_else(Limits::none, |limits| Limits {
+            seats: self.seats.or(limits.seats),
+            ..limits
+        })
     }
 
     /// The phase the organization is in at `now`.
@@ -556,6 +574,27 @@ mod tests {
             changed,
             deleted,
         }
+    }
+
+    #[test]
+    fn bought_seats_replace_the_catalogs_seat_limit_of_a_known_plan() {
+        let catalog = Limits {
+            seats: Some(5),
+            stores: Some(3),
+            ..Limits::default()
+        };
+        let mut record = PlanRecord::active("team", NOW);
+        assert_eq!(record.limits(Some(catalog)), catalog);
+        record.seats = Some(12);
+        assert_eq!(
+            record.limits(Some(catalog)),
+            Limits {
+                seats: Some(12),
+                ..catalog
+            }
+        );
+        assert_eq!(record.limits(None), Limits::none());
+        assert_eq!(record.with_status(Status::Lapsed, NOW + 1).seats, Some(12));
     }
 
     #[test]

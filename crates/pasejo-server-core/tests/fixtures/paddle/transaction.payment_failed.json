@@ -1,0 +1,32 @@
+{
+  "source": "https://developer.paddle.com/webhooks/transactions/transaction-payment-failed",
+  "retrieved": "2026-12-02",
+  "note": "Reduced from the example payload Paddle documents for this event: the envelope and the fields the data entity holds, with long product texts left out and values as documented. It is a documentation sample, not a recorded notification.",
+  "notification": {
+    "event_id": "evt_01hv8wx4vr9w6zsv6xss0b8az9",
+    "event_type": "transaction.payment_failed",
+    "occurred_at": "2024-04-12T10:16:00.120972Z",
+    "notification_id": "ntf_01hv8wx4ywcj8pptnpeq1rrvzm",
+    "data": {
+      "id": "txn_01hv8wptq8987qeep44cyrewp9",
+      "origin": "web",
+      "status": "ready",
+      "billed_at": null,
+      "address_id": "add_01hv8gq3318ktkfengj2r75gfx",
+      "created_at": "2024-04-12T10:12:33.2014Z",
+      "invoice_id": null,
+      "updated_at": "2024-04-12T10:14:26.325076Z",
+      "revised_at": null,
+      "business_id": null,
+      "custom_data": null,
+      "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+      "discount_id": null,
+      "currency_code": "USD",
+      "billing_period": null,
+      "invoice_number": null,
+      "billing_details": null,
+      "collection_mode": "automatic",
+      "subscription_id": null
+    }
+  }
+}

@@ -28,7 +28,7 @@ use crate::api::{audit as audit_api, export, invitations, orgs, reviews, stores,
 use crate::audit::{self, Event};
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
-use crate::{actions, console, net, scim};
+use crate::{actions, billing, console, net, scim};
 
 /// Builds the complete router.
 #[allow(clippy::too_many_lines)]
@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
         .route("/me", get(orgs::me))
         .route("/orgs", post(orgs::create))
         .route("/invitations/redeem", post(invitations::redeem))
+        .route("/billing/{provider}", post(billing::notify))
         .route("/orgs/{org}/log", get(orgs::log).post(orgs::append))
         .route(
             "/orgs/{org}/log/proposals",

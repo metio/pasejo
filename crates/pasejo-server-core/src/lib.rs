@@ -18,6 +18,7 @@ pub mod actions;
 pub mod analytics;
 pub mod audit;
 pub mod auth;
+pub mod billing;
 pub mod clock;
 pub mod error;
 pub mod export;

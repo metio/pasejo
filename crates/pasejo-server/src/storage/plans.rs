@@ -21,6 +21,7 @@ fn plan_record(row: &AnyRow) -> anyhow::Result<PlanRecord> {
             .ok_or_else(|| anyhow::anyhow!("unknown plan status {status}"))?,
         lapsed_at: row.try_get::<Option<i64>, _>("lapsed_at")?.map(db::to_u64),
         updated: db::uint(row, "updated")?,
+        seats: row.try_get::<Option<i64>, _>("seats")?.map(db::to_u64),
     })
 }
 
@@ -38,10 +39,37 @@ fn invitation(row: &AnyRow) -> anyhow::Result<Invitation> {
     })
 }
 
+/// Replaces the plan record of `org` with `record` inside `transaction`.
+pub(super) async fn write_plan(
+    db: &Db,
+    transaction: &mut sqlx::Transaction<'static, sqlx::Any>,
+    org: Id,
+    record: &PlanRecord,
+) -> sqlx::Result<()> {
+    sqlx::query(db.sql("DELETE FROM plans WHERE org = $1"))
+        .bind(org.to_string())
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query(db.sql(
+        "INSERT INTO plans (org, plan, status, lapsed_at, updated, seats) VALUES ($1, $2, $3, $4, $5, $6)",
+    ))
+    .bind(org.to_string())
+    .bind(record.plan.clone())
+    .bind(record.status.as_str())
+    .bind(record.lapsed_at.map(to_i64))
+    .bind(to_i64(record.updated))
+    .bind(record.seats.map(to_i64))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
 const INVITATION_COLUMNS: &str = "id, org, created_by, created, expires, used, used_by, revoked";
 
 /// Statements that delete one organization's rows, each binding the
-/// organization as `$1`. Rows keyed by store go before the stores.
+/// organization as `$1`. Rows keyed by store go before the stores. A
+/// subscription that paid for the organization stays as the provider's
+/// record and pays for no organization afterwards.
 const DELETE_ORG: &[&str] = &[
     "DELETE FROM index_versions WHERE store IN (SELECT id FROM stores WHERE org = $1)",
     "DELETE FROM objects WHERE store IN (SELECT id FROM stores WHERE org = $1)",
@@ -58,6 +86,7 @@ const DELETE_ORG: &[&str] = &[
     "DELETE FROM scim_groups WHERE org = $1",
     "DELETE FROM invitations WHERE org = $1",
     "DELETE FROM plans WHERE org = $1",
+    "UPDATE subscriptions SET org = NULL WHERE org = $1",
     "DELETE FROM daily_allowances WHERE org = $1",
     "DELETE FROM audit_events WHERE chain = $1",
     "DELETE FROM audit_heads WHERE chain = $1",
@@ -70,7 +99,7 @@ const DELETE_ORG: &[&str] = &[
 impl PlanStorage for Db {
     async fn plan(&self, org: Id) -> StorageResult<Option<PlanRecord>> {
         let row = sqlx::query(
-            self.sql("SELECT plan, status, lapsed_at, updated FROM plans WHERE org = $1"),
+            self.sql("SELECT plan, status, lapsed_at, updated, seats FROM plans WHERE org = $1"),
         )
         .bind(org.to_string())
         .fetch_optional(self.pool())
@@ -80,29 +109,17 @@ impl PlanStorage for Db {
 
     async fn put_plan(&self, org: Id, record: &PlanRecord) -> StorageResult<()> {
         let mut transaction = self.begin().await?;
-        sqlx::query(self.sql("DELETE FROM plans WHERE org = $1"))
-            .bind(org.to_string())
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(self.sql(
-            "INSERT INTO plans (org, plan, status, lapsed_at, updated) VALUES ($1, $2, $3, $4, $5)",
-        ))
-        .bind(org.to_string())
-        .bind(record.plan.clone())
-        .bind(record.status.as_str())
-        .bind(record.lapsed_at.map(to_i64))
-        .bind(to_i64(record.updated))
-        .execute(&mut *transaction)
-        .await?;
+        write_plan(self, &mut transaction, org, record).await?;
         transaction.commit().await?;
         Ok(())
     }
 
     async fn plans(&self) -> StorageResult<Vec<(Id, PlanRecord)>> {
-        let rows =
-            sqlx::query("SELECT org, plan, status, lapsed_at, updated FROM plans ORDER BY org")
-                .fetch_all(self.pool())
-                .await?;
+        let rows = sqlx::query(
+            "SELECT org, plan, status, lapsed_at, updated, seats FROM plans ORDER BY org",
+        )
+        .fetch_all(self.pool())
+        .await?;
         Ok(rows
             .iter()
             .map(|row| Ok((db::id(row, "org")?, plan_record(row)?)))

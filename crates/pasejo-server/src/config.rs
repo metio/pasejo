@@ -47,6 +47,8 @@ pub struct Config {
     pub passkeys: Passkeys,
     #[serde(default)]
     pub plans: Plans,
+    #[serde(default)]
+    pub billing: Billing,
     /// The operator's policy layer: keys and values every organization on
     /// this server is held to, as `key = value`.
     #[serde(default)]
@@ -332,6 +334,36 @@ impl Plans {
     }
 }
 
+/// The payment providers whose notifications set plan records. Without
+/// one, the server serves no billing endpoint and plans are set by
+/// `pasejo-server plan set`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Billing {
+    #[serde(default)]
+    pub paddle: Option<Paddle>,
+}
+
+/// A Paddle Billing notification destination.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paddle {
+    /// The file holding the destination's secret key (`pdl_ntfset_…`).
+    pub secret_file: PathBuf,
+    /// How many seconds a signature's timestamp may be from the server's
+    /// clock.
+    #[serde(default = "default_paddle_tolerance_seconds")]
+    pub tolerance_seconds: u64,
+    /// Paddle price identifiers (`pri_…`), each with the plan of
+    /// `plans.catalog` it sells.
+    #[serde(default)]
+    pub prices: std::collections::BTreeMap<String, String>,
+}
+
+const fn default_paddle_tolerance_seconds() -> u64 {
+    pasejo_server_core::billing::paddle::DEFAULT_TOLERANCE / 1_000
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -411,6 +443,15 @@ impl Config {
             && !self.plans.catalog.contains_key(plan)
         {
             bail!("plans.default names {plan}, which plans.catalog lacks");
+        }
+        if let Some(paddle) = &self.billing.paddle {
+            for (price, plan) in &paddle.prices {
+                if !self.plans.catalog.contains_key(plan) {
+                    bail!(
+                        "billing.paddle.prices maps {price} to {plan}, which plans.catalog lacks"
+                    );
+                }
+            }
         }
         if self.audit.checkpoint_every == 0 {
             bail!("audit.checkpoint_every must be positive");
@@ -594,6 +635,31 @@ master_key_file = "k""#
         assert_eq!(plans.plans.limits("gone"), PlanLimits::none());
         assert!(Config::parse(&format!("{MINIMAL}\n[plans]\ndefault = \"team\"")).is_err());
         assert!(Config::parse(&format!("{MINIMAL}\n[plans.catalog.team]\nseat = 5")).is_err());
+    }
+
+    #[test]
+    fn billing_is_off_by_default_and_prices_must_name_catalog_plans() {
+        let config = Config::parse(MINIMAL).unwrap();
+        assert!(config.billing.paddle.is_none());
+        let paddle = Config::parse(&format!(
+            "{MINIMAL}\n[plans.catalog.team]\nseats = 5\n[billing.paddle]\nsecret_file = \"paddle.key\"\n[billing.paddle.prices]\npri_1 = \"team\""
+        ))
+        .unwrap();
+        let paddle = paddle.billing.paddle.unwrap();
+        assert_eq!(paddle.tolerance_seconds, 5);
+        assert_eq!(paddle.prices["pri_1"], "team");
+        assert!(
+            Config::parse(&format!(
+                "{MINIMAL}\n[billing.paddle]\nsecret_file = \"paddle.key\"\n[billing.paddle.prices]\npri_1 = \"team\""
+            ))
+            .is_err()
+        );
+        assert!(
+            Config::parse(&format!(
+                "{MINIMAL}\n[billing.paddle]\nsecret_file = \"k\"\nsecret = \"inline\""
+            ))
+            .is_err()
+        );
     }
 
     #[test]

@@ -1,0 +1,119 @@
+{
+  "source": "https://developer.paddle.com/webhooks/subscriptions/subscription-past-due",
+  "retrieved": "2026-12-02",
+  "note": "Reduced from the example payload Paddle documents for this event: the envelope and the fields the data entity holds, with long product texts left out and values as documented. It is a documentation sample, not a recorded notification.",
+  "notification": {
+    "event_id": "evt_01hv8xby85a4vxfhgx493xvhjd",
+    "event_type": "subscription.past_due",
+    "occurred_at": "2024-05-12T10:19:26.014628Z",
+    "notification_id": "ntf_01hv8xbycgekeyat76j9ah2k3d",
+    "data": {
+      "id": "sub_01hv8x29kz0t586xy6zn1a62ny",
+      "status": "past_due",
+      "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+      "address_id": "add_01hv8gq3318ktkfengj2r75gfx",
+      "business_id": null,
+      "currency_code": "USD",
+      "created_at": "2024-04-12T10:18:48.831Z",
+      "updated_at": "2024-05-12T10:19:26.014628Z",
+      "started_at": "2024-04-12T10:18:47.635628Z",
+      "first_billed_at": "2024-04-12T10:18:47.635628Z",
+      "next_billed_at": "2024-06-12T10:18:47.635628Z",
+      "paused_at": null,
+      "canceled_at": null,
+      "discount": null,
+      "collection_mode": "automatic",
+      "billing_details": null,
+      "current_billing_period": {
+        "ends_at": "2024-06-12T10:18:47.635628Z",
+        "starts_at": "2024-05-12T10:18:47.635628Z"
+      },
+      "billing_cycle": {
+        "interval": "month",
+        "frequency": 1
+      },
+      "scheduled_change": null,
+      "custom_data": null,
+      "import_meta": null,
+      "consent_requirements": [],
+      "items": [
+        {
+          "status": "active",
+          "quantity": 10,
+          "recurring": true,
+          "created_at": "2024-04-12T10:18:48.831Z",
+          "updated_at": "2024-05-12T10:19:26.007628Z",
+          "next_billed_at": "2024-06-12T10:18:47.635628Z",
+          "previously_billed_at": "2024-05-12T10:18:47.635628Z",
+          "trial_dates": null,
+          "price": {
+            "id": "pri_01gsz8x8sawmvhz1pv30nge1ke",
+            "product_id": "pro_01gsz4t5hdjse780zja8vvr7jg",
+            "type": "standard",
+            "status": "active",
+            "billing_cycle": {
+              "interval": "month",
+              "frequency": 1
+            },
+            "unit_price": {
+              "amount": "3000",
+              "currency_code": "USD"
+            },
+            "quantity": {
+              "maximum": 999,
+              "minimum": 1
+            },
+            "tax_mode": "account_setting",
+            "trial_period": null,
+            "custom_data": null,
+            "import_meta": null
+          },
+          "product": {
+            "id": "pro_01gsz4t5hdjse780zja8vvr7jg",
+            "type": "standard",
+            "status": "active",
+            "tax_category": "standard"
+          }
+        },
+        {
+          "status": "active",
+          "quantity": 1,
+          "recurring": true,
+          "created_at": "2024-04-12T10:18:48.831Z",
+          "updated_at": "2024-05-12T10:19:26.010628Z",
+          "next_billed_at": "2024-06-12T10:18:47.635628Z",
+          "previously_billed_at": "2024-05-12T10:18:47.635628Z",
+          "trial_dates": null,
+          "price": {
+            "id": "pri_01h1vjfevh5etwq3rb416a23h2",
+            "product_id": "pro_01h1vjes1y163xfj1rh1tkfb65",
+            "type": "standard",
+            "status": "active",
+            "billing_cycle": {
+              "interval": "month",
+              "frequency": 1
+            },
+            "unit_price": {
+              "amount": "10000",
+              "currency_code": "USD"
+            },
+            "quantity": {
+              "maximum": 100,
+              "minimum": 1
+            },
+            "tax_mode": "account_setting",
+            "trial_period": null,
+            "custom_data": null,
+            "import_meta": null
+          },
+          "product": {
+            "id": "pro_01h1vjes1y163xfj1rh1tkfb65",
+            "type": "standard",
+            "status": "active",
+            "tax_category": "standard"
+          }
+        }
+      ]
+    }
+  }
+}

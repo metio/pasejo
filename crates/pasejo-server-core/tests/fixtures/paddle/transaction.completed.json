@@ -1,0 +1,31 @@
+{
+  "source": "https://developer.paddle.com/webhooks/transactions/transaction-completed",
+  "retrieved": "2026-12-02",
+  "note": "Reduced from the example payload Paddle documents for this event: the envelope and the fields the data entity holds, with long product texts left out and values as documented. It is a documentation sample, not a recorded notification.",
+  "notification": {
+    "event_id": "evt_01hv8x2axb33yr5y238zfwcn5p",
+    "event_type": "transaction.completed",
+    "occurred_at": "2024-04-12T10:18:50.155553Z",
+    "notification_id": "ntf_01hv8x2azy7scaan4s0eb0273x",
+    "data": {
+      "id": "txn_01hv8wptq8987qeep44cyrewp9",
+      "origin": "web",
+      "status": "completed",
+      "billed_at": "2024-04-12T10:18:48.294633Z",
+      "address_id": "add_01hv8gq3318ktkfengj2r75gfx",
+      "created_at": "2024-04-12T10:12:33.2014Z",
+      "invoice_id": "inv_01hv8x29nsh54c2pgt0hnq0zkx",
+      "updated_at": "2024-04-12T10:18:49.738971238Z",
+      "revised_at": null,
+      "business_id": null,
+      "custom_data": null,
+      "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+      "discount_id": null,
+      "currency_code": "USD",
+      "invoice_number": "325-10566",
+      "billing_details": null,
+      "collection_mode": "automatic",
+      "subscription_id": "sub_01hv8x29kz0t586xy6zn1a62ny"
+    }
+  }
+}

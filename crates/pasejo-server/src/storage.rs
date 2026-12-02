@@ -6,6 +6,7 @@
 mod accounts;
 mod archive;
 mod audit;
+mod billing;
 mod directory;
 mod log;
 mod members;

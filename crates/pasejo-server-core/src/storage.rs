@@ -11,6 +11,7 @@
 
 mod archive;
 mod audit;
+pub mod billing;
 mod log;
 mod members;
 pub mod passkeys;
