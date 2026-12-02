@@ -594,3 +594,11 @@ secret-service-log-action-read = 읽기
 secret-service-log-action-create = 생성
 secret-service-log-action-write = 쓰기
 secret-service-log-action-delete = 삭제
+
+transfer-secret-copied = 비밀 '{ $source_path }'을(를) 저장소 '{ $source_store }'에서 저장소 '{ $target_store }'의 '{ $target_path }'(으)로 복사했습니다
+transfer-secret-moved = 비밀 '{ $source_path }'을(를) 저장소 '{ $source_store }'에서 저장소 '{ $target_store }'의 '{ $target_path }'(으)로 이동했습니다
+transfer-one-time-password-copied = 일회용 비밀번호 '{ $source_path }'을(를) 저장소 '{ $source_store }'에서 저장소 '{ $target_store }'의 '{ $target_path }'(으)로 복사했습니다
+transfer-one-time-password-moved = 일회용 비밀번호 '{ $source_path }'을(를) 저장소 '{ $source_store }'에서 저장소 '{ $target_store }'의 '{ $target_path }'(으)로 이동했습니다
+transfer-target-readers = 저장소 '{ $target_store }'에는 저장소 '{ $source_store }'와(과) 다른 읽기 권한자가 있습니다: { $readers }
+error-transfer-same-store-file = 저장소 '{ $source_store }'와(과) '{ $target_store }'이(가) 같은 파일 '{ $path }'을(를) 사용합니다. 한 저장소 안에서 복사하려면 --to-store를 생략하세요.
+error-transfer-source-kept = '{ $target_path }'을(를) 저장소 '{ $target_store }'에 기록했지만 저장소 '{ $source_store }'에서 '{ $source_path }'을(를) 제거하지 못했습니다. 항목이 이제 두 저장소 모두에 있습니다.

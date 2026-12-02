@@ -594,3 +594,11 @@ secret-service-log-action-read = gelesen
 secret-service-log-action-create = erstellt
 secret-service-log-action-write = geschrieben
 secret-service-log-action-delete = gelöscht
+
+transfer-secret-copied = Geheimnis '{ $source_path }' aus Speicher '{ $source_store }' nach '{ $target_path }' in Speicher '{ $target_store }' kopiert
+transfer-secret-moved = Geheimnis '{ $source_path }' aus Speicher '{ $source_store }' nach '{ $target_path }' in Speicher '{ $target_store }' verschoben
+transfer-one-time-password-copied = Einmalpasswort '{ $source_path }' aus Speicher '{ $source_store }' nach '{ $target_path }' in Speicher '{ $target_store }' kopiert
+transfer-one-time-password-moved = Einmalpasswort '{ $source_path }' aus Speicher '{ $source_store }' nach '{ $target_path }' in Speicher '{ $target_store }' verschoben
+transfer-target-readers = Speicher '{ $target_store }' hat andere Leser als Speicher '{ $source_store }': { $readers }
+error-transfer-same-store-file = Die Speicher '{ $source_store }' und '{ $target_store }' verwenden dieselbe Datei '{ $path }'. Kopieren Sie innerhalb eines Speichers, indem Sie --to-store weglassen.
+error-transfer-source-kept = '{ $target_path }' wurde in Speicher '{ $target_store }' geschrieben, aber '{ $source_path }' konnte nicht aus Speicher '{ $source_store }' entfernt werden: Der Eintrag existiert jetzt in beiden Speichern.

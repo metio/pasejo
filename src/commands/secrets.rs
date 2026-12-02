@@ -8,12 +8,12 @@ use pasejo_store::generator::GeneratorError;
 use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
-use crate::commands::environment;
 use crate::commands::store_op::{
     OpenStore, StoreMutation, clipboard_duration, open_store_fetching, with_store,
     with_store_fetching, with_store_fetching_then, with_store_for,
 };
-use crate::models::cli::{SecretCommands, SecretGenerateArgs};
+use crate::commands::{environment, transfer};
+use crate::models::cli::{SecretCommands, SecretCopyArgs, SecretGenerateArgs, SecretMoveArgs};
 use crate::models::configuration::{Configuration, DEFAULT_CLIPBOARD_NOTIFY};
 use crate::remote::funnel::Fetch;
 use crate::secrets;
@@ -39,14 +39,7 @@ pub fn dispatch(
             args.secret_path.as_ref(),
             offline,
         ),
-        SecretCommands::Copy(args) => copy(
-            configuration,
-            args.store_selection.store.as_ref(),
-            args.force,
-            &args.source_path,
-            &args.target_path,
-            offline,
-        ),
+        SecretCommands::Copy(args) => copy_command(configuration, args, offline),
         SecretCommands::List(args) => list(
             configuration,
             args.store_selection.store.as_ref(),
@@ -67,14 +60,7 @@ pub fn dispatch(
             args.clip,
             offline,
         ),
-        SecretCommands::Move(args) => mv(
-            configuration,
-            args.store_selection.store.as_ref(),
-            args.force,
-            &args.current_path,
-            &args.new_path,
-            offline,
-        ),
+        SecretCommands::Move(args) => mv_command(configuration, args, offline),
         SecretCommands::Remove(args) => remove(
             configuration,
             args.store_selection.store.as_ref(),
@@ -171,6 +157,38 @@ fn audit_score(value: &str) -> f64 {
     scorer::score(&analyzer::analyze(password))
 }
 
+/// `copy` within the selected store, or into `--to-store`.
+fn copy_command(
+    configuration: &Configuration,
+    args: &SecretCopyArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let request = transfer::Request {
+        entry: transfer::Entry::Secret,
+        mode: transfer::Mode::Copy,
+        source_path: &args.source_path,
+        target_path: &args.target_path,
+        force: args.force,
+        offline,
+    };
+    if transfer::across(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.to_store.as_ref(),
+        &request,
+    )? {
+        return Ok(());
+    }
+    copy(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.force,
+        &args.source_path,
+        &args.target_path,
+        offline,
+    )
+}
+
 fn copy(
     configuration: &Configuration,
     store_name: Option<&String>,
@@ -205,6 +223,38 @@ fn copy(
             i18n::secret_copied(source_path, target_path);
             Ok(((), StoreMutation::Modified))
         },
+    )
+}
+
+/// `mv` within the selected store, or into `--to-store`.
+fn mv_command(
+    configuration: &Configuration,
+    args: &SecretMoveArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let request = transfer::Request {
+        entry: transfer::Entry::Secret,
+        mode: transfer::Mode::Move,
+        source_path: &args.current_path,
+        target_path: &args.new_path,
+        force: args.force,
+        offline,
+    };
+    if transfer::across(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.to_store.as_ref(),
+        &request,
+    )? {
+        return Ok(());
+    }
+    mv(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.force,
+        &args.current_path,
+        &args.new_path,
+        offline,
     )
 }
 

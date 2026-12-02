@@ -299,11 +299,37 @@ fn open<'a>(
     prompts: Prompts,
 ) -> Result<OpenStore<'a>> {
     let registration = require_store(configuration, store_name)?;
+    if registration.remote.is_some() && create {
+        require_file_store(registration)?;
+    }
+    let lock = acquire_store_lock(registration.path())?;
+    open_locked(
+        configuration,
+        registration,
+        lock,
+        offline,
+        create,
+        fetch,
+        action,
+        prompts,
+    )
+}
+
+/// The rest of [`open`] for a store whose `lock` the caller already holds:
+/// pull hooks and decrypt for a file store, the remote funnel for a
+/// remote store. Operations on two stores take both locks first, in a
+/// fixed order, and then open each store with this.
+pub fn open_locked<'a>(
+    configuration: &'a Configuration,
+    registration: &'a StoreRegistration,
+    lock: File,
+    offline: bool,
+    create: bool,
+    fetch: &Fetch,
+    action: Option<Action>,
+    prompts: Prompts,
+) -> Result<OpenStore<'a>> {
     if let Some(location) = &registration.remote {
-        if create {
-            require_file_store(registration)?;
-        }
-        let lock = acquire_store_lock(registration.path())?;
         let identities = read_identities(configuration, registration, prompts)?;
         let (opened, store) = funnel::open_with(
             configuration,
@@ -323,7 +349,6 @@ fn open<'a>(
         });
     }
     crate::remote::policy::allow_file_store(configuration)?;
-    let lock = acquire_store_lock(registration.path())?;
     let hooks = HookExecutor::new(configuration, registration, offline);
     let store = if create && !registration.path().exists() {
         PasswordStore::default()

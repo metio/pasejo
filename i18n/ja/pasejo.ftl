@@ -594,3 +594,11 @@ secret-service-log-action-read = 読み取り
 secret-service-log-action-create = 作成
 secret-service-log-action-write = 書き込み
 secret-service-log-action-delete = 削除
+
+transfer-secret-copied = シークレット '{ $source_path }' をストア '{ $source_store }' からストア '{ $target_store }' の '{ $target_path }' にコピーしました
+transfer-secret-moved = シークレット '{ $source_path }' をストア '{ $source_store }' からストア '{ $target_store }' の '{ $target_path }' に移動しました
+transfer-one-time-password-copied = ワンタイムパスワード '{ $source_path }' をストア '{ $source_store }' からストア '{ $target_store }' の '{ $target_path }' にコピーしました
+transfer-one-time-password-moved = ワンタイムパスワード '{ $source_path }' をストア '{ $source_store }' からストア '{ $target_store }' の '{ $target_path }' に移動しました
+transfer-target-readers = ストア '{ $target_store }' にはストア '{ $source_store }' とは異なる読者がいます: { $readers }
+error-transfer-same-store-file = ストア '{ $source_store }' と '{ $target_store }' は同じファイル '{ $path }' を使用しています。1 つのストア内でコピーするには --to-store を省略してください。
+error-transfer-source-kept = '{ $target_path }' をストア '{ $target_store }' に書き込みましたが、ストア '{ $source_store }' から '{ $source_path }' を削除できませんでした。エントリは両方のストアに存在します。

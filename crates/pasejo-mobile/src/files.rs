@@ -14,8 +14,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use pasejo_client::store::Kind;
 use pasejo_protocol::passkey::Passkey;
-use pasejo_protocol::store::{OtpParams, StoreSettings};
+use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
     ParsedRecipient, RecipientError, encryption_recipients, parse_recipient,
@@ -333,7 +334,7 @@ fn conflict(conflict: Conflict) -> FileConflict {
     }
 }
 
-fn params(otp: &OneTimePassword) -> OtpParams {
+pub fn params(otp: &OneTimePassword) -> OtpParams {
     OtpParams {
         secret: otp.secret.clone(),
         otp_type: match otp.otp_type {
@@ -354,12 +355,155 @@ fn params(otp: &OneTimePassword) -> OtpParams {
     }
 }
 
+/// A one-time password from its wire form, refusing unknown types and
+/// algorithms.
+pub fn from_params(params: &OtpParams) -> Result<OneTimePassword, MobileError> {
+    let otp_type = match params.otp_type.as_str() {
+        "totp" => OneTimePasswordType::Totp,
+        "hotp" => OneTimePasswordType::Hotp,
+        _ => return Err(FileRefusal::OneTimePasswordInvalid.into()),
+    };
+    let algorithm = match params.algorithm.as_str() {
+        "sha1" => OneTimePasswordAlgorithm::Sha1,
+        "sha256" => OneTimePasswordAlgorithm::Sha256,
+        "sha512" => OneTimePasswordAlgorithm::Sha512,
+        _ => return Err(FileRefusal::OneTimePasswordInvalid.into()),
+    };
+    Ok(OneTimePassword {
+        secret: params.secret.clone(),
+        otp_type,
+        algorithm,
+        digits: params.digits,
+        period: params.period,
+        counter: params.counter,
+        skew: params.skew,
+    })
+}
+
+/// The value of the entry of `kind` named `name` in `store`.
+fn object_in(store: &PasswordStore, kind: Kind, name: &str) -> Option<ObjectPlain> {
+    match kind {
+        Kind::Secret => store.secrets.get(name).map(|secret| ObjectPlain::Secret {
+            secret: secret.clone(),
+        }),
+        Kind::Otp => store
+            .otp
+            .get(name)
+            .map(|otp| ObjectPlain::Otp { otp: params(otp) }),
+    }
+}
+
 /// The first recipient of `store` this device cannot encrypt to.
 fn unwritable(store: &PasswordStore) -> Option<String> {
     match encryption_recipients(&store.recipients) {
         Ok(_) => None,
         Err(RecipientError::Unsupported(unsupported)) => Some(unsupported.public_key),
         Err(RecipientError::Invalid { public_key }) => Some(public_key),
+    }
+}
+
+/// The entry operations [`crate::transfer`] runs on a store file. They
+/// change the edits, which the app saves as it saves every other edit.
+#[allow(clippy::significant_drop_tightening)]
+impl FileStores {
+    pub(crate) fn entry_value(
+        &self,
+        id: &str,
+        kind: Kind,
+        name: &str,
+    ) -> Result<ObjectPlain, MobileError> {
+        let mut files = self.lock_files();
+        object_in(&file(&mut files, id)?.store, kind, name).ok_or(MobileError::NotFound)
+    }
+
+    pub(crate) fn entry_exists(
+        &self,
+        id: &str,
+        kind: Kind,
+        name: &str,
+    ) -> Result<bool, MobileError> {
+        let mut files = self.lock_files();
+        Ok(object_in(&file(&mut files, id)?.store, kind, name).is_some())
+    }
+
+    /// Refuses as every edit of the store's entries refuses, without
+    /// editing anything.
+    pub(crate) fn entries_writable(&self, id: &str) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, id)?;
+        if unwritable(&opened.store).is_some() {
+            return Err(FileRefusal::ReadOnly.into());
+        }
+        if opened.pending.is_some() {
+            return Err(FileRefusal::SaveNotWritten.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn entry_write(
+        &self,
+        id: &str,
+        name: &str,
+        object: &ObjectPlain,
+    ) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, id)?;
+        match object {
+            ObjectPlain::Secret { secret } => {
+                opened
+                    .edit_entries()?
+                    .secrets
+                    .insert(name.to_owned(), secret.clone());
+            }
+            ObjectPlain::Otp { otp } => {
+                let otp = from_params(otp)?;
+                opened.edit_entries()?.otp.insert(name.to_owned(), otp);
+                opened.held.remove(name);
+                opened.released.remove(name);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn entry_remove(&self, id: &str, kind: Kind, name: &str) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, id)?;
+        if object_in(&opened.store, kind, name).is_none() {
+            return Err(MobileError::NotFound);
+        }
+        let store = opened.edit_entries()?;
+        match kind {
+            Kind::Secret => drop(store.secrets.remove(name).map(Zeroizing::new)),
+            Kind::Otp => drop(store.otp.remove(name)),
+        }
+        Ok(())
+    }
+
+    /// Whether the file as last written holds `object` as the entry
+    /// `name`: the base, which only [`Self::committed`] advances.
+    pub(crate) fn entry_written(
+        &self,
+        id: &str,
+        name: &str,
+        object: &ObjectPlain,
+    ) -> Result<bool, MobileError> {
+        let kind = match object {
+            ObjectPlain::Secret { .. } => Kind::Secret,
+            ObjectPlain::Otp { .. } => Kind::Otp,
+        };
+        let mut files = self.lock_files();
+        Ok(object_in(&file(&mut files, id)?.base, kind, name).as_ref() == Some(object))
+    }
+
+    /// The store's recipients as `(public key, name)`.
+    pub(crate) fn store_readers(&self, id: &str) -> Result<Vec<(String, String)>, MobileError> {
+        let mut files = self.lock_files();
+        Ok(file(&mut files, id)?
+            .store
+            .recipients
+            .iter()
+            .map(|entry| (entry.public_key.clone(), entry.name.clone()))
+            .collect())
     }
 }
 

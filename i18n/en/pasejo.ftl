@@ -594,3 +594,11 @@ secret-service-log-action-read = read
 secret-service-log-action-create = create
 secret-service-log-action-write = write
 secret-service-log-action-delete = delete
+
+transfer-secret-copied = Copied secret '{ $source_path }' from store '{ $source_store }' to '{ $target_path }' in store '{ $target_store }'
+transfer-secret-moved = Moved secret '{ $source_path }' from store '{ $source_store }' to '{ $target_path }' in store '{ $target_store }'
+transfer-one-time-password-copied = Copied one-time password '{ $source_path }' from store '{ $source_store }' to '{ $target_path }' in store '{ $target_store }'
+transfer-one-time-password-moved = Moved one-time password '{ $source_path }' from store '{ $source_store }' to '{ $target_path }' in store '{ $target_store }'
+transfer-target-readers = Store '{ $target_store }' has other readers than store '{ $source_store }': { $readers }
+error-transfer-same-store-file = Stores '{ $source_store }' and '{ $target_store }' use the same file '{ $path }'. Copy within one store by leaving out --to-store.
+error-transfer-source-kept = Wrote '{ $target_path }' to store '{ $target_store }', but could not remove '{ $source_path }' from store '{ $source_store }': the entry now exists in both stores.

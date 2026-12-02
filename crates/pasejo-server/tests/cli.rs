@@ -1808,6 +1808,28 @@ async fn organization_policies_refuse_copies_and_exports_of_remote_stores_only()
             "{args:?}: {refused}"
         );
     }
+    let leaving = alice.fails(&[
+        "secret",
+        "copy",
+        "--to-store",
+        "personal",
+        "web/github",
+        "github",
+    ]);
+    assert!(
+        leaving.contains("acme does not allow exporting or decrypting its stores"),
+        "{leaving}"
+    );
+    alice.ok(&[
+        "secret",
+        "copy",
+        "--store",
+        "personal",
+        "--to-store",
+        "team",
+        "mail",
+        "mail",
+    ]);
     assert_eq!(
         alice.ok(&["secret", "show", "web/github"]).stdout,
         "hunter2\n\n"
@@ -2123,4 +2145,196 @@ async fn a_paper_device_approves_a_new_device_after_the_others_are_lost() {
     phone.ok(&["org", "revoke", &paper]);
     let revoked = other.fails(&["org", "paper-device", "revoke", "--key", key_arg, &device]);
     assert!(revoked.contains("no active paper device"), "{revoked}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn entries_copy_and_move_between_file_and_remote_stores() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["store", "create-remote", "ops"]);
+    alice.ok(&["store", "create-remote", "solo"]);
+    alice.ok(&[
+        "store",
+        "grant",
+        "--store",
+        "ops",
+        "bob@example.com",
+        "reader",
+    ]);
+    let file = alice.path().join("personal.age");
+    alice.ok(&[
+        "store",
+        "add",
+        "--name",
+        "personal",
+        "--path",
+        file.to_str().unwrap(),
+    ]);
+    alice.ok(&[
+        "recipient",
+        "add",
+        "--store",
+        "personal",
+        "--name",
+        "laptop",
+        "--public-key",
+        &alice.recipient(),
+    ]);
+    let added = alice.run_with_input(&["secret", "add", "--store", "personal", "mail"], "pw\n");
+    assert!(added.success, "{}", added.all());
+    alice.ok(&[
+        "otp",
+        "add",
+        "--store",
+        "personal",
+        "code",
+        "--secret",
+        "JBSWY3DPEHPK3PXP",
+    ]);
+
+    // A store file into a remote store: the people of the remote store
+    // read the value from now on.
+    let copied = alice
+        .ok(&[
+            "secret",
+            "copy",
+            "--store",
+            "personal",
+            "--to-store",
+            "team",
+            "mail",
+            "web/mail",
+        ])
+        .all();
+    assert!(
+        copied.contains("Store 'team' has other readers than store 'personal': alice@example.com"),
+        "{copied}"
+    );
+    assert!(
+        copied.contains("Copied secret 'mail' from store 'personal' to 'web/mail' in store 'team'"),
+        "{copied}"
+    );
+    assert_eq!(
+        alice
+            .ok(&["secret", "show", "--store", "team", "web/mail"])
+            .stdout,
+        "pw\n\n"
+    );
+    assert_eq!(
+        alice
+            .ok(&["secret", "list", "--store", "personal"])
+            .stdout
+            .trim(),
+        "mail"
+    );
+
+    // Between two remote stores of the organization, with other people.
+    let moved = alice
+        .ok(&[
+            "secret",
+            "move",
+            "--store",
+            "team",
+            "--to-store",
+            "ops",
+            "web/mail",
+            "mail",
+        ])
+        .all();
+    let readers = moved
+        .lines()
+        .find(|line| line.contains("has other readers"))
+        .unwrap_or_else(|| panic!("{moved}"));
+    assert!(
+        readers.contains("alice@example.com") && readers.contains("bob@example.com"),
+        "{readers}"
+    );
+    assert!(
+        alice
+            .ok(&["secret", "list", "--store", "team"])
+            .stdout
+            .trim()
+            .is_empty()
+    );
+    let ops = alice.store_id("ops");
+    bob.ok(&["store", "add-remote", &ops, "--name", "ops"]);
+    assert_eq!(
+        bob.ok(&["secret", "show", "--store", "ops", "mail"]).stdout,
+        "pw\n\n"
+    );
+
+    // The same people read both stores: nothing to announce.
+    let missing = alice.fails(&[
+        "secret",
+        "copy",
+        "--store",
+        "team",
+        "--to-store",
+        "solo",
+        "missing",
+        "x",
+    ]);
+    assert!(
+        missing.contains("No secret found at 'missing'"),
+        "{missing}"
+    );
+    alice.add_secret("kept", "v\n");
+    let same = alice
+        .ok(&[
+            "secret",
+            "copy",
+            "--store",
+            "team",
+            "--to-store",
+            "solo",
+            "kept",
+            "kept",
+        ])
+        .all();
+    assert!(!same.contains("has other readers"), "{same}");
+
+    // A one-time password moves out of the store file and back.
+    alice.ok(&[
+        "otp",
+        "move",
+        "--store",
+        "personal",
+        "--to-store",
+        "team",
+        "code",
+        "code",
+    ]);
+    assert!(
+        alice
+            .ok(&["otp", "list", "--store", "personal"])
+            .stdout
+            .trim()
+            .is_empty()
+    );
+    let back = alice
+        .ok(&[
+            "otp",
+            "copy",
+            "--store",
+            "team",
+            "--to-store",
+            "personal",
+            "code",
+            "code",
+        ])
+        .all();
+    assert!(
+        back.contains(&format!(
+            "Store 'personal' has other readers than store 'team': laptop ({})",
+            alice.recipient()
+        )),
+        "{back}"
+    );
+    assert_eq!(
+        alice
+            .ok(&["otp", "show", "--store", "personal", "code"])
+            .stdout,
+        alice.ok(&["otp", "show", "--store", "team", "code"]).stdout
+    );
 }

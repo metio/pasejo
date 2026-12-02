@@ -9,7 +9,8 @@ use crate::commands::store_op::{
     OpenStore, StoreMutation, clipboard_duration, open_store_fetching, persist, push,
     with_store_fetching,
 };
-use crate::models::cli::{Cli, OtpCommands};
+use crate::commands::transfer;
+use crate::models::cli::{Cli, OtpCommands, OtpCopyArgs, OtpMoveArgs};
 use crate::models::configuration::{Configuration, DEFAULT_CLIPBOARD_NOTIFY};
 use crate::models::password_store::{self, OneTimePassword, OneTimePasswordType, PasswordStore};
 use crate::remote::funnel::Fetch;
@@ -29,28 +30,14 @@ pub fn dispatch(
             args.force,
             cli.offline,
         ),
-        OtpCommands::Copy(args) => copy(
-            configuration,
-            args.store_selection.store.as_ref(),
-            args.force,
-            &args.source_path,
-            &args.target_path,
-            cli.offline,
-        ),
+        OtpCommands::Copy(args) => copy_command(configuration, args, cli.offline),
         OtpCommands::List(args) => list(
             configuration,
             args.store_selection.store.as_ref(),
             args.tree,
             cli.offline,
         ),
-        OtpCommands::Move(args) => mv(
-            configuration,
-            args.store_selection.store.as_ref(),
-            args.force,
-            &args.current_path,
-            &args.new_path,
-            cli.offline,
-        ),
+        OtpCommands::Move(args) => mv_command(configuration, args, cli.offline),
         OtpCommands::Remove(args) => remove(
             configuration,
             args.store_selection.store.as_ref(),
@@ -239,6 +226,38 @@ fn push_then_hold(
     pushed
 }
 
+/// `mv` within the selected store, or into `--to-store`.
+fn mv_command(
+    configuration: &Configuration,
+    args: &OtpMoveArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let request = transfer::Request {
+        entry: transfer::Entry::OneTimePassword,
+        mode: transfer::Mode::Move,
+        source_path: &args.current_path,
+        target_path: &args.new_path,
+        force: args.force,
+        offline,
+    };
+    if transfer::across(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.to_store.as_ref(),
+        &request,
+    )? {
+        return Ok(());
+    }
+    mv(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.force,
+        &args.current_path,
+        &args.new_path,
+        offline,
+    )
+}
+
 fn mv(
     configuration: &Configuration,
     store_name: Option<&String>,
@@ -260,6 +279,38 @@ fn mv(
             i18n::one_time_password_moved(current_path, new_path);
             Ok(((), mutation))
         },
+    )
+}
+
+/// `copy` within the selected store, or into `--to-store`.
+fn copy_command(
+    configuration: &Configuration,
+    args: &OtpCopyArgs,
+    offline: bool,
+) -> anyhow::Result<()> {
+    let request = transfer::Request {
+        entry: transfer::Entry::OneTimePassword,
+        mode: transfer::Mode::Copy,
+        source_path: &args.source_path,
+        target_path: &args.target_path,
+        force: args.force,
+        offline,
+    };
+    if transfer::across(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.to_store.as_ref(),
+        &request,
+    )? {
+        return Ok(());
+    }
+    copy(
+        configuration,
+        args.store_selection.store.as_ref(),
+        args.force,
+        &args.source_path,
+        &args.target_path,
+        offline,
     )
 }
 

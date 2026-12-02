@@ -343,7 +343,7 @@ fn passkey_error(error: pasejo_client::Error) -> MobileError {
     }
 }
 
-fn parse_id(text: &str) -> Result<Id, MobileError> {
+pub fn parse_id(text: &str) -> Result<Id, MobileError> {
     text.trim()
         .parse()
         .map_err(|_| MobileError::invalid(InvalidReason::NotAnIdentifier))
@@ -979,7 +979,17 @@ impl Inner {
     /// Drops the offline record of the secret `entry` of the index
     /// `base` named, whose sealed name no longer holds.
     fn forget_record(&mut self, store: Id, base: &Snapshot, name: &str) {
-        if let Some(entry) = base.plain.secrets.get(name) {
+        self.forget_entry(store, base, Kind::Secret, name);
+    }
+
+    /// Drops the offline record of the entry of `kind` the index `base`
+    /// named `name`.
+    fn forget_entry(&mut self, store: Id, base: &Snapshot, kind: Kind, name: &str) {
+        let entry = match kind {
+            Kind::Secret => base.plain.secrets.get(name),
+            Kind::Otp => base.plain.otp.get(name),
+        };
+        if let Some(entry) = entry {
             self.state
                 .offline
                 .retain(|record| !(record.store == store && record.id == entry.id));
@@ -1982,6 +1992,151 @@ impl Device {
         let (base, _) = inner.commit(store, &changes)?;
         inner.forget_record(store, &base, &from);
         Ok(())
+    }
+}
+
+/// The entry operations [`crate::transfer`] runs on a server store.
+#[allow(clippy::significant_drop_tightening)]
+impl Device {
+    /// The value of one entry, released for `action`. The server records
+    /// the read.
+    pub(crate) fn entry_value(
+        &self,
+        store: Id,
+        kind: Kind,
+        name: &str,
+        action: Action,
+    ) -> Result<ObjectPlain, MobileError> {
+        let mut inner = self.lock_inner();
+        inner.release(action)?;
+        inner.read(store, kind, name)
+    }
+
+    /// Whether the store's current index holds an entry of `kind` named
+    /// `name`.
+    pub(crate) fn entry_exists(
+        &self,
+        store: Id,
+        kind: Kind,
+        name: &str,
+    ) -> Result<bool, MobileError> {
+        let mut inner = self.lock_inner();
+        inner.expire()?;
+        let plain = &inner.fresh(store)?.snapshot.plain;
+        Ok(match kind {
+            Kind::Secret => plain.secrets.contains_key(name),
+            Kind::Otp => plain.otp.contains_key(name),
+        })
+    }
+
+    /// Refuses as every write to `store` refuses before it sends anything.
+    pub(crate) fn entries_writable(&self, store: Id) -> Result<(), MobileError> {
+        self.lock_inner().writable(store)
+    }
+
+    /// Writes `object` as the entry `name` of its kind, with conflicts
+    /// handled as [`Device::set_secret`] handles them. While the
+    /// organization allows offline reads the value replaces the entry's
+    /// offline copy, or the stale copy goes.
+    pub(crate) fn entry_write(
+        &self,
+        store: Id,
+        name: &str,
+        object: &ObjectPlain,
+    ) -> Result<(), MobileError> {
+        let mut inner = self.lock_inner();
+        inner.writable(store)?;
+        let mut changes = Changes::default();
+        let kind = match object {
+            ObjectPlain::Secret { secret } => {
+                changes
+                    .secrets
+                    .insert(name.to_owned(), Some(secret.clone()));
+                Kind::Secret
+            }
+            ObjectPlain::Otp { otp } => {
+                changes.otp.insert(name.to_owned(), Some(otp.clone()));
+                Kind::Otp
+            }
+        };
+        let committed = inner.commit(store, &changes);
+        changes
+            .secrets
+            .values_mut()
+            .flatten()
+            .for_each(Zeroize::zeroize);
+        let (_, next) = committed?;
+        if inner.remember(store, kind, name, object).is_err() {
+            inner.forget_entry(store, &next, kind, name);
+        }
+        Ok(())
+    }
+
+    /// Removes the entry `name` of `kind`, and its offline copy.
+    pub(crate) fn entry_remove(
+        &self,
+        store: Id,
+        kind: Kind,
+        name: &str,
+    ) -> Result<(), MobileError> {
+        let mut inner = self.lock_inner();
+        inner.writable(store)?;
+        let plain = &inner.snapshot(store)?.plain;
+        let known = match kind {
+            Kind::Secret => plain.secrets.contains_key(name),
+            Kind::Otp => plain.otp.contains_key(name),
+        };
+        if !known {
+            return Err(MobileError::NotFound);
+        }
+        let mut changes = Changes::default();
+        match kind {
+            Kind::Secret => {
+                changes.secrets.insert(name.to_owned(), None);
+            }
+            Kind::Otp => {
+                changes.otp.insert(name.to_owned(), None);
+            }
+        }
+        let (base, _) = inner.commit(store, &changes)?;
+        inner.forget_entry(store, &base, kind, name);
+        Ok(())
+    }
+
+    /// The people with an effective grant on `store`, by the verified log,
+    /// named by the server's member list: `(user id, email address or
+    /// machine:NAME)`. A member the list does not name keeps their id.
+    pub(crate) fn store_readers(&self, store: Id) -> Result<Vec<(String, String)>, MobileError> {
+        let mut inner = self.lock_inner();
+        inner.expire()?;
+        let (org, _) = inner.org()?;
+        let now = inner.client.now();
+        let users = inner
+            .log
+            .as_ref()
+            .ok_or(MobileError::Locked)?
+            .state()
+            .store_users(store, now);
+        let summaries = inner.client.users(org)?;
+        Ok(users
+            .into_iter()
+            .map(|user| {
+                let label = summaries
+                    .iter()
+                    .find(|summary| summary.id == user)
+                    .map_or_else(
+                        || user.to_string(),
+                        |summary| {
+                            if summary.machine {
+                                format!("machine:{}", summary.name)
+                            } else {
+                                summary.email.clone()
+                            }
+                        },
+                    );
+                (user.to_string(), label)
+            })
+            .collect())
     }
 }
 

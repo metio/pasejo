@@ -55,6 +55,10 @@ pub enum MobileError {
     /// reason.
     #[error("the passkey was refused: {refusal:?}")]
     Passkey { refusal: PasskeyRefusal },
+    /// A copy or move between two stores the core refused, or a move that
+    /// left the entry in both stores; the app words the reason.
+    #[error("the transfer was refused: {refusal:?}")]
+    Transfer { refusal: TransferRefusal },
 }
 
 /// Why the account passkey could not be created or used.
@@ -94,6 +98,28 @@ impl From<PasskeyRefusal> for MobileError {
     fn from(refusal: PasskeyRefusal) -> Self {
         Self::Passkey { refusal }
     }
+}
+
+/// Why a copy or move of an entry between two stores was refused, or did
+/// not finish.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum TransferRefusal {
+    /// Source and target are the same store; renaming covers that.
+    SameStore,
+    /// The target holds an entry of that kind under the name, and the
+    /// request does not overwrite it.
+    TargetTaken,
+    /// The entry needs a name in the target.
+    NameMissing,
+    /// A transfer naming a server store went to `FileStores`, which holds
+    /// only store files; `Device` runs it.
+    NeedsDevice,
+    /// A move into a store file was finished before the target's save
+    /// holding the entry was reported as written.
+    TargetNotSaved,
+    /// The target holds the entry, but removing it from the source failed:
+    /// the entry is in both stores.
+    SourceKept { reason: String },
 }
 
 /// Why a write to a server store was refused.
@@ -272,6 +298,12 @@ pub enum PasswordRefusal {
 impl From<PasswordRefusal> for MobileError {
     fn from(refusal: PasswordRefusal) -> Self {
         Self::Password { refusal }
+    }
+}
+
+impl From<TransferRefusal> for MobileError {
+    fn from(refusal: TransferRefusal) -> Self {
+        Self::Transfer { refusal }
     }
 }
 

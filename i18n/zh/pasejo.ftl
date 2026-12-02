@@ -594,3 +594,11 @@ secret-service-log-action-read = 读取
 secret-service-log-action-create = 创建
 secret-service-log-action-write = 写入
 secret-service-log-action-delete = 删除
+
+transfer-secret-copied = 已将密文 '{ $source_path }' 从存储 '{ $source_store }' 复制到存储 '{ $target_store }' 中的 '{ $target_path }'
+transfer-secret-moved = 已将密文 '{ $source_path }' 从存储 '{ $source_store }' 移动到存储 '{ $target_store }' 中的 '{ $target_path }'
+transfer-one-time-password-copied = 已将一次性密码 '{ $source_path }' 从存储 '{ $source_store }' 复制到存储 '{ $target_store }' 中的 '{ $target_path }'
+transfer-one-time-password-moved = 已将一次性密码 '{ $source_path }' 从存储 '{ $source_store }' 移动到存储 '{ $target_store }' 中的 '{ $target_path }'
+transfer-target-readers = 存储 '{ $target_store }' 的读取者与存储 '{ $source_store }' 不同：{ $readers }
+error-transfer-same-store-file = 存储 '{ $source_store }' 和 '{ $target_store }' 使用同一个文件 '{ $path }'。要在一个存储内复制，请省略 --to-store。
+error-transfer-source-kept = 已将 '{ $target_path }' 写入存储 '{ $target_store }'，但无法从存储 '{ $source_store }' 中删除 '{ $source_path }'：该条目现在同时存在于两个存储中。

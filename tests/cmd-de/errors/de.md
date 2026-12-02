@@ -68,4 +68,11 @@ $ pasejo provider register --scheme Pasejo --print
 ? 1
 Error: 'Pasejo' ist kein gültiges secretspec-Provider-Schema: Es muss mit einem Kleinbuchstaben beginnen und darf nur Kleinbuchstaben, Ziffern und '-' enthalten.
 
+$ pasejo store add --path store --name zwilling
+Speicher 'zwilling' bei '[CWD]/store' hinzugefügt
+
+$ pasejo secret copy --store primary --to-store zwilling some-secret elsewhere
+? 1
+Error: Die Speicher 'primary' und 'zwilling' verwenden dieselbe Datei '[CWD]/store'. Kopieren Sie innerhalb eines Speichers, indem Sie --to-store weglassen.
+
 ```

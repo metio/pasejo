@@ -594,3 +594,11 @@ secret-service-log-action-read = lettura
 secret-service-log-action-create = creazione
 secret-service-log-action-write = scrittura
 secret-service-log-action-delete = eliminazione
+
+transfer-secret-copied = Segreto '{ $source_path }' copiato dall'archivio '{ $source_store }' a '{ $target_path }' nell'archivio '{ $target_store }'
+transfer-secret-moved = Segreto '{ $source_path }' spostato dall'archivio '{ $source_store }' a '{ $target_path }' nell'archivio '{ $target_store }'
+transfer-one-time-password-copied = Password monouso '{ $source_path }' copiata dall'archivio '{ $source_store }' a '{ $target_path }' nell'archivio '{ $target_store }'
+transfer-one-time-password-moved = Password monouso '{ $source_path }' spostata dall'archivio '{ $source_store }' a '{ $target_path }' nell'archivio '{ $target_store }'
+transfer-target-readers = L'archivio '{ $target_store }' ha lettori diversi dall'archivio '{ $source_store }': { $readers }
+error-transfer-same-store-file = Gli archivi '{ $source_store }' e '{ $target_store }' usano lo stesso file '{ $path }'. Copiare all'interno di un archivio omettendo --to-store.
+error-transfer-source-kept = '{ $target_path }' è stato scritto nell'archivio '{ $target_store }', ma non è stato possibile rimuovere '{ $source_path }' dall'archivio '{ $source_store }': la voce ora esiste in entrambi gli archivi.
