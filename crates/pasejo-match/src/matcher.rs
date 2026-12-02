@@ -99,15 +99,7 @@ pub fn find_matches(
         .filter_map(|(name, value)| {
             let parsed = parse_secret(value, username_keys, uri_keys);
             let policy = Policy::from_secret(value);
-            match_secret(
-                name,
-                &parsed,
-                policy,
-                store_name,
-                &query,
-                uri_keys,
-                username_keys,
-            )
+            match_secret(name, &parsed, policy, store_name, &query, username_keys)
         })
         .collect();
     matches.sort_by(|a, b| {
@@ -139,9 +131,8 @@ pub fn find_lookalikes(
         .filter(|value| Policy::from_secret(value).fill != FillPolicy::Never)
         .flat_map(|value| {
             parse_secret(value, username_keys, uri_keys)
-                .fields
+                .uris
                 .into_iter()
-                .filter(|(key, _)| uri_keys.contains(key))
                 .filter(|(_, field_value)| !field_value.trim().starts_with(APP_SCHEME))
                 .filter_map(|(_, field_value)| extract_host(&field_value))
         });
@@ -173,7 +164,6 @@ pub fn reveal(
         Policy::from_secret(value),
         store_name,
         &query,
-        uri_keys,
         username_keys,
     )?;
     let otp = if matched.exact_host { totp() } else { None };
@@ -195,7 +185,6 @@ fn match_secret(
     policy: Policy,
     store_name: &str,
     query: &Query,
-    uri_keys: &[String],
     username_keys: &[String],
 ) -> Option<Match> {
     if policy.fill == FillPolicy::Never {
@@ -207,9 +196,12 @@ fn match_secret(
     for (key, field_value) in &parsed.fields {
         if username_keys.contains(key) {
             username.clone_from(field_value);
-            continue;
         }
-        if uri_keys.contains(key)
+    }
+    // Every URL line counts, so a secret naming several hosts matches each
+    // of them; the first line with the best score is reported.
+    for (key, field_value) in &parsed.uris {
+        if !username_keys.contains(key)
             && let Some((score, url)) =
                 score_url_field(field_value, &query.domain, query.registrable.as_deref())
             && best_url

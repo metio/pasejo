@@ -721,6 +721,10 @@ mod tests {
                 "sites/attacker.co.uk/eve",
                 "pw6\nurl: https://attacker.co.uk",
             ),
+            (
+                "frank",
+                "pw7\nurl: https://example.org\nurl: https://www.example.com",
+            ),
         ]);
         for domain in [
             "example.com",
@@ -879,6 +883,10 @@ mod tests {
             ("c", "pw\nurl: https://example.com\npasejo-fill: never"),
             ("sites/example.com/d", "pw\npasejo-fill: exact-host"),
             ("e", "pw\nurl: https://example.com\npasejo-confirm: always"),
+            (
+                "f",
+                "pw\nurl: https://example.com\nurl: https://mail.example.com\npasejo-fill: exact-host",
+            ),
         ]);
         for domain in ["example.com", "www.example.com", "mail.example.com"] {
             let matched = matched_names(&store, domain);
@@ -955,6 +963,65 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert!((result[0].score - SCORE_URL_EXACT_HOST).abs() < f64::EPSILON);
         assert_eq!(result[0].url.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn every_url_line_of_a_repeated_key_is_matched() {
+        let store = store_with(&[(
+            "alice",
+            "hunter2\nurl: https://example.com\nurl: https://example.org",
+        )]);
+        for domain in ["example.com", "example.org"] {
+            let result = find_matches(&store, "personal", domain, &uri_keys(), &username_keys());
+            assert_eq!(result.len(), 1, "{domain}");
+            assert_eq!(result[0].match_kind, MatchKind::UrlField, "{domain}");
+            assert!(result[0].exact_host, "{domain}");
+            assert_eq!(
+                result[0].url.as_deref(),
+                Some(format!("https://{domain}").as_str())
+            );
+            assert!(reveal_for(&store, domain, "alice").is_some(), "{domain}");
+        }
+    }
+
+    #[test]
+    fn the_best_scoring_url_line_is_reported_whatever_its_position() {
+        let store = store_with(&[(
+            "alice",
+            "hunter2\nurl: https://www.example.com\nurl: https://example.com\nurl: https://mail.example.com",
+        )]);
+        let result = find_matches(
+            &store,
+            "personal",
+            "example.com",
+            &uri_keys(),
+            &username_keys(),
+        );
+        assert_eq!(result.len(), 1);
+        assert!((result[0].score - SCORE_URL_EXACT_HOST).abs() < f64::EPSILON);
+        assert_eq!(result[0].url.as_deref(), Some("https://example.com"));
+    }
+
+    #[test]
+    fn fill_exact_host_admits_an_exact_host_on_any_url_line() {
+        let mut store = store_with(&[(
+            "alice",
+            "hunter2\nurl: https://login.example.com\nurl: https://www.example.com\npasejo-fill: exact-host",
+        )]);
+        store.otp.insert("alice".into(), totp_entry());
+        assert_eq!(matched_names(&store, "login.example.com"), ["alice"]);
+        let credential = reveal_for(&store, "login.example.com", "alice").expect("exact match");
+        assert!(credential.otp.is_some());
+        assert!(matched_names(&store, "mail.example.com").is_empty());
+    }
+
+    #[test]
+    fn lookalikes_are_collected_from_every_url_line() {
+        let store = store_with(&[(
+            "alice",
+            "hunter2\nurl: https://paypal.com\nurl: androidapp://com.example.mail",
+        )]);
+        assert_eq!(lookalikes_in(&store, "paypa1.com"), ["paypal.com"]);
     }
 
     fn lookalikes_in(store: &PasswordStore, domain: &str) -> Vec<String> {

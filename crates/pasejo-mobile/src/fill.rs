@@ -817,6 +817,35 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_saved_for_an_app_and_its_domain_is_found_by_the_domain_alone() {
+        let settings = StoreSettings::default();
+        let request = FillRequest {
+            domains: vec!["login.example.com".into()],
+            app: Some(AppRequest {
+                package: "com.example.mail".into(),
+                certificates: vec![CERT.into()],
+            }),
+        };
+        let secret = autofill_secret(request, "alice".into(), "hunter2".into()).unwrap();
+        let lookup = looked_up(&[("saved", &secret)]);
+        let found = matches(&lookup, "s", "Work", &settings, &web("login.example.com"));
+        assert_eq!(names(&found), ["saved"], "{secret}");
+        assert!(found[0].exact);
+        assert_eq!(found[0].url.as_deref(), Some("https://login.example.com"));
+        let credential = release(
+            "saved",
+            &secret,
+            "Work",
+            &settings,
+            &web("login.example.com"),
+            || Some("123456".into()),
+        )
+        .unwrap();
+        assert_eq!(credential.password, "hunter2");
+        assert_eq!(credential.totp.as_deref(), Some("123456"));
+    }
+
+    #[test]
     fn values_saved_from_autofill_cannot_add_fields() {
         for (username, password) in [
             ("alice\nandroid-cert: AB", "pw"),

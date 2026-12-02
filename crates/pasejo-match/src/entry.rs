@@ -39,8 +39,9 @@ pub type WithoutPassword = Vec<String>;
 /// Turns secrets, given as name and body, into entries.
 ///
 /// The username is the
-/// field named by the first of `username_keys` the secret has, the URL the
-/// field named by the first of `uri_keys` it has, and every other
+/// field named by the first of `username_keys` the secret has, the URLs
+/// every line of the field named by the first of `uri_keys` it has, in the
+/// order of the secret, and every other
 /// field becomes a `key: value` line of the notes, ahead of the secret's
 /// remaining lines; importing the entry again reads those lines back as
 /// fields. A secret without a password yields no entry.
@@ -76,7 +77,14 @@ pub fn from_secrets<'a>(
             name: name.to_owned(),
             password: password.to_owned(),
             username: username_key.map_or_else(String::new, |key| parsed.fields[key].clone()),
-            urls: uri_key.map_or_else(Vec::new, |key| vec![parsed.fields[key].clone()]),
+            urls: uri_key.map_or_else(Vec::new, |key| {
+                parsed
+                    .uris
+                    .iter()
+                    .filter(|(uri, _)| uri == key)
+                    .map(|(_, value)| value.clone())
+                    .collect()
+            }),
             notes: notes.to_string(),
             otp: None,
         });
@@ -127,6 +135,19 @@ mod tests {
                 otp: None,
             }]
         );
+    }
+
+    #[test]
+    fn keeps_every_line_of_the_uri_key_in_order() {
+        let (entries, _) = entries(&[(
+            "a",
+            "pw\nurl: https://example.com\nsite: s\nurl: androidapp://com.example.mail",
+        )]);
+        assert_eq!(
+            entries[0].urls,
+            ["https://example.com", "androidapp://com.example.mail"]
+        );
+        assert_eq!(entries[0].notes, "site: s");
     }
 
     #[test]
