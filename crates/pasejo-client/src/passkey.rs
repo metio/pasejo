@@ -30,12 +30,13 @@ pub struct PasskeyCeremony {
     pub token: String,
 }
 
-/// A created account: the session of its first sign-in and its recovery
-/// codes, which the server shows only this once.
+/// A created account, before the app sign-in its ceremony ends with: its
+/// recovery codes, which the server shows only this once, and the redirect
+/// [`Client::finish_app_login`] exchanges for the first session.
 #[derive(Debug)]
-pub struct SignedUp {
-    pub session: Session,
+pub struct Registered {
     pub recovery_codes: Vec<String>,
+    pub redirect: String,
 }
 
 #[derive(Serialize)]
@@ -137,20 +138,22 @@ impl Client {
     }
 
     /// Creates the account with `credential`, the registration answering
-    /// `ceremony`, labelled `label`, and signs this device in. On success
-    /// the client keeps the session.
+    /// `ceremony`, labelled `label`. The account exists once this returns;
+    /// [`Client::finish_app_login`] with the answer's redirect signs this
+    /// device in. The two steps are apart so a caller can tell a refused
+    /// registration, after which no account exists, from a sign-in that
+    /// failed after the account was created.
     ///
     /// # Errors
     ///
     /// Fails when the server refuses the registration or its origin, and
     /// when the answer ends no app sign-in.
     pub fn passkey_sign_up(
-        &mut self,
-        login: &AppLogin,
+        &self,
         ceremony: &PasskeyCeremony,
         credential: &Value,
         label: Option<&str>,
-    ) -> Result<SignedUp> {
+    ) -> Result<Registered> {
         let finished: Finished = self.anonymous(
             "POST",
             "/auth/passkey/sign-up",
@@ -160,9 +163,8 @@ impl Client {
                 label,
             }),
         )?;
-        let session = self.finish_app_login(login, finished.redirect()?)?;
-        Ok(SignedUp {
-            session,
+        Ok(Registered {
+            redirect: finished.redirect()?.to_owned(),
             recovery_codes: finished.recovery_codes.unwrap_or_default(),
         })
     }

@@ -242,6 +242,22 @@ impl FileStores {
         }
     }
 
+    /// The credential identifier of the passkey `name` in what store `id`
+    /// last read or wrote, which edits and unwritten saves do not change.
+    pub(crate) fn saved_passkey(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<String>, MobileError> {
+        self.require_allowed()?;
+        let mut files = self.lock_files();
+        Ok(file(&mut files, id)?
+            .base
+            .passkeys
+            .get(name)
+            .map(|passkey| passkey.credential_id.clone()))
+    }
+
     /// The passkey `name` of store `id`.
     pub(crate) fn passkey(&self, id: &str, name: &str) -> Result<Passkey, MobileError> {
         self.require_allowed()?;
@@ -731,6 +747,24 @@ impl FileStores {
                 user_name: passkey.user_name.clone(),
             })
             .collect())
+    }
+
+    /// Removes the passkey `name`; the next save no longer holds it. A
+    /// passkey whose account did not come about, as
+    /// [`crate::Device::finish_passkey_sign_up`] reports, goes this way.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for unknown names, while a save is not written
+    /// and while the store lists a recipient this device cannot encrypt to.
+    pub fn remove_passkey(&self, id: String, name: String) -> Result<(), MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if !opened.store.passkeys.contains_key(&name) {
+            return Err(MobileError::NotFound);
+        }
+        opened.edit_entries()?.passkeys.remove(&name);
+        Ok(())
     }
 
     /// Adds or replaces a secret.

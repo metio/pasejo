@@ -19,6 +19,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pasejo_client::Unavailable;
 use pasejo_client::keys::KeyRing;
+use pasejo_client::passkey::PasskeyCeremony;
 use pasejo_client::session::AppLogin;
 use pasejo_client::store::{Changes, Kind, Snapshot, concurrent_change};
 use pasejo_client::transport::{Clock, system_clock};
@@ -37,7 +38,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::authenticator::{self, covers};
 use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
-use crate::files::FileStores;
+use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::keys::{
     AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
@@ -48,6 +49,9 @@ use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
 
 const STATE_VERSION: u32 = 1;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a relying party that names no timeout accepts a registration,
+/// in milliseconds.
+const SIGN_UP_WINDOW: u64 = 300_000;
 /// How often a write is tried while other writers keep moving the store.
 const WRITE_ATTEMPTS: usize = 3;
 
@@ -97,6 +101,27 @@ pub struct PasskeySignUp {
     pub account: String,
     /// The recovery codes, which the server shows only this once.
     pub recovery_codes: Vec<String>,
+}
+
+/// A passkey sign-up waiting for [`Device::finish_passkey_sign_up`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PendingPasskeySignUp {
+    /// The file store and the name the passkey is kept under.
+    pub store: String,
+    pub name: String,
+    /// Until when the server accepts the registration, in milliseconds
+    /// since the Unix epoch: the relying party's timeout after the options
+    /// were fetched, five minutes on a pasejo server.
+    pub expires: u64,
+}
+
+/// What [`Device::begin_passkey_sign_up`] asks the app to do: write the
+/// save's bytes, report them with [`FileStores::committed`] and finish the
+/// sign-up. A save other than [`SaveOutcome::Write`] starts nothing.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeySignUpStart {
+    pub save: SaveOutcome,
+    pub pending: Option<PendingPasskeySignUp>,
 }
 
 /// Whether the organization has approved this device yet.
@@ -161,6 +186,11 @@ struct State {
     /// system may end the app while the browser is in front.
     #[serde(default)]
     login: Option<PendingLogin>,
+    /// The passkey sign-up in progress. It is kept with the state because
+    /// the system may end the app between saving the passkey and finishing
+    /// the sign-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_up: Option<PendingSignUp>,
     /// How the device keys are protected, as the device declares when it
     /// enrolls.
     #[serde(default)]
@@ -182,6 +212,52 @@ struct PendingLogin {
     state: String,
 }
 
+/// A passkey sign-up between [`Device::begin_passkey_sign_up`] and
+/// [`Device::finish_passkey_sign_up`]. It holds the signed registration,
+/// which carries the passkey's public key only; the private key is in the
+/// store's save.
+#[derive(Serialize, Deserialize)]
+struct PendingSignUp {
+    /// The app sign-in the ceremony ends with.
+    verifier: String,
+    state: String,
+    /// The server's sealed ceremony.
+    token: String,
+    /// The registration, as JSON.
+    credential: String,
+    credential_id: String,
+    store: String,
+    name: String,
+    expires: u64,
+    /// The created account's recovery codes and the redirect that signs
+    /// this device in, once the server accepted the registration and until
+    /// the sign-in succeeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registered: Option<Registered>,
+    /// Whether every refusal of the registration means that no account
+    /// holds the passkey: set by this process's begin, and cleared by an
+    /// attempt whose answer did not arrive and by a restore, after which
+    /// an earlier attempt may have reached the server.
+    #[serde(skip)]
+    confirmed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Registered {
+    recovery_codes: Vec<String>,
+    redirect: String,
+}
+
+impl PendingSignUp {
+    fn view(&self) -> PendingPasskeySignUp {
+        PendingPasskeySignUp {
+            store: self.store.clone(),
+            name: self.name.clone(),
+            expires: self.expires,
+        }
+    }
+}
+
 impl Drop for State {
     fn drop(&mut self) {
         if let Some(session) = &mut self.session {
@@ -189,6 +265,14 @@ impl Drop for State {
         }
         if let Some(login) = &mut self.login {
             login.verifier.zeroize();
+        }
+        if let Some(sign_up) = &mut self.sign_up {
+            sign_up.verifier.zeroize();
+            sign_up.token.zeroize();
+            if let Some(registered) = &mut sign_up.registered {
+                registered.recovery_codes.zeroize();
+                registered.redirect.zeroize();
+            }
         }
     }
 }
@@ -978,6 +1062,7 @@ impl Device {
             offline: Vec::new(),
             journal: BTreeMap::new(),
             login: None,
+            sign_up: None,
             protection: None,
             attestation: None,
             operator: BTreeMap::new(),
@@ -1135,28 +1220,41 @@ impl Device {
         Ok(())
     }
 
-    /// Creates an account named `display_name` with a new passkey and signs
-    /// this device in with it, without a browser: the core is the WebAuthn
-    /// client and the authenticator, and keeps the passkey under `name` in
-    /// the edits of the open file store `store`. The app saves that store
-    /// right after, since the passkey is the account's way in; the recovery
-    /// codes are the other.
+    /// Starts creating an account named `display_name` with a new passkey,
+    /// without a browser: the core is the WebAuthn client and the
+    /// authenticator. It fetches the server's registration options, keeps
+    /// the passkey under `name` in the edits of the open file store
+    /// `store`, signs the registration and saves the store as
+    /// [`FileStores::save`] does with `current` and `identity`. No account
+    /// exists yet.
+    ///
+    /// The app saves [`Device::state`], which now holds the sign-up, then
+    /// writes the save's bytes, reports them with
+    /// [`FileStores::committed`] and calls
+    /// [`Device::finish_passkey_sign_up`] before
+    /// [`PendingPasskeySignUp::expires`]. A save other than
+    /// [`SaveOutcome::Write`] takes the passkey back out and starts
+    /// nothing. A sign-up already in progress is replaced; a passkey it
+    /// saved stays in the store until the app removes it.
     ///
     /// # Errors
     ///
     /// `Passkey` when the origin is no app origin, the server's relying
-    /// party does not cover its host, it offers no ES256 or does not accept
-    /// the registration, or the store does not accept passkeys; `File` for
-    /// a name that is empty or taken; `Refused` when the server takes no
-    /// sign-ups. Nothing stays in the store on failure.
-    pub fn sign_up_with_passkey(
+    /// party does not cover its host or offers no ES256, or the store does
+    /// not accept passkeys; `File` for a name that is empty or taken;
+    /// `Refused` when the server takes no sign-ups. Nothing stays in the
+    /// store on failure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_passkey_sign_up(
         &self,
         client: PasskeyClient,
         display_name: String,
         passkeys: Arc<FileStores>,
         store: String,
         name: String,
-    ) -> Result<PasskeySignUp, MobileError> {
+        current: Vec<u8>,
+        identity: Option<Arc<dyn KeyAgreement>>,
+    ) -> Result<PasskeySignUpStart, MobileError> {
         let origin = authenticator::app_origin(&client.origin)?;
         let mut inner = self.lock_inner();
         let login = inner.client.start_app_login(&client.redirect_uri);
@@ -1168,46 +1266,191 @@ impl Device {
         if !covers(&creation.rp_id, &server_host(&inner.state.server)) {
             return Err(PasskeyRefusal::RelyingParty.into());
         }
+        let now = inner.client.now();
         let passkey = Passkey::generate(
             &creation.rp_id,
             &creation.user_handle,
             &creation.user_name,
             &creation.user_display_name,
-            inner.client.now(),
+            now,
         )
         .map_err(|error| MobileError::verification(error.to_string()))?;
         let data = authenticator::client_data("webauthn.create", &creation.challenge, origin);
         let credential = authenticator::registration(&passkey, &data, client.user_verified)?;
+        let credential_id = passkey.credential_id.clone();
         let edited = passkeys.add_passkey(&store, &name, passkey)?;
-        let label = inner.state.label.clone();
-        let signed_up = inner
-            .client
-            .passkey_sign_up(&login, &ceremony, &credential, Some(&label))
-            .map_err(passkey_error)
-            .and_then(|signed_up| {
-                let account = signed_up
-                    .session
+        let save = match passkeys.save(store.clone(), current, identity) {
+            Ok(save @ SaveOutcome::Write { .. }) => save,
+            other => {
+                passkeys.discard_passkey(&store, &name, edited);
+                return other.map(|save| PasskeySignUpStart {
+                    save,
+                    pending: None,
+                });
+            }
+        };
+        let pending = PendingSignUp {
+            verifier: login.verifier.to_string(),
+            state: login.state.clone(),
+            token: ceremony.token,
+            credential: credential.to_string(),
+            credential_id,
+            store,
+            name,
+            expires: now.saturating_add(creation.timeout.unwrap_or(SIGN_UP_WINDOW)),
+            registered: None,
+            confirmed: true,
+        };
+        let view = pending.view();
+        inner.state.sign_up = Some(pending);
+        Ok(PasskeySignUpStart {
+            save,
+            pending: Some(view),
+        })
+    }
+
+    /// The passkey sign-up in progress, also after a restore.
+    #[must_use]
+    pub fn pending_passkey_sign_up(&self) -> Option<PendingPasskeySignUp> {
+        self.lock_inner()
+            .state
+            .sign_up
+            .as_ref()
+            .map(PendingSignUp::view)
+    }
+
+    /// Creates the account [`Device::begin_passkey_sign_up`] started and
+    /// signs this device in with it. `passkeys` must hold the sign-up's
+    /// store open as last read or written, with the passkey in it: an
+    /// account is created only for a passkey the file holds.
+    ///
+    /// The server accepts the registration for five minutes after the
+    /// options were fetched. Afterwards, and after any other refusal, the
+    /// sign-up is over: the server binds the passkey's user handle to the
+    /// ceremony's new account, so the saved passkey cannot serve another
+    /// sign-up, and [`FileStores::remove_passkey`] takes it out before the
+    /// app begins again. A network failure keeps the sign-up; the app saves
+    /// [`Device::state`] and calls this again.
+    ///
+    /// # Errors
+    ///
+    /// `Network` when an answer did not arrive, keeping the sign-up;
+    /// `NotFound` while the store is not open, keeping the sign-up;
+    /// `Passkey` with `NoSignUp` without a sign-up, `NotSaved` when the
+    /// store does not hold the passkey as written, `NotAccepted` when the
+    /// server refused the registration and no account holds the passkey,
+    /// and `Unconfirmed` when the account may exist: the server refused a
+    /// registration an earlier attempt may have delivered, or accepted it
+    /// and then refused the sign-in. [`Device::sign_in_with_passkey`] then
+    /// tells.
+    pub fn finish_passkey_sign_up(
+        &self,
+        passkeys: Arc<FileStores>,
+    ) -> Result<PasskeySignUp, MobileError> {
+        let mut inner = self.lock_inner();
+        let pending = inner
+            .state
+            .sign_up
+            .as_ref()
+            .ok_or(PasskeyRefusal::NoSignUp)?;
+        let saved = passkeys.saved_passkey(&pending.store, &pending.name)?;
+        if saved.as_deref() != Some(pending.credential_id.as_str()) {
+            inner.state.sign_up = None;
+            return Err(PasskeyRefusal::NotSaved.into());
+        }
+        let login = AppLogin {
+            url: String::new(),
+            verifier: Zeroizing::new(pending.verifier.clone()),
+            state: pending.state.clone(),
+        };
+        let registration = pending
+            .registered
+            .is_none()
+            .then(|| {
+                serde_json::from_str::<serde_json::Value>(&pending.credential)
+                    .map(|credential| {
+                        let ceremony = PasskeyCeremony {
+                            options: serde_json::Value::Null,
+                            token: pending.token.clone(),
+                        };
+                        (ceremony, credential)
+                    })
+                    .map_err(|error| MobileError::verification(error.to_string()))
+            })
+            .transpose()?;
+        if let Some((ceremony, credential)) = registration {
+            let label = inner.state.label.clone();
+            match inner
+                .client
+                .passkey_sign_up(&ceremony, &credential, Some(&label))
+            {
+                Ok(registered) => {
+                    if let Some(pending) = &mut inner.state.sign_up {
+                        pending.registered = Some(Registered {
+                            recovery_codes: registered.recovery_codes,
+                            redirect: registered.redirect,
+                        });
+                    }
+                }
+                Err(pasejo_client::Error::Transport(reason)) => {
+                    if let Some(pending) = &mut inner.state.sign_up {
+                        pending.confirmed = false;
+                    }
+                    return Err(MobileError::Network { reason });
+                }
+                Err(error) => {
+                    let confirmed = inner
+                        .state
+                        .sign_up
+                        .take()
+                        .is_some_and(|pending| pending.confirmed);
+                    return Err(match passkey_error(error) {
+                        error @ (MobileError::Passkey { .. } | MobileError::Refused { .. })
+                            if confirmed =>
+                        {
+                            error
+                        }
+                        _ => PasskeyRefusal::Unconfirmed.into(),
+                    });
+                }
+            }
+        }
+        let redirect = inner
+            .state
+            .sign_up
+            .as_ref()
+            .and_then(|pending| pending.registered.as_ref())
+            .map(|registered| registered.redirect.clone())
+            .ok_or(PasskeyRefusal::NoSignUp)?;
+        match inner.client.finish_app_login(&login, &redirect) {
+            Ok(session) => {
+                let recovery_codes = inner
+                    .state
+                    .sign_up
+                    .take()
+                    .and_then(|mut pending| pending.registered.take())
+                    .map_or_default(|mut registered| {
+                        std::mem::take(&mut registered.recovery_codes)
+                    });
+                let account = session
                     .user
                     .ok_or_else(|| MobileError::verification("the session names no account"))?;
-                Ok((signed_up, account))
-            });
-        match signed_up {
-            Ok((signed_up, account)) => {
-                inner.remember_session(&signed_up.session);
+                inner.remember_session(&session);
                 Ok(PasskeySignUp {
                     account: account.to_string(),
-                    recovery_codes: signed_up.recovery_codes,
+                    recovery_codes,
                 })
             }
-            Err(error) => {
-                passkeys.discard_passkey(&store, &name, edited);
-                Err(error)
+            Err(pasejo_client::Error::Transport(reason)) => Err(MobileError::Network { reason }),
+            Err(_) => {
+                inner.state.sign_up = None;
+                Err(PasskeyRefusal::Unconfirmed.into())
             }
         }
     }
 
     /// Signs this device in with the passkey `name` of the open file store
-    /// `store`, without a browser, as [`Device::sign_up_with_passkey`]
+    /// `store`, without a browser, as [`Device::begin_passkey_sign_up`]
     /// created it.
     ///
     /// # Errors
