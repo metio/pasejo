@@ -4147,6 +4147,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tracing",
+ "url",
  "webauthn_rp",
  "zeroize",
 ]
@@ -4167,7 +4168,6 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "worker",
- "zeroize",
 ]
 
 [[package]]

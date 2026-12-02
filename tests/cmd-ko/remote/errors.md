@@ -73,4 +73,10 @@ $ pasejo org paper-device approve --key not-an-attestation.pem 0123456789abcdef0
 ? 1
 Error: not-an-attestation.pem은(는) 종이 키 파일이 아닙니다.
 
+$ pasejo org webhook set not-a-url
+? 2
+error: invalid value 'not-a-url' for '<URL>': 'not-a-url'은(는) http 또는 https URL이 아닙니다.
+
+For more information, try '--help'.
+
 ```

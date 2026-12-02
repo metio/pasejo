@@ -15,9 +15,9 @@
 //! is reached as well. Account objects have no directory to page through;
 //! their own requests keep them armed.
 //!
-//! With `AUDIT_WEBHOOK_URL` and the `AUDIT_WEBHOOK_SECRET` secret set, each
-//! organization object posts its audit events to that webhook from its
-//! alarm, signed as the self-hosted server signs them.
+//! An organization whose admins configured a webhook gets its audit events
+//! posted to it from its object's alarm, signed as the self-hosted server
+//! signs them.
 //!
 //! The server's handlers do not run here yet, so every API route answers
 //! `unavailable`. The request a route will hand an object, carrying the
@@ -28,7 +28,6 @@ mod analytics;
 mod sql;
 mod webhook;
 
-use ed25519_dalek::SigningKey;
 use js_sys::{Function, Reflect};
 use pasejo_protocol::Millis;
 use pasejo_protocol::api::{ErrorBody, ErrorCode};
@@ -108,12 +107,12 @@ fn settings(env: &Env) -> Settings {
     })
 }
 
-/// The checkpoint key derived from the master key, or `None` when the
-/// secret is missing or malformed.
-fn checkpoint_key(env: &Env) -> Option<SigningKey> {
+/// The keys derived from the master key, or `None` when the secret is
+/// missing or malformed.
+fn server_keys(env: &Env) -> Option<ServerKeys> {
     let secret = env.secret(MASTER_KEY).ok()?;
     match ServerKeys::parse(&secret.to_string()) {
-        Ok(keys) => Some(keys.checkpoint),
+        Ok(keys) => Some(keys),
         Err(error) => {
             console_error!("{MASTER_KEY} ignored: {error:#}");
             None
@@ -236,12 +235,7 @@ impl DurableObject for Organization {
         let now = now();
         let wanted = self
             .storage
-            .wanted_alarm(
-                &settings(&self.env),
-                checkpoint_key(&self.env).is_some(),
-                webhook::webhook(&self.env).is_some(),
-                now,
-            )
+            .wanted_alarm(&settings(&self.env), server_keys(&self.env).is_some(), now)
             .map_err(failed)?;
         let rearmed = keep_armed(&self.state.storage(), wanted, now).await?;
         if request.path() == routing::WATCHDOG_PATH {
@@ -252,14 +246,15 @@ impl DurableObject for Organization {
 
     async fn alarm(&self) -> Result<Response> {
         let now = now();
-        let key = checkpoint_key(&self.env);
-        if key.is_none() {
-            console_error!("organization alarm: no {MASTER_KEY}, no checkpoints written");
+        let keys = server_keys(&self.env);
+        if keys.is_none() {
+            console_error!(
+                "organization alarm: no {MASTER_KEY}, no checkpoints written or webhooks delivered"
+            );
         }
-        let webhook = webhook::webhook(&self.env);
         let (ran, next) = self
             .storage
-            .alarm(&settings(&self.env), key.as_ref(), webhook.as_ref(), now)
+            .alarm(&settings(&self.env), keys.as_ref(), &webhook::Fetcher, now)
             .await
             .map_err(failed)?;
         report(&self.env, "organization", &ran);

@@ -293,6 +293,38 @@ pub enum OrgCommands {
         #[command(subcommand)]
         command: OrgTeamCommands,
     },
+
+    /// Manage the webhook the organization's audit events are posted to
+    Webhook {
+        #[command(subcommand)]
+        command: OrgWebhookCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OrgWebhookCommands {
+    /// Remove the webhook, which stops its deliveries
+    Remove(OrgSelectionArgs),
+
+    /// Generate a new signing secret and print it once
+    Rotate(OrgSelectionArgs),
+
+    /// Point the webhook at a URL; a new webhook's signing secret is
+    /// printed once
+    Set(OrgWebhookSetArgs),
+
+    /// Show the webhook's URL and when its secret was generated
+    Show(OrgSelectionArgs),
+}
+
+#[derive(Args)]
+pub struct OrgWebhookSetArgs {
+    /// The URL audit events are posted to
+    #[arg(value_parser = parser::webhook_url)]
+    pub url: String,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
 }
 
 #[derive(Subcommand)]

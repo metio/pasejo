@@ -1329,6 +1329,11 @@ fl_string!(
 
 // Remote stores
 fl_string!(error_invalid_date, "error-invalid-date", value);
+fl_string!(
+    error_invalid_webhook_url,
+    "error-invalid-webhook-url",
+    value
+);
 fl_string!(error_remote_actions_failed, "error-remote-actions-failed");
 fl_string!(error_remote_bad_request, "error-remote-bad-request");
 fl_string!(
@@ -2017,6 +2022,18 @@ fl_log!(
     "remote-scim-token-revoked",
     id
 );
+fl_log!(info, remote_webhook_set, "remote-webhook-set", url);
+fl_log!(info, remote_webhook_secret, "remote-webhook-secret");
+fl_println!(
+    remote_webhook_line,
+    "remote-webhook-line",
+    url,
+    created,
+    rotated
+);
+fl_log!(info, remote_no_webhook, "remote-no-webhook");
+fl_log!(info, remote_webhook_removed, "remote-webhook-removed");
+fl_log!(info, remote_webhook_rotated, "remote-webhook-rotated");
 fl_log!(
     info,
     remote_review_opened,

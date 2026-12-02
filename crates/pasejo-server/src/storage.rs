@@ -12,6 +12,7 @@ mod members;
 mod passkeys;
 mod reviews;
 mod scim;
+mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
 

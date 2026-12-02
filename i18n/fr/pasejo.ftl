@@ -300,6 +300,7 @@ browser-log-kind-passkey = clé d'accès
 
 ## Remote stores
 error-invalid-date = '{ $value }' n'est pas une date au format AAAA-MM-JJ.
+error-invalid-webhook-url = '{ $value }' n'est pas une URL http ou https.
 error-remote-actions-failed = Certaines actions en attente ont échoué.
 error-remote-bad-request = Le serveur n'a pas accepté la requête.
 error-remote-checkpoint-key-changed = La clé de checkpoint de { $url } diffère de celle enregistrée lors de la première connexion. Le serveur a peut-être été remplacé ; consultez ses opérateurs avant de vous reconnecter.
@@ -459,6 +460,12 @@ remote-scim-token-created = Jeton SCIM { $id } créé. Il est affiché ci-dessou
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = Aucun jeton SCIM valide.
 remote-scim-token-revoked = Jeton SCIM { $id } révoqué.
+remote-webhook-set = Le webhook de l'organisation envoie vers { $url }.
+remote-webhook-secret = Conservez maintenant le secret de signature affiché ci-dessous ; il ne peut plus être affiché.
+remote-webhook-line = { $url }  créé { $created }  secret généré { $rotated }
+remote-no-webhook = L'organisation n'a pas de webhook.
+remote-webhook-removed = Webhook de l'organisation supprimé ; plus aucun événement ne lui est envoyé.
+remote-webhook-rotated = Nouveau secret de signature généré, affiché une seule fois ci-dessous ; l'ancien secret ne signe plus les envois.
 remote-review-opened = Revue d'accès { $review } ouverte pour le coffre { $store }, échéance le { $due }.
 remote-review-line = { $review }  { $store }  { $due }  { $state }
 remote-review-item = - { $principal }  { $role }  { $decision }

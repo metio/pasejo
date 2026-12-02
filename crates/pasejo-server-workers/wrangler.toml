@@ -41,12 +41,9 @@ crons = ["23 * * * *"]
 # resources only; the account comes from CLOUDFLARE_ACCOUNT_ID, and the
 # D1 database_id is filled in once the database exists. Secrets are set
 # with `wrangler secret put --env staging`:
-#   MASTER_KEY            the server's master key, base64url of 32 bytes
-#   TURNSTILE_SECRET      the secret of the staging Turnstile widget
-#   AUDIT_WEBHOOK_SECRET  the HMAC key of the audit webhook's signatures
-# Audit events go to a webhook only once AUDIT_WEBHOOK_URL names one in
-# [env.staging.vars] and AUDIT_WEBHOOK_SECRET is set; AUDIT_WEBHOOK_BATCH
-# optionally caps the events of one chain per request (default 100).
+#   MASTER_KEY        the server's master key, base64url of 32 bytes; it
+#                     also seals the secrets of organization webhooks
+#   TURNSTILE_SECRET  the secret of the staging Turnstile widget
 # staging.pasejo.org lies outside app.pasejo.org, so a staging page cannot
 # ask for the production relying party's passkeys.
 [env.staging]

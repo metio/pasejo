@@ -19,6 +19,17 @@ pub fn store_name(input: &str) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!(i18n::error_store_does_not_exist(input)))
 }
 
+/// `input` when it is an absolute `http` or `https` URL. The server decides
+/// which of those it accepts as a webhook.
+pub fn webhook_url(input: &str) -> Result<String> {
+    match url::Url::parse(input) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && url.has_host() => {
+            Ok(input.to_owned())
+        }
+        _ => Err(anyhow::anyhow!(i18n::error_invalid_webhook_url(input))),
+    }
+}
+
 /// The end of the UTC day `input` names as `YYYY-MM-DD`, in milliseconds
 /// since the Unix epoch.
 pub fn utc_date(input: &str) -> Result<u64> {

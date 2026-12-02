@@ -1599,6 +1599,65 @@ async fn scim_tokens_are_shown_once_listed_and_revoked() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_organization_webhook_prints_its_secret_once_and_is_removed() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let url = "https://hooks.example.com/pasejo";
+    assert!(
+        alice
+            .ok(&["org", "webhook", "show"])
+            .all()
+            .contains("The organization has no webhook.")
+    );
+    let set = alice.ok(&["org", "webhook", "set", url]);
+    let secret = set.stdout.trim().to_owned();
+    assert!(secret.starts_with("pasejo-whsec-"), "{}", set.all());
+    assert_eq!(
+        set.stdout.lines().count(),
+        1,
+        "only the secret goes to stdout"
+    );
+    assert!(
+        set.stderr.contains("cannot be shown again"),
+        "{}",
+        set.all()
+    );
+    let shown = alice.ok(&["org", "webhook", "show"]).stdout;
+    assert!(
+        shown.starts_with(url) && !shown.contains(&secret),
+        "{shown}"
+    );
+    // Another URL keeps the secret and prints none.
+    let changed = alice.ok(&["org", "webhook", "set", "https://hooks.example.org/"]);
+    assert!(changed.stdout.trim().is_empty(), "{}", changed.all());
+    let rotated = alice.ok(&["org", "webhook", "rotate"]);
+    let new_secret = rotated.stdout.trim();
+    assert!(new_secret.starts_with("pasejo-whsec-") && new_secret != secret);
+    // The server refuses targets the hosted service would refuse too.
+    assert!(
+        alice
+            .fails(&["org", "webhook", "set", "https://127.0.0.1/hook"])
+            .contains("public host")
+    );
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    assert!(!bob.fails(&["org", "webhook", "show"]).is_empty());
+    assert!(!bob.fails(&["org", "webhook", "set", url]).is_empty());
+    assert!(
+        alice
+            .ok(&["org", "webhook", "remove"])
+            .all()
+            .contains("Removed the organization's webhook")
+    );
+    assert!(
+        alice
+            .ok(&["org", "webhook", "show"])
+            .all()
+            .contains("The organization has no webhook.")
+    );
+    assert!(!alice.fails(&["org", "webhook", "remove"]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_signs_in_through_the_emergency_window_without_the_identity_provider() {
     let harness = Harness::start().await;
     let (alice, _, _) = founder(&harness).await;

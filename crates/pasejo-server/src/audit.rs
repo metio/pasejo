@@ -19,7 +19,8 @@ use pasejo_server_core::audit::{
     is_alert, proof_for, prune_chains,
 };
 use pasejo_server_core::maintenance::Policy;
-use pasejo_server_core::storage::{AuditStorage, StorageError};
+use pasejo_server_core::org_webhook::{self, Targets};
+use pasejo_server_core::storage::{AuditStorage, StorageError, WebhookStorage};
 use pasejo_server_core::webhook;
 
 use crate::error::{ApiError, ApiResult};
@@ -272,17 +273,14 @@ pub async fn prune(state: &AppState, before: Millis) -> ApiResult<u64> {
 /// The webhook signature header value over `timestamp.body`.
 pub use pasejo_server_core::webhook::signature as webhook_signature;
 
-/// Posts deliveries to the configured webhook with the server's client.
-struct Reqwest<'a> {
-    client: &'a reqwest::Client,
-    url: &'a reqwest::Url,
-}
+/// Posts deliveries with a reqwest client.
+struct Reqwest<'a>(&'a reqwest::Client);
 
 impl webhook::Transport for Reqwest<'_> {
-    async fn post(&self, delivery: webhook::Delivery) -> anyhow::Result<bool> {
+    async fn post(&self, url: &str, delivery: webhook::Delivery) -> anyhow::Result<bool> {
         let response = self
-            .client
-            .post(self.url.clone())
+            .0
+            .post(url)
             .header("content-type", "application/json")
             .header("pasejo-timestamp", delivery.timestamp.to_string())
             .header("pasejo-signature", delivery.signature)
@@ -293,7 +291,8 @@ impl webhook::Transport for Reqwest<'_> {
     }
 }
 
-/// Delivers one batch per chain to the webhook and advances its position.
+/// Delivers one batch per chain to the operator's webhook and advances its
+/// position.
 ///
 /// # Errors
 ///
@@ -305,15 +304,127 @@ pub async fn deliver_webhook(
     let Some(config) = &state.config.audit.webhook else {
         return Ok(webhook::Delivered::default());
     };
-    let transport = Reqwest {
-        client: &state.http,
-        url: &config.url,
+    let endpoint = webhook::Endpoint {
+        url: config.url.as_str(),
+        secret,
+        sink: webhook::SINK,
+        batch: config.batch as u64,
     };
-    webhook::deliver(&state.db, &transport, secret, config.batch as u64, || {
-        state.now()
-    })
+    webhook::deliver(&state.db, &Reqwest(&state.http), endpoint, state.now()).await
+}
+
+/// Resolves host names to their public addresses only, so an organization
+/// webhook cannot reach the server's own network through a name.
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses: Vec<std::net::SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|address| org_webhook::is_public(address.ip()))
+                .collect();
+            if addresses.is_empty() {
+                return Err(format!("{} resolves to no public address", name.as_str()).into());
+            }
+            let addresses: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+            Ok(addresses)
+        })
+    }
+}
+
+/// The client organization webhooks are posted with: no redirects, and with
+/// [`Targets::Public`] only public addresses.
+///
+/// # Errors
+///
+/// Fails when the TLS backend cannot be initialized.
+pub fn org_webhook_client(targets: Targets) -> reqwest::Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none());
+    match targets {
+        Targets::Public => builder.dns_resolver(std::sync::Arc::new(PublicResolver)),
+        Targets::Any => builder,
+    }
+    .build()
+}
+
+/// Delivers one batch of `org`'s chain to the organization's webhook.
+///
+/// # Errors
+///
+/// Fails when the webhook's URL is no longer allowed, the request fails or
+/// the webhook refuses the batch; the position stays where it was.
+pub async fn deliver_org_webhook(
+    state: &AppState,
+    client: &reqwest::Client,
+    org: Id,
+) -> anyhow::Result<webhook::Delivered> {
+    org_webhook::deliver(
+        &state.db,
+        &Reqwest(client),
+        &state.keys.webhooks,
+        org,
+        org_webhook::BATCH,
+        state.config.audit.org_webhook_targets,
+        state.now(),
+    )
     .await
 }
+
+/// Runs the delivery to organization webhooks until the process ends. Each
+/// organization's webhook backs off on its own, so one failing receiver
+/// does not hold up the others.
+pub async fn org_webhook_loop(state: AppState) {
+    let client = match org_webhook_client(state.config.audit.org_webhook_targets) {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::error!(%error, "cannot build the webhook client; organization webhooks disabled");
+            return;
+        }
+    };
+    let policy = Policy::default();
+    let mut retries: std::collections::HashMap<Id, (u32, Millis)> =
+        std::collections::HashMap::new();
+    loop {
+        let mut more = false;
+        let webhooks = match state.db.org_webhooks().await {
+            Ok(webhooks) => webhooks,
+            Err(error) => {
+                tracing::warn!(%error, "cannot list organization webhooks");
+                Vec::new()
+            }
+        };
+        retries.retain(|org, _| webhooks.iter().any(|(listed, _)| listed == org));
+        for (org, _) in webhooks {
+            let now = state.now();
+            if retries.get(&org).is_some_and(|(_, next)| *next > now) {
+                continue;
+            }
+            match deliver_org_webhook(&state, &client, org).await {
+                Ok(delivered) => {
+                    retries.remove(&org);
+                    more |= delivered.more;
+                }
+                Err(error) => {
+                    let failures = retries.get(&org).map_or(0, |(failures, _)| *failures) + 1;
+                    tracing::warn!(%org, error = %format!("{error:#}"), "organization webhook delivery failed");
+                    retries.insert(
+                        org,
+                        (failures, now.saturating_add(policy.backoff(failures))),
+                    );
+                }
+            }
+        }
+        if !more {
+            tokio::time::sleep(ORG_WEBHOOK_POLL).await;
+        }
+    }
+}
+
+/// How often organization webhooks are checked for undelivered events.
+const ORG_WEBHOOK_POLL: Duration = Duration::from_secs(5);
 
 /// Runs webhook delivery until the process ends, backing off on failure
 /// as the periodic tasks do.

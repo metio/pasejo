@@ -300,6 +300,7 @@ browser-log-kind-passkey = passkey
 
 ## Remote stores
 error-invalid-date = '{ $value }' non è una data nel formato AAAA-MM-GG.
+error-invalid-webhook-url = '{ $value }' non è un URL http o https.
 error-remote-actions-failed = Alcune azioni in sospeso non sono riuscite.
 error-remote-bad-request = Il server non ha accettato la richiesta.
 error-remote-checkpoint-key-changed = La chiave di checkpoint di { $url } è diversa da quella fissata al primo accesso. Il server potrebbe essere stato sostituito; chiedi ai suoi operatori prima di accedere di nuovo.
@@ -459,6 +460,12 @@ remote-scim-token-created = Token SCIM { $id } creato. Viene mostrato qui sotto 
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = Nessun token SCIM valido.
 remote-scim-token-revoked = Token SCIM { $id } revocato.
+remote-webhook-set = Il webhook dell'organizzazione invia a { $url }.
+remote-webhook-secret = Conserva ora il segreto di firma stampato qui sotto; non può essere mostrato di nuovo.
+remote-webhook-line = { $url }  creato { $created }  segreto generato { $rotated }
+remote-no-webhook = L'organizzazione non ha un webhook.
+remote-webhook-removed = Webhook dell'organizzazione rimosso; non gli vengono più inviati eventi.
+remote-webhook-rotated = Generato un nuovo segreto di firma, stampato qui sotto una sola volta; il segreto precedente non firma più le consegne.
 remote-review-opened = Revisione degli accessi { $review } aperta per l'archivio { $store }, scadenza { $due }.
 remote-review-line = { $review }  { $store }  { $due }  { $state }
 remote-review-item = - { $principal }  { $role }  { $decision }

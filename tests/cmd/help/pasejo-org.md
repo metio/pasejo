@@ -23,6 +23,7 @@ Commands:
   settings      Change the organization's settings
   stores        List the organization's stores
   team          Manage teams
+  webhook       Manage the webhook the organization's audit events are posted to
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -57,6 +58,7 @@ Commands:
   settings      Change the organization's settings
   stores        List the organization's stores
   team          Manage teams
+  webhook       Manage the webhook the organization's audit events are posted to
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -91,6 +93,7 @@ Commands:
   settings      Change the organization's settings
   stores        List the organization's stores
   team          Manage teams
+  webhook       Manage the webhook the organization's audit events are posted to
   help          Print this message or the help of the given subcommand(s)
 
 Options:
