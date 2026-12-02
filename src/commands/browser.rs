@@ -6,7 +6,7 @@ use anyhow::Context;
 use crate::browser::host;
 use crate::browser::install_manifest;
 use crate::browser::protocol::QueryResponse;
-use crate::browser::release_log::{Release, ReleaseLog};
+use crate::browser::release_log::{Release, ReleaseKind, ReleaseLog};
 use crate::cli::i18n;
 use crate::commands::store_op::{StoreMutation, with_store_fetching};
 use crate::models::cli::{BrowserCommands, QueryArgs};
@@ -77,16 +77,24 @@ fn render_releases(releases: &[Release]) -> String {
         i18n::browser_log_header_store(),
         i18n::browser_log_header_secret(),
         i18n::browser_log_header_caller(),
+        i18n::browser_log_header_kind(),
     ];
     let mut out = header.join("\t");
     out.push('\n');
+    let password = i18n::browser_log_kind_password();
+    let passkey = i18n::browser_log_kind_passkey();
     for release in releases {
+        let kind = match release.kind {
+            ReleaseKind::Password => password.as_str(),
+            ReleaseKind::Passkey => passkey.as_str(),
+        };
         let row = [
             release.time.as_str(),
             release.domain.as_str(),
             release.store.as_str(),
             release.name.as_str(),
             release.caller.as_deref().unwrap_or("-"),
+            kind,
         ];
         let row: Vec<String> = row.iter().map(|value| escape_controls(value)).collect();
         out.push_str(&row.join("\t"));
@@ -119,6 +127,8 @@ mod tests {
             store: "personal".into(),
             name: name.into(),
             caller: caller.map(str::to_owned),
+            kind: ReleaseKind::Password,
+            origin: None,
         }
     }
 
@@ -131,10 +141,20 @@ mod tests {
         ]);
         assert_eq!(
             rendered,
-            "Time\tDomain\tStore\tSecret\tCaller\n\
-             2025-11-06T12:00:00Z\texample.com\tpersonal\talice\tchrome-extension://abcdefgh/\n\
-             2025-11-06T12:00:00Z\texample.com\tpersonal\tbob\t-\n"
+            "Time\tDomain\tStore\tSecret\tCaller\tKind\n\
+             2025-11-06T12:00:00Z\texample.com\tpersonal\talice\tchrome-extension://abcdefgh/\tpassword\n\
+             2025-11-06T12:00:00Z\texample.com\tpersonal\tbob\t-\tpassword\n"
         );
+    }
+
+    #[test]
+    fn passkey_releases_name_their_kind() {
+        i18n::init_for_tests();
+        let mut passkey = release("alice", None);
+        passkey.kind = ReleaseKind::Passkey;
+        passkey.origin = Some("https://login.example.com".into());
+        let rendered = render_releases(&[passkey]);
+        assert!(rendered.ends_with("\talice\t-\tpasskey\n"), "{rendered}");
     }
 
     #[test]

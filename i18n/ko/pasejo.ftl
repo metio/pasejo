@@ -294,6 +294,9 @@ browser-log-header-domain = 도메인
 browser-log-header-store = 저장소
 browser-log-header-secret = 비밀
 browser-log-header-caller = 호출자
+browser-log-header-kind = 종류
+browser-log-kind-password = 비밀번호
+browser-log-kind-passkey = 패스키
 
 ## Remote stores
 error-invalid-date = '{ $value }'은(는) YYYY-MM-DD 형식의 날짜가 아닙니다.

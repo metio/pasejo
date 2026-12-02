@@ -1,3 +1,4 @@
 {"time":"2025-11-06T12:00:00Z","domain":"example.org","store":"work","name":"sites/example.org/bob","caller":"chrome-extension://abcdefgh/"}
 {"time":"2025-11-06T12:05:00Z","domain":"example.org","store":"work","name":"carol"}
 {"time":
+{"time":"2025-11-06T12:10:00Z","domain":"example.com","store":"personal","name":"alice","caller":"pasejo@metio.wtf","kind":"passkey","origin":"https://login.example.com"}

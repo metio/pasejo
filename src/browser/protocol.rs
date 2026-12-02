@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use pasejo_match::passkey::PasskeyMatch;
 use serde::{Deserialize, Serialize};
 
 use crate::browser::matcher::{Credential, Match, find_lookalikes, find_matches};
@@ -14,7 +15,17 @@ use crate::models::password_store::PasswordStore;
 /// answers with metadata only and `reveal` releases one credential.
 /// Version 3 adds the `policy_forbidden` error, which an extension of
 /// version 2 would not know.
+///
+/// Actions and error kinds that only answer a new action leave the version
+/// alone, because an extension that never sends the action never sees them;
+/// such additions are announced in [`FEATURES`] instead.
 pub const PROTOCOL_VERSION: u32 = 3;
+
+/// Optional parts of the protocol this host serves, listed in
+/// `ListStoresResponse::features`. `passkeys` stands for the
+/// `passkey_query`, `passkey_get` and `passkey_create` actions and their
+/// error kinds.
+pub const FEATURES: &[&str] = &["passkeys"];
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -34,6 +45,70 @@ pub enum Request {
         domain: String,
     },
     ListStores,
+    /// Lists the passkeys of `rp_id` a page on `origin` may use, as
+    /// metadata only.
+    PasskeyQuery {
+        origin: String,
+        rp_id: String,
+        #[serde(default)]
+        store: Option<String>,
+        /// Credential identifiers from the relying party's
+        /// `allowCredentials`; empty for discoverable credentials.
+        #[serde(default)]
+        allow_credentials: Vec<String>,
+    },
+    /// Signs an assertion with the passkey `name`, after the host re-runs
+    /// the passkey query for `rp_id` and `origin` and finds it. `store` is
+    /// mandatory for the reason it is in `reveal`.
+    PasskeyGet {
+        store: String,
+        name: String,
+        origin: String,
+        rp_id: String,
+        client_data_hash: ClientDataHash,
+    },
+    /// Creates a passkey under `name` and answers its registration.
+    PasskeyCreate(PasskeyCreateRequest),
+}
+
+/// A registration request. Attestation is `none`, which signs nothing, so
+/// the client data hash is not needed.
+#[derive(Debug, Deserialize)]
+pub struct PasskeyCreateRequest {
+    pub store: String,
+    pub name: String,
+    pub origin: String,
+    pub rp_id: String,
+    /// The user handle the relying party sent, base64url.
+    pub user_handle: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub user_display_name: String,
+    /// The COSE algorithms of `pubKeyCredParams`, in the relying party's
+    /// order of preference.
+    pub algorithms: Vec<i64>,
+    /// Credential identifiers from `excludeCredentials`.
+    #[serde(default)]
+    pub exclude_credentials: Vec<String>,
+}
+
+/// The SHA-256 of the client data JSON the extension built, sent as
+/// base64url without padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientDataHash(pub [u8; 32]);
+
+impl<'de> Deserialize<'de> for ClientDataHash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        pasejo_protocol::encoding::unb64(&text)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| {
+                serde::de::Error::custom("client_data_hash is not 32 bytes of base64url")
+            })
+    }
 }
 
 /// Request envelope: pulls the optional `request_id` out of the JSON
@@ -74,7 +149,85 @@ pub enum ResponsePayload {
     Query(QueryResponse),
     Reveal(RevealResponse),
     ListStores(ListStoresResponse),
+    PasskeyQuery(PasskeyQueryResponse),
+    PasskeyGet(PasskeyGetResponse),
+    PasskeyCreate(PasskeyCreateResponse),
     Error(ErrorResponse),
+}
+
+#[derive(Debug, Serialize)]
+pub struct PasskeyQueryResponse {
+    pub passkeys: Vec<PasskeyMatch>,
+    /// Stored relying parties that resemble the origin's host, present only
+    /// when `passkeys` is empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lookalikes: Vec<String>,
+}
+
+impl PasskeyQueryResponse {
+    /// The answer to a passkey query against one decrypted store.
+    pub fn search(
+        store: &PasswordStore,
+        store_name: &str,
+        rp_id: &str,
+        origin: &str,
+        allow_credentials: &[String],
+    ) -> Self {
+        let passkeys = pasejo_match::passkey::find_passkeys(
+            &store.passkeys,
+            &store.secrets,
+            store_name,
+            rp_id,
+            origin,
+            allow_credentials,
+        );
+        let lookalikes = if passkeys.is_empty() {
+            pasejo_match::passkey::find_lookalikes(&store.passkeys, &store.secrets, origin)
+        } else {
+            vec![]
+        };
+        Self {
+            passkeys,
+            lookalikes,
+        }
+    }
+}
+
+/// What the extension needs for `AuthenticatorAssertionResponse`, every
+/// binary value as base64url without padding.
+#[derive(Debug, Serialize)]
+pub struct PasskeyGetResponse {
+    pub assertion: PasskeyAssertion,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PasskeyAssertion {
+    pub name: String,
+    pub store: String,
+    pub credential_id: String,
+    pub authenticator_data: String,
+    pub signature: String,
+    pub user_handle: String,
+}
+
+/// What the extension needs for `AuthenticatorAttestationResponse`, every
+/// binary value as base64url without padding.
+#[derive(Debug, Serialize)]
+pub struct PasskeyCreateResponse {
+    pub registration: PasskeyRegistration,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PasskeyRegistration {
+    pub name: String,
+    pub store: String,
+    pub credential_id: String,
+    pub attestation_object: String,
+    pub authenticator_data: String,
+    /// DER `SubjectPublicKeyInfo`, for `getPublicKey()`.
+    pub public_key: String,
+    /// The COSE algorithm, for `getPublicKeyAlgorithm()`.
+    pub public_key_algorithm: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +270,8 @@ pub struct RevealResponse {
 #[derive(Debug, Serialize)]
 pub struct ListStoresResponse {
     pub protocol_version: u32,
+    /// See [`FEATURES`].
+    pub features: Vec<&'static str>,
     pub stores: Vec<StoreEntry>,
 }
 
@@ -243,6 +398,20 @@ pub enum ErrorKind {
     CallerNotAllowed,
     /// An organization policy refused the request; `policy` names it.
     PolicyForbidden,
+    /// A passkey request whose origin is no secure origin, or whose RP ID
+    /// is neither the origin's host nor a registrable suffix of it.
+    OriginMismatch,
+    /// A `passkey_create` offering no algorithm pasejo creates passkeys
+    /// for (ES256).
+    AlgorithmUnsupported,
+    /// The store holds a passkey of the relying party whose credential
+    /// identifier `excludeCredentials` lists.
+    CredentialExcluded,
+    /// The store already holds a passkey under the requested name.
+    PasskeyExists,
+    /// The store refuses new passkeys, by its setting or because more than
+    /// one person reads it.
+    PasskeysRefused,
 }
 
 #[cfg(test)]
@@ -465,6 +634,7 @@ mod tests {
     fn list_stores_response_marks_default() {
         let response = ListStoresResponse {
             protocol_version: PROTOCOL_VERSION,
+            features: FEATURES.to_vec(),
             stores: vec![
                 StoreEntry {
                     name: "personal".into(),
@@ -494,6 +664,7 @@ mod tests {
     fn list_stores_response_includes_protocol_version() {
         let response = ListStoresResponse {
             protocol_version: PROTOCOL_VERSION,
+            features: FEATURES.to_vec(),
             stores: vec![],
         };
         let json = serde_json::to_string(&response).unwrap();

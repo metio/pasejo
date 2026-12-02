@@ -1260,6 +1260,9 @@ fl_string!(browser_log_header_domain, "browser-log-header-domain");
 fl_string!(browser_log_header_store, "browser-log-header-store");
 fl_string!(browser_log_header_secret, "browser-log-header-secret");
 fl_string!(browser_log_header_caller, "browser-log-header-caller");
+fl_string!(browser_log_header_kind, "browser-log-header-kind");
+fl_string!(browser_log_kind_password, "browser-log-kind-password");
+fl_string!(browser_log_kind_passkey, "browser-log-kind-passkey");
 
 fl_log_path!(
     warn,

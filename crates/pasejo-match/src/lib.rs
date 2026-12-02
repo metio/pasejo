@@ -11,4 +11,5 @@ pub mod import;
 pub mod lookalike;
 pub mod matcher;
 pub mod parser;
+pub mod passkey;
 pub mod policy;

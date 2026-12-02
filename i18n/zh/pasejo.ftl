@@ -294,6 +294,9 @@ browser-log-header-domain = 域名
 browser-log-header-store = 存储
 browser-log-header-secret = 密钥
 browser-log-header-caller = 调用方
+browser-log-header-kind = 类型
+browser-log-kind-password = 密码
+browser-log-kind-passkey = 通行密钥
 
 ## Remote stores
 error-invalid-date = '{ $value }' 不是 YYYY-MM-DD 格式的日期。

@@ -15,7 +15,7 @@ use crate::commands::store_op::{OpenStore, StoreMutation, with_store_fetching};
 use crate::models::cli::{PasskeyCommands, PasskeySetting};
 use crate::models::configuration::Configuration;
 use crate::models::password_store::PasswordStore;
-use crate::remote::funnel::Fetch;
+use crate::remote::funnel::{Fetch, Opened};
 
 pub fn dispatch(
     command: &PasskeyCommands,
@@ -144,13 +144,16 @@ fn print_setting(store: &PasswordStore, readers: usize) {
 pub fn readers(open: &OpenStore<'_>) -> usize {
     open.remote
         .as_ref()
-        .map_or(open.store.recipients.len(), |opened| {
-            opened
-                .log
-                .state()
-                .store_users(opened.store, opened.remote.client.now())
-                .len()
-        })
+        .map_or(open.store.recipients.len(), |opened| remote_readers(opened))
+}
+
+/// How many people hold a grant on an opened remote store now.
+pub fn remote_readers(opened: &Opened) -> usize {
+    opened
+        .log
+        .state()
+        .store_users(opened.store, opened.remote.client.now())
+        .len()
 }
 
 /// Whether the opened store accepts new passkeys.
