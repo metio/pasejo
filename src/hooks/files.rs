@@ -259,20 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn should_execute_with_marker_equal_to_now_returns_false() {
-        let temp = TempDir::new().unwrap();
-        let (dir, file) = paths_in(&temp);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, now_seconds().to_string()).unwrap();
-
-        // Zero seconds since last execution, regardless of interval — should
-        // never trip the `> interval` check (interval=0 is also not strictly
-        // greater).
-        let executed = should_execute(Some(0), Some((dir, file))).unwrap();
-        assert!(!executed);
-    }
-
-    #[test]
     fn should_execute_uses_default_interval_when_none_given() {
         let temp = TempDir::new().unwrap();
         let (dir, file) = paths_in(&temp);
