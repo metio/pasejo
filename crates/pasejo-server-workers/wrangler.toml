@@ -77,8 +77,10 @@ TURNSTILE_HOSTNAME = "staging.pasejo.org"
 PASSKEY_RP_ID = "staging.pasejo.org"
 PASSKEY_ORIGINS = "https://staging.pasejo.org"
 # The redirect URIs apps may sign in with through /auth/app/start,
-# separated by commas. Unset, every app sign-in is refused.
-# APP_REDIRECT_URIS = ""
+# separated by commas. Unset, every app sign-in is refused. The Android
+# app redirects to its application id's scheme; debug builds carry the
+# ".debug" suffix.
+APP_REDIRECT_URIS = "wtf.metio.pasejo:/auth,wtf.metio.pasejo.debug:/auth"
 
 [[env.staging.durable_objects.bindings]]
 name = "ORGANIZATIONS"
