@@ -9,10 +9,11 @@
 //! account's own events.
 //!
 //! WebAuthn verification is `webauthn_rp`'s. Its ceremony states also
-//! enforce their own five-minute timeout against the system clock, below
-//! the expiry the sealed tokens carry against the server's clock.
+//! enforce their own five-minute timeout, against the time the caller passes
+//! from the server's clock, as the expiry of the sealed tokens does.
 
 use std::fmt::Write as _;
+use std::time::{Duration, SystemTime};
 
 use hmac::{Hmac, Mac};
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
@@ -138,6 +139,11 @@ fn handle(user: Id) -> UserHandle<16> {
     }
 }
 
+/// `now` as the time `webauthn_rp` starts and verifies a ceremony at.
+fn at(now: Millis) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_millis(now)
+}
+
 fn refused(message: impl Into<String>) -> ApiError {
     ApiError::unauthorized(message)
 }
@@ -165,6 +171,7 @@ pub fn start_registration(
     user: Id,
     name: &str,
     exclude: &[Vec<u8>],
+    now: Millis,
 ) -> ApiResult<Started> {
     let user_handle = handle(user);
     let user_name = Username::try_from(name)
@@ -192,7 +199,7 @@ pub fn start_registration(
     );
     options.pub_key_cred_params =
         CoseAlgorithmIdentifiers::ALL.remove(CoseAlgorithmIdentifier::Es384);
-    let (server, client) = options.start_ceremony().map_err(|error| {
+    let (server, client) = options.start_ceremony(at(now)).map_err(|error| {
         tracing::error!(%error, "passkey creation options");
         ApiError::internal()
     })?;
@@ -237,6 +244,7 @@ pub fn finish_registration(
     party: &RelyingParty,
     state: &[u8],
     response: &[u8],
+    now: Millis,
 ) -> ApiResult<(NewCredential, Vec<u8>)> {
     let server = RegistrationServerState::<16>::decode(state)
         .map_err(|_| ApiError::bad_request("malformed ceremony"))?;
@@ -250,7 +258,7 @@ pub fn finish_registration(
         ..RegistrationVerificationOptions::default()
     };
     let credential = server
-        .verify(&party.id, &response, &options)
+        .verify(&party.id, &response, &options, at(now))
         .map_err(|error| refused(format!("the registration does not verify: {error}")))?;
     let user = Id(credential
         .user_id()
@@ -287,9 +295,9 @@ pub fn finish_registration(
 /// # Errors
 ///
 /// Fails with `internal` when the options cannot be built.
-pub fn start_assertion(party: &RelyingParty) -> ApiResult<Started> {
+pub fn start_assertion(party: &RelyingParty, now: Millis) -> ApiResult<Started> {
     let (server, client) = DiscoverableCredentialRequestOptions::passkey(&party.id)
-        .start_ceremony()
+        .start_ceremony(at(now))
         .map_err(|error| {
             tracing::error!(%error, "passkey request options");
             ApiError::internal()
@@ -367,6 +375,7 @@ pub fn finish_assertion(
     state: &[u8],
     assertion: &Assertion,
     stored: &StoredCredential,
+    now: Millis,
 ) -> ApiResult<Option<Vec<u8>>> {
     if assertion.user() != stored.user || assertion.credential_id() != stored.id {
         return Err(refused("the passkey belongs to another account"));
@@ -396,7 +405,7 @@ pub fn finish_assertion(
         ..AuthenticationVerificationOptions::default()
     };
     let changed = server
-        .verify(&party.id, &assertion.0, &mut credential, &options)
+        .verify(&party.id, &assertion.0, &mut credential, &options, at(now))
         .map_err(|error| refused(format!("the passkey does not verify: {error}")))?;
     if changed {
         Ok(Some(

@@ -151,10 +151,11 @@ opt-level = 3
 opt-level = 3
 
 # webauthn_rp 0.3.0 reads `SystemTime::now`, which panics on
-# wasm32-unknown-unknown. The vendored copy reads the time through one
-# function, `request::system_now`, which answers `Date.now()` in workerd and
-# refuses a time before 2026 there, so a ceremony's five-minute timeout is
-# checked on every platform. Every other line is the release's.
+# wasm32-unknown-unknown. The vendored copy reads no clock: `start_ceremony`
+# and `verify` take the time as `request::Now`, which the caller reads from
+# the server's clock, so a ceremony's five-minute timeout is checked on every
+# platform. Upstream's own tests and doc examples keep the release's
+# signatures and are not built. Every other line is the release's.
 [patch.crates-io]
 webauthn_rp = { path = "vendor/webauthn_rp" }
 

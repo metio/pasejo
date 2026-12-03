@@ -142,8 +142,3 @@ default-features = false
 version = "1.0.140"
 features = ["preserve_order"]
 default-features = false
-
-# workerd answers the time through JavaScript's `Date.now()`; see
-# `request::system_now`.
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies.js-sys]
-version = "0.3.107"

@@ -499,7 +499,7 @@ pub async fn sign_in_options(
     let party = party(&state)?;
     let request: SignInOptionsRequest = parse(&body)?;
     let flow = ceremony_flow(&state, request.flow, request.app).await?;
-    let started = rules::start_assertion(party)?;
+    let started = rules::start_assertion(party, state.now())?;
     let token = seal_ceremony(
         &state,
         &Ceremony {
@@ -539,7 +539,7 @@ pub async fn sign_in(
             .passkey(&credential_id)
             .await?
             .ok_or_else(|| refused("the passkey is unknown"))?;
-        let changed = rules::finish_assertion(party, &server_state, &assertion, &stored)?;
+        let changed = rules::finish_assertion(party, &server_state, &assertion, &stored, now)?;
         spend(&state, &assertion.challenge()?).await?;
         state
             .db
@@ -609,7 +609,7 @@ pub async fn sign_up_options(
         .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
     let flow = ceremony_flow(&state, request.flow, request.app).await?;
     let user = Id::random();
-    let started = rules::start_registration(party, user, &name, &[])?;
+    let started = rules::start_registration(party, user, &name, &[], state.now())?;
     let token = seal_ceremony(
         &state,
         &Ceremony {
@@ -644,7 +644,7 @@ pub async fn sign_up(
     let user = ceremony.user.ok_or_else(ApiError::internal)?;
     let name = ceremony.name.clone().ok_or_else(ApiError::internal)?;
     let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?)?;
+        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
     if credential.user != user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",
@@ -752,6 +752,7 @@ async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiRes
         user,
         clean_name(&name).as_deref().unwrap_or(DEFAULT_LABEL),
         &exclude,
+        state.now(),
     )?;
     Ok(OptionsView {
         options: started.options,
@@ -864,7 +865,7 @@ pub async fn add_passkey(
         ));
     }
     let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?)?;
+        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
     if credential.user != grant.user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",
