@@ -314,6 +314,8 @@ fn pruning_deletes_only_what_expired_before_each_cutoff() {
     .unwrap();
     ready(db.insert_web_login(b"old", id, 39)).unwrap();
     ready(db.insert_web_login(b"new", id, 40)).unwrap();
+    ready(db.insert_app_login(b"old", "old", id, 44)).unwrap();
+    ready(db.insert_app_login(b"new", "new", id, 45)).unwrap();
     let mut old = session(b"old", None, &KEY_1, SessionKind::Person);
     old.expires = 49;
     let mut new = session(b"new", None, &KEY_1, SessionKind::Person);
@@ -325,6 +327,7 @@ fn pruning_deletes_only_what_expired_before_each_cutoff() {
         device_grants: 20,
         flows: 30,
         web_logins: 40,
+        app_logins: 45,
         sessions: 50,
     }))
     .unwrap();
@@ -336,6 +339,8 @@ fn pruning_deletes_only_what_expired_before_each_cutoff() {
     assert!(ready(db.unclaimed_flow("new")).unwrap().is_some());
     assert_eq!(ready(db.take_web_login(b"old")).unwrap(), None);
     assert!(ready(db.take_web_login(b"new")).unwrap().is_some());
+    assert_eq!(ready(db.take_app_login(b"old")).unwrap(), None);
+    assert!(ready(db.take_app_login(b"new")).unwrap().is_some());
     assert!(ready(db.session(b"old")).unwrap().is_none());
     assert!(ready(db.session(b"new")).unwrap().is_some());
 }
