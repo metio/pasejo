@@ -149,7 +149,7 @@ async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
 
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let finished: Value = sign_up(&harness, &mut authenticator, &invitation.token)
         .await
         .ok();
@@ -236,7 +236,7 @@ async fn expired_and_revoked_invitations_redeem_nothing() {
         .expect(StatusCode::NOT_FOUND, "not_found");
 
     let expiring = invite(&alice, org).await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     // A ceremony started while the invitation was open is refused once it
     // expired.
     let options: Value = sign_up_options(&harness, &expiring.token).await.ok();

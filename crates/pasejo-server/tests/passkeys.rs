@@ -31,7 +31,7 @@ async fn start() -> Harness {
 
 async fn device_grant_signs_up_and_in(algorithm: Algorithm) {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, algorithm);
+    let mut authenticator = Authenticator::new(&harness.url, algorithm);
     let alice = harness.passkey_client(&mut authenticator, "Alice").await;
     let me: Me = alice.get("/v1/me").await.ok();
     assert_eq!(me.name, "Alice");
@@ -117,7 +117,7 @@ async fn the_passkey_page_runs_one_same_origin_module_under_the_console_policy()
 #[tokio::test]
 async fn the_app_flow_returns_a_code_after_a_passkey_sign_in() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     harness.passkey_client(&mut authenticator, "Alice").await;
     let verifier = b64(&random::<32>());
     let challenge = b64(&sha256(verifier.as_bytes()));
@@ -183,7 +183,7 @@ async fn console_exchange(harness: &Harness, cookie: &str, key: &SigningKey) -> 
 #[tokio::test]
 async fn the_console_exchange_follows_a_passkey_sign_up() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
     let flow = harness
         .passkey_flow(&format!("{}/auth/web/start", harness.url))
         .await;
@@ -223,20 +223,20 @@ async fn the_console_exchange_follows_a_passkey_sign_up() {
 #[tokio::test]
 async fn sign_ins_from_another_origin_or_relying_party_are_refused() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     harness.passkey_client(&mut authenticator, "Alice").await;
     authenticator.origin = "http://evil.test".into();
     harness
         .passkey_sign_in(&mut authenticator, None)
         .await
         .expect(StatusCode::UNAUTHORIZED, "unauthorized");
-    let mut stranger = Authenticator::new(&harness, Algorithm::Es256);
+    let mut stranger = Authenticator::new(&harness.url, Algorithm::Es256);
     stranger.origin = "http://evil.test".into();
     let reply = harness
         .passkey_sign_up(&mut stranger, None, "Mallory")
         .await;
     reply.expect(StatusCode::UNAUTHORIZED, "unauthorized");
-    let mut elsewhere = Authenticator::new(&harness, Algorithm::Es256);
+    let mut elsewhere = Authenticator::new(&harness.url, Algorithm::Es256);
     elsewhere.rp_id = Some("evil.test".into());
     harness
         .passkey_sign_up(&mut elsewhere, None, "Mallory")
@@ -247,13 +247,13 @@ async fn sign_ins_from_another_origin_or_relying_party_are_refused() {
 #[tokio::test]
 async fn passkeys_without_user_verification_are_refused() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     authenticator.uv = false;
     harness
         .passkey_sign_up(&mut authenticator, None, "Alice")
         .await
         .expect(StatusCode::UNAUTHORIZED, "unauthorized");
-    let mut verified = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut verified = Authenticator::new(&harness.url, Algorithm::EdDsa);
     harness
         .passkey_sign_up(&mut verified, None, "Bob")
         .await
@@ -268,7 +268,7 @@ async fn passkeys_without_user_verification_are_refused() {
 #[tokio::test]
 async fn an_answered_challenge_cannot_be_replayed() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
     harness
         .passkey_sign_up(&mut authenticator, None, "Alice")
         .await
@@ -292,7 +292,7 @@ async fn an_answered_challenge_cannot_be_replayed() {
 #[tokio::test]
 async fn ceremonies_expire_with_the_servers_clock() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
     harness
         .passkey_sign_up(&mut authenticator, None, "Alice")
         .await
@@ -316,8 +316,8 @@ async fn ceremonies_expire_with_the_servers_clock() {
 #[tokio::test]
 async fn a_passkey_naming_another_account_is_refused() {
     let harness = start().await;
-    let mut alice = Authenticator::new(&harness, Algorithm::Es256);
-    let mut bob = Authenticator::new(&harness, Algorithm::Es256);
+    let mut alice = Authenticator::new(&harness.url, Algorithm::Es256);
+    let mut bob = Authenticator::new(&harness.url, Algorithm::Es256);
     harness
         .passkey_sign_up(&mut alice, None, "Alice")
         .await
@@ -348,7 +348,7 @@ async fn ceremony_tokens_work_for_their_own_step_only() {
         .passkey_post("/auth/passkey/sign-in/options", &json!({}), &[])
         .await
         .ok();
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let sign_up: Value = harness
         .passkey_post(
             "/auth/passkey/sign-up/options",
@@ -424,7 +424,7 @@ async fn sign_up(harness: &Harness, authenticator: &mut Authenticator) -> (Id, V
 #[tokio::test]
 async fn a_recovery_code_signs_in_once_and_requires_a_new_passkey() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let (user, codes) = sign_up(&harness, &mut authenticator).await;
     authenticator.forget();
     let key = key();
@@ -503,7 +503,7 @@ async fn a_recovery_code_signs_in_once_and_requires_a_new_passkey() {
 #[tokio::test]
 async fn an_account_adds_a_second_passkey_and_replaces_its_recovery_codes() {
     let harness = start().await;
-    let mut phone = Authenticator::new(&harness, Algorithm::Es256);
+    let mut phone = Authenticator::new(&harness.url, Algorithm::Es256);
     let (user, old_codes) = sign_up(&harness, &mut phone).await;
     let signed_in = harness.passkey_sign_in(&mut phone, None).await;
     let cookies = signed_in.cookies();
@@ -517,7 +517,7 @@ async fn an_account_adds_a_second_passkey_and_replaces_its_recovery_codes() {
         .as_array()
         .map_or(0, Vec::len);
     assert_eq!(excluded, 1, "{options}");
-    let mut key_fob = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut key_fob = Authenticator::new(&harness.url, Algorithm::EdDsa);
     key_fob.counts = true;
     let credential = key_fob.create(&options["options"]);
     let added: Value = harness
@@ -607,7 +607,7 @@ async fn a_server_with_both_methods_hands_a_passkey_flow_to_the_identity_provide
 #[tokio::test]
 async fn suspended_accounts_cannot_sign_in_with_a_passkey() {
     let harness = start().await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let (user, _) = sign_up(&harness, &mut authenticator).await;
     pasejo_server::users::set_active(&harness.state, user, false)
         .await

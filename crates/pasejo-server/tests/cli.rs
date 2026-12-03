@@ -393,7 +393,7 @@ async fn server_login_registers_the_device_and_status_shows_the_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_login_signs_up_and_in_with_a_passkey() {
     let harness = Harness::start_with(common::passkeys::options()).await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::EdDsa);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
     let alice = Installation::new(&harness);
     for _ in 0..2 {
         let authenticator = &mut authenticator;

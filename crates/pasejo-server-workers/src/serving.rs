@@ -483,6 +483,7 @@ fn report_unrecorded(error: &ApiError) {
     let _ = error;
 }
 
+pub mod pages;
 mod sign_in;
 #[cfg(test)]
 mod tests;

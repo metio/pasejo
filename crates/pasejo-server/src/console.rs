@@ -15,13 +15,7 @@ use rust_embed::RustEmbed;
 #[exclude = "package.json"]
 struct Assets;
 
-/// The console's content security policy.
-///
-/// `'wasm-unsafe-eval'` lets the console compile its own WebAssembly module
-/// (`js/xwing.wasm`, the ML-KEM half of its X-Wing device key); it allows
-/// neither `eval` nor inline script, and `'self'` still limits where modules
-/// come from.
-pub const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+pub use pasejo_server_core::pages::CONSOLE_CSP;
 
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next() {

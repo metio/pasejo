@@ -33,7 +33,13 @@ use axum::response::{IntoResponse, Response};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random};
+use pasejo_server_core::api::passkeys::verify_sign_in;
 use pasejo_server_core::flows::FLOW_LIFETIME;
+use pasejo_server_core::pages::Mode;
+use pasejo_server_core::pages::passkey_attributes;
+use pasejo_server_core::passkeys::page::{
+    AccountView, Finished, Options, OptionsView, PasskeyView, Step,
+};
 use pasejo_server_core::passkeys::{
     self as rules, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME, Ceremony,
     CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash, recovery_codes,
@@ -41,7 +47,7 @@ use pasejo_server_core::passkeys::{
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 use pasejo_server_core::storage::{AccountStorage, AppReturn, NewUser, SignInFlow};
 use pasejo_server_core::users::PASSKEY;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::flows::{self, Completion, Next, cookie, limit, parse};
@@ -59,27 +65,6 @@ fn party(state: &AppState) -> ApiResult<&RelyingParty> {
         .passkeys
         .as_ref()
         .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "passkeys are not enabled"))
-}
-
-/// What a passkey page offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Signs in to continue a browser flow, offering sign-up when allowed.
-    SignIn,
-    /// Creates an account.
-    SignUp,
-    /// Signs in to manage the account's passkeys and recovery codes.
-    Account,
-}
-
-impl Mode {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::SignIn => "sign-in",
-            Self::SignUp => "sign-up",
-            Self::Account => "account",
-        }
-    }
 }
 
 /// Whether the server lets someone create an account here, with an
@@ -115,21 +100,14 @@ fn render_invited(
     flow: Option<&str>,
     invitation: Option<&str>,
 ) -> Response {
-    let mut attributes = vec![
-        ("data-mode", mode.label().to_owned()),
-        (
-            "data-sign-up",
-            sign_up_open(state, invitation.is_some()).to_string(),
-        ),
-    ];
+    let mut attributes = passkey_attributes(mode, sign_up_open(state, invitation.is_some()), flow);
     if let Some(invitation) = invitation {
         attributes.push(("data-invitation", invitation.to_owned()));
     }
-    if let Some(flow) = flow {
-        attributes.push(("data-flow", flow.to_owned()));
-        if state.oidc.is_some() {
-            attributes.push(("data-oidc", format!("/auth/oidc?flow={flow}")));
-        }
+    if let Some(flow) = flow
+        && state.oidc.is_some()
+    {
+        attributes.push(("data-oidc", format!("/auth/oidc?flow={flow}")));
     }
     module_page(&attributes)
 }
@@ -211,64 +189,6 @@ async fn live_flow(state: &AppState, flow: Option<&str>) -> ApiResult<Option<Sig
         return Err(ApiError::bad_request("the sign-in took too long"));
     }
     Ok(Some(flow))
-}
-
-/// Options for `navigator.credentials` and the sealed ceremony that
-/// verifies their answer.
-#[derive(Debug, Serialize)]
-pub struct Options {
-    pub options: Value,
-    pub token: String,
-}
-
-/// Where a page continues after a ceremony.
-#[derive(Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Step {
-    /// Shows the device grant's decision.
-    Approve {
-        name: String,
-        label: String,
-        fingerprint: String,
-        approval: String,
-    },
-    /// Navigates to `location`.
-    Redirect { location: String },
-    /// Shows the account: its name, passkeys and unspent recovery codes.
-    Account(AccountView),
-    /// Registers a new passkey before anything else, after a recovery
-    /// code signed the account in.
-    NewPasskey(Box<OptionsView>),
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct OptionsView {
-    pub options: Value,
-    pub token: String,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct AccountView {
-    pub name: String,
-    pub passkeys: Vec<PasskeyView>,
-    pub recovery_codes_left: u64,
-}
-
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct PasskeyView {
-    pub label: String,
-    pub created: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_used: Option<u64>,
-}
-
-/// The answer to a finished ceremony.
-#[derive(Debug, Serialize)]
-pub struct Finished {
-    /// The recovery codes, shown once, after a sign-up or a replacement.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery_codes: Option<Vec<String>>,
-    pub next: Step,
 }
 
 /// An app that runs the ceremony itself as a native WebAuthn client
@@ -532,22 +452,7 @@ pub async fn sign_in(
     let server_state = ceremony.state(CeremonyKind::SignIn, now)?;
     let assertion = Assertion::parse(&credential_bytes(&request)?)?;
     let credential_id = assertion.credential_id();
-    let refused = |message: &str| ApiError::unauthorized(message.to_owned());
-    let result = async {
-        let stored = state
-            .db
-            .passkey(&credential_id)
-            .await?
-            .ok_or_else(|| refused("the passkey is unknown"))?;
-        let changed = rules::finish_assertion(party, &server_state, &assertion, &stored, now)?;
-        spend(&state, &assertion.challenge()?).await?;
-        state
-            .db
-            .record_passkey_use(&credential_id, changed.as_deref(), now)
-            .await?;
-        Ok::<_, ApiError>(stored.user)
-    }
-    .await;
+    let result = verify_sign_in(&state.db, party, &server_state, &assertion, now).await;
     let user = match result {
         Ok(user) => user,
         Err(error) => {

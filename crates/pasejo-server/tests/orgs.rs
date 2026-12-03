@@ -216,7 +216,7 @@ async fn an_operator_grant_lets_a_passkey_account_found_an_organization() {
     options.extra.push_str("[orgs]\ncreation = \"nobody\"\n");
     let harness = Harness::start_with(options).await;
     let mut authenticator =
-        common::passkeys::Authenticator::new(&harness, common::passkeys::Algorithm::EdDsa);
+        common::passkeys::Authenticator::new(&harness.url, common::passkeys::Algorithm::EdDsa);
     let ada = Member::new(harness.passkey_client(&mut authenticator, "Ada").await);
     let account = ada.user();
     let me: Me = ada.client.get("/v1/me").await.ok();

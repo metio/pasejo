@@ -35,6 +35,7 @@ pub mod maintenance;
 pub mod net;
 pub mod org_webhook;
 pub mod orgs;
+pub mod pages;
 pub mod paper;
 pub mod passkeys;
 pub mod plans;
@@ -42,6 +43,8 @@ pub mod policy;
 pub mod reviews;
 pub mod storage;
 pub mod stores;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod time;
 pub mod users;
 pub mod webhook;
