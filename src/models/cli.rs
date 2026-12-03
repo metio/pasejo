@@ -253,6 +253,8 @@ pub enum OrgCommands {
     /// List the organization's devices and pending enrollments
     Devices(OrgSelectionArgs),
 
+    /// Write the organization's signed archive for `pasejo-server import`
+    Export(OrgExportArgs),
     /// Manage the invitations people join the organization through
     Invitation {
         #[command(subcommand)]
@@ -652,6 +654,20 @@ pub enum OrgRecoveryCommands {
 pub struct OrgRecoverySetArgs {
     /// The age recipient
     pub recipient: String,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct OrgExportArgs {
+    /// The file receiving the archive
+    #[arg(long, value_hint = FilePath)]
+    pub output: PathBuf,
+
+    /// Replace the file when it exists
+    #[arg(long)]
+    pub force: bool,
 
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,

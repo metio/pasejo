@@ -455,6 +455,12 @@ remote-device-keys-changed = 此设备在组织 '{ $org }' 中的存储密钥现
 remote-recovery-recipient-label = 恢复接收者
 error-remote-purge-classic-devices = 存储 '{ $store_name }' 仍为经典接收者包装其密钥：{ $devices }。在清除此存储之前，这些设备需用 'pasejo server keys' 更换密钥，或组织用 'pasejo org settings --pq-wrappings true' 要求后量子包装。
 error-remote-classic-recipient = 组织要求后量子包装：请使用后量子接收者（age1pq1...、age1tagpq1...）。
+error-org-export-output-exists = { $path } 已存在。传入 --force 以替换它。
+error-org-export-admin-only = 只有组织 { $org } 的管理员才能导出它。
+error-org-export-download-failed = 从服务器读取归档失败。
+error-org-export-not-an-archive = 服务器返回的内容不是 pasejo 组织归档。
+error-org-export-key-mismatch = 归档中的服务器密钥与为 { $url } 固定的密钥不同。
+org-exported = 已将组织 { $org } 导出到 { $path }。'pasejo-server import' 需要下面打印的源密钥。
 
 ## Remote administration
 error-remote-emergency-unregistered = 紧急登录需要已在 { $url } 注册的设备。

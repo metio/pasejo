@@ -455,6 +455,12 @@ remote-device-keys-changed = 組織 '{ $org }' におけるこのデバイスの
 remote-recovery-recipient-label = 復旧用の受信者
 error-remote-purge-classic-devices = ストア '{ $store_name }' はまだ従来型の受信者のために鍵をラップしています: { $devices }。ストアを消去する前に、それらのデバイスが 'pasejo server keys' で鍵を変更するか、組織が 'pasejo org settings --pq-wrappings true' でポスト量子ラッピングを必須にしてください。
 error-remote-classic-recipient = 組織はポスト量子ラッピングを必須としています。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使用してください。
+error-org-export-output-exists = { $path } は既に存在します。置き換えるには --force を指定してください。
+error-org-export-admin-only = 組織 { $org } をエクスポートできるのは管理者だけです。
+error-org-export-download-failed = サーバーからアーカイブを読み取れませんでした。
+error-org-export-not-an-archive = サーバーの応答は pasejo の組織アーカイブではありません。
+error-org-export-key-mismatch = アーカイブには { $url } に固定されたものとは異なるサーバー鍵が記載されています。
+org-exported = 組織 { $org } を { $path } にエクスポートしました。'pasejo-server import' には下に表示されるソース鍵が必要です。
 
 ## Remote administration
 error-remote-emergency-unregistered = 緊急サインインには { $url } に登録済みのデバイスが必要です。

@@ -455,6 +455,12 @@ remote-device-keys-changed = This device's store keys in the organization '{ $or
 remote-recovery-recipient-label = the recovery recipient
 error-remote-purge-classic-devices = The store '{ $store_name }' still wraps its keys for classic recipients: { $devices }. Those devices change their keys with 'pasejo server keys', or the organization requires post-quantum wrappings with 'pasejo org settings --pq-wrappings true', before the store can be purged.
 error-remote-classic-recipient = The organization requires post-quantum wrappings: use a post-quantum recipient (age1pq1..., age1tagpq1...).
+error-org-export-output-exists = { $path } exists. Pass --force to replace it.
+error-org-export-admin-only = Only an admin of the organization { $org } can export it.
+error-org-export-download-failed = Reading the archive from the server failed.
+error-org-export-not-an-archive = The server answered something that is not a pasejo organization archive.
+error-org-export-key-mismatch = The archive names a server key other than the one pinned for { $url }.
+org-exported = Exported the organization { $org } to { $path }. 'pasejo-server import' needs the source key printed below.
 
 ## Remote administration
 error-remote-emergency-unregistered = Emergency sign-in needs a device that is already registered at { $url }.

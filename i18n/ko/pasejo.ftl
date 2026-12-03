@@ -455,6 +455,12 @@ remote-device-keys-changed = 조직 '{ $org }'에서 이 장치의 저장소 키
 remote-recovery-recipient-label = 복구 수신자
 error-remote-purge-classic-devices = 저장소 '{ $store_name }'은(는) 아직 기존 방식의 수신자를 위해 키를 래핑합니다: { $devices }. 저장소를 정리하기 전에 해당 장치가 'pasejo server keys'로 키를 변경하거나, 조직이 'pasejo org settings --pq-wrappings true'로 포스트 양자 래핑을 요구해야 합니다.
 error-remote-classic-recipient = 조직이 포스트 양자 래핑을 요구합니다. 포스트 양자 수신자(age1pq1..., age1tagpq1...)를 사용하세요.
+error-org-export-output-exists = { $path }이(가) 이미 있습니다. 바꾸려면 --force를 지정하세요.
+error-org-export-admin-only = 조직 { $org }은(는) 관리자만 내보낼 수 있습니다.
+error-org-export-download-failed = 서버에서 아카이브를 읽지 못했습니다.
+error-org-export-not-an-archive = 서버가 pasejo 조직 아카이브가 아닌 응답을 보냈습니다.
+error-org-export-key-mismatch = 아카이브에 { $url }에 고정된 것과 다른 서버 키가 적혀 있습니다.
+org-exported = 조직 { $org }을(를) { $path }(으)로 내보냈습니다. 'pasejo-server import'에는 아래에 출력된 원본 키가 필요합니다.
 
 ## Remote administration
 error-remote-emergency-unregistered = 긴급 로그인에는 { $url }에 이미 등록된 기기가 필요합니다.

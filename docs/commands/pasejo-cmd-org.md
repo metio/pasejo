@@ -14,6 +14,7 @@ Commands:
   cosign          Co-sign a change proposed by another admin
   create          Create an organization with this device as its founding device
   devices         List the organization's devices and pending enrollments
+  export          Write the organization's signed archive for `pasejo-server import`
   invitation      Manage the invitations people join the organization through
   join            Join an organization, or check whether this device was approved
   policy          Show and change the organization's policies
@@ -143,6 +144,19 @@ A paper device lets an admin approve a new device of their own after losing ever
 After losing your devices, sign in on the new device as usual, through the identity provider or a passkey, and run `org join` there; it prints the device's identifier and fingerprint. On any computer, `org paper-device approve --key FILE DEVICE --fingerprint FINGERPRINT` then signs in with the paper key, approves that device and wraps the keys of your stores for it. `org paper-device revoke --key FILE DEVICE` revokes a lost device.
 
 A paper device signs in by signing a one-time challenge from the server. Its session lasts 15 minutes and reaches only the membership log, the pending enrollments of its own user and the key wrappings of its own user's devices. It approves only devices its own user enrolled through a normal sign-in, revokes only its own user's devices and makes no other change; every pasejo client refuses a log entry that breaks these rules. Revoke a paper device with `org revoke DEVICE` like any other device, for instance once you have used it, and create a new one.
+
+## Moving to another server
+
+`org export --output FILE` is for admins. It downloads the organization's archive, which its server signs, and writes it to `FILE` with mode `0600`. The archive holds the membership log, every store with its encrypted objects and key wrappings, the audit chain, access reviews, SCIM users and groups, and the user records of members. Values stay encrypted to the members' devices, so the file reveals no secret, but it does name every store's members and the organization's audit history. pasejo refuses to replace an existing file unless `--force` is given, and writes nothing when the download breaks off.
+
+pasejo prints the server's checkpoint key, as pinned at your first sign-in, on standard output. When the server's key is hybrid, pasejo also checks that the archive names the ML-DSA-65 key pinned for the server. The operator of the new server passes it to the import, which refuses an archive that key did not sign:
+
+```sh
+key=$(pasejo org export --output acme.json)
+pasejo-server import acme.json --source-key "$key"
+```
+
+The server records every export, and every refused one, as `org.export` in the organization's audit log.
 
 ## Stores
 

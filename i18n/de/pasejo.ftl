@@ -455,6 +455,12 @@ remote-device-keys-changed = Die Speicherschlüssel dieses Geräts in der Organi
 remote-recovery-recipient-label = der Wiederherstellungsempfänger
 error-remote-purge-classic-devices = Der Speicher '{ $store_name }' verpackt seine Schlüssel noch für klassische Empfänger: { $devices }. Diese Geräte ändern ihre Schlüssel mit 'pasejo server keys', oder die Organisation verlangt mit 'pasejo org settings --pq-wrappings true' Post-Quanten-Verpackungen, bevor der Speicher bereinigt werden kann.
 error-remote-classic-recipient = Die Organisation verlangt Post-Quanten-Verpackungen: Verwende einen Post-Quanten-Empfänger (age1pq1..., age1tagpq1...).
+error-org-export-output-exists = { $path } existiert. Übergeben Sie --force, um die Datei zu ersetzen.
+error-org-export-admin-only = Nur ein Admin der Organisation { $org } kann sie exportieren.
+error-org-export-download-failed = Das Archiv konnte nicht vom Server gelesen werden.
+error-org-export-not-an-archive = Der Server hat etwas geantwortet, das kein pasejo-Organisationsarchiv ist.
+error-org-export-key-mismatch = Das Archiv nennt einen anderen Serverschlüssel als den für { $url } gespeicherten.
+org-exported = Organisation { $org } nach { $path } exportiert. 'pasejo-server import' benötigt den unten ausgegebenen Quellschlüssel.
 
 ## Remote administration
 error-remote-emergency-unregistered = Die Notfall-Anmeldung braucht ein Gerät, das bereits bei { $url } registriert ist.
