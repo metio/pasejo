@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: 0BSD
 
 use std::cell::LazyCell;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,9 +104,9 @@ fn usable_files(identity_files: Vec<PathBuf>, ignore_missing_identities: bool) -
                     if content.contains("AGE-PLUGIN-YUBIKEY-") {
                         // A YubiKey identity file is only usable if the device
                         // it names is currently plugged in — keep it when the
-                        // plugin's `--identity` output echoes one of its
-                        // device tags, otherwise skip it so a locked/absent
-                        // key doesn't block decryption with the others.
+                        // plugin's `--identity` output lists that device's
+                        // serial, otherwise skip it so the plugin does not ask
+                        // to insert an absent key before trying the others.
                         let connected = (*age_plugin_yubikey_output)
                             .as_ref()
                             .is_ok_and(|output| file_has_matching_device(&content, output));
@@ -149,26 +150,44 @@ pub fn is_passphrase_protected(path: &Path) -> bool {
         )
 }
 
-/// The device-identifying suffix of an `AGE-PLUGIN-YUBIKEY-…` identity line:
-/// its final `-`-separated segment, which the plugin's `--identity` output
-/// echoes for a connected device. `None` for any line that is not a yubikey
-/// identity line.
-fn yubikey_device_tag(line: &str) -> Option<&str> {
-    if line.starts_with("AGE-PLUGIN-YUBIKEY-") {
-        line.rsplit('-').next()
-    } else {
-        None
+/// The human-readable part of `age-plugin-yubikey`'s identity stubs.
+const YUBIKEY_STUB_PREFIX: &str = "AGE-PLUGIN-YUBIKEY-";
+
+/// The serial number of the YubiKey an `AGE-PLUGIN-YUBIKEY-1…` identity line
+/// names. `None` for any line that is not such a stub.
+///
+/// The stub's payload starts with the serial as four little-endian bytes and
+/// the PIV slot as one byte. What follows binds the stub to the slot's key
+/// and differs between plugin versions: 0.5.0 writes a four-byte tag, while
+/// 0.6.0 writes a versioned binding for its typed identities and prints that
+/// longer form for every identity it lists, including those an earlier
+/// version generated. Only the serial and slot are therefore the same in a
+/// stub file and in the plugin's `--identity` output for the same key.
+fn yubikey_stub_serial(line: &str) -> Option<u32> {
+    let line = line.trim();
+    if !line
+        .get(..YUBIKEY_STUB_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(YUBIKEY_STUB_PREFIX))
+    {
+        return None;
     }
+    let (hrp, bytes) = bech32::decode(line).ok()?;
+    if !hrp.as_str().eq_ignore_ascii_case(YUBIKEY_STUB_PREFIX) || bytes.len() < 5 {
+        return None;
+    }
+    Some(u32::from_le_bytes(bytes[..4].try_into().ok()?))
 }
 
-/// Whether any `AGE-PLUGIN-YUBIKEY-…` line in `content` names a device tag
-/// present in the plugin's `--identity` `output` — i.e. the yubikey backing
-/// this identity file is currently connected.
+/// Whether any `AGE-PLUGIN-YUBIKEY-1…` line in `content` names a YubiKey
+/// whose serial the plugin's `--identity` `output` lists, i.e. the YubiKey
+/// backing this identity file is plugged in. `--identity` lists only the
+/// identities of connected YubiKeys.
 fn file_has_matching_device(content: &str, output: &str) -> bool {
+    let connected: HashSet<u32> = output.lines().filter_map(yubikey_stub_serial).collect();
     content
         .lines()
-        .filter_map(yubikey_device_tag)
-        .any(|tag| output.contains(tag))
+        .filter_map(yubikey_stub_serial)
+        .any(|serial| connected.contains(&serial))
 }
 
 /// Find an executable by name on `PATH`. Replacement for `which::which`
@@ -388,40 +407,135 @@ mod tests {
         assert!(!is_passphrase_protected(&temp.path().join("missing")));
     }
 
+    /// An `AGE-PLUGIN-YUBIKEY-1…` stub for `serial` and `slot`, followed by
+    /// `binding`, encoded the way the plugin writes it.
+    fn stub(serial: u32, slot: u8, binding: &[u8]) -> String {
+        let mut bytes = serial.to_le_bytes().to_vec();
+        bytes.push(slot);
+        bytes.extend_from_slice(binding);
+        let hrp = bech32::Hrp::parse(YUBIKEY_STUB_PREFIX).unwrap();
+        bech32::encode::<bech32::Bech32>(hrp, &bytes)
+            .unwrap()
+            .to_uppercase()
+    }
+
+    /// The binding of an age-plugin-yubikey 0.5.0 stub: a four-byte tag.
+    const LEGACY: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+
+    /// The binding 0.6.0 writes for a `p256tag` identity: version 1 and a
+    /// 32-byte digest.
+    fn typed() -> Vec<u8> {
+        let mut binding = vec![1];
+        binding.extend_from_slice(&[0x5a; 32]);
+        binding
+    }
+
+    /// The binding 0.6.0 writes for a `mlkem768p256tag` identity: version 2,
+    /// a 32-byte digest and the four-byte P-256 tag.
+    fn hybrid() -> Vec<u8> {
+        let mut binding = vec![2];
+        binding.extend_from_slice(&[0xa5; 32]);
+        binding.extend_from_slice(&LEGACY);
+        binding
+    }
+
+    /// `--identity` output of the shape the plugin prints for one identity.
+    fn listing(serial: u32, slot: u8, stub: &str) -> String {
+        format!(
+            "#       Serial: {serial}, Slot: {slot}\n#         Name: present\n#    Recipient: age1tag1qexample\n{stub}\n\n"
+        )
+    }
+
     #[test]
-    fn yubikey_device_tag_extracts_the_final_segment() {
+    fn yubikey_stub_serial_reads_every_binding() {
         assert_eq!(
-            yubikey_device_tag("AGE-PLUGIN-YUBIKEY-ABC123"),
-            Some("ABC123")
+            yubikey_stub_serial(&stub(20_681_708, 0x82, &LEGACY)),
+            Some(20_681_708)
+        );
+        assert_eq!(
+            yubikey_stub_serial(&stub(20_681_708, 0x82, &typed())),
+            Some(20_681_708)
+        );
+        assert_eq!(
+            yubikey_stub_serial(&stub(20_681_708, 0x82, &hybrid())),
+            Some(20_681_708)
         );
     }
 
     #[test]
-    fn yubikey_device_tag_ignores_non_yubikey_lines() {
-        assert_eq!(yubikey_device_tag("AGE-SECRET-KEY-1XYZ"), None);
-        assert_eq!(yubikey_device_tag("# a comment"), None);
-        assert_eq!(yubikey_device_tag(""), None);
+    fn yubikey_stub_serial_accepts_lower_case_and_surrounding_whitespace() {
+        let line = format!("  {}\r", stub(7, 0x82, &LEGACY).to_lowercase());
+        assert_eq!(yubikey_stub_serial(&line), Some(7));
     }
 
     #[test]
-    fn file_has_matching_device_is_true_when_output_echoes_a_tag() {
-        let content = "# created by age-plugin-yubikey\nAGE-PLUGIN-YUBIKEY-ABC123\n";
+    fn yubikey_stub_serial_ignores_other_lines() {
+        assert_eq!(yubikey_stub_serial("AGE-SECRET-KEY-1XYZ"), None);
+        assert_eq!(yubikey_stub_serial("# Serial: 20681708, Slot: 1"), None);
+        assert_eq!(yubikey_stub_serial(""), None);
+        assert_eq!(yubikey_stub_serial("AGE-PLUGIN-YUBIKEY-ABC123"), None);
+    }
+
+    #[test]
+    fn yubikey_stub_serial_rejects_a_bad_checksum_or_a_short_payload() {
+        let mut corrupted = stub(7, 0x82, &LEGACY);
+        let last = corrupted.pop().unwrap();
+        corrupted.push(if last == 'Q' { 'P' } else { 'Q' });
+        assert_eq!(yubikey_stub_serial(&corrupted), None);
+        let hrp = bech32::Hrp::parse(YUBIKEY_STUB_PREFIX).unwrap();
+        let short = bech32::encode::<bech32::Bech32>(hrp, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(yubikey_stub_serial(&short), None);
+    }
+
+    #[test]
+    fn a_legacy_stub_matches_the_listing_of_either_plugin_version() {
+        let content = format!(
+            "# created by age-plugin-yubikey\n{}\n",
+            stub(42, 0x82, &LEGACY)
+        );
         assert!(file_has_matching_device(
-            content,
-            "Serial 12345678 (slot ABC123)"
+            &content,
+            &listing(42, 1, &stub(42, 0x82, &LEGACY))
+        ));
+        assert!(file_has_matching_device(
+            &content,
+            &listing(42, 1, &stub(42, 0x82, &typed()))
         ));
     }
 
     #[test]
-    fn file_has_matching_device_is_false_when_no_tag_matches_or_output_is_empty() {
-        let content = "AGE-PLUGIN-YUBIKEY-ABC123\n";
-        assert!(!file_has_matching_device(content, "Serial DEF456"));
-        assert!(!file_has_matching_device(content, ""));
+    fn a_typed_stub_matches_the_listing_of_its_yubikey() {
+        let content = stub(42, 0x83, &hybrid());
+        let output =
+            listing(42, 1, &stub(42, 0x82, &LEGACY)) + &listing(42, 2, &stub(42, 0x83, &hybrid()));
+        assert!(file_has_matching_device(&content, &output));
+    }
+
+    #[test]
+    fn a_stub_of_another_yubikey_does_not_match() {
+        let content = stub(42, 0x82, &LEGACY);
+        assert!(!file_has_matching_device(
+            &content,
+            &listing(43, 1, &stub(43, 0x82, &LEGACY))
+        ));
+        assert!(!file_has_matching_device(&content, ""));
+    }
+
+    #[test]
+    fn the_serial_in_a_listing_comment_does_not_count_as_a_connected_yubikey() {
+        let content = stub(42, 0x82, &LEGACY);
+        assert!(!file_has_matching_device(
+            &content,
+            "#       Serial: 42, Slot: 1\n"
+        ));
     }
 
     #[test]
     fn file_has_matching_device_is_false_for_content_without_a_yubikey_line() {
-        assert!(!file_has_matching_device("age1abc\n", "ABC123"));
+        assert!(!file_has_matching_device(
+            "age1abc\n",
+            &listing(42, 1, &stub(42, 0x82, &LEGACY))
+        ));
     }
 
     #[cfg(unix)]
