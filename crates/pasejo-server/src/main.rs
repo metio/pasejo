@@ -16,7 +16,7 @@ use pasejo_server::clock::Clock;
 use pasejo_server::config::Config;
 use pasejo_server::db::Db;
 use pasejo_server::state::{AppState, load_keys};
-use pasejo_server::{app, founding, import, time};
+use pasejo_server::{app, founding, import, time, tls};
 
 /// Syncs pasejo remote stores, manages organizations and audits access.
 #[derive(Parser)]
@@ -146,10 +146,10 @@ async fn serve(state: AppState) -> anyhow::Result<()> {
     tracing::info!(%listen, tls = tls.is_some(), "serving");
     match tls {
         Some(tls) => {
-            let rustls =
-                axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.certificate, &tls.key)
-                    .await
-                    .context("cannot load the TLS certificate and key")?;
+            let rustls = axum_server::tls_rustls::RustlsConfig::from_config(
+                tls::server_config(&tls.certificate, &tls.key)
+                    .context("cannot load the TLS certificate and key")?,
+            );
             axum_server::bind_rustls(listen, rustls)
                 .handle(handle)
                 .serve(router)
@@ -290,6 +290,7 @@ fn main() -> ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
+    tls::install_default();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

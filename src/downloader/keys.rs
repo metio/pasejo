@@ -69,6 +69,7 @@ pub fn download_public_key(
     // the `key-download-timeout-seconds` config option.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .tls_config(pasejo_client::tls::config(&[]))
         .build()
         .into();
     let mut response = match agent.get(url).call() {

@@ -52,6 +52,7 @@ fn agent() -> ureq::Agent {
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
         .max_redirects(0)
+        .tls_config(pasejo_client::tls::config(&[]))
         .build()
         .into()
 }

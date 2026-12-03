@@ -325,7 +325,7 @@ impl AppState {
         keys: ServerKeys,
         clock: Arc<Clock>,
     ) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = crate::tls::http_client()?
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;

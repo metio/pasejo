@@ -195,7 +195,11 @@ mod tests {
                 "use": "sig",
             }]});
             std::fs::write(&file, set.to_string()).unwrap();
-            let cache = JwksCache::new(None, Some(file), reqwest::Client::new());
+            let cache = JwksCache::new(
+                None,
+                Some(file),
+                crate::tls::http_client().unwrap().build().unwrap(),
+            );
             Self {
                 key,
                 cache,

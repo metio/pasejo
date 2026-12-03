@@ -58,7 +58,10 @@ async fn the_metrics_listener_counts_requests_refusals_and_commits() {
     let address = listener.local_addr().unwrap();
     let router = pasejo_server::app::metrics_router(harness.state.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let response = reqwest::get(format!("http://{address}/metrics"))
+    let response = harness
+        .http
+        .get(format!("http://{address}/metrics"))
+        .send()
         .await
         .unwrap();
     assert_eq!(

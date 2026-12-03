@@ -296,7 +296,8 @@ async fn a_server_refuses_to_start_with_an_operator_policy_it_cannot_parse() {
 fn declaring(client: &Client, user_agent: &str) -> Client {
     Client {
         url: client.url.clone(),
-        http: reqwest::Client::builder()
+        http: pasejo_server::tls::http_client()
+            .unwrap()
             .user_agent(user_agent)
             .build()
             .unwrap(),
@@ -473,7 +474,8 @@ fn from_address(client: &Client, address: &str) -> Client {
     headers.insert("x-forwarded-for", address.parse().unwrap());
     Client {
         url: client.url.clone(),
-        http: reqwest::Client::builder()
+        http: pasejo_server::tls::http_client()
+            .unwrap()
             .default_headers(headers)
             .build()
             .unwrap(),
@@ -620,7 +622,8 @@ async fn a_sign_in_is_refused_where_no_organization_of_the_person_allows_it() {
     let forwarding = |address: &str| {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-forwarded-for", address.parse().unwrap());
-        reqwest::Client::builder()
+        pasejo_server::tls::http_client()
+            .unwrap()
             .redirect(reqwest::redirect::Policy::none())
             .default_headers(headers)
             .build()
