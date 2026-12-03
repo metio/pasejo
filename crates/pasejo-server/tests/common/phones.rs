@@ -188,7 +188,11 @@ pub fn approve(alice: &Laptop, log: &mut OrgLog, phone: &Phone) {
             .unwrap();
         alice
             .client
-            .run_actions(log, &alice.identities(), &[0; 32])
+            .run_actions(
+                log,
+                &alice.identities(),
+                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+            )
             .unwrap();
     });
 }

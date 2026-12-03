@@ -37,6 +37,7 @@ impl Member {
         let key = SigningKey::generate(&mut OsRng);
         Self {
             record: DeviceRecord {
+                ml_dsa_key: None,
                 id: Id::random(),
                 user: Id::random(),
                 kind: DeviceKind::Age,
@@ -298,6 +299,7 @@ fn browser_devices_read_names_but_never_secrets() {
     let (private, public) = hpke_keypair();
     let browser_key = SigningKey::generate(&mut OsRng);
     let browser = DeviceRecord {
+        ml_dsa_key: None,
         id: Id::random(),
         user: alice.record.user,
         kind: DeviceKind::Hpke,

@@ -112,10 +112,12 @@ mod tests {
         });
         let device = Id::random();
         let first = Signature {
+            ml_dsa: None,
             device,
             signature: Fixed([1; 64]),
         };
         let second = Signature {
+            ml_dsa: None,
             device,
             signature: Fixed([2; 64]),
         };

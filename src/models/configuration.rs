@@ -226,6 +226,11 @@ pub struct ServerRegistration {
     /// The server's checkpoint key, pinned at the first sign-in
     pub checkpoint_key: String,
 
+    /// The ML-DSA-65 half of the server's checkpoint key, pinned once the
+    /// pinned Ed25519 half endorsed it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_ml_dsa_key: Option<String>,
+
     /// A file holding a workload token, read again whenever the session
     /// has expired
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -288,6 +293,40 @@ pub struct OrgRegistration {
     pub id: String,
     pub name: String,
     pub genesis: String,
+
+    /// The entry from which the organization requires hybrid signatures,
+    /// as `<sequence number>:<hash>`. Its hash commits to every earlier
+    /// entry, so the classic signatures before it need no trust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+}
+
+impl OrgRegistration {
+    /// The registration of `log`'s organization, pinning its genesis and,
+    /// once it requires hybrid signatures, its anchor.
+    #[must_use]
+    pub fn for_log(id: &str, name: &str, log: &pasejo_protocol::log::OrgLog) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            genesis: pasejo_protocol::encoding::b64(&log.genesis_hash().0),
+            anchor: anchor_text(log),
+        }
+    }
+
+    /// The pinned anchor, if any.
+    #[must_use]
+    pub fn anchor_pin(&self) -> Option<(u64, String)> {
+        let (seq, hash) = self.anchor.as_deref()?.split_once(':')?;
+        Some((seq.parse().ok()?, hash.to_owned()))
+    }
+}
+
+/// `log`'s anchor as [`OrgRegistration::anchor`] spells it.
+#[must_use]
+pub fn anchor_text(log: &pasejo_protocol::log::OrgLog) -> Option<String> {
+    log.anchor()
+        .map(|(seq, hash)| format!("{seq}:{}", pasejo_protocol::encoding::b64(&hash.0)))
 }
 
 /// A store on a server.

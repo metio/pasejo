@@ -193,6 +193,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             label: args.label.clone().unwrap_or_else(default_label),
             recipient,
             checkpoint_key: String::new(),
+            checkpoint_ml_dsa_key: None,
             workload_token,
             workload_token_command,
             orgs: Vec::new(),
@@ -209,6 +210,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     } else if registration.checkpoint_key != key {
         anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url));
     }
+    pin_checkpoint_ml_dsa_key(registration, &info, &url)?;
     if let Some(source) = registration.workload_token_source()? {
         remote.workload_login(source)?;
     } else {
@@ -217,6 +219,35 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     let me = remote.client.me().localized()?;
     configuration.save_configuration()?;
     i18n::remote_logged_in(&url, &me.email);
+    Ok(())
+}
+
+/// Pins the ML-DSA-65 half of the server's checkpoint key once the pinned
+/// Ed25519 half endorsed it, and refuses a server whose endorsed half
+/// differs from the pinned one or that no longer offers one.
+///
+/// # Errors
+///
+/// Fails when the endorsement does not verify or the half changed.
+pub fn pin_checkpoint_ml_dsa_key(
+    registration: &mut ServerRegistration,
+    info: &pasejo_protocol::api::ServerInfo,
+    url: &str,
+) -> Result<()> {
+    let offered = match &info.checkpoint_endorsement {
+        Some(endorsement) => Some(
+            endorsement
+                .verify(&info.checkpoint_key.0)
+                .map_err(|_| anyhow::anyhow!(i18n::error_remote_checkpoint_key_changed(url)))?,
+        ),
+        None => None,
+    };
+    let offered = offered.and_then(|keys| keys.ml_dsa).map(|key| b64(&key.0));
+    match (&registration.checkpoint_ml_dsa_key, offered) {
+        (None, offered) => registration.checkpoint_ml_dsa_key = offered,
+        (Some(pinned), Some(offered)) if *pinned == offered => {}
+        (Some(_), _) => anyhow::bail!(i18n::error_remote_checkpoint_key_changed(url)),
+    }
     Ok(())
 }
 
@@ -235,6 +266,7 @@ fn emergency_login(configuration: &Configuration, url: &str) -> Result<()> {
     if server.checkpoint_key != b64(&info.checkpoint_key.0) {
         anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url));
     }
+    pin_checkpoint_ml_dsa_key(&mut server.clone(), &info, &url)?;
     let session = remote.client.emergency_login().localized()?;
     remote.files.save_session(&session)?;
     let me = remote.client.me().localized()?;
@@ -311,11 +343,10 @@ fn status(configuration: &Configuration) -> Result<()> {
             if session.is_some() { "yes" } else { "no" },
         );
         for org in &server.orgs {
-            i18n::remote_status_org(
-                &org.name,
-                &org.id,
-                &org_fingerprint(&parse_hash(&org.genesis)?),
-            );
+            let pinned = org
+                .anchor_pin()
+                .map_or_else(|| org.genesis.clone(), |(_, hash)| hash);
+            i18n::remote_status_org(&org.name, &org.id, &org_fingerprint(&parse_hash(&pinned)?));
         }
     }
     Ok(())

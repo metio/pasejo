@@ -99,11 +99,21 @@ async fn checkpoints_are_signed_by_the_server_key() {
         .await
         .unwrap();
     let log = alice.log(org).await;
+    let keys = info
+        .checkpoint_endorsement
+        .as_ref()
+        .unwrap()
+        .verify(&info.checkpoint_key.0)
+        .unwrap();
     for entry in &listed.checkpoints {
-        let payload = entry
-            .checkpoint
-            .verify_server(&info.checkpoint_key.0)
-            .unwrap();
+        let payload = entry.checkpoint.verify_server_keys(&keys).unwrap();
+        // The Ed25519 half alone is no classic signature.
+        assert!(
+            entry
+                .checkpoint
+                .verify_server(&info.checkpoint_key.0)
+                .is_err()
+        );
         assert_eq!(payload.org, Some(org));
         assert_eq!(payload.seq, entry.seq);
         assert_eq!(
@@ -111,7 +121,12 @@ async fn checkpoints_are_signed_by_the_server_key() {
             events[usize::try_from(entry.seq).unwrap() - 1].hash
         );
         assert!(log.seq_of(&payload.log_head.unwrap()).is_some());
-        assert!(entry.checkpoint.verify_server(&[9; 32]).is_err());
+        assert!(
+            entry
+                .checkpoint
+                .verify_server_keys(&pasejo_protocol::envelope::PublicKeys::classic([9; 32]))
+                .is_err()
+        );
     }
     // Paging after a sequence number.
     let after: Checkpoints = alice
@@ -147,7 +162,7 @@ async fn idle_chains_get_an_hourly_checkpoint() {
         .unwrap();
     let payload = server[0]
         .1
-        .verify_server(&harness.state.keys.checkpoint.verifying_key().to_bytes())
+        .verify_server_keys(&harness.state.keys.checkpoint.public())
         .unwrap();
     assert_eq!(payload.org, None);
     assert_eq!(payload.log_head, None);
@@ -167,6 +182,7 @@ async fn devices_co_sign_checkpoints() {
         .ok();
     let first = &listed.checkpoints[0];
     let signature = Signature {
+        ml_dsa: None,
         device: alice.record.id,
         signature: Fixed(sign(
             Context::Checkpoint,
@@ -194,6 +210,7 @@ async fn devices_co_sign_checkpoints() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
     let wrong = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(
             Context::Checkpoint,
@@ -206,6 +223,7 @@ async fn devices_co_sign_checkpoints() {
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
     let other_context = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(
             Context::LogEntry,
@@ -227,6 +245,7 @@ async fn devices_co_sign_checkpoints() {
             &format!("/v1/orgs/{org}/audit/checkpoints/9999/cosign"),
             &Cosign {
                 signature: Signature {
+                    ml_dsa: None,
                     device: bob.record.id,
                     signature: Fixed([0; 64]),
                 },
@@ -436,7 +455,7 @@ async fn pruning_keeps_the_chain_verifiable_from_a_checkpoint() {
         .unwrap();
     let (seq, checkpoint) = &checkpoints[0];
     let payload = checkpoint
-        .verify_server(&harness.state.keys.checkpoint.verifying_key().to_bytes())
+        .verify_server_keys(&harness.state.keys.checkpoint.public())
         .unwrap();
     assert_eq!(after[0].seq, seq + 1);
     verify_chain(payload.hash, seq + 1, &after).unwrap();

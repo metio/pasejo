@@ -635,3 +635,7 @@ transfer-one-time-password-moved = Moved one-time password '{ $source_path }' fr
 transfer-target-readers = Store '{ $target_store }' has other readers than store '{ $source_store }': { $readers }
 error-transfer-same-store-file = Stores '{ $source_store }' and '{ $target_store }' use the same file '{ $path }'. Copy within one store by leaving out --to-store.
 error-transfer-source-kept = Wrote '{ $target_path }' to store '{ $target_store }', but could not remove '{ $source_path }' from store '{ $source_store }': the entry now exists in both stores.
+error-remote-anchor-mismatch = The membership log of organization { $org } does not hold the entry pinned when it began requiring hybrid signatures. The server may be showing a different organization; ask an admin before continuing.
+error-remote-classic-devices = These devices still sign with Ed25519 alone: { $devices }. Run `pasejo org upgrade-key` on each of them, or revoke them, first.
+remote-anchor-pinned = Organization { $name } now requires hybrid signatures; pinned the entry from which it does.
+remote-device-key-upgraded = This device now signs with Ed25519 and ML-DSA-65. Its new fingerprint is { $fingerprint }.

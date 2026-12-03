@@ -635,3 +635,7 @@ transfer-one-time-password-moved = Password monouso '{ $source_path }' spostata 
 transfer-target-readers = L'archivio '{ $target_store }' ha lettori diversi dall'archivio '{ $source_store }': { $readers }
 error-transfer-same-store-file = Gli archivi '{ $source_store }' e '{ $target_store }' usano lo stesso file '{ $path }'. Copiare all'interno di un archivio omettendo --to-store.
 error-transfer-source-kept = '{ $target_path }' è stato scritto nell'archivio '{ $target_store }', ma non è stato possibile rimuovere '{ $source_path }' dall'archivio '{ $source_store }': la voce ora esiste in entrambi gli archivi.
+error-remote-anchor-mismatch = Il registro dei membri dell'organizzazione { $org } non contiene la voce fissata quando ha iniziato a richiedere firme ibride. Il server potrebbe mostrare un'altra organizzazione; chiedi a un amministratore prima di continuare.
+error-remote-classic-devices = Questi dispositivi firmano ancora solo con Ed25519: { $devices }. Esegui prima `pasejo org upgrade-key` su ciascuno di essi, oppure revocali.
+remote-anchor-pinned = L'organizzazione { $name } ora richiede firme ibride; la voce da cui lo fa è stata fissata.
+remote-device-key-upgraded = Questo dispositivo ora firma con Ed25519 e ML-DSA-65. La sua nuova impronta è { $fingerprint }.

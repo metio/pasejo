@@ -4,8 +4,8 @@
 //! Sessions and `token/v1` claims.
 
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::Fixed;
-use pasejo_protocol::envelope::{Context, Envelope, TokenClaim, verify};
+use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, TokenClaim, verify_signature};
 use pasejo_protocol::request::MAX_SKEW_MILLIS;
 use pasejo_protocol::{Id, Millis};
 
@@ -65,6 +65,9 @@ pub struct Session {
     pub token_hash: Vec<u8>,
     pub user: Option<Id>,
     pub signing_key: Fixed<32>,
+    /// The ML-DSA-65 half of a hybrid device's key; with one, the session
+    /// takes only hybrid request proofs.
+    pub ml_dsa_key: Option<Bytes>,
     pub kind: SessionKind,
     pub expires: Millis,
 }
@@ -75,6 +78,7 @@ pub struct SessionRecord {
     pub token_hash: Vec<u8>,
     pub user: Option<Id>,
     pub signing_key: Fixed<32>,
+    pub ml_dsa_key: Option<Bytes>,
     pub kind: SessionKind,
     pub expires: Millis,
     pub revoked: bool,
@@ -101,9 +105,32 @@ impl SessionRecord {
             token_hash: self.token_hash,
             user: self.user,
             signing_key: self.signing_key,
+            ml_dsa_key: self.ml_dsa_key,
             kind: self.kind,
             expires: self.expires,
         })
+    }
+}
+
+impl Session {
+    /// The keys request proofs must be signed with.
+    #[must_use]
+    pub fn keys(&self) -> PublicKeys {
+        PublicKeys {
+            ed25519: self.signing_key,
+            ml_dsa: self.ml_dsa_key.clone(),
+        }
+    }
+
+    /// Whether the session speaks for `device`: same Ed25519 key, and the
+    /// same ML-DSA key when the device is hybrid. A classic session never
+    /// speaks for a hybrid device, so breaking Ed25519 alone does not
+    /// impersonate one; a hybrid session speaks for the classic record of
+    /// its device, which is how the device adds its ML-DSA key to the log.
+    #[must_use]
+    pub fn speaks_for(&self, device: &pasejo_protocol::device::DeviceRecord) -> bool {
+        device.signing_key == self.signing_key
+            && (device.ml_dsa_key.is_none() || device.ml_dsa_key == self.ml_dsa_key)
     }
 }
 
@@ -126,11 +153,15 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
         .signatures
         .first()
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidProof, "unsigned claim"))?;
-    verify(
+    if let Some(key) = &claim.ml_dsa_key {
+        pasejo_protocol::hybrid::check_public_key(&key.0)
+            .map_err(|_| ApiError::bad_request("invalid ML-DSA key"))?;
+    }
+    verify_signature(
         Context::Token,
         &envelope.payload.0,
-        &claim.signing_key.0,
-        &signature.signature.0,
+        &claim.keys(),
+        signature,
     )
     .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
     if claim.purpose != purpose {
@@ -158,6 +189,7 @@ mod tests {
         Envelope::seal(
             Context::Token,
             &TokenClaim {
+                ml_dsa_key: None,
                 purpose: purpose.to_owned(),
                 value: "code".to_owned(),
                 signing_key: Fixed(key.verifying_key().to_bytes()),
@@ -171,6 +203,7 @@ mod tests {
 
     fn record() -> SessionRecord {
         SessionRecord {
+            ml_dsa_key: None,
             token_hash: vec![1; 32],
             user: Some(Id::random()),
             signing_key: Fixed([2; 32]),

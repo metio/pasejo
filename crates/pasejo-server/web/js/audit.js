@@ -6,7 +6,7 @@
 // devices.
 
 import { concat, fromUtf8, sha256, unb64, utf8, b64, unb64Fixed } from "./encoding.js";
-import { Context, sign, verify } from "./envelope.js";
+import { Context, sign, verify, verifyWith } from "./envelope.js";
 import { ProtocolError } from "./log.js";
 
 /** The hash of an event, as the server computes it. */
@@ -51,22 +51,58 @@ export async function verifyChain(start, firstSeq, events) {
   return previous;
 }
 
-/** Verifies a checkpoint's server signature and returns its payload. */
+function asKeys(key) {
+  return key instanceof Uint8Array ? { ed25519: key } : key;
+}
+
+const optionalBytes = (value) => (value === undefined || value === null ? undefined : unb64(value));
+
+/**
+ * The server keys {ed25519, mlDsa} once the server's Ed25519 checkpoint key
+ * `pinned` endorsed the ML-DSA-65 key `endorsement` names, or the pinned
+ * key alone without an endorsement.
+ */
+export async function endorsedKeys(pinned, endorsement) {
+  if (!endorsement) {
+    return { ed25519: pinned };
+  }
+  const mlDsa = unb64(endorsement.ml_dsa_key);
+  const signature = unb64Fixed(endorsement.signature, 64, "signature");
+  if (!(await verify(Context.CheckpointKey, mlDsa, pinned, signature))) {
+    throw new ProtocolError("the server's ML-DSA checkpoint key is not endorsed by the pinned key");
+  }
+  return { ed25519: pinned, mlDsa };
+}
+
+/**
+ * Verifies a checkpoint's server signature and returns its payload. A
+ * hybrid checkpoint verifies under both server keys; a classic one, which
+ * the server signed before it had an ML-DSA key, under the Ed25519 key.
+ */
 export async function verifyCheckpoint(checkpoint, serverKey) {
+  const keys = asKeys(serverKey);
   const payload = unb64(checkpoint.payload);
   const signature = unb64Fixed(checkpoint.server_signature, 64, "signature");
-  if (!(await verify(Context.Checkpoint, payload, serverKey, signature))) {
+  const mlDsa = optionalBytes(checkpoint.server_ml_dsa);
+  const using = mlDsa ? keys : { ed25519: keys.ed25519 };
+  if (!(await verifyWith(Context.Checkpoint, payload, using, signature, mlDsa))) {
     throw new ProtocolError("the checkpoint is not signed by the server");
   }
   return JSON.parse(fromUtf8(payload));
 }
 
-/** Whether `device` co-signed the checkpoint with `key`. */
+/** Whether `device` co-signed the checkpoint with `key` (bytes or keys). */
 export async function verifyCosignature(checkpoint, device, key) {
   const found = checkpoint.cosignatures.find((signature) => signature.device === device);
   return (
     found !== undefined &&
-    (await verify(Context.Checkpoint, unb64(checkpoint.payload), key, unb64Fixed(found.signature, 64, "signature")))
+    (await verifyWith(
+      Context.Checkpoint,
+      unb64(checkpoint.payload),
+      asKeys(key),
+      unb64Fixed(found.signature, 64, "signature"),
+      optionalBytes(found.ml_dsa),
+    ))
   );
 }
 
@@ -84,7 +120,13 @@ export async function cosign(checkpoint, device, privateKey) {
 export async function verifyTrail({ checkpoints: entries, events, serverKey, check, cosigner }) {
   const checkpoints = new Map();
   let cosignatures = 0;
+  let seenHybrid = false;
   for (const entry of entries) {
+    const hybrid = entry.checkpoint.server_ml_dsa !== undefined && entry.checkpoint.server_ml_dsa !== null;
+    if (seenHybrid && !hybrid) {
+      throw new ProtocolError(`checkpoint ${entry.seq} is classic after a hybrid one`);
+    }
+    seenHybrid ||= hybrid;
     const payload = await verifyCheckpoint(entry.checkpoint, serverKey);
     check(entry.seq, payload);
     for (const signature of entry.checkpoint.cosignatures) {

@@ -63,6 +63,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
 
     let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
     let browser = DeviceRecord {
+        ml_dsa_key: None,
         id: Id::random(),
         user: alice.user(),
         kind: DeviceKind::Hpke,
@@ -190,6 +191,7 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
     .unwrap();
     let public = xwing.public_key();
     let browser = DeviceRecord {
+        ml_dsa_key: None,
         id: Id::random(),
         user: alice.user(),
         kind: DeviceKind::Hpke,

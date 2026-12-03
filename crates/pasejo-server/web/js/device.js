@@ -4,6 +4,7 @@
 // Device records, their fingerprints and the text rules the log applies.
 
 import { EncodingError, concat, hex, isId, sha256, unb64, unb64Fixed, utf8 } from "./encoding.js";
+import { MLDSA_PUBLIC_LEN } from "./xwing.js";
 
 export const MAX_LABEL_LEN = 200;
 export const MAX_RECIPIENT_LEN = 2048;
@@ -96,6 +97,22 @@ export function validRecord(record) {
 }
 
 /** Parses a device record from its JSON form. */
+function optionalMlDsaKey(value) {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const key = unb64(value);
+  if (key.length !== MLDSA_PUBLIC_LEN) {
+    throw new EncodingError("ML-DSA-65 public key");
+  }
+  return key;
+}
+
+/** The keys a device's signatures verify under: hybrid with an ML-DSA half. */
+export function recordKeys(record) {
+  return { ed25519: record.signingKey, mlDsa: record.mlDsaKey };
+}
+
 export function parseRecord(value) {
   if (typeof value !== "object" || value === null) {
     throw new EncodingError("device record");
@@ -113,6 +130,7 @@ export function parseRecord(value) {
     kind,
     recipient,
     signingKey: unb64Fixed(signingKey, 32, "signing key"),
+    mlDsaKey: optionalMlDsaKey(value.ml_dsa_key),
     label,
     protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
     attestation: parseAttestation(value.attestation),
@@ -146,14 +164,18 @@ function groups(hash) {
   return text.match(/.{8}/g).join(" ");
 }
 
-/** The fingerprint people compare before approving a device. */
-export async function fingerprint(kind, recipient, signingKey) {
+/**
+ * The fingerprint people compare before approving a device; a hybrid
+ * device's ML-DSA key follows a zero byte.
+ */
+export async function fingerprint(kind, recipient, signingKey, mlDsaKey) {
   const zero = new Uint8Array([0]);
-  return groups(await sha256(concat(utf8(kind), zero, utf8(recipient), zero, signingKey)));
+  const hybrid = mlDsaKey === undefined ? [] : [zero, mlDsaKey];
+  return groups(await sha256(concat(utf8(kind), zero, utf8(recipient), zero, signingKey, ...hybrid)));
 }
 
 export function recordFingerprint(record) {
-  return fingerprint(record.kind, record.recipient, record.signingKey);
+  return fingerprint(record.kind, record.recipient, record.signingKey, record.mlDsaKey);
 }
 
 /** The fingerprint of an organization: its genesis hash, grouped. */

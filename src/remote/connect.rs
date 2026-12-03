@@ -146,7 +146,7 @@ impl Remote {
         let files = DeviceFiles::new(id)?;
         let device = DeviceIdentity {
             id,
-            signer: std::sync::Arc::new(files.signing_key()?),
+            signer: files.signer()?,
             kind: DeviceKind::Age,
             recipient: server.recipient.clone(),
             label: server.label.clone(),
@@ -223,8 +223,38 @@ impl Remote {
             .and_then(|entries| OrgLog::replay(entries).ok())
             .filter(|log| log.genesis_hash() == pinned);
         let log = self.client.fetch_log(id, known, Some(pinned)).localized()?;
+        if let Some((seq, hash)) = org.anchor_pin() {
+            log.check_pin(seq, &parse_hash(&hash)?)
+                .map_err(|_| anyhow::anyhow!(i18n::error_remote_anchor_mismatch(&org.id)))?;
+        } else if log.anchor().is_some() {
+            record_anchor(&self.server.url, org, &log);
+        }
         self.files.save_log(id, &log)?;
         Ok(log)
+    }
+}
+
+/// Pins the anchor of an organization this device already belongs to the
+/// first time its log shows one. The device verified the entries before
+/// the anchor when they arrived, so the anchor adds no trust in them. A
+/// configuration that cannot be saved leaves the anchor unpinned, and the
+/// next command tries again.
+fn record_anchor(url: &str, org: &OrgRegistration, log: &OrgLog) {
+    let Ok(mut configuration) = Configuration::load_configuration() else {
+        return;
+    };
+    let Some(registered) = configuration
+        .servers
+        .iter_mut()
+        .filter(|server| server.url == url)
+        .flat_map(|server| server.orgs.iter_mut())
+        .find(|registered| registered.id == org.id)
+    else {
+        return;
+    };
+    registered.anchor = crate::models::configuration::anchor_text(log);
+    if configuration.save_configuration().is_ok() {
+        i18n::remote_anchor_pinned(&org.name);
     }
 }
 
@@ -305,6 +335,7 @@ mod tests {
                     id: (*id).into(),
                     name: (*name).into(),
                     genesis: String::new(),
+                    anchor: None,
                 })
                 .collect(),
             ..ServerRegistration::default()

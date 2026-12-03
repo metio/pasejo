@@ -79,6 +79,7 @@ fn the_committed_vectors_verify() {
     verify_hpke(&vectors["hpke"]);
     verify_xwing(&vectors["xwing"]);
     verify_fingerprints(&vectors["fingerprints"]);
+    verify_hybrid(&vectors["hybrid"]);
     verify_attestation(&vectors["attestation"]);
 }
 
@@ -505,6 +506,7 @@ impl Dev {
         };
         Self {
             record: DeviceRecord {
+                ml_dsa_key: None,
                 id: Id([seed; 16]),
                 user,
                 kind,
@@ -980,6 +982,7 @@ fn signatures_scenario() -> Value {
     swapped.signatures.insert(
         0,
         Signature {
+            ml_dsa: None,
             device: member.id(),
             signature: Fixed(sign(Context::LogEntry, &swapped.payload.0, &member.key)),
         },
@@ -2075,6 +2078,7 @@ fn store() -> Value {
     let (hpke_private, hpke_public) = hpke_keypair();
     let browser_key = SigningKey::from_bytes(&[21; 32]);
     let browser = DeviceRecord {
+        ml_dsa_key: None,
         id: Id([21; 16]),
         user: admin.user(),
         kind: DeviceKind::Hpke,
@@ -2321,9 +2325,11 @@ fn audit() -> Value {
     };
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let checkpoint = Checkpoint {
+        server_ml_dsa: None,
         payload: Bytes(payload_bytes.clone()),
         server_signature: Fixed(sign(Context::Checkpoint, &payload_bytes, &server)),
         cosignatures: vec![Signature {
+            ml_dsa: None,
             device: founder.id(),
             signature: Fixed(sign(Context::Checkpoint, &payload_bytes, &founder.key)),
         }],
@@ -2545,6 +2551,7 @@ fn request() -> Value {
 fn claim() -> Value {
     let key = SigningKey::from_bytes(&[21; 32]);
     let claim = TokenClaim {
+        ml_dsa_key: None,
         purpose: "web".into(),
         value: String::new(),
         signing_key: Fixed(key.verifying_key().to_bytes()),
@@ -2818,6 +2825,146 @@ fn fingerprints() -> Value {
     })
 }
 
+/// A deterministic hybrid signature: Ed25519 and the deterministic variant
+/// of ML-DSA-65 (all-zero `rnd`) over the composite message.
+fn hybrid_signature(
+    context: Context,
+    payload: &[u8],
+    device: Id,
+    ed25519: &SigningKey,
+    ml_dsa: &pasejo_protocol::hybrid::MlDsaKey,
+) -> Signature {
+    use ed25519_dalek::Signer as _;
+
+    let message = context.hybrid_message(payload);
+    Signature {
+        device,
+        signature: Fixed(ed25519.sign(&message).to_bytes()),
+        ml_dsa: Some(pasejo_protocol::encoding::Bytes(
+            ml_dsa.sign_with(&message, &[0; 32]),
+        )),
+    }
+}
+
+/// A hybrid genesis, the same genesis with its ML-DSA half stripped, a
+/// hybrid device's fingerprint, and a hybrid checkpoint with the
+/// endorsement of the server's ML-DSA key.
+fn hybrid_vectors() -> Value {
+    use pasejo_protocol::checkpoint::KeyEndorsement;
+    use pasejo_protocol::encoding::Bytes;
+    use pasejo_protocol::hybrid::MlDsaKey;
+
+    let mut founder = founder();
+    let ml_dsa = MlDsaKey::from_seed(&[0x41; 32]);
+    founder.record.ml_dsa_key = Some(Bytes(ml_dsa.public_key()));
+    let classic = genesis(
+        Id([0x0e; 16]),
+        "Hybrid",
+        founder.record.clone(),
+        Settings::default(),
+        1_000,
+        &founder.key,
+    )
+    .unwrap();
+    let signature = hybrid_signature(
+        Context::LogEntry,
+        &classic.payload.0,
+        founder.id(),
+        &founder.key,
+        &ml_dsa,
+    );
+    let hybrid = Envelope {
+        payload: classic.payload.clone(),
+        signatures: vec![signature.clone()],
+    };
+    let stripped = Envelope {
+        payload: classic.payload,
+        signatures: vec![Signature {
+            ml_dsa: None,
+            ..signature
+        }],
+    };
+    let log = OrgLog::genesis(hybrid.clone()).unwrap();
+
+    let server = SigningKey::from_bytes(&[0x51; 32]);
+    let server_ml_dsa = MlDsaKey::from_seed(&[0x52; 32]);
+    let endorsement = KeyEndorsement::sign(&server_ml_dsa.public_key(), &server);
+    let payload = serde_json::to_vec(&CheckpointPayload {
+        org: None,
+        seq: 1,
+        hash: Hash([0x61; 32]),
+        time: 1_000,
+        log_head: None,
+    })
+    .unwrap();
+    let server_signature = hybrid_signature(
+        Context::Checkpoint,
+        &payload,
+        Id([0; 16]),
+        &server,
+        &server_ml_dsa,
+    );
+    let checkpoint = Checkpoint {
+        payload: Bytes(payload),
+        server_signature: server_signature.signature,
+        server_ml_dsa: server_signature.ml_dsa,
+        cosignatures: vec![hybrid_signature(
+            Context::Checkpoint,
+            &serde_json::to_vec(&CheckpointPayload {
+                org: None,
+                seq: 1,
+                hash: Hash([0x61; 32]),
+                time: 1_000,
+                log_head: None,
+            })
+            .unwrap(),
+            founder.id(),
+            &founder.key,
+            &ml_dsa,
+        )],
+    };
+    json!({
+        "genesis": hybrid,
+        "stripped": stripped,
+        "anchor": log.anchor().map(|(seq, hash)| json!({ "seq": seq, "hash": hash })),
+        "device": founder.record,
+        "fingerprint": founder.record.fingerprint(),
+        "server_key": b64(&server.verifying_key().to_bytes()),
+        "endorsement": endorsement,
+        "checkpoint": checkpoint,
+    })
+}
+
+fn verify_hybrid(vectors: &Value) {
+    use pasejo_protocol::checkpoint::KeyEndorsement;
+
+    let log = OrgLog::genesis(envelope(&vectors["genesis"])).unwrap();
+    let (seq, hash) = log.anchor().unwrap();
+    assert_eq!(seq, vectors["anchor"]["seq"].as_u64().unwrap());
+    assert_eq!(
+        hash,
+        serde_json::from_value(vectors["anchor"]["hash"].clone()).unwrap()
+    );
+    assert_eq!(
+        OrgLog::genesis(envelope(&vectors["stripped"])).unwrap_err(),
+        Rejection::BadSignature
+    );
+    let device: DeviceRecord = serde_json::from_value(vectors["device"].clone()).unwrap();
+    assert_eq!(
+        device.fingerprint(),
+        vectors["fingerprint"].as_str().unwrap()
+    );
+    let endorsement: KeyEndorsement =
+        serde_json::from_value(vectors["endorsement"].clone()).unwrap();
+    let keys = endorsement.verify(&key32(&vectors["server_key"])).unwrap();
+    let checkpoint: Checkpoint = serde_json::from_value(vectors["checkpoint"].clone()).unwrap();
+    checkpoint.verify_server_keys(&keys).unwrap();
+    assert!(checkpoint.verify_server(&keys.ed25519.0).is_err());
+    checkpoint
+        .verify_cosignature_keys(device.id, &device.keys())
+        .unwrap();
+}
+
 fn generate() -> Value {
     json!({
         "scenarios": [
@@ -2846,6 +2993,7 @@ fn generate() -> Value {
         "hpke": hpke_vectors(),
         "xwing": xwing_vectors(),
         "fingerprints": fingerprints(),
+        "hybrid": hybrid_vectors(),
         "attestation": attestation_vectors(),
     })
 }
@@ -2871,6 +3019,7 @@ fn attestation_vectors() -> Value {
         let signing = SigningKey::from_bytes(&[seed; 32]);
         let agreement = [seed.wrapping_add(100); 32];
         DeviceRecord {
+            ml_dsa_key: None,
             id: Id([seed; 16]),
             user: Id([1; 16]),
             kind: DeviceKind::Age,

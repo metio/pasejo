@@ -5,6 +5,7 @@
 // Ed25519 signatures under a context label.
 
 import { EncodingError, b64, concat, fromUtf8, isId, sha256, unb64, unb64Fixed, utf8 } from "./encoding.js";
+import { verifyMlDsa } from "./xwing.js";
 
 export const Context = Object.freeze({
   LogEntry: "log-entry/v1",
@@ -13,7 +14,24 @@ export const Context = Object.freeze({
   Token: "token/v1",
   Checkpoint: "checkpoint/v1",
   TreeHead: "tree-head/v1",
+  CheckpointKey: "checkpoint-key/v1",
 });
+
+// RFC 10073, id-MLDSA65-Ed25519-SHA512: the prefix and label of the
+// composite message representative.
+const COMPOSITE_PREFIX = utf8("CompositeAlgorithmSignatures2025");
+const COMPOSITE_LABEL = utf8("COMPSIG-MLDSA65-Ed25519-SHA512");
+
+/**
+ * The message representative both halves of a hybrid signature cover:
+ * Prefix || Label || len(ctx) || ctx || SHA-512(payload), with
+ * ctx = `pasejo:<label>` (RFC 10073, section 2.2).
+ */
+export async function hybridMessage(context, payload) {
+  const ctx = utf8(`pasejo:${context}`);
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-512", payload));
+  return concat(COMPOSITE_PREFIX, COMPOSITE_LABEL, new Uint8Array([ctx.length]), ctx, digest);
+}
 
 /**
  * The bytes a signature covers: `pasejo:<label>\0` and the SHA-256 of the
@@ -66,6 +84,30 @@ function canonicalScalar(scalar) {
 
 /** Whether `signature` by `key` covers `payload` under `context`. */
 export async function verify(context, payload, key, signature) {
+  return verifyEd25519(key, signature, await message(context, payload));
+}
+
+/**
+ * Whether a signature covers `payload` for `keys` ({ed25519, mlDsa}): a
+ * classic Ed25519 signature for keys without an ML-DSA half, both halves
+ * over the composite message for keys with one. A hybrid key never accepts
+ * a classic signature, and the reverse.
+ */
+export async function verifyWith(context, payload, keys, signature, mlDsaSignature) {
+  if (!keys.mlDsa) {
+    return !mlDsaSignature && verify(context, payload, keys.ed25519, signature);
+  }
+  if (!mlDsaSignature) {
+    return false;
+  }
+  const representative = await hybridMessage(context, payload);
+  return (
+    (await verifyMlDsa(keys.mlDsa, representative, mlDsaSignature)) &&
+    verifyEd25519(keys.ed25519, signature, representative)
+  );
+}
+
+async function verifyEd25519(key, signature, bytes) {
   if (key.length !== 32 || signature.length !== 64) {
     return false;
   }
@@ -87,7 +129,7 @@ export async function verify(context, payload, key, signature) {
       { name: "Ed25519" },
       publicKey,
       signature,
-      await message(context, payload),
+      bytes,
     );
   } catch {
     return false;
@@ -115,6 +157,9 @@ export function parseEnvelope(value) {
       return {
         device: signature.device,
         signature: unb64Fixed(signature.signature, 64, "signature"),
+        ...(signature.ml_dsa === undefined || signature.ml_dsa === null
+          ? {}
+          : { mlDsa: unb64(signature.ml_dsa) }),
       };
     }),
   };
@@ -126,6 +171,7 @@ export function envelopeJson(envelope) {
     signatures: envelope.signatures.map((signature) => ({
       device: signature.device,
       signature: b64(signature.signature),
+      ...(signature.mlDsa === undefined ? {} : { ml_dsa: b64(signature.mlDsa) }),
     })),
   };
 }
@@ -162,5 +208,8 @@ export function open(envelope) {
 /** Verifies the signature of `device`, which must be among the signers. */
 export async function verifyBy(envelope, context, device, key) {
   const found = envelope.signatures.find((signature) => signature.device === device);
-  return found !== undefined && (await verify(context, envelope.payload, key, found.signature));
+  const keys = key instanceof Uint8Array ? { ed25519: key } : key;
+  return (
+    found !== undefined && (await verifyWith(context, envelope.payload, keys, found.signature, found.mlDsa))
+  );
 }

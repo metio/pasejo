@@ -11,7 +11,8 @@ use pasejo_client::Error;
 use pasejo_client::actions::Outcome;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
 use pasejo_protocol::device::org_fingerprint;
-use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::encoding::{Bytes, Fixed, unb64};
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::log::{Approval, Body, OrgLog, Principal, RoleChange, Settings};
 use pasejo_protocol::policy::Action as PolicyAction;
 use pasejo_protocol::{Id, Millis};
@@ -58,6 +59,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
             OrgReviewCommands::List(args) => reviews(configuration, args.org.as_deref()),
             OrgReviewCommands::Open(args) => open_review(configuration, args),
         },
+        OrgCommands::RequireHybrid(args) => require_hybrid(configuration, args.org.as_deref()),
         OrgCommands::Revoke(args) => revoke(configuration, args),
         OrgCommands::Role(args) => role(configuration, args),
         OrgCommands::ScimToken { command } => scim_token(configuration, command),
@@ -68,6 +70,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
             crate::commands::remote_stores::list(configuration, args.org.as_deref())
         }
         OrgCommands::Team { command } => team(configuration, command),
+        OrgCommands::UpgradeKey(args) => upgrade_key(configuration, args.org.as_deref()),
     }
 }
 
@@ -99,20 +102,39 @@ impl OrgContext {
         self.log.state().org
     }
 
-    /// The server's checkpoint key pinned at the first sign-in.
+    /// The server's checkpoint key pinned at the first sign-in, with its
+    /// ML-DSA-65 half: the pinned one, or the one the server offers with an
+    /// endorsement by the pinned Ed25519 half.
     ///
     /// # Errors
     ///
-    /// Fails when the pinned key is malformed.
-    pub fn server_key(&self) -> Result<[u8; 32]> {
-        unb64(&self.remote.server.checkpoint_key)
+    /// Fails when the pinned key is malformed or the endorsement does not
+    /// verify.
+    pub fn server_key(&self) -> Result<PublicKeys> {
+        let server = &self.remote.server;
+        let ed25519: [u8; 32] = unb64(&server.checkpoint_key)
             .ok()
             .and_then(|bytes| bytes.try_into().ok())
             .ok_or_else(|| {
-                anyhow::anyhow!(i18n::error_remote_invalid_id(
-                    &self.remote.server.checkpoint_key
-                ))
+                anyhow::anyhow!(i18n::error_remote_invalid_id(&server.checkpoint_key))
+            })?;
+        let mut pinned = server.clone();
+        if pinned.checkpoint_ml_dsa_key.is_none() {
+            let info = self.remote.client.server_info().localized()?;
+            crate::commands::server::pin_checkpoint_ml_dsa_key(&mut pinned, &info, &server.url)?;
+        }
+        let ml_dsa = pinned
+            .checkpoint_ml_dsa_key
+            .map(|text| {
+                unb64(&text)
+                    .map(Bytes)
+                    .map_err(|_| anyhow::anyhow!(i18n::error_remote_invalid_id(&text)))
             })
+            .transpose()?;
+        Ok(PublicKeys {
+            ed25519: Fixed(ed25519),
+            ml_dsa,
+        })
     }
 
     /// Appends `body`, or proposes it when it needs a second admin.
@@ -309,18 +331,80 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         .iter_mut()
         .find(|registered| registered.url == server_url)
     {
-        registration.orgs.push(OrgRegistration {
-            id: id.to_string(),
-            name: args.name.clone(),
-            genesis: b64(&log.genesis_hash().0),
-        });
+        registration
+            .orgs
+            .push(OrgRegistration::for_log(&id.to_string(), &args.name, &log));
     }
     configuration.save_configuration()?;
     i18n::remote_org_created(
         &args.name,
         &id.to_string(),
-        &org_fingerprint(&log.genesis_hash()),
+        &org_fingerprint(&log.fingerprint_hash()),
     );
+    Ok(())
+}
+
+/// Records `org.hybrid`: from that entry on, every signer must be hybrid.
+/// The entry's hash becomes the anchor joining members compare.
+fn require_hybrid(configuration: &Configuration, org: Option<&str>) -> Result<()> {
+    let mut context = OrgContext::open(configuration, org)?;
+    let classic: Vec<String> = context
+        .log
+        .state()
+        .devices
+        .values()
+        .filter(|device| device.active && !device.record.hybrid())
+        .map(|device| device.record.id.to_string())
+        .collect();
+    if !classic.is_empty() {
+        anyhow::bail!(i18n::error_remote_classic_devices(&classic.join(", ")));
+    }
+    context.change(Body::OrgHybrid {})
+}
+
+/// Gives this device an ML-DSA-65 key and records it with `device.signing`,
+/// signed by the new hybrid key as proof of possession. The key is written
+/// before anything reaches the server, so a failed run is repeated with the
+/// same key.
+fn upgrade_key(configuration: &Configuration, org: Option<&str>) -> Result<()> {
+    let (server, org) = connect::org(configuration, org)?;
+    let mut remote = Remote::connect(server)?;
+    let device = remote.client.device.id;
+    if remote.files.ml_dsa_key()?.is_none() {
+        remote.files.create_ml_dsa_key()?;
+    }
+    remote.client.device.signer = remote.files.signer()?;
+    let ml_dsa_key =
+        remote.client.device.signer.ml_dsa_key().ok_or_else(|| {
+            anyhow::anyhow!(i18n::error_remote_classic_devices(&device.to_string()))
+        })?;
+    // A session that already took on the key refuses a second claim, which
+    // is what a repeated run sees.
+    if let Err(error) = remote.client.upgrade_session()
+        && !error.is(ErrorCode::Forbidden)
+    {
+        return Err(error).localized();
+    }
+    let mut log = remote.log(org)?;
+    let hybrid = log
+        .state()
+        .devices
+        .get(&device)
+        .is_some_and(|known| known.record.hybrid());
+    if !hybrid {
+        remote
+            .client
+            .append_fresh(
+                &mut log,
+                Body::DeviceSigning {
+                    device,
+                    ml_dsa_key: Bytes(ml_dsa_key),
+                },
+            )
+            .localized()?;
+        remote.files.save_log(log.state().org, &log)?;
+    }
+    i18n::remote_device_key_upgraded(&remote.client.device.fingerprint());
     Ok(())
 }
 
@@ -348,7 +432,7 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         enroll(&remote, org)?;
         let log = remote.client.fetch_log(org, None, None).localized()?;
         confirm_fingerprint(
-            &org_fingerprint(&log.genesis_hash()),
+            &org_fingerprint(&log.fingerprint_hash()),
             args.fingerprint.as_deref(),
         )?;
         remote.files.save_log(org, &log)?;
@@ -358,11 +442,11 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
             .iter_mut()
             .find(|registered| registered.url == server_url)
         {
-            registration.orgs.push(OrgRegistration {
-                id: org.to_string(),
-                name: log.state().name.clone(),
-                genesis: b64(&log.genesis_hash().0),
-            });
+            registration.orgs.push(OrgRegistration::for_log(
+                &org.to_string(),
+                &log.state().name,
+                &log,
+            ));
         }
         configuration.save_configuration()?;
         log

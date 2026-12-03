@@ -3,11 +3,15 @@
 
 //! Request proofs: every authenticated request is signed by the device the
 //! session is bound to, so a session token alone authorizes nothing.
+//!
+//! A session bound to a hybrid key takes only hybrid proofs, whose header
+//! carries the composite signature value `mldsaSig ‖ tradSig` of RFC 10073
+//! (section 4.3); a classic proof carries the 64-byte Ed25519 signature.
 
 use ed25519_dalek::SigningKey;
 
-use crate::encoding::{Fixed, b64, random, sha256, unb64};
-use crate::envelope::{Context, sign, verify};
+use crate::encoding::{b64, random, sha256, unb64};
+use crate::envelope::{Context, PublicKeys, RawSignature, sign, verify_raw};
 use crate::{Error, Millis};
 
 pub const AUTHORIZATION_SCHEME: &str = "Pasejo";
@@ -67,7 +71,15 @@ pub fn prove(
         &message(method, path_and_query, timestamp, &nonce, body, token),
         key,
     );
-    proof(token, timestamp, nonce, &signature)
+    proof(
+        token,
+        timestamp,
+        nonce,
+        &RawSignature {
+            ed25519: signature,
+            ml_dsa: None,
+        },
+    )
 }
 
 /// Signs a request with a key that may refuse.
@@ -92,12 +104,16 @@ pub fn try_prove<S: crate::envelope::Signer + ?Sized>(
     Ok(proof(token, timestamp, nonce, &signature))
 }
 
-fn proof(token: &str, timestamp: Millis, nonce: String, signature: &[u8; 64]) -> Proof {
+fn proof(token: &str, timestamp: Millis, nonce: String, signature: &RawSignature) -> Proof {
+    let value = signature.ml_dsa.as_ref().map_or_else(
+        || signature.ed25519.to_vec(),
+        |ml_dsa| [ml_dsa.as_slice(), &signature.ed25519].concat(),
+    );
     Proof {
         authorization: format!("{AUTHORIZATION_SCHEME} {token}"),
         timestamp: timestamp.to_string(),
         nonce,
-        proof: b64(signature),
+        proof: b64(&value),
     }
 }
 
@@ -120,7 +136,7 @@ pub struct Received<'a> {
 /// # Errors
 ///
 /// Fails for a stale timestamp, a malformed nonce, or a bad signature.
-pub fn check(received: &Received<'_>, key: &Fixed<32>, now: Millis) -> Result<Millis, Error> {
+pub fn check(received: &Received<'_>, keys: &PublicKeys, now: Millis) -> Result<Millis, Error> {
     let timestamp: Millis = received
         .timestamp
         .parse()
@@ -133,10 +149,14 @@ pub fn check(received: &Received<'_>, key: &Fixed<32>, now: Millis) -> Result<Mi
     if unb64(received.nonce).map(|nonce| nonce.len()) != Ok(16) {
         return Err(Error::Encoding("nonce"));
     }
-    let signature: [u8; 64] = unb64(received.proof)?
-        .try_into()
-        .map_err(|_| Error::Encoding("proof"))?;
-    verify(
+    let value = unb64(received.proof)?;
+    let split = value
+        .len()
+        .checked_sub(64)
+        .ok_or(Error::Encoding("proof"))?;
+    let (ml_dsa, ed25519) = value.split_at(split);
+    let ed25519: [u8; 64] = ed25519.try_into().map_err(|_| Error::Encoding("proof"))?;
+    verify_raw(
         Context::Request,
         &message(
             received.method,
@@ -146,8 +166,9 @@ pub fn check(received: &Received<'_>, key: &Fixed<32>, now: Millis) -> Result<Mi
             received.body,
             received.token,
         ),
-        &key.0,
-        &signature,
+        keys,
+        &ed25519,
+        (!ml_dsa.is_empty()).then_some(ml_dsa),
     )?;
     Ok(timestamp)
 }
@@ -165,9 +186,9 @@ mod tests {
 
     use super::*;
 
-    fn setup() -> (SigningKey, Fixed<32>) {
+    fn setup() -> (SigningKey, PublicKeys) {
         let key = SigningKey::generate(&mut OsRng);
-        let public = Fixed(key.verifying_key().to_bytes());
+        let public = PublicKeys::classic(key.verifying_key().to_bytes());
         (key, public)
     }
 
@@ -267,6 +288,41 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn hybrid_keys_make_hybrid_proofs_that_need_both_halves() {
+        let key = crate::envelope::HybridKey::generate();
+        let proof = try_prove("POST", "/v1/orgs?x=1", 1_000_000, b"{}", "tok", &key).unwrap();
+        assert_eq!(
+            unb64(&proof.proof).unwrap().len(),
+            crate::hybrid::ML_DSA_SIGNATURE_LEN + 64
+        );
+        let public = key.public();
+        check(&received(&proof, "tok", b"{}"), &public, 1_000_000).unwrap();
+        assert!(check(&received(&proof, "tok", b"{ }"), &public, 1_000_000).is_err());
+        let classic = PublicKeys::classic(key.ed25519.verifying_key().to_bytes());
+        assert!(check(&received(&proof, "tok", b"{}"), &classic, 1_000_000).is_err());
+        let value = unb64(&proof.proof).unwrap();
+        let stripped = b64(&value[crate::hybrid::ML_DSA_SIGNATURE_LEN..]);
+        let mut request = received(&proof, "tok", b"{}");
+        request.proof = &stripped;
+        assert!(check(&request, &public, 1_000_000).is_err());
+        assert!(check(&request, &classic, 1_000_000).is_err());
+    }
+
+    #[test]
+    fn a_classic_proof_fails_for_a_hybrid_session() {
+        let key = crate::envelope::HybridKey::generate();
+        let proof = prove(
+            "POST",
+            "/v1/orgs?x=1",
+            1_000_000,
+            b"{}",
+            "tok",
+            &key.ed25519,
+        );
+        assert!(check(&received(&proof, "tok", b"{}"), &key.public(), 1_000_000).is_err());
     }
 
     #[test]

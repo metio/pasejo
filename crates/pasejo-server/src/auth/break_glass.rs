@@ -21,6 +21,7 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::crypto::{open, seal};
 use pasejo_protocol::encoding::random;
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_server_core::storage::{AccountStorage, Directory};
 use sqlx::Row;
 use zeroize::Zeroizing;
@@ -242,7 +243,7 @@ pub async fn login(
     let (token, expires) = create_session(
         &state,
         None,
-        &request.signing_key,
+        &PublicKeys::classic(request.signing_key.0),
         SessionKind::BreakGlass,
         BREAK_GLASS_LIFETIME,
         None,

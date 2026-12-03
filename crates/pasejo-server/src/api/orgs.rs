@@ -14,7 +14,7 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
-use pasejo_protocol::envelope::{Context, Envelope, verify};
+use pasejo_protocol::envelope::{Context, Envelope, verify_signature};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
 use pasejo_server_core::log::cosign_proposal;
@@ -32,7 +32,8 @@ use crate::{founding, users};
 pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>> {
     Ok(Json(ServerInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        checkpoint_key: Fixed(state.keys.checkpoint.verifying_key().to_bytes()),
+        checkpoint_key: Fixed(state.keys.checkpoint.ed25519.verifying_key().to_bytes()),
+        checkpoint_endorsement: Some(state.keys.endorsement.clone()),
         oidc: state.oidc.is_some(),
         passkeys: state.passkeys.is_some(),
         break_glass: state.config.break_glass.enabled,
@@ -92,7 +93,7 @@ pub async fn create(
     else {
         return Err(ApiError::bad_request("the first entry must be a genesis"));
     };
-    if *founder != user || device.signing_key != authed.session.signing_key {
+    if *founder != user || !authed.session.speaks_for(device) {
         return Err(ApiError::forbidden(
             "the genesis must name your user and this device",
         ));
@@ -397,11 +398,11 @@ pub async fn cosign(
         .find(|proposal| proposal.id == id)
         .ok_or_else(|| ApiError::not_found("no such proposal"))?;
     let mut envelope = proposal.entry;
-    verify(
+    verify_signature(
         Context::LogEntry,
         &envelope.payload.0,
-        &device.signing_key.0,
-        &request.signature.signature.0,
+        &device.keys(),
+        &request.signature,
     )?;
     cosign_proposal(&mut envelope, request.signature);
     let mut trial = (*access.log).clone();
@@ -493,6 +494,7 @@ fn enrollment_record(
         kind: request.kind,
         recipient: request.recipient,
         signing_key: authed.session.signing_key,
+        ml_dsa_key: authed.session.ml_dsa_key.clone(),
         label: request.label,
         protection: declared_protection(authed, request.protection)?,
         attestation: request.attestation,

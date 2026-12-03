@@ -53,7 +53,13 @@ async fn the_server_describes_itself() {
     assert_eq!(info.emergency_until, None);
     assert_eq!(
         info.checkpoint_key.0,
-        harness.state.keys.checkpoint.verifying_key().to_bytes()
+        harness
+            .state
+            .keys
+            .checkpoint
+            .ed25519
+            .verifying_key()
+            .to_bytes()
     );
 }
 

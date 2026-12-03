@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! Signed envelopes: JSON payload bytes plus Ed25519 signatures over them.
+//! Signed envelopes: JSON payload bytes plus signatures over them.
+//!
+//! A signature is classic (Ed25519) or hybrid (Ed25519 and ML-DSA-65, see
+//! [`crate::hybrid`]); which one a device makes is fixed by its record, so a
+//! hybrid device's signature never verifies with the ML-DSA half stripped.
 //! Verifiers check the exact bytes they received before parsing them, so no
 //! canonical JSON form is needed.
 
@@ -10,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::encoding::{Bytes, Fixed, Hash, Id};
+use crate::hybrid::{self, MlDsaKey};
 use crate::{Error, Millis};
 
 /// What a signature is for. The context is part of the signed message, so a
@@ -24,6 +29,8 @@ pub enum Context {
     /// An organization archive signed by the server that exported it.
     Export,
     TreeHead,
+    /// The server's endorsement of a new half of its checkpoint key.
+    CheckpointKey,
 }
 
 impl Context {
@@ -37,10 +44,27 @@ impl Context {
             Self::Checkpoint => "checkpoint/v1",
             Self::Export => "export/v1",
             Self::TreeHead => "tree-head/v1",
+            Self::CheckpointKey => "checkpoint-key/v1",
         }
     }
 
-    /// The message an Ed25519 signature covers:
+    /// The application context of a hybrid signature over this context's
+    /// payloads: `"pasejo:" ‖ label`.
+    #[must_use]
+    pub fn hybrid_context(self) -> Vec<u8> {
+        let mut ctx = b"pasejo:".to_vec();
+        ctx.extend_from_slice(self.label().as_bytes());
+        ctx
+    }
+
+    /// The message representative both halves of a hybrid signature cover
+    /// (see [`crate::hybrid::message`]).
+    #[must_use]
+    pub fn hybrid_message(self, payload: &[u8]) -> Vec<u8> {
+        hybrid::message(&self.hybrid_context(), payload)
+    }
+
+    /// The message a classic Ed25519 signature covers:
     /// `"pasejo:" ‖ context ‖ 0x00 ‖ SHA-256(payload)`.
     ///
     /// Signing the hash keeps every message under 64 bytes whatever the
@@ -58,21 +82,40 @@ impl Context {
     }
 }
 
-/// A device key that signs the messages of [`Context::message`].
+/// A device key that signs the messages of [`Context::message`] and, when
+/// it has an ML-DSA half, of [`Context::hybrid_message`].
 ///
-/// In-memory Ed25519 keys implement it, and so can keys kept in secure
-/// hardware, which sign inside the hardware and may refuse, for example until
-/// the person authenticates.
+/// In-memory keys implement it, and so can keys kept in secure hardware,
+/// which sign inside the hardware and may refuse, for example until the
+/// person authenticates. A phone keeps the Ed25519 half in its key store and
+/// the ML-DSA half in software, sealed by the key store.
 pub trait Signer: Send + Sync {
     /// The Ed25519 public key.
     fn verifying_key(&self) -> [u8; 32];
 
-    /// Signs `message`, which is at most 64 bytes long.
+    /// Signs `message` with Ed25519. Classic messages are at most 64 bytes,
+    /// hybrid ones at most [`hybrid::MAX_MESSAGE_LEN`].
     ///
     /// # Errors
     ///
     /// Fails when the key cannot sign now.
     fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], Error>;
+
+    /// The encoded ML-DSA-65 public key, for a hybrid key.
+    fn ml_dsa_key(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Signs a hybrid message representative with ML-DSA-65, with
+    /// [`hybrid::LABEL`] as context string.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the key has no ML-DSA half or cannot sign now.
+    fn sign_ml_dsa(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let _ = message;
+        Err(Error::Signing("the key has no ML-DSA half".into()))
+    }
 }
 
 impl Signer for SigningKey {
@@ -85,11 +128,127 @@ impl Signer for SigningKey {
     }
 }
 
-/// One signature of an envelope.
+/// A hybrid device key held in memory: an Ed25519 key and an ML-DSA-65 key.
+#[derive(Debug)]
+pub struct HybridKey {
+    pub ed25519: SigningKey,
+    pub ml_dsa: MlDsaKey,
+}
+
+impl HybridKey {
+    /// A key from fresh random seeds.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self {
+            ed25519: SigningKey::generate(&mut rand_core::OsRng),
+            ml_dsa: MlDsaKey::generate(),
+        }
+    }
+
+    /// The public halves as a device record carries them.
+    #[must_use]
+    pub fn public(&self) -> PublicKeys {
+        PublicKeys {
+            ed25519: Fixed(self.ed25519.verifying_key().to_bytes()),
+            ml_dsa: Some(Bytes(self.ml_dsa.public_key())),
+        }
+    }
+}
+
+impl Signer for HybridKey {
+    fn verifying_key(&self) -> [u8; 32] {
+        self.ed25519.verifying_key().to_bytes()
+    }
+
+    fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+        Ok(self.ed25519.sign(message).to_bytes())
+    }
+
+    fn ml_dsa_key(&self) -> Option<Vec<u8>> {
+        Some(self.ml_dsa.public_key())
+    }
+
+    fn sign_ml_dsa(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(self.ml_dsa.sign(message))
+    }
+}
+
+/// A device's public signing keys: Ed25519, plus ML-DSA-65 for a hybrid
+/// device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicKeys {
+    pub ed25519: Fixed<32>,
+    pub ml_dsa: Option<Bytes>,
+}
+
+impl PublicKeys {
+    /// Classic keys: Ed25519 only.
+    #[must_use]
+    pub const fn classic(ed25519: [u8; 32]) -> Self {
+        Self {
+            ed25519: Fixed(ed25519),
+            ml_dsa: None,
+        }
+    }
+
+    /// The public keys of `key`.
+    #[must_use]
+    pub fn of<S: Signer + ?Sized>(key: &S) -> Self {
+        Self {
+            ed25519: Fixed(key.verifying_key()),
+            ml_dsa: key.ml_dsa_key().map(Bytes),
+        }
+    }
+
+    #[must_use]
+    pub const fn hybrid(&self) -> bool {
+        self.ml_dsa.is_some()
+    }
+}
+
+/// The two halves of a signature as it travels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawSignature {
+    pub ed25519: [u8; 64],
+    pub ml_dsa: Option<Vec<u8>>,
+}
+
+/// One signature of an envelope: the Ed25519 half, and the ML-DSA-65 half
+/// when the signer is a hybrid device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
     pub device: Id,
     pub signature: Fixed<64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa: Option<Bytes>,
+}
+
+impl Signature {
+    /// Signs `payload` for `context` as `device`: hybrid when the key has an
+    /// ML-DSA half, classic otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the key cannot sign.
+    pub fn make<S: Signer + ?Sized>(
+        context: Context,
+        payload: &[u8],
+        device: Id,
+        key: &S,
+    ) -> Result<Self, Error> {
+        let signature = try_sign(context, payload, key)?;
+        Ok(Self {
+            device,
+            signature: Fixed(signature.ed25519),
+            ml_dsa: signature.ml_dsa.map(Bytes),
+        })
+    }
+
+    /// Whether the signature carries an ML-DSA half.
+    #[must_use]
+    pub const fn hybrid(&self) -> bool {
+        self.ml_dsa.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,35 +290,48 @@ impl Envelope {
         device: Id,
         key: &S,
     ) -> Result<(), Error> {
-        let signature = try_sign(context, &self.payload.0, key)?;
-        self.signatures.push(Signature {
-            device,
-            signature: Fixed(signature),
-        });
+        self.signatures
+            .push(Signature::make(context, &self.payload.0, device, key)?);
         Ok(())
     }
 
-    /// Adds a signature by `device` over the existing payload bytes.
+    /// Adds a classic signature by `device` over the existing payload bytes.
     pub fn add_signature(&mut self, context: Context, device: Id, key: &SigningKey) {
         let signature = key.sign(&context.message(&self.payload.0));
         self.signatures.push(Signature {
             device,
             signature: Fixed(signature.to_bytes()),
+            ml_dsa: None,
         });
     }
 
-    /// Checks the signature made by `device` against `key`.
+    /// Checks the classic signature made by `device` against `key`.
     ///
     /// # Errors
     ///
     /// Fails when `device` did not sign or its signature does not verify.
     pub fn verify_by(&self, context: Context, device: Id, key: &[u8; 32]) -> Result<(), Error> {
+        self.verify_by_keys(context, device, &PublicKeys::classic(*key))
+    }
+
+    /// Checks the signature made by `device` against its public keys: a
+    /// hybrid signature for hybrid keys, a classic one otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `device` did not sign or its signature does not verify.
+    pub fn verify_by_keys(
+        &self,
+        context: Context,
+        device: Id,
+        keys: &PublicKeys,
+    ) -> Result<(), Error> {
         let signature = self
             .signatures
             .iter()
             .find(|signature| signature.device == device)
             .ok_or(Error::Signature)?;
-        verify(context, &self.payload.0, key, &signature.signature.0)
+        verify_signature(context, &self.payload.0, keys, signature)
     }
 
     /// Parses the payload. Callers verify signatures first.
@@ -181,6 +353,53 @@ impl Envelope {
     /// The devices that signed, in order. The first is the author.
     pub fn signers(&self) -> impl Iterator<Item = Id> + '_ {
         self.signatures.iter().map(|signature| signature.device)
+    }
+}
+
+/// Verifies one envelope signature against the signer's keys. Hybrid keys
+/// need a hybrid signature, classic keys a classic one.
+///
+/// # Errors
+///
+/// Fails when the kinds differ or a half does not verify.
+pub fn verify_signature(
+    context: Context,
+    payload: &[u8],
+    keys: &PublicKeys,
+    signature: &Signature,
+) -> Result<(), Error> {
+    verify_raw(
+        context,
+        payload,
+        keys,
+        &signature.signature.0,
+        signature.ml_dsa.as_ref().map(|half| half.0.as_slice()),
+    )
+}
+
+/// See [`verify_signature`], for signature halves that travel elsewhere.
+///
+/// # Errors
+///
+/// Fails when the kinds differ or a half does not verify.
+pub fn verify_raw(
+    context: Context,
+    payload: &[u8],
+    keys: &PublicKeys,
+    ed25519: &[u8; 64],
+    ml_dsa: Option<&[u8]>,
+) -> Result<(), Error> {
+    match (&keys.ml_dsa, ml_dsa) {
+        (Some(key), Some(signature)) => hybrid::verify(
+            &context.hybrid_context(),
+            payload,
+            &keys.ed25519.0,
+            &key.0,
+            ed25519,
+            signature,
+        ),
+        (None, None) => verify(context, payload, &keys.ed25519.0, ed25519),
+        _ => Err(Error::Signature),
     }
 }
 
@@ -208,7 +427,8 @@ pub fn sign(context: Context, payload: &[u8], key: &SigningKey) -> [u8; 64] {
     key.sign(&context.message(payload)).to_bytes()
 }
 
-/// Signs `payload` for `context` with a key that may refuse.
+/// Signs `payload` for `context` with a key that may refuse: a hybrid
+/// signature when the key has an ML-DSA half, a classic one otherwise.
 ///
 /// # Errors
 ///
@@ -217,8 +437,21 @@ pub fn try_sign<S: Signer + ?Sized>(
     context: Context,
     payload: &[u8],
     key: &S,
-) -> Result<[u8; 64], Error> {
-    key.sign_message(&context.message(payload))
+) -> Result<RawSignature, Error> {
+    if key.ml_dsa_key().is_some() {
+        let message = context.hybrid_message(payload);
+        let ml_dsa = key.sign_ml_dsa(&message)?;
+        let ed25519 = key.sign_message(&message)?;
+        Ok(RawSignature {
+            ed25519,
+            ml_dsa: Some(ml_dsa),
+        })
+    } else {
+        Ok(RawSignature {
+            ed25519: key.sign_message(&context.message(payload))?,
+            ml_dsa: None,
+        })
+    }
 }
 
 /// A session exchange: a device proves possession of its signing key when
@@ -233,7 +466,22 @@ pub struct TokenClaim {
     /// of an app sign-in, the SHA-256 of a workload token, or empty.
     pub value: String,
     pub signing_key: Fixed<32>,
+    /// The ML-DSA-65 public key of a hybrid device. A session claimed with
+    /// one accepts only hybrid request proofs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa_key: Option<Bytes>,
     pub time: Millis,
+}
+
+impl TokenClaim {
+    /// The keys the claim's envelope must be signed with.
+    #[must_use]
+    pub fn keys(&self) -> PublicKeys {
+        PublicKeys {
+            ed25519: self.signing_key,
+            ml_dsa: self.ml_dsa_key.clone(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +597,85 @@ mod tests {
         let mut expected = b"pasejo:request/v1\0".to_vec();
         expected.extend_from_slice(&crate::encoding::sha256(b"x"));
         assert_eq!(Context::Request.message(b"x"), expected);
+    }
+
+    #[test]
+    fn hybrid_keys_seal_hybrid_signatures_that_verify_with_both_halves() {
+        let key = HybridKey::generate();
+        let device = Id::random();
+        let envelope = Envelope::seal(Context::LogEntry, &json!({"a": 1}), device, &key).unwrap();
+        assert!(envelope.signatures[0].hybrid());
+        envelope
+            .verify_by_keys(Context::LogEntry, device, &key.public())
+            .unwrap();
+        assert_eq!(
+            envelope.verify_by_keys(Context::Index, device, &key.public()),
+            Err(Error::Signature)
+        );
+    }
+
+    #[test]
+    fn a_hybrid_signature_fails_without_either_half_or_under_classic_keys() {
+        let key = HybridKey::generate();
+        let device = Id::random();
+        let envelope = Envelope::seal(Context::LogEntry, &json!({}), device, &key).unwrap();
+        let classic = PublicKeys::classic(key.verifying_key());
+        assert!(
+            envelope
+                .verify_by_keys(Context::LogEntry, device, &classic)
+                .is_err()
+        );
+        let mut stripped = envelope.clone();
+        stripped.signatures[0].ml_dsa = None;
+        assert!(
+            stripped
+                .verify_by_keys(Context::LogEntry, device, &key.public())
+                .is_err()
+        );
+        assert!(
+            stripped
+                .verify_by_keys(Context::LogEntry, device, &classic)
+                .is_err()
+        );
+        let mut forged = envelope.clone();
+        forged.signatures[0].signature.0[0] ^= 1;
+        assert!(
+            forged
+                .verify_by_keys(Context::LogEntry, device, &key.public())
+                .is_err()
+        );
+        let mut forged = envelope;
+        if let Some(half) = forged.signatures[0].ml_dsa.as_mut() {
+            half.0[0] ^= 1;
+        }
+        assert!(
+            forged
+                .verify_by_keys(Context::LogEntry, device, &key.public())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_classic_signature_fails_under_hybrid_keys() {
+        let key = HybridKey::generate();
+        let device = Id::random();
+        let mut envelope = Envelope {
+            payload: Bytes(b"{}".to_vec()),
+            signatures: Vec::new(),
+        };
+        envelope.add_signature(Context::LogEntry, device, &key.ed25519);
+        assert!(
+            envelope
+                .verify_by_keys(Context::LogEntry, device, &key.public())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn classic_signatures_omit_the_ml_dsa_field() {
+        let envelope = Envelope::seal(Context::Index, &json!({}), Id::random(), &key()).unwrap();
+        let text = serde_json::to_string(&envelope).unwrap();
+        assert!(!text.contains("ml_dsa"), "{text}");
     }
 
     #[test]

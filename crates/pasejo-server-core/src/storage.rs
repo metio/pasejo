@@ -228,6 +228,7 @@ pub struct NewSession<'a> {
     pub token_hash: &'a [u8],
     pub user: Option<Id>,
     pub signing_key: &'a Fixed<32>,
+    pub ml_dsa_key: Option<&'a [u8]>,
     pub kind: SessionKind,
     pub created: Millis,
     pub expires: Millis,
@@ -403,6 +404,9 @@ pub trait AccountStorage {
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>>;
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()>;
+
+    /// Binds the ML-DSA-65 half of the device's key to a live session.
+    async fn set_session_ml_dsa_key(&self, token_hash: &[u8], key: &[u8]) -> StorageResult<()>;
 
     /// Revokes the live sessions of `user`; answers how many.
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;

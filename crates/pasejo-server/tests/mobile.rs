@@ -1543,7 +1543,11 @@ async fn bobs_phone(w: &mut World, role: StoreRoleChange) -> Phone {
             .unwrap();
         w.alice
             .client
-            .run_actions(&mut w.log, &w.alice.identities(), &[0; 32])
+            .run_actions(
+                &mut w.log,
+                &w.alice.identities(),
+                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+            )
             .unwrap();
     });
     bob

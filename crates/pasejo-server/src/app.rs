@@ -45,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/paper/challenge", post(paper::challenge))
         .route("/auth/paper", post(paper::sign_in))
         .route("/auth/logout", post(flows::logout))
+        .route("/auth/session/keys", post(flows::session_keys))
         .route("/me", get(orgs::me))
         .route("/orgs", post(orgs::create))
         .route("/invitations/redeem", post(invitations::redeem))

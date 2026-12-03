@@ -14,7 +14,9 @@ use std::str::FromStr;
 
 use pasejo_protocol::checkpoint::{AuditEvent, CheckpointPayload};
 use pasejo_protocol::encoding::{Bytes, Fixed};
-use pasejo_protocol::envelope::{Context, Signature, Signer, try_sign, verify};
+use pasejo_protocol::envelope::{
+    Context, PublicKeys, Signature, Signer, try_sign, verify, verify_signature,
+};
 use pasejo_protocol::tree::{InclusionProof, TreeHead, TreeHeadPayload, TreeLeaf, prove, root};
 use pasejo_protocol::{Hash, Id, Millis};
 
@@ -216,7 +218,8 @@ impl<S: Signer + ?Sized> Sealer<'_, S> {
         Ok(NewCheckpoint {
             seq,
             payload,
-            signature,
+            signature: signature.ed25519,
+            ml_dsa_signature: signature.ml_dsa,
             time: self.now,
         })
     }
@@ -310,7 +313,8 @@ pub fn proof_for(leaves: &[TreeLeaf], chain: &str) -> Option<InclusionProof> {
 }
 
 /// Adds `signature` to a checkpoint's co-signatures after verifying it over
-/// `payload` with `key`, replacing an earlier one of the same device.
+/// `payload` with the device's keys, replacing an earlier one of the same
+/// device.
 ///
 /// # Errors
 ///
@@ -319,9 +323,9 @@ pub fn add_cosignature(
     payload: &[u8],
     cosignatures: &mut Vec<Signature>,
     signature: Signature,
-    key: &[u8; 32],
+    keys: &PublicKeys,
 ) -> ApiResult<()> {
-    verify(Context::Checkpoint, payload, key, &signature.signature.0)?;
+    verify_signature(Context::Checkpoint, payload, keys, &signature)?;
     cosignatures.retain(|existing| existing.device != signature.device);
     cosignatures.push(signature);
     Ok(())
@@ -558,6 +562,7 @@ mod tests {
         let checkpoint = sealed.checkpoint.unwrap();
         assert_eq!(checkpoint.seq, 2);
         let payload = Checkpoint {
+            server_ml_dsa: None,
             payload: Bytes(checkpoint.payload),
             server_signature: Fixed(checkpoint.signature),
             cosignatures: Vec::new(),
@@ -613,14 +618,16 @@ mod tests {
     #[test]
     fn cosignatures_verify_and_replace_the_devices_earlier_one() {
         let key = SigningKey::generate(&mut OsRng);
-        let public = key.verifying_key().to_bytes();
+        let public = PublicKeys::classic(key.verifying_key().to_bytes());
         let device = Id::random();
         let payload = b"payload";
         let signature = Signature {
+            ml_dsa: None,
             device,
             signature: Fixed(sign(Context::Checkpoint, payload, &key)),
         };
         let mut cosignatures = vec![Signature {
+            ml_dsa: None,
             device,
             signature: Fixed([0; 64]),
         }];

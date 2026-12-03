@@ -411,6 +411,7 @@ impl Harness {
         Envelope::seal(
             Context::Token,
             &TokenClaim {
+                ml_dsa_key: None,
                 purpose: purpose.into(),
                 value: value.into(),
                 signing_key: Fixed(key.verifying_key().to_bytes()),
@@ -783,6 +784,7 @@ impl Member {
     pub fn new(client: Client) -> Self {
         let identity = age::x25519::Identity::generate();
         let record = DeviceRecord {
+            ml_dsa_key: None,
             id: Id::random(),
             user: client.user.expect("a person session"),
             kind: DeviceKind::Age,

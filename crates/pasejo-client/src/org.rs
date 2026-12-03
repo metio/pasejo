@@ -11,8 +11,8 @@ use pasejo_protocol::api::{
     Proposals, RedeemInvitation, Redeemed, ScimTokenCreated, ScimTokenInfo, ScimTokens,
     UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
 };
-use pasejo_protocol::encoding::{Fixed, Hash};
-use pasejo_protocol::envelope::{Context, Signature, try_sign};
+use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::envelope::{Context, Signature};
 use pasejo_protocol::log::{Body, Entry, OrgLog, Settings, genesis, next_entry, seal_entry};
 
 use crate::error::{Error, Result};
@@ -205,14 +205,12 @@ impl Client {
     /// Fails when the proposal is stale or the server refuses.
     pub fn cosign_proposal(&self, log: &mut OrgLog, proposal: &Proposal) -> Result<Appended> {
         let org = log.state().org;
-        let signature = Signature {
-            device: self.device.id,
-            signature: Fixed(try_sign(
-                Context::LogEntry,
-                &proposal.entry.payload.0,
-                &*self.device.signer,
-            )?),
-        };
+        let signature = Signature::make(
+            Context::LogEntry,
+            &proposal.entry.payload.0,
+            self.device.id,
+            &*self.device.signer,
+        )?;
         let appended: Appended = self.call(
             "POST",
             &format!("/v1/orgs/{org}/log/proposals/{}/cosign", proposal.id),

@@ -151,7 +151,7 @@ export class Console {
     this.set({ screen: "loading" });
     return this.guard(async () => {
       const pinned = await serverKey(this.api, this.kv);
-      this.serverKey = pinned.key;
+      this.serverKey = pinned.keys;
       this.operator = pinned.info.policy ?? {};
       await this.session();
       await this.organizations();
@@ -229,7 +229,7 @@ export class Console {
       const pinned = (await this.kv.get(`genesis:${org.id}`)) ?? null;
       const log = await fetchLog(this.api, org.id, null, pinned);
       if (pinned === null) {
-        this.set({ screen: "confirm", org, log, orgFingerprint: orgFingerprint(unb64(log.genesisHash)) });
+        this.set({ screen: "confirm", org, log, orgFingerprint: orgFingerprint(unb64(log.fingerprintHash)) });
         return;
       }
       await this.enterOrg(org, log);

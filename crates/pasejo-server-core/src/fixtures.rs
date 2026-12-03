@@ -67,6 +67,7 @@ impl Org {
 /// A device record of `user` with `key`.
 pub fn record(id: Id, user: Id, key: &SigningKey) -> DeviceRecord {
     DeviceRecord {
+        ml_dsa_key: None,
         id,
         user,
         kind: DeviceKind::Age,

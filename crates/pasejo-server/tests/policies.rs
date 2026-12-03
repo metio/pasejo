@@ -148,6 +148,7 @@ async fn a_second_admin_is_never_asked_to_cosign_a_policy_the_server_refuses() {
         .await
         .ok();
     let signature = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(
             Context::LogEntry,

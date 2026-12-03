@@ -7,7 +7,7 @@
 
 import { ApiError } from "./api.js";
 import { b64, unb64Fixed } from "./encoding.js";
-import { verifyTrail } from "./audit.js";
+import { endorsedKeys, verifyTrail } from "./audit.js";
 import { ProtocolError } from "./log.js";
 import { auditEvents, serverKey, verifyAnchor } from "./session.js";
 import { userDisplay } from "./orgview.js";
@@ -256,15 +256,20 @@ export class BreakGlass {
 
   loadAudit() {
     return this.attempt(async () => {
-      const key = this.kv
-        ? (await serverKey(this.api, this.kv)).key
-        : unb64Fixed((await this.api.anonymous("GET", "/v1/server")).checkpoint_key, 32, "checkpoint key");
+      let keys;
+      if (this.kv) {
+        keys = (await serverKey(this.api, this.kv)).keys;
+      } else {
+        const info = await this.api.anonymous("GET", "/v1/server");
+        keys = await endorsedKeys(unb64Fixed(info.checkpoint_key, 32, "checkpoint key"), info.checkpoint_endorsement);
+      }
+      const key = keys.ed25519;
       const { checkpoints } = await this.api.get("/v1/audit/checkpoints?since=0");
       const events = await auditEvents(this.api, "/v1/audit", 0);
       const result = await verifyTrail({
         checkpoints,
         events,
-        serverKey: key,
+        serverKey: keys,
         check: (seq, payload) => {
           if (payload.seq !== seq || payload.org !== null || payload.log_head !== null) {
             throw new ProtocolError(`checkpoint ${seq} names another chain or position`);
