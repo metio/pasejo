@@ -390,6 +390,12 @@ fn object_in(store: &PasswordStore, kind: Kind, name: &str) -> Option<ObjectPlai
             .otp
             .get(name)
             .map(|otp| ObjectPlain::Otp { otp: params(otp) }),
+        Kind::Passkey => store
+            .passkeys
+            .get(name)
+            .map(|passkey| ObjectPlain::Passkey {
+                passkey: passkey.clone(),
+            }),
     }
 }
 
@@ -461,6 +467,12 @@ impl FileStores {
                 opened.held.remove(name);
                 opened.released.remove(name);
             }
+            ObjectPlain::Passkey { passkey } => {
+                opened
+                    .edit_entries()?
+                    .passkeys
+                    .insert(name.to_owned(), passkey.clone());
+            }
         }
         Ok(())
     }
@@ -475,6 +487,7 @@ impl FileStores {
         match kind {
             Kind::Secret => drop(store.secrets.remove(name).map(Zeroizing::new)),
             Kind::Otp => drop(store.otp.remove(name)),
+            Kind::Passkey => drop(store.passkeys.remove(name)),
         }
         Ok(())
     }
@@ -490,6 +503,7 @@ impl FileStores {
         let kind = match object {
             ObjectPlain::Secret { .. } => Kind::Secret,
             ObjectPlain::Otp { .. } => Kind::Otp,
+            ObjectPlain::Passkey { .. } => Kind::Passkey,
         };
         let mut files = self.lock_files();
         Ok(object_in(&file(&mut files, id)?.base, kind, name).as_ref() == Some(object))
