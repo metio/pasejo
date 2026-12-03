@@ -46,7 +46,7 @@ pub use google::{
 };
 pub use keys::{
     AgreementIdentity, DecryptionIdentity, DeviceSigner, KeyAgreement, SignerAdapter,
-    generate_secret, recipient, software_agreement, software_signer,
+    generate_secret, hybrid_signer, recipient, software_agreement, software_signer,
 };
 pub use links::{verify_app_domain, verify_statements_at};
 pub use otp::TotpCode;

@@ -20,6 +20,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use pasejo_protocol::envelope::Signer;
+use pasejo_protocol::hybrid::{self, MlDsaKey};
 use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -29,19 +30,37 @@ use crate::xwing::{KeyEncapsulation, XWingIdentity};
 const X25519_TAG: &str = "X25519";
 const X25519_LABEL: &[u8] = b"age-encryption.org/v1/X25519";
 
-/// The device's Ed25519 signing key.
+/// The device's signing key: Ed25519, and for a hybrid key also
+/// ML-DSA-65. A hybrid key signs every message with both halves (RFC 10073,
+/// `id-MLDSA65-Ed25519-SHA512`); [`hybrid_signer`] adds a software ML-DSA
+/// half to a platform Ed25519 key.
 #[uniffi::export(with_foreign)]
 pub trait DeviceSigner: Send + Sync {
-    /// The raw 32-byte public key.
+    /// The raw 32-byte Ed25519 public key.
     fn public_key(&self) -> Vec<u8>;
 
-    /// Signs `message`, which is at most 64 bytes long, and returns the
-    /// 64-byte signature.
+    /// Signs `message` with Ed25519 and returns the 64-byte signature.
+    /// Classic messages are at most 64 bytes long, hybrid ones (the
+    /// message representative `M'`) at most 382.
     ///
     /// # Errors
     ///
     /// Fails when the key cannot sign now.
     fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError>;
+
+    /// The 1952-byte ML-DSA-65 public key of a hybrid key, `None` for a
+    /// classic one.
+    fn ml_dsa_public_key(&self) -> Option<Vec<u8>>;
+
+    /// Signs the message representative `M'` with ML-DSA-65 (FIPS 204,
+    /// `ML-DSA.Sign`, hedged) with the context string
+    /// `COMPSIG-MLDSA65-Ed25519-SHA512`, and returns the 3309-byte
+    /// signature.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a classic key and when the key cannot sign now.
+    fn sign_ml_dsa(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError>;
 }
 
 /// The device's X25519 key, the age identity store keys are wrapped to.
@@ -69,16 +88,27 @@ fn key32(bytes: &[u8], what: &str) -> Result<[u8; 32], MobileError> {
 pub struct SignerAdapter {
     signer: Arc<dyn DeviceSigner>,
     public: VerifyingKey,
+    ml_dsa: Option<Vec<u8>>,
 }
 
 impl SignerAdapter {
     /// # Errors
     ///
-    /// Fails when the public key is not a valid Ed25519 key.
+    /// Fails when the public key is not a valid Ed25519 key, or the ML-DSA
+    /// public key not an ML-DSA-65 one.
     pub fn new(signer: Arc<dyn DeviceSigner>) -> Result<Self, MobileError> {
         let public = VerifyingKey::from_bytes(&key32(&signer.public_key(), "the public key")?)
             .map_err(|_| MobileError::key("the public key is not an Ed25519 key"))?;
-        Ok(Self { signer, public })
+        let ml_dsa = signer.ml_dsa_public_key();
+        if let Some(key) = &ml_dsa {
+            hybrid::check_public_key(key)
+                .map_err(|_| MobileError::key("the ML-DSA public key is not an ML-DSA-65 key"))?;
+        }
+        Ok(Self {
+            signer,
+            public,
+            ml_dsa,
+        })
     }
 }
 
@@ -91,9 +121,14 @@ impl SignerAdapter {
     ///
     /// Fails when the key store refuses or the signature does not verify.
     pub fn probe(&self) -> Result<(), MobileError> {
-        self.sign_message(b"pasejo-probe")
-            .map(|_| ())
-            .map_err(|error| MobileError::key(error.to_string()))
+        let probe = |result: Result<(), pasejo_protocol::Error>| {
+            result.map_err(|error| MobileError::key(error.to_string()))
+        };
+        probe(self.sign_message(b"pasejo-probe").map(|_| ()))?;
+        if self.ml_dsa.is_some() {
+            probe(self.sign_ml_dsa(b"pasejo-probe").map(|_| ()))?;
+        }
+        Ok(())
     }
 }
 
@@ -113,6 +148,25 @@ impl Signer for SignerAdapter {
         self.public
             .verify_strict(message, &Signature::from_bytes(&signature))
             .map_err(|_| failed("the key store returned an invalid signature".into()))?;
+        Ok(signature)
+    }
+
+    fn ml_dsa_key(&self) -> Option<Vec<u8>> {
+        self.ml_dsa.clone()
+    }
+
+    fn sign_ml_dsa(&self, message: &[u8]) -> Result<Vec<u8>, pasejo_protocol::Error> {
+        let failed = |reason: String| pasejo_protocol::Error::Signing(reason);
+        let public = self
+            .ml_dsa
+            .as_ref()
+            .ok_or_else(|| failed("the key has no ML-DSA half".into()))?;
+        let signature = self
+            .signer
+            .sign_ml_dsa(message.to_vec())
+            .map_err(|error| failed(error.to_string()))?;
+        hybrid::verify_ml_dsa(public, message, &signature)
+            .map_err(|_| failed("the key store returned an invalid ML-DSA signature".into()))?;
         Ok(signature)
     }
 }
@@ -221,7 +275,8 @@ pub fn recipient(public_key: Vec<u8>) -> Result<String, MobileError> {
 }
 
 /// 32 random bytes from the operating system, a seed for
-/// [`software_signer`] or [`software_agreement`].
+/// [`software_signer`], [`software_agreement`] or the ML-DSA half of
+/// [`hybrid_signer`].
 #[uniffi::export]
 #[must_use]
 pub fn generate_secret() -> Vec<u8> {
@@ -240,6 +295,66 @@ impl DeviceSigner for SoftwareSigner {
     fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
         Ok(self.0.sign(&message).to_bytes().to_vec())
     }
+
+    fn ml_dsa_public_key(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn sign_ml_dsa(&self, _message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+        Err(MobileError::key("the key has no ML-DSA half"))
+    }
+}
+
+/// A classic signer with an ML-DSA-65 half held in memory.
+struct HybridSigner {
+    ed25519: Arc<dyn DeviceSigner>,
+    ml_dsa: MlDsaKey,
+}
+
+impl DeviceSigner for HybridSigner {
+    fn public_key(&self) -> Vec<u8> {
+        self.ed25519.public_key()
+    }
+
+    fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+        self.ed25519.sign(message)
+    }
+
+    fn ml_dsa_public_key(&self) -> Option<Vec<u8>> {
+        Some(self.ml_dsa.public_key())
+    }
+
+    fn sign_ml_dsa(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+        if message.len() > hybrid::MAX_MESSAGE_LEN {
+            return Err(MobileError::key("the message is too long"));
+        }
+        Ok(self.ml_dsa.sign(&message))
+    }
+}
+
+/// A hybrid signer: the Ed25519 key `ed25519`, which may live in the
+/// platform's key store, and an ML-DSA-65 key from a 32-byte seed the app
+/// keeps sealed, as it keeps the ML-KEM seed of [`crate::split_xwing`]. The
+/// seed is copied into the key and the argument wiped; [`generate_secret`]
+/// makes one.
+///
+/// # Errors
+///
+/// Fails when the seed is not 32 bytes, or `ed25519` already has an ML-DSA
+/// half.
+#[uniffi::export]
+pub fn hybrid_signer(
+    ed25519: Arc<dyn DeviceSigner>,
+    ml_dsa_seed: Vec<u8>,
+) -> Result<Arc<dyn DeviceSigner>, MobileError> {
+    let seed = Zeroizing::new(ml_dsa_seed);
+    if ed25519.ml_dsa_public_key().is_some() {
+        return Err(MobileError::key("the signer has an ML-DSA half already"));
+    }
+    Ok(Arc::new(HybridSigner {
+        ed25519,
+        ml_dsa: MlDsaKey::from_seed(&key32(&seed, "the ML-DSA seed")?),
+    }))
 }
 
 struct SoftwareAgreement(x25519_dalek::StaticSecret);
@@ -420,16 +535,53 @@ mod tests {
         }
     }
 
-    struct Lying(Arc<dyn DeviceSigner>);
+    /// A signer that corrupts the Ed25519 half, the ML-DSA half, or
+    /// announces an ML-DSA key of the wrong length.
+    struct Lying {
+        inner: Arc<dyn DeviceSigner>,
+        ed25519: bool,
+        ml_dsa: bool,
+        short_key: bool,
+    }
+
+    impl Lying {
+        fn new(inner: Arc<dyn DeviceSigner>) -> Self {
+            Self {
+                inner,
+                ed25519: false,
+                ml_dsa: false,
+                short_key: false,
+            }
+        }
+    }
 
     impl DeviceSigner for Lying {
         fn public_key(&self) -> Vec<u8> {
-            self.0.public_key()
+            self.inner.public_key()
         }
 
         fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
-            let mut signature = self.0.sign(message)?;
-            signature[0] ^= 1;
+            let mut signature = self.inner.sign(message)?;
+            if self.ed25519 {
+                signature[0] ^= 1;
+            }
+            Ok(signature)
+        }
+
+        fn ml_dsa_public_key(&self) -> Option<Vec<u8>> {
+            self.inner.ml_dsa_public_key().map(|mut key| {
+                if self.short_key {
+                    key.pop();
+                }
+                key
+            })
+        }
+
+        fn sign_ml_dsa(&self, message: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+            let mut signature = self.inner.sign_ml_dsa(message)?;
+            if self.ml_dsa {
+                signature[0] ^= 1;
+            }
             Ok(signature)
         }
     }
@@ -443,8 +595,70 @@ mod tests {
                 .probe()
                 .is_ok()
         );
-        let lying = SignerAdapter::new(Arc::new(Lying(signer))).unwrap();
+        let lying = SignerAdapter::new(Arc::new(Lying {
+            ed25519: true,
+            ..Lying::new(signer)
+        }))
+        .unwrap();
         assert!(matches!(lying.probe(), Err(MobileError::Key { .. })));
+    }
+
+    #[test]
+    fn a_hybrid_signer_signs_with_both_halves_as_the_protocol_verifies() {
+        use pasejo_protocol::Id;
+        use pasejo_protocol::encoding::{Bytes, Fixed};
+        use pasejo_protocol::envelope::{Context, PublicKeys, Signature, verify_signature};
+
+        let ed25519 = software_signer(generate_secret()).unwrap();
+        let signer = hybrid_signer(Arc::clone(&ed25519), generate_secret()).unwrap();
+        assert_eq!(signer.public_key(), ed25519.public_key());
+        let adapter = SignerAdapter::new(Arc::clone(&signer)).unwrap();
+        adapter.probe().unwrap();
+        let ml_dsa = adapter.ml_dsa_key().unwrap();
+        assert_eq!(ml_dsa.len(), hybrid::ML_DSA_PUBLIC_KEY_LEN);
+        let device = Id::random();
+        let signature = Signature::make(Context::LogEntry, b"payload", device, &adapter).unwrap();
+        let keys = PublicKeys {
+            ed25519: Fixed(adapter.verifying_key()),
+            ml_dsa: Some(Bytes(ml_dsa)),
+        };
+        verify_signature(Context::LogEntry, b"payload", &keys, &signature).unwrap();
+        let classic = PublicKeys {
+            ml_dsa: None,
+            ..keys
+        };
+        assert!(verify_signature(Context::LogEntry, b"payload", &classic, &signature).is_err());
+
+        assert!(hybrid_signer(Arc::clone(&signer), generate_secret()).is_err());
+        assert!(hybrid_signer(Arc::clone(&ed25519), vec![0; 31]).is_err());
+        assert!(
+            signer
+                .sign_ml_dsa(vec![0; hybrid::MAX_MESSAGE_LEN + 1])
+                .is_err()
+        );
+        assert!(ed25519.sign_ml_dsa(b"m".to_vec()).is_err());
+    }
+
+    #[test]
+    fn the_probe_refuses_a_lying_ml_dsa_half_and_a_malformed_ml_dsa_key() {
+        let signer = hybrid_signer(
+            software_signer(generate_secret()).unwrap(),
+            generate_secret(),
+        )
+        .unwrap();
+        let lying = SignerAdapter::new(Arc::new(Lying {
+            ml_dsa: true,
+            ..Lying::new(Arc::clone(&signer))
+        }))
+        .unwrap();
+        assert!(matches!(lying.probe(), Err(MobileError::Key { .. })));
+        assert!(
+            SignerAdapter::new(Arc::new(Lying {
+                short_key: true,
+                ..Lying::new(signer)
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -550,9 +764,11 @@ mod tests {
 
     #[test]
     fn the_adapter_refuses_a_signature_that_does_not_verify() {
-        let adapter =
-            SignerAdapter::new(Arc::new(Lying(software_signer(generate_secret()).unwrap())))
-                .unwrap();
+        let adapter = SignerAdapter::new(Arc::new(Lying {
+            ed25519: true,
+            ..Lying::new(software_signer(generate_secret()).unwrap())
+        }))
+        .unwrap();
         assert!(matches!(
             adapter.sign_message(b"message"),
             Err(pasejo_protocol::Error::Signing(_))
