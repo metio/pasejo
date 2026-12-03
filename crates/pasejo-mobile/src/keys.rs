@@ -332,11 +332,12 @@ impl DeviceSigner for HybridSigner {
     }
 }
 
-/// A hybrid signer: the Ed25519 key `ed25519`, which may live in the
-/// platform's key store, and an ML-DSA-65 key from a 32-byte seed the app
-/// keeps sealed, as it keeps the ML-KEM seed of [`crate::split_xwing`]. The
-/// seed is copied into the key and the argument wiped; [`generate_secret`]
-/// makes one.
+/// A hybrid signer over a platform Ed25519 key and a sealed ML-DSA-65 seed.
+///
+/// `ed25519` may live in the platform's key store; the 32-byte seed is one
+/// the app keeps sealed, as it keeps the ML-KEM seed of
+/// [`crate::split_xwing`]. The seed is copied into the key and the argument
+/// wiped; [`generate_secret`] makes one.
 ///
 /// # Errors
 ///

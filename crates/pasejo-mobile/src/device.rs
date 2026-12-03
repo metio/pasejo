@@ -1747,7 +1747,7 @@ impl Device {
                     &mut log,
                     Body::DeviceSigning {
                         device,
-                        ml_dsa_key: Bytes(key.clone()),
+                        ml_dsa_key: Bytes(key),
                     },
                 );
                 inner.checked(appended)?;
