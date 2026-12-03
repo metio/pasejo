@@ -6,7 +6,9 @@
 //! in secure hardware never enter this library. Keys the platform cannot
 //! hold, such as Curve25519 keys on phones whose key store lacks them,
 //! are generated here, sealed by the app and handed back through
-//! [`software_signer`] and [`software_agreement`].
+//! [`software_signer`] and [`software_agreement`]. The device's age
+//! identity is a [`DecryptionIdentity`]: post-quantum (see [`crate::xwing`])
+//! or, for devices enrolled before, classic X25519.
 
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,7 @@ use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::error::MobileError;
+use crate::xwing::{KeyEncapsulation, XWingIdentity};
 
 const X25519_TAG: &str = "X25519";
 const X25519_LABEL: &[u8] = b"age-encryption.org/v1/X25519";
@@ -204,7 +207,8 @@ impl AgreementIdentity {
 /// Fails when the key is not 32 bytes.
 // UniFFI passes arguments from the foreign side as owned values.
 #[allow(clippy::needless_pass_by_value)]
-// Platform key stores agree on X25519 only, so device keys stay classic.
+// Devices enrolled with an X25519 identity keep it until they move to a
+// post-quantum one.
 #[allow(deprecated)]
 #[uniffi::export]
 pub fn recipient(public_key: Vec<u8>) -> Result<String, MobileError> {
@@ -279,15 +283,92 @@ pub fn software_agreement(secret: Vec<u8>) -> Result<Arc<dyn KeyAgreement>, Mobi
     )))
 }
 
-/// An age identity sharing one [`AgreementIdentity`], so the failure it
+/// The device's age identity: a post-quantum X-Wing key behind
+/// [`KeyEncapsulation`], or a classic X25519 key behind [`KeyAgreement`]
+/// for devices enrolled before post-quantum keys.
+#[derive(uniffi::Object)]
+pub struct DecryptionIdentity {
+    recipient: String,
+    key: IdentityKey,
+}
+
+enum IdentityKey {
+    PostQuantum(XWingIdentity),
+    Classic(AgreementIdentity),
+}
+
+#[uniffi::export]
+impl DecryptionIdentity {
+    /// The post-quantum identity of an X-Wing key, whose recipient is an
+    /// `age1pq1…` key.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the public key is not an X-Wing public key.
+    #[uniffi::constructor]
+    pub fn post_quantum(key: Arc<dyn KeyEncapsulation>) -> Result<Arc<Self>, MobileError> {
+        let identity = XWingIdentity::new(key)?;
+        Ok(Arc::new(Self {
+            recipient: identity.recipient()?,
+            key: IdentityKey::PostQuantum(identity),
+        }))
+    }
+
+    /// The classic identity of an X25519 key, whose recipient is an `age1…`
+    /// key. Whoever breaks X25519 with a quantum computer can decrypt what
+    /// is encrypted to it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the public key is not 32 bytes.
+    #[uniffi::constructor]
+    pub fn classic(key: Arc<dyn KeyAgreement>) -> Result<Arc<Self>, MobileError> {
+        let recipient = recipient(key.public_key())?;
+        Ok(Arc::new(Self {
+            recipient,
+            key: IdentityKey::Classic(AgreementIdentity::new(key)?),
+        }))
+    }
+
+    /// The age recipient store keys and files are encrypted to.
+    #[must_use]
+    pub fn recipient(&self) -> String {
+        self.recipient.clone()
+    }
+
+    /// Whether the identity resists a quantum computer.
+    #[must_use]
+    pub const fn post_quantum_protected(&self) -> bool {
+        matches!(self.key, IdentityKey::PostQuantum(_))
+    }
+}
+
+impl DecryptionIdentity {
+    /// The error of the last operation the key store refused, which age's
+    /// interface cannot carry.
+    pub fn take_failure(&self) -> Option<MobileError> {
+        match &self.key {
+            IdentityKey::PostQuantum(identity) => identity.take_failure(),
+            IdentityKey::Classic(identity) => identity.take_failure(),
+        }
+    }
+}
+
+impl age::Identity for DecryptionIdentity {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
+        match &self.key {
+            IdentityKey::PostQuantum(identity) => identity.unwrap_stanza(stanza),
+            IdentityKey::Classic(identity) => identity.unwrap_stanza(stanza),
+        }
+    }
+}
+
+/// An age identity sharing one [`DecryptionIdentity`], so the failure it
 /// records can be read after age is done with it.
-pub struct Shared(pub Arc<AgreementIdentity>);
+pub struct Shared(pub Arc<DecryptionIdentity>);
 
 impl age::Identity for Shared {
-    fn unwrap_stanza(
-        &self,
-        stanza: &age_core::format::Stanza,
-    ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
         self.0.unwrap_stanza(stanza)
     }
 }

@@ -5,14 +5,16 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo otp add --type hotp --secret JEQDYMZAN5YGK3RAONXXK4TDMU bank
 [..]
+Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 
 $ pasejo otp add --secret JEQDYMZAN5YGK3RAONXXK4TDMU orphan
 [..]
+Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 
 $ pasejo export bitwarden --out backup.json
 Avertissement : l'export contient tous les secrets en clair.
@@ -22,6 +24,7 @@ Export écrit dans 'backup.json'
 
 $ pasejo secret generate github
 [..]
+Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 
 $ pasejo export google-csv --out google.csv
 Avertissement : l'export contient tous les secrets en clair.

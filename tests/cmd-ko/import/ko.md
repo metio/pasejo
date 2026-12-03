@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import google-csv no-username.csv
@@ -37,6 +37,7 @@ Caused by:
 
 $ pasejo secret generate example.com
 [..]
+저장소 'something'은(는) 기존 방식의 수신자 'age1fdalwkzzv0vztxm0…qssxx8qd'에게 암호화되어 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo recipient add --replace ...'로 저장소를 양자 내성 수신자로 옮기세요.
 
 $ pasejo import google-csv passwords.csv
 ? 1
@@ -45,5 +46,6 @@ Error: 이 비밀은 이미 존재합니다: example.com. 덮어쓰려면 --forc
 $ pasejo import google-csv --skip-existing passwords.csv
 이 비밀은 이미 존재하여 유지했습니다: example.com
 가져온 비밀: 1
+저장소 'something'은(는) 기존 방식의 수신자 'age1fdalwkzzv0vztxm0…qssxx8qd'에게 암호화되어 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo recipient add --replace ...'로 저장소를 양자 내성 수신자로 옮기세요.
 
 ```

@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import google-csv no-username.csv
@@ -37,6 +37,7 @@ Caused by:
 
 $ pasejo secret generate example.com
 [..]
+存储 'something' 是为传统接收者 'age1fdalwkzzv0vztxm0…qssxx8qd' 加密的：任何用量子计算机破解其密钥的人都可能解密该存储。请使用 'pasejo recipient add --replace ...' 将存储迁移到后量子接收者。
 
 $ pasejo import google-csv passwords.csv
 ? 1
@@ -45,5 +46,6 @@ Error: 这些密钥已存在：example.com。使用 --force 覆盖它们，或�
 $ pasejo import google-csv --skip-existing passwords.csv
 这些密钥已存在，已保留：example.com
 已导入的密钥：1
+存储 'something' 是为传统接收者 'age1fdalwkzzv0vztxm0…qssxx8qd' 加密的：任何用量子计算机破解其密钥的人都可能解密该存储。请使用 'pasejo recipient add --replace ...' 将存储迁移到后量子接收者。
 
 ```

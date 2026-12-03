@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import bitwarden encrypted.json
@@ -37,6 +37,7 @@ Error: 이 비밀의 일회용 비밀번호는 유효한 otpauth URL이 아닙�
 
 $ pasejo import bitwarden vault.json
 가져온 비밀: 2
+저장소 'something'은(는) 기존 방식의 수신자 'age1fdalwkzzv0vztxm0…qssxx8qd'에게 암호화되어 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo recipient add --replace ...'로 저장소를 양자 내성 수신자로 옮기세요.
 경고: 이 항목은 로그인이 아니므로 제외했습니다: Wi-Fi
 경고: 이 로그인에는 비밀번호가 없어 제외했습니다: Passkey only
 

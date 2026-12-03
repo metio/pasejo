@@ -17,31 +17,35 @@ Identity using file '[CWD]/some-identity' added
 $ pasejo identity add --file some-identity --store other
 Identity using file '[CWD]/some-identity' added
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store ancestor
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store ancestor
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store current
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store current
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store other
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --store other
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
 $ pasejo otp add --type totp --secret JFQDYMZAN5YGK3RAONXXK4TDMU some-name --store current
 Added one-time password at 'some-name'
+The store 'current' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo otp add --type totp --secret JEQDYMZAN5YGK3RAONXXK4TDMU some-name --store other
 Added one-time password at 'some-name'
+The store 'other' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo secret generate secret1 --store current
 Generated secret at 'secret1'
+The store 'current' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo secret generate secret1 --store other
 Generated secret at 'secret1'
+The store 'other' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
-$ pasejo recipient add --public-key age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl --name someone --store current
+$ pasejo recipient add --allow-classic --public-key age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl --name someone --store current
 Recipient for 'age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl' added
 
-$ pasejo recipient add --public-key age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl --name different --store other
+$ pasejo recipient add --allow-classic --public-key age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl --name different --store other
 Recipient for 'age15nh49vntjcaqcuqk604sg9fd568zazqhedx7mz4mled245wy9u5sl3dlvl' added
 
 $ pasejo store decrypt --store ancestor --yes-i-know

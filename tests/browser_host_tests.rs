@@ -437,6 +437,7 @@ fn setup_two_stores_with_slow_pull() -> TempDir {
             .args([
                 "recipient",
                 "add",
+                "--allow-classic",
                 "--store",
                 name,
                 "--public-key",

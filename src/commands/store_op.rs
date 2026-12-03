@@ -18,6 +18,7 @@ use crate::models::configuration::{
     encrypt_store,
 };
 use crate::models::password_store::PasswordStore;
+use crate::recipients::protection;
 use crate::remote::funnel::{self, Fetch, Opened};
 
 /// How a store flow reads identities that need the user.
@@ -189,7 +190,9 @@ pub fn persist(
     if let Some(opened) = remote {
         return opened.save(store).map(|_| ());
     }
-    encrypt_store(registration, store).context(i18n::error_cannot_encrypt_store())
+    encrypt_store(registration, store).context(i18n::error_cannot_encrypt_store())?;
+    protection::warn_if_classic(&registration.name, &store.recipients);
+    Ok(())
 }
 
 /// How long a copied value stays in the clipboard: the configured time,

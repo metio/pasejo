@@ -106,7 +106,13 @@ impl StoreScaffold {
     #[must_use]
     pub fn recipient(self) -> Self {
         pasejo(&self.config)
-            .args(["recipient", "add", "--public-key", TEST_PUBLIC_KEY])
+            .args([
+                "recipient",
+                "add",
+                "--allow-classic",
+                "--public-key",
+                TEST_PUBLIC_KEY,
+            ])
             .assert()
             .success();
         self

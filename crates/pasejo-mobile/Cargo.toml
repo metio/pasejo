@@ -31,6 +31,8 @@ bech32 = { version = "0.12.0" }
 chacha20poly1305 = { version = "0.10.1" }
 ed25519-dalek = { version = "2.2.0" }
 hkdf = { version = "0.12.4" }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "nistp", "x25519"] }
+ml-kem = { version = "0.3.4", features = ["zeroize"] }
 otp-std = { version = "0.2.3", features = ["sha2", "unsafe-length"] }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-match = { path = "../pasejo-match" }
@@ -40,6 +42,8 @@ rand_core = { version = "0.6.4", features = ["getrandom"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
 sha2 = { version = "0.10.9" }
+sha3 = { version = "0.12.0" }
+subtle = { version = "2.6.1" }
 thiserror = { version = "2.0.17" }
 uniffi = { version = "0.32.2" }
 ureq = { version = "3.3.0", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }

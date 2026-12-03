@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import google-csv no-username.csv
@@ -37,6 +37,7 @@ Caused by:
 
 $ pasejo secret generate example.com
 [..]
+Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 
 $ pasejo import google-csv passwords.csv
 ? 1
@@ -45,5 +46,6 @@ Error: Ces secrets existent déjà : example.com. Utilisez --force pour les écr
 $ pasejo import google-csv --skip-existing passwords.csv
 Ces secrets existent déjà et ont été conservés : example.com
 Secrets importés : 1
+Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 
 ```

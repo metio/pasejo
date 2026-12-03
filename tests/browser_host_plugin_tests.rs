@@ -72,7 +72,7 @@ impl World {
             .assert()
             .success();
         pasejo(&self.config)
-            .args(["recipient", "add", "--store", name])
+            .args(["recipient", "add", "--allow-classic", "--store", name])
             .args(["--public-key", TEST_PUBLIC_KEY])
             .assert()
             .success();
