@@ -71,10 +71,6 @@ impl Siteverify for Fetcher {
 /// binding exists, then Turnstile. Without the widget's secret and host the
 /// challenged routes are refused, so a deployment that forgot the secret
 /// does not open sign-up unguarded.
-#[expect(
-    dead_code,
-    reason = "the sign-up and sign-in handlers that admit through these gates do not run in the Worker yet"
-)]
 pub fn gates(env: &Env) -> (RateLimits<Binding>, Turnstile<Fetcher>) {
     let limits = LIMITS
         .into_iter()

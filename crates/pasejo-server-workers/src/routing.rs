@@ -12,6 +12,10 @@ pub const ORGANIZATIONS: &str = "ORGANIZATIONS";
 /// The Durable Object namespace of the account objects.
 pub const ACCOUNTS: &str = "ACCOUNTS";
 
+/// The Durable Object namespace of the device grant objects, one per user
+/// code.
+pub const GRANTS: &str = "GRANTS";
+
 /// The D1 database of the directory.
 pub const DIRECTORY: &str = "DIRECTORY";
 

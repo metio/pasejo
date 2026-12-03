@@ -4,16 +4,18 @@
 #![allow(clippy::unwrap_used)]
 
 use ed25519_dalek::SigningKey;
-use pasejo_protocol::api::{EnrollmentStatus, ErrorBody, LogPage};
+use pasejo_protocol::api::{EnrollmentStatus, ErrorBody, LogPage, TokenResponse};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::sha256;
 use pasejo_protocol::log::{Settings, genesis};
 use pasejo_protocol::request::prove;
-use pasejo_server_core::auth::account_token;
+use pasejo_server_core::auth::{account_token, token_account};
+use pasejo_server_core::flows::GRANT_LIFETIME;
 use pasejo_server_core::storage::{AccountStorage, LogStorage, MemberStorage, NewOrg, NewSession};
 use rand_core::OsRng;
 
 use super::*;
+use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::memory::{Memory, ready};
 
 const NOW: Millis = 1_800_000_000_000;
@@ -408,6 +410,16 @@ fn the_log_cache_follows_appended_entries() {
 }
 
 #[test]
+fn only_organizations_the_directory_lists_are_forwarded() {
+    let directory = crate::directory::tests::open();
+    let org = Id::random();
+    let error = ready(require_listed(&directory, org)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnknownOrg);
+    ready(directory.put_org(org, "Acme", NOW)).unwrap();
+    ready(require_listed(&directory, org)).unwrap();
+}
+
+#[test]
 fn the_hosted_server_information_names_the_checkpoint_key() {
     let keys = keys();
     let info = hosted_server_info(&keys);
@@ -419,4 +431,214 @@ fn the_hosted_server_information_names_the_checkpoint_key() {
     assert!(!info.oidc && !info.passkeys && !info.break_glass);
     assert!(info.policy.is_empty());
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+}
+
+fn grant_call<T: Serialize>(
+    grant: &GrantDatabase<Memory>,
+    path: &str,
+    body: &T,
+    now: Millis,
+) -> Reply {
+    ready(grant.serve(path, &serde_json::to_vec(body).unwrap(), now))
+}
+
+fn opened(person: &Person) -> (GrantDatabase<Memory>, String, String) {
+    let grant = GrantDatabase::open(Memory::new()).unwrap();
+    let user_code = "BCDF-GHJK".to_owned();
+    let device_code = device_code(&user_code);
+    let reply = grant_call(
+        &grant,
+        GRANT_OPEN_PATH,
+        &OpenGrant {
+            user_code: user_code.clone(),
+            device_code: device_code.clone(),
+            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            label: "laptop".into(),
+        },
+        NOW,
+    );
+    assert_eq!(reply.status, 204);
+    (grant, user_code, device_code)
+}
+
+fn redeem_call(
+    grant: &GrantDatabase<Memory>,
+    person: &Person,
+    device_code: &str,
+    now: Millis,
+) -> Reply {
+    grant_call(
+        grant,
+        GRANT_REDEEM_PATH,
+        &Redeem {
+            device_code: device_code.to_owned(),
+            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+        },
+        now,
+    )
+}
+
+#[test]
+fn device_codes_name_the_user_code_of_their_grant() {
+    let code = device_code("BCDF-GHJK");
+    assert_eq!(code_user_code(&code), Some("BCDF-GHJK"));
+    assert_eq!(code_user_code("no-separator"), None);
+    assert_eq!(code_user_code(".secret"), None);
+}
+
+#[test]
+fn an_approved_grant_yields_one_session_that_names_its_account() {
+    let person = Person::new();
+    let (grant, user_code, device_code) = opened(&person);
+    assert_eq!(grant.expires().unwrap(), Some(NOW + GRANT_LIFETIME));
+
+    let pending = redeem_call(&grant, &person, &device_code, NOW);
+    assert_eq!(pending.code, Some(ErrorCode::AuthorizationPending));
+    let hasty = redeem_call(&grant, &person, &device_code, NOW + 1);
+    assert_eq!(hasty.code, Some(ErrorCode::SlowDown));
+
+    let decided = grant_call(
+        &grant,
+        GRANT_DECIDE_PATH,
+        &Decide {
+            user_code,
+            user: person.user,
+            approved: true,
+        },
+        NOW + 2,
+    );
+    assert_eq!(decided.status, 204);
+    let redeemed = redeem_call(&grant, &person, &device_code, NOW + 10_000);
+    assert_eq!(redeemed.status, 200);
+    let redeemed: Redeemed = serde_json::from_slice(&redeemed.body).unwrap();
+    assert_eq!(redeemed.user, person.user);
+    let again = redeem_call(&grant, &person, &device_code, NOW + 20_000);
+    assert_eq!(again.code, Some(ErrorCode::ExpiredToken));
+
+    let reply = ready(
+        person.account.serve(
+            SESSION_PATH,
+            &serde_json::to_vec(&PersonSession {
+                user: person.user,
+                signing_key: Fixed(person.key.verifying_key().to_bytes()),
+                ml_dsa_key: None,
+            })
+            .unwrap(),
+            NOW,
+        ),
+    );
+    assert_eq!(reply.status, 200);
+    let session: TokenResponse = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(session.user, Some(person.user));
+    assert_eq!(token_account(&session.token), Some(person.user));
+    let signed_in = Person {
+        token: session.token,
+        ..person
+    };
+    let authenticated = signed_in
+        .authenticate(&signed_in.check("GET", "/v1/me", b""))
+        .unwrap();
+    assert_eq!(authenticated.user, Some(signed_in.user));
+}
+
+#[test]
+fn a_user_code_holds_one_grant() {
+    let person = Person::new();
+    let (grant, user_code, _) = opened(&person);
+    let reply = grant_call(
+        &grant,
+        GRANT_OPEN_PATH,
+        &OpenGrant {
+            device_code: device_code(&user_code),
+            user_code,
+            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            label: "phone".into(),
+        },
+        NOW,
+    );
+    assert_eq!(reply.code, Some(ErrorCode::Conflict));
+}
+
+#[test]
+fn denied_and_unknown_grants_yield_no_user() {
+    let person = Person::new();
+    let (grant, user_code, device_code) = opened(&person);
+    let unknown = grant_call(
+        &grant,
+        GRANT_DECIDE_PATH,
+        &Decide {
+            user_code: "XXXX-XXXX".into(),
+            user: person.user,
+            approved: true,
+        },
+        NOW,
+    );
+    assert_eq!(unknown.code, Some(ErrorCode::NotFound));
+    let denied = grant_call(
+        &grant,
+        GRANT_DECIDE_PATH,
+        &Decide {
+            user_code,
+            user: person.user,
+            approved: false,
+        },
+        NOW,
+    );
+    assert_eq!(denied.status, 204);
+    let reply = redeem_call(&grant, &person, &device_code, NOW + 10_000);
+    assert_eq!(reply.code, Some(ErrorCode::AccessDenied));
+    let other = Person::new();
+    let reply = redeem_call(&grant, &other, &device_code, NOW + 10_000);
+    assert_eq!(reply.code, Some(ErrorCode::InvalidProof));
+}
+
+#[test]
+fn sessions_start_only_for_active_users_the_account_holds() {
+    let person = Person::new();
+    let request = |user| {
+        serde_json::to_vec(&PersonSession {
+            user,
+            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            ml_dsa_key: None,
+        })
+        .unwrap()
+    };
+    let stranger = ready(
+        person
+            .account
+            .serve(SESSION_PATH, &request(Id::random()), NOW),
+    );
+    assert_eq!(stranger.code, Some(ErrorCode::Unauthorized));
+    assert!(ready(person.account.set_user_active(person.user, false)).unwrap());
+    let suspended = ready(
+        person
+            .account
+            .serve(SESSION_PATH, &request(person.user), NOW),
+    );
+    assert_eq!(suspended.code, Some(ErrorCode::Forbidden));
+}
+
+#[test]
+fn logging_out_ends_the_session_it_proves() {
+    let person = Person::new();
+    let check = person.check("POST", "/v1/auth/logout", b"");
+    let reply = ready(
+        person
+            .account
+            .serve(LOGOUT_PATH, &serde_json::to_vec(&check).unwrap(), NOW),
+    );
+    assert_eq!(reply.status, 204);
+    let error = person
+        .authenticate(&person.check("GET", "/v1/me", b""))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+}
+
+#[test]
+fn objects_refuse_internal_calls_they_do_not_serve() {
+    let person = Person::new();
+    let reply = ready(person.account.serve("/_pasejo/elsewhere", b"{}", NOW));
+    assert_eq!(reply.code, Some(ErrorCode::Unavailable));
+    let malformed = ready(person.account.serve(SESSION_PATH, b"{", NOW));
+    assert_eq!(malformed.code, Some(ErrorCode::BadRequest));
 }

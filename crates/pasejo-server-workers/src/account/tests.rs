@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use pasejo_server_core::flows::GrantStatus;
 use pasejo_server_core::passkeys::{AccountEventDraft, action, verify_chain};
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 

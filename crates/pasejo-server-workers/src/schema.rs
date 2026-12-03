@@ -25,6 +25,15 @@ pub type Version = (u64, &'static [&'static str]);
 const MAINTENANCE: &str =
     "CREATE TABLE maintenance (id INTEGER PRIMARY KEY CHECK (id = 1), schedule TEXT NOT NULL)";
 
+/// The schema of the device grant object: one grant, deleted with the
+/// object by its alarm.
+pub const GRANT: &[Version] = &[(
+    1,
+    &[
+        "CREATE TABLE device_grants (code_hash BLOB PRIMARY KEY, user_code TEXT NOT NULL UNIQUE, signing_key BLOB NOT NULL, label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, user_id TEXT, status TEXT NOT NULL, last_poll INTEGER NOT NULL)",
+    ],
+)];
+
 /// The schema of the organization object.
 ///
 /// It holds the membership log and proposals, enrollments and join

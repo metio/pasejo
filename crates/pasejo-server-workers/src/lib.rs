@@ -20,6 +20,7 @@
 
 pub mod account;
 pub mod directory;
+pub mod grant;
 pub mod maintenance;
 #[cfg(test)]
 mod memory;

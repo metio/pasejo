@@ -25,7 +25,7 @@ use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{audit as audit_api, export, invitations, orgs, reviews, stores, webhooks};
-use crate::audit::{self, Event};
+use crate::audit;
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
 use crate::{actions, billing, console, net, scim};

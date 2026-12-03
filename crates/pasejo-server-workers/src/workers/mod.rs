@@ -22,41 +22,53 @@
 //! API requests run the handlers the self-hosted server runs (see
 //! [`crate::serving`]): the front answers `GET /v1/server` and `/healthz`
 //! itself, authenticates an organization request at the account object its
-//! session token names and forwards it with the resolved actor to the
-//! organization's object. Routes the shared handlers do not serve yet
-//! answer `unavailable`.
+//! session token names, checks that the directory lists the organization
+//! and forwards the request with the resolved actor to the organization's
+//! object. Device sign-in runs at the front over one grant object per user
+//! code and the approving person's account object. Routes the shared
+//! handlers do not serve yet answer `unavailable`.
 
 mod abuse;
 mod analytics;
 mod sql;
 mod webhook;
 
+use std::net::IpAddr;
+
 use js_sys::{Function, Reflect, Uint8Array};
+use pasejo_protocol::api::{ErrorBody, ErrorCode, TokenRequest, purpose};
 use pasejo_protocol::encoding::{Fixed, sha256};
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, token_from_header};
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::abuse::{Attempt, Gate, Guarded};
 use pasejo_server_core::analytics::{Metric, Recorder};
 use pasejo_server_core::api::Reply;
-use pasejo_server_core::auth::token_account;
+use pasejo_server_core::api::grants;
+use pasejo_server_core::auth::{check_claim, token_account};
 use pasejo_server_core::clock::Clock;
 use pasejo_server_core::error::ApiError;
+use pasejo_server_core::flows::user_code;
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
 use pasejo_server_core::policy::OperatorTable;
+use serde::Serialize;
 use wasm_bindgen::{JsCast, JsValue};
 use worker::{
     DurableObject, Env, Headers, Method, ObjectNamespace, Request, RequestInit, Response,
-    ResponseBody, ResponseBuilder, Result, ScheduleContext, ScheduledEvent, State, Storage, Url,
-    console_error, durable_object, event,
+    ResponseBody, ResponseBuilder, Result, ScheduleContext, ScheduledEvent, State, Storage, Stub,
+    Url, console_error, durable_object, event,
 };
 
 use self::analytics::Analytics;
 use self::sql::{D1, ObjectSql};
+use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::routing::{self, Route};
 use crate::serving::{
-    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Forwarded, ForwardedRequest, LogCache,
-    ObjectContext, client_address, hosted_server_info,
+    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Forwarded, ForwardedRequest,
+    GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ObjectContext, OpenGrant,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, client_address, hosted_server_info,
+    require_listed,
 };
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
 
@@ -222,67 +234,250 @@ fn object_request(
 async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<Response> {
     match routing::route(&request.path()) {
         Route::Organization(org) => forward(request, &env, org).await,
-        Route::Front => front(&request, &env),
+        Route::Front => front(request, &env).await,
     }
 }
 
 /// The requests the front answers itself.
-fn front(request: &Request, env: &Env) -> Result<Response> {
+async fn front(request: Request, env: &Env) -> Result<Response> {
     match (request.method(), request.path().as_str()) {
         (Method::Get, "/healthz") => Response::ok("ok"),
         (Method::Get, "/v1/server") => server_keys(env).map_or_else(unavailable, |keys| {
             respond(Reply::json(200, &hosted_server_info(&keys)))
         }),
+        (Method::Post, "/v1/auth/device") => device(request, env).await,
+        (Method::Post, "/v1/auth/token") => token(request, env).await,
+        (Method::Post, "/v1/auth/logout") => logout(request, env).await,
         _ => unavailable(),
     }
 }
 
-/// Authenticates an organization request at the account object its token
-/// names and forwards it to the organization's object with the actor.
-async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
+/// The client's address as the edge reports it.
+fn client_ip(request: &Request) -> IpAddr {
+    client_address(
+        request
+            .headers()
+            .get("cf-connecting-ip")
+            .ok()
+            .flatten()
+            .as_deref(),
+    )
+}
+
+/// Admits a sign-in attempt through the rate limit of sign-ins.
+async fn admit_sign_in(env: &Env, ip: IpAddr) -> std::result::Result<(), ApiError> {
+    let client = ip.to_string();
+    abuse::gates(env)
+        .admit(&Attempt {
+            route: Guarded::SignIn,
+            client: &client,
+            challenge: None,
+        })
+        .await
+}
+
+/// Answers an authentication refusal of the front. It becomes a metric and
+/// counts against the client's sign-in limit; it never reaches an
+/// organization's chain, since the request proved no actor.
+async fn refuse(env: &Env, ip: IpAddr, error: ApiError) -> Result<Response> {
+    Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
+    if let Err(limited) = admit_sign_in(env, ip).await {
+        return respond(Reply::error(limited));
+    }
+    respond(Reply::error(error))
+}
+
+/// A JSON `POST` of `body` to an object's internal `path`.
+async fn call(stub: &Stub, path: &str, body: &impl Serialize) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("content-type", "application/json")?;
+    stub.fetch_with_request(object_request(
+        &format!("{INTERNAL_ORIGIN}{path}"),
+        Method::Post,
+        headers,
+        Some(&serde_json::to_vec(body).map_err(failed)?),
+    )?)
+    .await
+}
+
+fn grant_stub(env: &Env, user_code: &str) -> Result<Stub> {
+    restricted(&env.durable_object(routing::GRANTS)?)?
+        .id_from_name(user_code)?
+        .get_stub()
+}
+
+fn account_stub(env: &Env, account: Id) -> Result<Stub> {
+    accounts(env)?
+        .id_from_name(&account.to_string())?
+        .get_stub()
+}
+
+/// The number of user codes drawn before a device authorization gives up;
+/// a code collides only with a live grant.
+const USER_CODE_DRAWS: usize = 4;
+
+/// `POST /v1/auth/device`: opens a grant at the object of a fresh user code.
+async fn device(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    if let Err(error) = admit_sign_in(env, ip).await {
+        return respond(Reply::error(error));
+    }
     let body = request.bytes().await?;
+    let (signing_key, label) = match grants::device_request(&body) {
+        Ok(request) => request,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let url = request.url()?;
+    let verification_uri = format!("{}/auth/verify", url.origin().ascii_serialization());
+    for _ in 0..USER_CODE_DRAWS {
+        let code = user_code();
+        let device_code = device_code(&code);
+        let open = OpenGrant {
+            user_code: code.clone(),
+            device_code: device_code.clone(),
+            signing_key,
+            label: label.clone(),
+        };
+        let answer = call(&grant_stub(env, &code)?, GRANT_OPEN_PATH, &open).await?;
+        match answer.status_code() {
+            204 => {
+                return respond(Reply::json(
+                    200,
+                    &grants::authorization(device_code, code, verification_uri),
+                ));
+            }
+            409 => {}
+            _ => return Ok(answer),
+        }
+    }
+    respond(Reply::error(ApiError::new(
+        ErrorCode::Unavailable,
+        "no free user code; try again",
+    )))
+}
+
+/// `POST /v1/auth/token`: redeems the grant the device code names and
+/// starts a session at the account of the person who approved it.
+async fn token(mut request: Request, env: &Env) -> Result<Response> {
+    let body = request.bytes().await?;
+    let claim = match serde_json::from_slice::<TokenRequest>(&body)
+        .map_err(ApiError::from)
+        .and_then(|request| check_claim(&request.claim, purpose::DEVICE, now()))
+    {
+        Ok(claim) => claim,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let Some(user_code) = code_user_code(&claim.value) else {
+        return respond(Reply::error(ApiError::new(
+            ErrorCode::ExpiredToken,
+            "unknown device code",
+        )));
+    };
+    let redeem = Redeem {
+        device_code: claim.value.clone(),
+        signing_key: claim.signing_key,
+    };
+    let mut answer = call(&grant_stub(env, user_code)?, GRANT_REDEEM_PATH, &redeem).await?;
+    if answer.status_code() != 200 {
+        return Ok(answer);
+    }
+    let Redeemed { user } = answer.json().await?;
+    let session = PersonSession {
+        user,
+        signing_key: claim.signing_key,
+        ml_dsa_key: claim.ml_dsa_key,
+    };
+    call(&account_stub(env, user)?, SESSION_PATH, &session).await
+}
+
+/// The check the front sends for a signed request with `body`, and the
+/// account its token names; or the refusal when the token names none.
+fn check_of(request: &Request, body: &[u8]) -> Result<std::result::Result<(Id, Check), ApiError>> {
     let header = |name: &str| request.headers().get(name).ok().flatten();
     let Some(token) = header("authorization")
         .as_deref()
         .and_then(token_from_header)
         .map(ToOwned::to_owned)
     else {
-        return respond(Reply::error(ApiError::unauthorized(
-            "missing session token",
-        )));
+        return Ok(Err(ApiError::unauthorized("missing session token")));
     };
     let Some(account) = token_account(&token) else {
-        return respond(Reply::error(ApiError::unauthorized("unknown session")));
+        return Ok(Err(ApiError::unauthorized("unknown session")));
     };
     let url = request.url()?;
-    let method = request.method();
-    let check = Check {
-        token_sha256: Fixed(sha256(token.as_bytes())),
-        method: method.to_string(),
-        path_and_query: path_and_query(&url),
-        timestamp: header(TIMESTAMP_HEADER).unwrap_or_default(),
-        nonce: header(NONCE_HEADER).unwrap_or_default(),
-        proof: header(PROOF_HEADER).unwrap_or_default(),
-        body_sha256: Fixed(sha256(&body)),
+    Ok(Ok((
+        account,
+        Check {
+            token_sha256: Fixed(sha256(token.as_bytes())),
+            method: request.method().to_string(),
+            path_and_query: path_and_query(&url),
+            timestamp: header(TIMESTAMP_HEADER).unwrap_or_default(),
+            nonce: header(NONCE_HEADER).unwrap_or_default(),
+            proof: header(PROOF_HEADER).unwrap_or_default(),
+            body_sha256: Fixed(sha256(body)),
+        },
+    )))
+}
+
+/// Records a refusal the account object answered, and passes it on.
+async fn refused_by_account(env: &Env, ip: IpAddr, mut answer: Response) -> Result<Response> {
+    let code = answer
+        .json::<ErrorBody>()
+        .await
+        .map_or(ErrorCode::Unauthorized, |body| body.code);
+    refuse(env, ip, ApiError::new(code, refusal_message(code))).await
+}
+
+/// The message of a refusal the front passes on; the account object's own
+/// wording stays inside it.
+const fn refusal_message(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::InvalidProof => "the request proof does not verify",
+        ErrorCode::Forbidden => "the account is suspended",
+        _ => "unknown session",
+    }
+}
+
+/// `POST /v1/auth/logout`: ends the session the request proves.
+async fn logout(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    let body = request.bytes().await?;
+    let (account, check) = match check_of(&request, &body)? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
     };
-    let ip = client_address(header("cf-connecting-ip").as_deref());
-    let user_agent = header("user-agent").map(|agent| agent.chars().take(256).collect());
-    let headers = Headers::new();
-    headers.set("content-type", "application/json")?;
-    let mut answer = accounts(env)?
-        .id_from_name(&account.to_string())?
-        .get_stub()?
-        .fetch_with_request(object_request(
-            &format!("{INTERNAL_ORIGIN}{AUTHENTICATE_PATH}"),
-            Method::Post,
-            headers,
-            Some(&serde_json::to_vec(&check).map_err(failed)?),
-        )?)
-        .await?;
+    let answer = call(&account_stub(env, account)?, LOGOUT_PATH, &check).await?;
+    if answer.status_code() == 204 {
+        Ok(answer)
+    } else {
+        refused_by_account(env, ip, answer).await
+    }
+}
+
+/// Authenticates an organization request at the account object its token
+/// names and forwards it to the organization's object with the actor.
+async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
+    let ip = client_ip(&request);
+    let body = request.bytes().await?;
+    let (account, check) = match check_of(&request, &body)? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let mut answer = call(&account_stub(env, account)?, AUTHENTICATE_PATH, &check).await?;
     if answer.status_code() != 200 {
-        return Ok(answer);
+        return refused_by_account(env, ip, answer).await;
     }
     let authenticated: Authenticated = answer.json().await?;
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    if let Err(error) = require_listed(&directory, org).await {
+        return respond(Reply::error(error));
+    }
+    let user_agent = request
+        .headers()
+        .get("user-agent")
+        .ok()
+        .flatten()
+        .map(|agent| agent.chars().take(256).collect());
     let actor = Forwarded {
         authenticated,
         ip,
@@ -294,8 +489,8 @@ async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
         .id_from_name(&org.to_string())?
         .get_stub()?
         .fetch_with_request(object_request(
-            url.as_str(),
-            method,
+            request.url()?.as_str(),
+            request.method(),
             headers,
             (!body.is_empty()).then_some(body.as_slice()),
         )?)
@@ -450,15 +645,11 @@ impl DurableObject for Account {
         let now = now();
         let wanted = self.storage.wanted_alarm(now).map_err(failed)?;
         keep_armed(&self.state.storage(), wanted, now).await?;
-        if request.method() != Method::Post || request.path() != AUTHENTICATE_PATH {
+        if request.method() != Method::Post {
             return unavailable();
         }
-        let Ok(check) = request.json::<Check>().await else {
-            return respond(Reply::error(ApiError::bad_request("malformed check")));
-        };
-        respond(Reply::from_result(
-            self.storage.authenticate(&check, now).await,
-        ))
+        let body = request.bytes().await?;
+        respond(self.storage.serve(&request.path(), &body, now).await)
     }
 
     async fn alarm(&self) -> Result<Response> {
@@ -466,6 +657,44 @@ impl DurableObject for Account {
         let (ran, next) = self.storage.alarm(now).await.map_err(failed)?;
         report(&self.env, "account", &ran);
         arm(&self.state.storage(), next, now).await?;
+        Response::empty()
+    }
+}
+
+/// One device grant's object, named by its user code.
+///
+/// Its alarm deletes the object's storage once the grant expired, so a
+/// grant leaves nothing behind whether or not it was used.
+#[durable_object]
+pub struct Grant {
+    state: State,
+    storage: GrantDatabase<ObjectSql>,
+}
+
+impl DurableObject for Grant {
+    fn new(state: State, _env: Env) -> Self {
+        let storage = GrantDatabase::open(ObjectSql::new(&state.storage()))
+            .unwrap_or_else(|error| panic!("cannot open the grant's storage: {error:#}"));
+        Self { state, storage }
+    }
+
+    async fn fetch(&self, mut request: Request) -> Result<Response> {
+        if request.method() != Method::Post {
+            return unavailable();
+        }
+        let body = request.bytes().await?;
+        let now = now();
+        let reply = self.storage.serve(&request.path(), &body, now).await;
+        let expires = self.storage.expires().map_err(failed)?;
+        let storage = self.state.storage();
+        if expires.is_some() && storage.get_alarm().await?.is_none() {
+            arm(&storage, expires, now).await?;
+        }
+        respond(reply)
+    }
+
+    async fn alarm(&self) -> Result<Response> {
+        self.state.storage().delete_all().await?;
         Response::empty()
     }
 }

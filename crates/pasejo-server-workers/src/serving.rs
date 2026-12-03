@@ -34,9 +34,13 @@ use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::{catch_up, is_current, last_seq};
 use pasejo_server_core::policy::OperatorTable;
-use pasejo_server_core::storage::{AuditStorage, LogStorage, NewUser, StorageError};
+use pasejo_server_core::storage::{AuditStorage, Directory, LogStorage, NewUser, StorageError};
 use serde::{Deserialize, Serialize};
 
+pub use self::sign_in::{
+    Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, OpenGrant,
+    PersonSession, Redeem, Redeemed, SESSION_PATH,
+};
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
 
@@ -178,6 +182,24 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         emergency_until: None,
         operator: &OperatorTable::new(),
     })
+}
+
+/// Refuses an organization the directory does not list, so a request for
+/// it answers `unknown_org` without constructing an object.
+///
+/// The directory lists an organization once its object stored the genesis,
+/// so an organization whose directory write failed stays unreachable until
+/// the write is repeated; it never names one the objects do not hold.
+///
+/// # Errors
+///
+/// Fails with `unknown_org`, and with `internal` when the directory fails.
+pub async fn require_listed<D: Directory>(directory: &D, org: Id) -> ApiResult<()> {
+    if directory.org_exists(org).await? {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::UnknownOrg, "unknown organization"))
+    }
 }
 
 impl<C: Connection> AccountDatabase<C> {
@@ -424,5 +446,6 @@ fn report_unrecorded(error: &ApiError) {
     let _ = error;
 }
 
+mod sign_in;
 #[cfg(test)]
 mod tests;

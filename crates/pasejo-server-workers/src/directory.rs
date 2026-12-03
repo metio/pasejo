@@ -228,7 +228,7 @@ impl<C: AsyncConnection> Directory for DirectoryDatabase<C> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::memory::{Memory, ready};
     use crate::sql::Connection;
@@ -238,7 +238,7 @@ mod tests {
         include_str!("../migrations/0002_founding_grants.sql"),
     ];
 
-    fn open() -> DirectoryDatabase<Memory> {
+    pub(crate) fn open() -> DirectoryDatabase<Memory> {
         let memory = Memory::new();
         for statement in MIGRATIONS
             .iter()
