@@ -16,17 +16,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    steps:
+    steps: &check-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Cache
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
@@ -242,10 +242,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
@@ -262,7 +258,7 @@ jobs:
             os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    steps:
+    steps: &build-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -388,3 +384,34 @@ jobs:
         run: |
           bad=$(echo "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')
           [ -z "$bad" ] || { echo "::error::$bad"; exit 1; }
+  # The macOS entries of the check and build matrices, as jobs of their own
+  # that Verify does not need: GitHub cancels macOS jobs it cannot place on a
+  # runner, and such a cancellation must not fail Verify or the merge queue.
+  # They still run on every pull request and in the merge queue, with the
+  # steps of the check and build jobs, so a macOS failure shows on the pull
+  # request without blocking it.
+  check-macos:
+    name: Check ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps: *check-steps
+  build-macos:
+    name: Build ${{ matrix.target }}
+    needs: [check, check-macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps: *build-steps
