@@ -5,9 +5,9 @@
 //! that verifies them with `webauthn_rp`, a WebAuthn library written
 //! independently of the authenticator code in `pasejo_protocol::passkey`.
 
-use pasejo_protocol::Id;
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::passkey::{EDDSA, ES256, Passkey};
+use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::passkeys::{
     Assertion, RelyingParty, StoredCredential, finish_assertion, finish_registration,
     start_assertion, start_registration,
@@ -20,6 +20,9 @@ const ORIGIN: &str = "https://example.com";
 const P256_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p";
 const OTHER_P256_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRllVrZ50oWVex6JD86t6fJ7Y0_kr0zzUyCUDVzfNr-KhRANCAAQLKc0fZi9LfN5Mt_29jAfMj1TBgV--JVptZRe_F47t2V3eKvaav5hkJEDKvrCRWt5Y8Q9NmFz5gXLhJX9rIg-7";
 const ED25519_KEY: &str = "MC4CAQAwBQYDK2VwBCIEIJgJ4gITBHZyrXKQP2WPQc8uSab84n0dv0TqDtjW_DBp";
+
+/// The time every ceremony of these tests runs at.
+const NOW: Millis = 1_800_000_000_000;
 
 fn party() -> RelyingParty {
     RelyingParty::new("example.com", vec![ORIGIN.to_owned()]).unwrap()
@@ -58,7 +61,7 @@ fn try_register(
     passkey: &Passkey,
     origin: &str,
 ) -> Option<StoredCredential> {
-    let started = start_registration(party, user, "alice", &[]).unwrap();
+    let started = start_registration(party, user, "alice", &[], NOW).unwrap();
     let response = json!({
         "id": passkey.credential_id,
         "rawId": passkey.credential_id,
@@ -71,7 +74,7 @@ fn try_register(
         "clientExtensionResults": {},
     });
     let (credential, _) =
-        finish_registration(party, &started.state, response.to_string().as_bytes()).ok()?;
+        finish_registration(party, &started.state, response.to_string().as_bytes(), NOW).ok()?;
     assert_eq!(b64(&credential.id), passkey.credential_id);
     assert_eq!(credential.user, user);
     Some(StoredCredential {
@@ -100,7 +103,7 @@ fn sign_in_from(
     origin: &str,
     tamper: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>),
 ) -> bool {
-    let started = start_assertion(party).unwrap();
+    let started = start_assertion(party, NOW).unwrap();
     let client_data = client_data("webauthn.get", &started.options, origin);
     let assertion = passkey.assert(&sha256(&client_data), true).unwrap();
     let mut authenticator_data = assertion.authenticator_data.clone();
@@ -119,7 +122,7 @@ fn sign_in_from(
         "clientExtensionResults": {},
     });
     let parsed = Assertion::parse(response.to_string().as_bytes()).unwrap();
-    finish_assertion(party, &started.state, &parsed, stored).is_ok()
+    finish_assertion(party, &started.state, &parsed, stored, NOW).is_ok()
 }
 
 #[test]

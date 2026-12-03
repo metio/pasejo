@@ -1379,6 +1379,7 @@ impl<'rp_id, 'user_name, 'user_display_name, 'user_id, const USER_LEN: usize>
     #[inline]
     pub fn start_ceremony(
         mut self,
+        now: super::Now,
     ) -> Result<
         (
             RegistrationServerState<USER_LEN>,
@@ -1387,13 +1388,7 @@ impl<'rp_id, 'user_name, 'user_display_name, 'user_id, const USER_LEN: usize>
         CreationOptionsErr,
     > {
         validate_options_helper(self.authenticator_selection, self.extensions).and_then(|()| {
-            #[cfg(not(feature = "serializable_server_state"))]
-            let now = Some(Instant::now());
-            #[cfg(feature = "serializable_server_state")]
-            let now = super::system_now();
-            now.and_then(|now| {
-                now.checked_add(Duration::from_millis(NonZeroU64::from(self.timeout).get()))
-            })
+            now.checked_add(Duration::from_millis(NonZeroU64::from(self.timeout).get()))
             .ok_or(CreationOptionsErr::InvalidTimeout)
                 .map(|expiration| {
                     // We remove duplicates. The order has no significance, so this is OK.
@@ -1583,6 +1578,7 @@ impl<const USER_LEN: usize> RegistrationServerState<USER_LEN> {
         rp_id: &RpId,
         response: &'a Registration,
         options: &RegistrationVerificationOptions<'_, '_, O, T>,
+        now: super::Now,
     ) -> Result<RegisteredCredential<'a, USER_LEN>, RegCeremonyErr> {
         // [Registration ceremony](https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential)
         // is handled by:
@@ -1618,7 +1614,7 @@ impl<const USER_LEN: usize> RegistrationServerState<USER_LEN> {
         // 29. Below.
 
         // Steps 5–14, 16–19, 21–22, and 25.
-        self.partial_validate(rp_id, response, (), &options.into())
+        self.partial_validate(rp_id, response, (), &options.into(), now)
             .map_err(RegCeremonyErr::from)
             .and_then(|attestation_object| {
                 let auth_data = attestation_object.auth_data();

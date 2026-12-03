@@ -1305,6 +1305,7 @@ trait Ceremony<const USER_LEN: usize, const DISCOVERABLE: bool> {
         resp: &'a Self::R,
         key: <<Self::R as Response>::Auth as AuthResponse>::CredKey<'_>,
         options: &CeremonyOptions<'_, '_, O, T>,
+        now: Now,
     ) -> Result<
         <<Self::R as Response>::Auth as AuthResponse>::Auth<'a>,
         CeremonyErr<
@@ -1375,10 +1376,7 @@ trait Ceremony<const USER_LEN: usize, const DISCOVERABLE: bool> {
         // 25. [`AuthenticationServerState::verify`].
 
         // Enforce timeout.
-        #[cfg(not(feature = "serializable_server_state"))]
-        let active = self.expiry() >= Instant::now();
-        #[cfg(feature = "serializable_server_state")]
-        let active = system_now().is_some_and(|now| self.expiry() >= now);
+        let active = self.expiry() >= now;
         if active {
             #[cfg(feature = "serde_relaxed")]
             let relaxed = options.client_data_json_relaxed;
@@ -1904,40 +1902,17 @@ impl<T: Borrow<SentChallenge> + Eq + Hash + TimedCeremony, S: BuildHasher> Fixed
         }
     }
 }
-/// The earliest time [`system_now`] trusts: 2026-01-01T00:00:00Z, in milliseconds since the Unix epoch.
-#[cfg(all(
-    feature = "serializable_server_state",
-    target_arch = "wasm32",
-    target_os = "unknown"
-))]
-const EARLIEST_MILLIS: f64 = 1_767_225_600_000.0;
-/// The current time, or `None` when the platform offers none that can be trusted.
+/// The time a ceremony is started or verified at, which the caller reads from its own clock.
 ///
-/// Every ceremony reads its time here: starting one adds the timeout to it, and verifying one compares
-/// the expiration against it. `None` refuses to start a ceremony and treats every ceremony as expired, so
-/// the timeout is never skipped.
-///
-/// `wasm32-unknown-unknown` has no system clock, and `SystemTime::now` panics there. In a JavaScript
-/// runtime such as workerd, `Date.now()` is the time instead; workerd answers the Unix epoch outside a
-/// request, which lies before [`EARLIEST_MILLIS`] and so answers `None`.
+/// Starting a ceremony adds the timeout to it, and verifying one compares the expiration against it. The
+/// crate reads no clock itself: `wasm32-unknown-unknown` has none, and `SystemTime::now` panics there.
 #[cfg(feature = "serializable_server_state")]
-pub(crate) fn system_now() -> Option<SystemTime> {
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    {
-        Some(SystemTime::now())
-    }
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    {
-        let millis = js_sys::Date::now();
-        if millis.is_finite() && millis >= EARLIEST_MILLIS {
-            core::time::Duration::try_from_secs_f64(millis / 1000.0)
-                .ok()
-                .and_then(|elapsed| SystemTime::UNIX_EPOCH.checked_add(elapsed))
-        } else {
-            None
-        }
-    }
-}
+pub type Now = SystemTime;
+/// The time a ceremony is started or verified at, which the caller reads from its own clock.
+///
+/// Starting a ceremony adds the timeout to it, and verifying one compares the expiration against it.
+#[cfg(not(feature = "serializable_server_state"))]
+pub type Now = Instant;
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "custom")]

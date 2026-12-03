@@ -353,6 +353,7 @@ impl<'rp_id, 'prf> DiscoverableCredentialRequestOptions<'rp_id, 'prf> {
     #[inline]
     pub fn start_ceremony(
         self,
+        now: super::Now,
     ) -> Result<
         (
             DiscoverableAuthenticationServerState,
@@ -362,15 +363,9 @@ impl<'rp_id, 'prf> DiscoverableCredentialRequestOptions<'rp_id, 'prf> {
     > {
         let extensions = self.0.extensions.into();
         validate_discoverable_options_helper(extensions, self.0.user_verification).and_then(|()| {
-            #[cfg(not(feature = "serializable_server_state"))]
-            let res = Some(Instant::now());
-            #[cfg(feature = "serializable_server_state")]
-            let res = super::system_now();
-            res.and_then(|now| {
-                now.checked_add(Duration::from_millis(
-                    NonZeroU64::from(self.0.timeout).get(),
-                ))
-            })
+            now.checked_add(Duration::from_millis(
+                NonZeroU64::from(self.0.timeout).get(),
+            ))
             .ok_or(RequestOptionsErr::InvalidTimeout)
             .map(|expiration| {
                 (
@@ -483,6 +478,7 @@ impl<'rp_id, 'prf> NonDiscoverableCredentialRequestOptions<'rp_id, 'prf> {
     #[inline]
     pub fn start_ceremony(
         self,
+        now: super::Now,
     ) -> Result<
         (
             NonDiscoverableAuthenticationServerState,
@@ -499,15 +495,9 @@ impl<'rp_id, 'prf> NonDiscoverableCredentialRequestOptions<'rp_id, 'prf> {
                     allow_credentials.as_slice(),
                 )
                 .and_then(|()| {
-                    #[cfg(not(feature = "serializable_server_state"))]
-                    let res = Some(Instant::now());
-                    #[cfg(feature = "serializable_server_state")]
-                    let res = super::system_now();
-                    res.and_then(|now| {
-                        now.checked_add(Duration::from_millis(
-                            NonZeroU64::from(self.options.timeout).get(),
-                        ))
-                    })
+                    now.checked_add(Duration::from_millis(
+                        NonZeroU64::from(self.options.timeout).get(),
+                    ))
                     .ok_or(RequestOptionsErr::InvalidTimeout)
                     .map(|expiration| {
                         (
@@ -1052,12 +1042,13 @@ impl DiscoverableAuthenticationServerState {
             CompressedPubKey<EdKey, P256Key, P384Key, RsaKey>,
         >,
         options: &AuthenticationVerificationOptions<'_, '_, O, T>,
+        now: super::Now,
     ) -> Result<bool, AuthCeremonyErr> {
         // Step 6 item 2.
         if cred.user_id == response.response.user_handle() {
             // Step 6 item 2.
             if cred.id == response.raw_id {
-                self.0.verify(rp_id, response, cred, options, None)
+                self.0.verify(rp_id, response, cred, options, None, now)
             } else {
                 Err(AuthCeremonyErr::CredentialIdMismatch)
             }
@@ -1128,6 +1119,7 @@ impl NonDiscoverableAuthenticationServerState {
             CompressedPubKey<EdKey, P256Key, P384Key, RsaKey>,
         >,
         options: &AuthenticationVerificationOptions<'_, '_, O, T>,
+        now: super::Now,
     ) -> Result<bool, AuthCeremonyErr> {
         response
             .response
@@ -1151,7 +1143,7 @@ impl NonDiscoverableAuthenticationServerState {
                         // Step 6 item 1.
                         if c.id == cred.id {
                             self.state
-                                .verify(rp_id, response, cred, options, Some(c.ext))
+                                .verify(rp_id, response, cred, options, Some(c.ext), now)
                         } else {
                             Err(AuthCeremonyErr::CredentialIdMismatch)
                         }
@@ -1228,6 +1220,7 @@ impl AuthenticationServerState {
         >,
         options: &AuthenticationVerificationOptions<'_, '_, O, T>,
         cred_ext: Option<ServerCredSpecificExtensionInfo>,
+        now: super::Now,
     ) -> Result<bool, AuthCeremonyErr> {
         // [Authentication ceremony](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion)
         // is handled by:
@@ -1272,6 +1265,7 @@ impl AuthenticationServerState {
                 #[cfg(feature = "serde_relaxed")]
                 client_data_json_relaxed: options.client_data_json_relaxed,
             },
+            now,
         )
         .map_err(AuthCeremonyErr::from)
         .and_then(|auth_data| {
