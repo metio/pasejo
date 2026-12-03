@@ -17,6 +17,7 @@ use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::Backend;
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants::{self, GrantStorage};
+use pasejo_server_core::api::logins;
 use pasejo_server_core::api::passkeys::verify_sign_in;
 use pasejo_server_core::auth::{
     PERSON_LIFETIME, SessionGrant, SessionKind, account_token, start_session,
@@ -30,8 +31,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::pages::{
-    DEVICE_DECISION_PATH, DeviceDecision, GRANT_PENDING_PATH, PASSKEY_SIGN_IN_PATH, PasskeySignIn,
-    Pending, PendingQuery, SignedIn,
+    APP_EXCHANGE_PATH, AppExchange, Continuation, DEVICE_DECISION_PATH, DeviceDecision,
+    GRANT_PENDING_PATH, Issued, PASSKEY_SIGN_IN_PATH, PasskeySignIn, Pending, PendingQuery,
+    SignedIn, WEB_EXCHANGE_PATH, WebExchange,
 };
 use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
@@ -226,6 +228,14 @@ impl<C: Connection> AccountDatabase<C> {
                 Ok(call) => Reply::from_result(self.passkey_sign_in(&call, now).await),
                 Err(error) => Reply::error(error),
             },
+            APP_EXCHANGE_PATH => match parse::<AppExchange>(body) {
+                Ok(exchange) => Reply::from_result(self.app_exchange(&exchange, now).await),
+                Err(error) => Reply::error(error),
+            },
+            WEB_EXCHANGE_PATH => match parse::<WebExchange>(body) {
+                Ok(exchange) => Reply::from_result(self.web_exchange(&exchange, now).await),
+                Err(error) => Reply::error(error),
+            },
             DEVICE_DECISION_PATH => match parse::<DeviceDecision>(body) {
                 Ok(decision) => match self.record_decision(decision, now).await {
                     Ok(()) => no_content(),
@@ -323,10 +333,51 @@ impl<C: Connection> AccountDatabase<C> {
             },
         )
         .await?;
+        let login = match &call.then {
+            Continuation::Device { .. } => None,
+            Continuation::App(app) => {
+                let code = account_token(user);
+                Some(Issued {
+                    location: logins::issue_app_login(self, &code, app, user, now).await?,
+                    cookie: None,
+                })
+            }
+            Continuation::Web => {
+                let cookie = account_token(user);
+                logins::issue_web_login(self, &cookie, user, now).await?;
+                Some(Issued {
+                    location: logins::CONSOLE.to_owned(),
+                    cookie: Some(cookie),
+                })
+            }
+        };
         Ok(SignedIn {
             user,
             name: record.name,
+            login,
         })
+    }
+
+    /// Spends the app login `exchange` names and answers its user.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`logins::redeem_app_login`] does.
+    pub async fn app_exchange(&self, exchange: &AppExchange, now: Millis) -> ApiResult<Redeemed> {
+        let user =
+            logins::redeem_app_login(self, &exchange.code, exchange.verifier.as_deref(), now)
+                .await?;
+        Ok(Redeemed { user })
+    }
+
+    /// Spends the console login `exchange` names and answers its user.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`logins::redeem_web_login`] does.
+    pub async fn web_exchange(&self, exchange: &WebExchange, now: Millis) -> ApiResult<Redeemed> {
+        let user = logins::redeem_web_login(self, &exchange.cookie, now).await?;
+        Ok(Redeemed { user })
     }
 
     /// Records the decision the account took on a device grant.
