@@ -9,15 +9,16 @@
 //! decided: the front Worker writes an organization after its object
 //! stored the genesis, and an enrollment after its object stored the
 //! request. A failed directory write therefore leaves a fact missing from
-//! the listing, never a fact the organization does not hold. The schema is
-//! `migrations/0001_directory.sql`, applied with `wrangler d1 migrations
-//! apply`.
+//! the listing, never a fact the organization does not hold. The operator's
+//! founding grants live here too, since they belong to no organization. The
+//! schema is the files in `migrations/`, applied in order with `wrangler d1
+//! migrations apply`.
 
 use std::collections::BTreeSet;
 
 use pasejo_protocol::api::OrgSummary;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::storage::{Directory, StorageResult};
+use pasejo_server_core::storage::{Directory, FoundingGrant, StorageResult};
 
 use crate::params;
 use crate::sql::{AsyncConnection, query_async};
@@ -121,6 +122,53 @@ impl<C: AsyncConnection> Directory for DirectoryDatabase<C> {
         .await?;
         Ok(())
     }
+
+    async fn founding_granted(&self, account: Id) -> StorageResult<bool> {
+        Ok(!query_async(
+            &self.db,
+            "SELECT 1 AS present FROM founding_grants WHERE user_id = $1",
+            params![account],
+        )
+        .await?
+        .is_empty())
+    }
+
+    async fn grant_founding(&self, account: Id, now: Millis) -> StorageResult<bool> {
+        Ok(!query_async(
+            &self.db,
+            "INSERT INTO founding_grants (user_id, granted) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING RETURNING user_id",
+            params![account, now],
+        )
+        .await?
+        .is_empty())
+    }
+
+    async fn revoke_founding(&self, account: Id) -> StorageResult<bool> {
+        Ok(!query_async(
+            &self.db,
+            "DELETE FROM founding_grants WHERE user_id = $1 RETURNING user_id",
+            params![account],
+        )
+        .await?
+        .is_empty())
+    }
+
+    async fn founding_grants(&self) -> StorageResult<Vec<FoundingGrant>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT user_id, granted FROM founding_grants ORDER BY granted, user_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(FoundingGrant {
+                account: row.id("user_id")?,
+                granted: row.uint("granted")?,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -129,12 +177,16 @@ mod tests {
     use crate::memory::{Memory, ready};
     use crate::sql::Connection;
 
-    const MIGRATION: &str = include_str!("../migrations/0001_directory.sql");
+    const MIGRATIONS: [&str; 2] = [
+        include_str!("../migrations/0001_directory.sql"),
+        include_str!("../migrations/0002_founding_grants.sql"),
+    ];
 
     fn open() -> DirectoryDatabase<Memory> {
         let memory = Memory::new();
-        for statement in MIGRATION
-            .lines()
+        for statement in MIGRATIONS
+            .iter()
+            .flat_map(|migration| migration.lines())
             .filter(|line| !line.starts_with("--"))
             .collect::<Vec<_>>()
             .join("\n")
@@ -184,5 +236,42 @@ mod tests {
         ready(directory.set_emergency_until(5)).unwrap();
         ready(directory.set_emergency_until(7)).unwrap();
         assert_eq!(ready(directory.emergency_until()).unwrap(), Some(7));
+    }
+
+    #[test]
+    fn founding_grants_are_kept_until_the_operator_revokes_them() {
+        let directory = open();
+        let (first, second) = (Id::random(), Id::random());
+        assert!(!ready(directory.founding_granted(first)).unwrap());
+        assert!(ready(directory.founding_grants()).unwrap().is_empty());
+
+        assert!(ready(directory.grant_founding(second, 7)).unwrap());
+        assert!(ready(directory.grant_founding(first, 5)).unwrap());
+        assert!(!ready(directory.grant_founding(first, 9)).unwrap());
+        assert!(ready(directory.founding_granted(first)).unwrap());
+        assert_eq!(
+            ready(directory.founding_grants()).unwrap(),
+            [
+                FoundingGrant {
+                    account: first,
+                    granted: 5,
+                },
+                FoundingGrant {
+                    account: second,
+                    granted: 7,
+                },
+            ]
+        );
+
+        assert!(ready(directory.revoke_founding(first)).unwrap());
+        assert!(!ready(directory.revoke_founding(first)).unwrap());
+        assert!(!ready(directory.founding_granted(first)).unwrap());
+        assert_eq!(
+            ready(directory.founding_grants()).unwrap(),
+            [FoundingGrant {
+                account: second,
+                granted: 7,
+            }]
+        );
     }
 }
