@@ -14,7 +14,7 @@ Register-ArgumentCompleter -Native -CommandName pasejo -ScriptBlock {
     }
 
     $results = Invoke-Expression @"
-& [CWD]/target/debug/pasejo -- $args
+& /home/seb/.cache/pasejo-target-pq2/debug/pasejo -- $args
 "@;
     if ($null -eq $prev) {
         Remove-Item Env:/COMPLETE;

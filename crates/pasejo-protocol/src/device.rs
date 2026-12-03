@@ -20,8 +20,8 @@ pub enum DeviceKind {
     /// An age recipient: X25519, SSH or an age plugin. CLI and bridge
     /// devices.
     Age,
-    /// An X25519 public key for HPKE. Browser devices, which only ever
-    /// receive names-only wrappings.
+    /// A public key for HPKE: X25519 (32 bytes) or X-Wing (1216 bytes).
+    /// Browser devices, which only ever receive names-only wrappings.
     Hpke,
 }
 
@@ -41,8 +41,8 @@ pub struct DeviceRecord {
     pub id: Id,
     pub user: Id,
     pub kind: DeviceKind,
-    /// The age recipient string, or the base64url X25519 public key of an
-    /// HPKE device.
+    /// The age recipient string, or the base64url X25519 or X-Wing public
+    /// key of an HPKE device.
     pub recipient: String,
     pub signing_key: Fixed<32>,
     pub label: String,
@@ -94,6 +94,16 @@ pub const MAX_LABEL_LEN: usize = 200;
 /// Longest age recipient the log accepts; plugin recipients are long, but
 /// not this long.
 pub const MAX_RECIPIENT_LEN: usize = 2048;
+/// Length of an X25519 public key of an HPKE device.
+pub const X25519_PUBLIC_KEY_LEN: usize = 32;
+/// Length of an X-Wing public key of an HPKE device: the ML-KEM-768
+/// encapsulation key followed by the X25519 public key
+/// (draft-connolly-cfrg-xwing-kem-11, section 5.2).
+pub const XWING_PUBLIC_KEY_LEN: usize = 1216;
+/// The human-readable parts of the age recipients whose stanzas only a
+/// post-quantum key opens: X-Wing (`age1pq1…`) and ML-KEM-768 with P-256
+/// for hardware keys (`age1tagpq1…`).
+const POST_QUANTUM_AGE_PREFIXES: [&str; 2] = ["age1pq", "age1tagpq"];
 
 impl DeviceRecord {
     /// The fingerprint approvers compare: the first 20 bytes of
@@ -130,7 +140,7 @@ pub fn validate_recipient(kind: DeviceKind, recipient: &str) -> Result<(), Error
     match kind {
         DeviceKind::Hpke => {
             let bytes = unb64(recipient).map_err(|_| Error::Invalid("hpke recipient"))?;
-            if bytes.len() == 32 {
+            if bytes.len() == X25519_PUBLIC_KEY_LEN || bytes.len() == XWING_PUBLIC_KEY_LEN {
                 Ok(())
             } else {
                 Err(Error::Invalid("hpke recipient"))
@@ -148,6 +158,31 @@ pub fn validate_recipient(kind: DeviceKind, recipient: &str) -> Result<(), Error
                 Err(Error::Invalid("age recipient"))
             }
         }
+    }
+}
+
+/// Whether wrappings to `recipient` open only with a post-quantum key.
+///
+/// Post-quantum keys are X-Wing HPKE keys and `age1pq1…` or `age1tagpq1…`
+/// age recipients. The human-readable part of a Bech32 string ends at its last
+/// `1`, which the data alphabet never contains.
+#[must_use]
+pub fn post_quantum(kind: DeviceKind, recipient: &str) -> bool {
+    match kind {
+        DeviceKind::Hpke => unb64(recipient).is_ok_and(|key| key.len() == XWING_PUBLIC_KEY_LEN),
+        DeviceKind::Age => recipient.rsplit_once('1').is_some_and(|(hrp, _)| {
+            POST_QUANTUM_AGE_PREFIXES
+                .iter()
+                .any(|prefix| hrp.eq_ignore_ascii_case(prefix))
+        }),
+    }
+}
+
+impl DeviceRecord {
+    /// See [`post_quantum`].
+    #[must_use]
+    pub fn post_quantum(&self) -> bool {
+        post_quantum(self.kind, &self.recipient)
     }
 }
 
@@ -295,6 +330,30 @@ mod tests {
         assert!(validate_recipient(DeviceKind::Age, "pgp key").is_err());
         assert!(validate_recipient(DeviceKind::Age, "age1\nage1").is_err());
         assert!(validate_recipient(DeviceKind::Age, &"age1".repeat(600)).is_err());
+    }
+
+    #[test]
+    fn post_quantum_recipients_are_x_wing_keys_and_pq_age_recipients() {
+        assert!(post_quantum(
+            DeviceKind::Hpke,
+            &b64(&[7; XWING_PUBLIC_KEY_LEN])
+        ));
+        assert!(!post_quantum(DeviceKind::Hpke, &b64(&[7; 32])));
+        assert!(validate_recipient(DeviceKind::Hpke, &b64(&[7; XWING_PUBLIC_KEY_LEN])).is_ok());
+        assert!(validate_recipient(DeviceKind::Hpke, &b64(&[7; 1215])).is_err());
+        assert!(post_quantum(DeviceKind::Age, "age1pq1qqqqzzz"));
+        assert!(post_quantum(DeviceKind::Age, "age1tagpq1qqqqzzz"));
+        assert!(!post_quantum(DeviceKind::Age, "age1tag1qqqqzzz"));
+        assert!(!post_quantum(DeviceKind::Age, "age1yubikey1qqqqzzz"));
+        assert!(!post_quantum(
+            DeviceKind::Age,
+            "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+        ));
+        assert!(!post_quantum(
+            DeviceKind::Age,
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHsKLqeplhpW+uObz5dvMgjz1OxfM/XXUB+VHtZ6isGN"
+        ));
+        assert!(!post_quantum(DeviceKind::Age, "age1pq"));
     }
 
     #[test]

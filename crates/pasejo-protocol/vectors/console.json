@@ -8962,6 +8962,376 @@
           "serialized": true
         }
       ]
+    },
+    {
+      "genesis": {
+        "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MCwicHJldiI6bnVsbCwidGltZSI6MTAwMCwiYXV0aG9yIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJraW5kIjoib3JnLmdlbmVzaXMiLCJib2R5Ijp7Im5hbWUiOiJFeGFtcGxlIiwiZm91bmRlciI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwiZGV2aWNlIjp7ImlkIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJ1c2VyIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJraW5kIjoiYWdlIiwicmVjaXBpZW50IjoiYWdlMXFsM3o3aGp5NTRwdzNoeXd3NWF5eWZnN3pxZ3ZjN3czajJlbHc4em1yajJrZzVzZm45YXFtY2FjOHAiLCJzaWduaW5nX2tleSI6ImlvamozWFFKOFpYOVV0c3RQTHBkY3NwbkNiOGRsQkliODNTSUFiUVBiMXciLCJsYWJlbCI6ImRldmljZSAxIn0sInNldHRpbmdzIjp7ImRldmljZV9hcHByb3ZhbCI6Im1hbnVhbCIsInR3b19hZG1pbiI6ZmFsc2UsImF1dG9fam9pbiI6ZmFsc2V9fX0",
+        "signatures": [
+          {
+            "device": "01010101010101010101010101010101",
+            "signature": "LxvxuqcCzfBCV9Usvdgj2eQ2kW2v4TnIi1MYX6xrSzxyIAIc0hWw8zOrk3vYQ4DsVPnkMH3aNjVkwZrBdfCfCQ"
+          }
+        ]
+      },
+      "name": "post-quantum",
+      "policy": {
+        "clipboard_allowed": true,
+        "clipboard_clear_seconds": null,
+        "device_approval": "manual",
+        "export_allowed": true,
+        "file_stores_allowed": true,
+        "key_protection": "any",
+        "min_client_version": null,
+        "offline_reads": false,
+        "server_only": {},
+        "sources": {
+          "device_approval": {
+            "organization": {
+              "author": "01010101010101010101010101010101",
+              "seq": 7,
+              "time": 1110
+            }
+          },
+          "offline_reads": {
+            "organization": {
+              "author": "01010101010101010101010101010101",
+              "seq": 7,
+              "time": 1110
+            }
+          }
+        },
+        "stdout_reveal_allowed": true,
+        "unlock_max_seconds": null,
+        "unsupported": []
+      },
+      "state": {
+        "devices": {
+          "01010101010101010101010101010101": {
+            "active": true,
+            "kind": "age",
+            "user": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+          },
+          "02020202020202020202020202020202": {
+            "active": true,
+            "kind": "age",
+            "user": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+          },
+          "03030303030303030303030303030303": {
+            "active": true,
+            "kind": "hpke",
+            "user": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+          }
+        },
+        "head": "l0eDDT5UY9jgCuIz4YLIsIAPNTBmRW6w9B2P5wHXEqs",
+        "last_time": 1180,
+        "members": {
+          "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1": "admin",
+          "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2": "member"
+        },
+        "name": "Example",
+        "next_seq": 11,
+        "org": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+        "policy": {},
+        "recovery": "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq",
+        "settings": {
+          "auto_join": false,
+          "device_approval": "manual",
+          "pq_wrappings": true,
+          "two_admin": false
+        },
+        "stores": {
+          "52525252525252525252525252525252": {
+            "created_seq": 8,
+            "deleted": false,
+            "entitled": {
+              "full": [
+                "02020202020202020202020202020202",
+                "9846eb4e468f91f8364473db91e16768"
+              ],
+              "names_only": [
+                "01010101010101010101010101010101",
+                "03030303030303030303030303030303"
+              ]
+            },
+            "epochs": [
+              {
+                "data_commit": "9Tie5yb3KJngXEVrrJ_buo0ydUMDjF-FC3kBO6C9bRw",
+                "full": [
+                  "02020202020202020202020202020202",
+                  "9846eb4e468f91f8364473db91e16768"
+                ],
+                "names_commit": "GZN3LoL1h0gAhZkpXZ1je5P821PYS2fj3DZI9p0KBG4",
+                "names_only": [
+                  "03030303030303030303030303030303"
+                ],
+                "seq": 9,
+                "time": 1170
+              }
+            ],
+            "grants": {
+              "user:a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2": {
+                "expires": null,
+                "role": "admin"
+              }
+            }
+          }
+        },
+        "teams": {}
+      },
+      "steps": [
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MSwicHJldiI6IldwWmNJcXNSel9DR1ViekJWSHcwSEszaTNSaklRcG55SlpMY2xxa3RVMUkiLCJ0aW1lIjoxMDEwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJtZW1iZXIucm9sZSIsImJvZHkiOnsidXNlciI6ImEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyIiwicm9sZSI6Im1lbWJlciJ9fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "Z6Qjn7dOfahtWpRuCmu2JEmQpwlbBwcSBG_EmZhMhbemzXo-IEnF7i3n91Eg4VH9UivkySG5v_hdG-7JdngJAg"
+              }
+            ]
+          },
+          "note": "add member",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MiwicHJldiI6IjlJQ1daN0QtTEROS3NFU1VWbjA2OXdtYUhQY0NqY3RFRmVrNHNPY3NqWkUiLCJ0aW1lIjoxMDIwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoiZ1RsM0RxaDlGMTlXbzFSbXcweC16TXVOaXBHMDdqZWlYZllQVzRfSnM1USIsImxhYmVsIjoiZGV2aWNlIDIifX19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "hyfwcdrUSKLkCHzdZ3VD1XqIv-GnZ-BMDbxxIz01LZWp4YFZQuqUwyNlLtYYWS4fRDC7R0vixMpamUGcdwVtCA"
+              }
+            ]
+          },
+          "note": "add member device",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MywicHJldiI6IlpSUnFxOVVURXpQWFBzcDdtdXotaDJiV25RZzB3cG5jcW1XWG1oTHVONE0iLCJ0aW1lIjoxMDMwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJocGtlIiwicmVjaXBpZW50IjoiQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXciLCJzaWduaW5nX2tleSI6IjdVa294aWpSd3NicTZRTTRrRm1WWVNsWkp6cGNZX2syTnNGR0ZLeUhOOUUiLCJsYWJlbCI6ImRldmljZSAzIn19fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "2VpgH59sYcWVl4oax6281i6aLvn3aXa05G9YO4E6uVgpnX39wDp2lbL8tfkozj5V86wsoo3PlNIkKQkNpJNUBg"
+              }
+            ]
+          },
+          "note": "an X-Wing browser device",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NCwicHJldiI6IlcxNmVhbGJQU3poTEp2R25TOW10SGtzcXZUVG5tUlZ5a2NhYjRXQVdOQjQiLCJ0aW1lIjoxMDQwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2Uua2V5cyIsImJvZHkiOnsiZGV2aWNlIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJyZWNpcGllbnQiOiJhZ2UxcHExcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxczMyOTBncSJ9fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "Fqqgks9kx9tE4ns_mJA15YagyEd3MZEhdus76oysCC-0EtykQCfm2x6RTXMWP1A2Wwk4cidDdi1lLg59kjf1Bg"
+              }
+            ]
+          },
+          "note": "an admin cannot change the keys of another device",
+          "result": "Unauthorized",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NCwicHJldiI6IlcxNmVhbGJQU3poTEp2R25TOW10SGtzcXZUVG5tUlZ5a2NhYjRXQVdOQjQiLCJ0aW1lIjoxMDUwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJkZXZpY2Uua2V5cyIsImJvZHkiOnsiZGV2aWNlIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCJ9fQ",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "XNQaU3W6WvSHZXcmJ1EyugXn6ry_Zoo4Ip9J7IDbBO_jsEwFcrHelWHyuax31XjChX0eK4JngS307eCVsXWVCg"
+              }
+            ]
+          },
+          "note": "an unchanged recipient",
+          "result": "InvalidDevice",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NCwicHJldiI6IlcxNmVhbGJQU3poTEp2R25TOW10SGtzcXZUVG5tUlZ5a2NhYjRXQVdOQjQiLCJ0aW1lIjoxMDYwLCJhdXRob3IiOiIwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsImtpbmQiOiJkZXZpY2Uua2V5cyIsImJvZHkiOnsiZGV2aWNlIjoiMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJyZWNpcGllbnQiOiJBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNRCJ9fQ",
+            "signatures": [
+              {
+                "device": "03030303030303030303030303030303",
+                "signature": "4k22vRjAgDc2fAf0Lz4smX71CCKnFtMMckMEiwpFVDFYnyuMEKFgZGMD5c73tyWneebWt3ZwgFPs4rTZcXJwDw"
+              }
+            ]
+          },
+          "note": "an X25519 key of the wrong length",
+          "result": "InvalidDevice",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NCwicHJldiI6IlcxNmVhbGJQU3poTEp2R25TOW10SGtzcXZUVG5tUlZ5a2NhYjRXQVdOQjQiLCJ0aW1lIjoxMDcwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJkZXZpY2Uua2V5cyIsImJvZHkiOnsiZGV2aWNlIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJyZWNpcGllbnQiOiJhZ2UxcHExcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxczMyOTBncSJ9fQ",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "6_vavZHc_S6x9AOpWghIex-Am3vk9M_jt_B5e3jzuUl2UkQKqY9Ql4Q15r3biWWquoyIxKaAvYDVNab1zBskCg"
+              }
+            ]
+          },
+          "note": "a device changes its own keys",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NSwicHJldiI6InVuY3RBMUcxaV9SLVNicDBXX1l5dWhQZHRHZTJUcUF5TnY2U0JlOEN0U28iLCJ0aW1lIjoxMDgwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJyZWNvdmVyeS5zZXQiLCJib2R5Ijp7InJlY2lwaWVudCI6ImFnZTFsZ2d5aHFydzJubGhjeHBybTY3ejQzcnRhNTk3YXpuOGdrbmF3amVodTlkOWRsMGpxM3lxcXZmYWZnIn19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "5vGxCfRxKHil1W4-1QwxDtzaldHMQ6gsPjTZ3wfPr-NO9aajPGQ70DKZZ1RBEixUZ3uyeBitUkOctx8PYFlWCw"
+              }
+            ]
+          },
+          "note": "set a classic recovery recipient",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NiwicHJldiI6Ijk5ZjlBMjVQQjFJajdua29pNUhwS2ZScHlud3YtVThkTzlnRm5yTUxkVFUiLCJ0aW1lIjoxMDkwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJvcmcuc2V0dGluZ3MiLCJib2R5Ijp7InNldHRpbmdzIjp7ImRldmljZV9hcHByb3ZhbCI6Im1hbnVhbCIsInR3b19hZG1pbiI6ZmFsc2UsImF1dG9fam9pbiI6ZmFsc2UsInBxX3dyYXBwaW5ncyI6dHJ1ZX19fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "kXZfoUOG6Pj_ZI66zkVZvcnXl98OU3NY6T8OCPMxSbfTJ0R6BvLNRGUHK_3W-5A0brYn5BGelf9vQED7ioSfCg"
+              }
+            ]
+          },
+          "note": "post-quantum wrappings with a classic recovery recipient",
+          "result": "ClassicRecipient",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NiwicHJldiI6Ijk5ZjlBMjVQQjFJajdua29pNUhwS2ZScHlud3YtVThkTzlnRm5yTUxkVFUiLCJ0aW1lIjoxMTAwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJyZWNvdmVyeS5zZXQiLCJib2R5Ijp7InJlY2lwaWVudCI6ImFnZTFwcTFxeXFzenFncHF5cXN6cWdwcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxc3pxZ3BxeXFzMzI5MGdxIn19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "JtM7wCD4t-CXU9zKLzcMvnvq_UAbWcydq37jXBGc3WrXm-5cJOw8MoJ3cH5j-okDpSZpgsPE8AiwY-HN1k93Cw"
+              }
+            ]
+          },
+          "note": "a post-quantum recovery recipient",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6NywicHJldiI6Imh4aUZJbzZudjNzcnZNNkRUZFNLeWl3enl4SnRHTk9zeUpzbllWTVpnVlEiLCJ0aW1lIjoxMTEwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJvcmcuc2V0dGluZ3MiLCJib2R5Ijp7InNldHRpbmdzIjp7ImRldmljZV9hcHByb3ZhbCI6Im1hbnVhbCIsInR3b19hZG1pbiI6ZmFsc2UsImF1dG9fam9pbiI6ZmFsc2UsInBxX3dyYXBwaW5ncyI6dHJ1ZX19fQ",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "H9izrG6_ymUNqvqyDBUhJSgGKeoqr7JE8Of-GuikzMJGCuVi5v-AfhVNnxkF0TsLHqe-DZIFztDEdwW09IdqCQ"
+              }
+            ]
+          },
+          "note": "require post-quantum wrappings",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OCwicHJldiI6IjJKSGpZVUxzOTlYcnd5bzdTcDA2Zmt1d1VpMGtYdHZjdzlvMnItN0NRdTgiLCJ0aW1lIjoxMTIwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJyZWNvdmVyeS5zZXQiLCJib2R5Ijp7InJlY2lwaWVudCI6ImFnZTFsZ2d5aHFydzJubGhjeHBybTY3ejQzcnRhNTk3YXpuOGdrbmF3amVodTlkOWRsMGpxM3lxcXZmYWZnIn19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "YHxYRsIjlNfxjvSVFqeeCUsqNjLNXsS0H2XDAbFXXJn7PXU8s7qAjgNwnEvsj8gSBL3z2bWl_PAbC6G4hK_mDg"
+              }
+            ]
+          },
+          "note": "a classic recovery recipient",
+          "result": "ClassicRecipient",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OCwicHJldiI6IjJKSGpZVUxzOTlYcnd5bzdTcDA2Zmt1d1VpMGtYdHZjdzlvMnItN0NRdTgiLCJ0aW1lIjoxMTMwLCJhdXRob3IiOiIwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMSIsImtpbmQiOiJkZXZpY2UuYWRkIiwiYm9keSI6eyJkZXZpY2UiOnsiaWQiOiIwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNCIsInVzZXIiOiJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMmEyYTJhMiIsImtpbmQiOiJhZ2UiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCIsInNpZ25pbmdfa2V5IjoieXBPc0Z3VVljSEhXZTRQSF93Ny1nUWpvN0VVd1YxMTNKb2VUTTl2YXZudyIsImxhYmVsIjoiZGV2aWNlIDQifX19",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "dTdJw9fVHyARGSSNBTVyQMhyc-MxfWSC23-alQEQAmWdZl-J4wOhHrEs_ZMcOxl7r48dQ_jbnLztKvgU_iPZDA"
+              }
+            ]
+          },
+          "note": "a classic device",
+          "result": "ClassicRecipient",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OCwicHJldiI6IjJKSGpZVUxzOTlYcnd5bzdTcDA2Zmt1d1VpMGtYdHZjdzlvMnItN0NRdTgiLCJ0aW1lIjoxMTQwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJkZXZpY2Uua2V5cyIsImJvZHkiOnsiZGV2aWNlIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJyZWNpcGllbnQiOiJhZ2UxcWwzejdoank1NHB3M2h5d3c1YXl5Zmc3enFndmM3dzNqMmVsdzh6bXJqMmtnNXNmbjlhcW1jYWM4cCJ9fQ",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "n7YK152UF77esxlN1SeSCUGrJcpUv47c1zZvIJ74J7LP6BzgwQNecy65NDZgf_jcws2EkFRsqg6RoJt-ZE78Cw"
+              }
+            ]
+          },
+          "note": "a device changes to a classic recipient",
+          "result": "ClassicRecipient",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OCwicHJldiI6IjJKSGpZVUxzOTlYcnd5bzdTcDA2Zmt1d1VpMGtYdHZjdzlvMnItN0NRdTgiLCJ0aW1lIjoxMTUwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJzdG9yZS5jcmVhdGUiLCJib2R5Ijp7InN0b3JlIjoiNTI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTIifX0",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "6sb1sTyQzEV5B7Uv_KJ9_4xU64HVvH6IWbKN-h1Sbdovj0ac3zZxcd9rJXQ6rzVlPo3R377_LsLBEvptrar-AA"
+              }
+            ]
+          },
+          "note": "a store",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OSwicHJldiI6IjJuNTJUeXlYQWY3Y1hjUllzeWx0RVY3bWViMy1abGtiUXBUVzhNdEpfb2ciLCJ0aW1lIjoxMTYwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJzdG9yZS5lcG9jaCIsImJvZHkiOnsic3RvcmUiOiI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTI1MiIsImVwb2NoIjowLCJuYW1lc19jb21taXQiOiJ0UjlDbHlFWXVnQ3VTUTY3Yk9ySDJqcVhNZ3kweEhHSTV2WWU1ajZqTUFFIiwiZGF0YV9jb21taXQiOiJ1M3QzR21lQzg3anI1Rm45SVpZM29xeG9fZkljbmUxQ21qSmJsMGdPQ05RIiwiZnVsbCI6WyIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsIjk4NDZlYjRlNDY4ZjkxZjgzNjQ0NzNkYjkxZTE2NzY4Il0sIm5hbWVzX29ubHkiOlsiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCIwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyJdfX0",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "8gGvabSivSOFxm9sZdTM8gVWFDzjc0hHp_9tqSaB120ubLHA4nzd1k1E7C65B9lb15PX1p2yyZH7Ytlq5_VbCQ"
+              }
+            ]
+          },
+          "note": "an epoch for the classic founder",
+          "result": "UnentitledRecipient",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6OSwicHJldiI6IjJuNTJUeXlYQWY3Y1hjUllzeWx0RVY3bWViMy1abGtiUXBUVzhNdEpfb2ciLCJ0aW1lIjoxMTcwLCJhdXRob3IiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsImtpbmQiOiJzdG9yZS5lcG9jaCIsImJvZHkiOnsic3RvcmUiOiI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTI1MjUyNTI1MiIsImVwb2NoIjowLCJuYW1lc19jb21taXQiOiJHWk4zTG9MMWgwZ0FoWmtwWFoxamU1UDgyMVBZUzJmajNEWkk5cDBLQkc0IiwiZGF0YV9jb21taXQiOiI5VGllNXliM0tKbmdYRVZyckpfYnVvMHlkVU1EakYtRkMza0JPNkM5YlJ3IiwiZnVsbCI6WyIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiIsIjk4NDZlYjRlNDY4ZjkxZjgzNjQ0NzNkYjkxZTE2NzY4Il0sIm5hbWVzX29ubHkiOlsiMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiXX19",
+            "signatures": [
+              {
+                "device": "02020202020202020202020202020202",
+                "signature": "jQRPHOiFxvy9Sb6ZLuoUcgRROZZg6gWwlwzgkRzWn-8Dn5CvEaVsf8i5Aun__pbBC_fOFGBl3HbymyQplPgsBQ"
+              }
+            ]
+          },
+          "note": "an epoch for post-quantum recipients",
+          "result": "ok",
+          "serialized": true
+        },
+        {
+          "envelope": {
+            "payload": "eyJvcmciOiIwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZjBmMGYwZiIsInNlcSI6MTAsInByZXYiOiJvRGUyQlBlN3d4TGw2OGdUZkFQNGo0ay04ZFlzd3p1RDYxRFRzSXduSE9jIiwidGltZSI6MTE4MCwiYXV0aG9yIjoiMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJraW5kIjoiZGV2aWNlLmtleXMiLCJib2R5Ijp7ImRldmljZSI6IjAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxIiwicmVjaXBpZW50IjoiYWdlMXRhZ3BxMXF5cXN6cWdwcXlxc3pxZ3BxeXFzenFncHF5cXN6cWdwcXlxc3pxZ3BxeXFzenFncHF5cXMifX0",
+            "signatures": [
+              {
+                "device": "01010101010101010101010101010101",
+                "signature": "SXP0LtilTn2-v_RqCOXwZL_4GWyxuuO75j27qNt3OvnVUVZJ8jq6vl9N2_TJs4nDxIxvZYtyO2iwKMyTovBABg"
+              }
+            ]
+          },
+          "note": "the founder moves to a post-quantum recipient",
+          "result": "ok",
+          "serialized": true
+        }
+      ]
     }
   ],
   "store": {

@@ -213,6 +213,10 @@ pub struct Orgs {
     /// Email addresses allowed to create organizations under `listed`.
     #[serde(default)]
     pub creators: Vec<String>,
+    /// Whether every organization on this server must wrap store keys for
+    /// post-quantum recipients only, whatever its own settings say.
+    #[serde(default)]
+    pub require_pq_wrappings: bool,
 }
 
 impl Orgs {

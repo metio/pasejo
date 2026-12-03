@@ -447,6 +447,13 @@ remote-store-created = Coffre distant '{ $name }' créé avec l'identifiant { $s
 remote-store-migrated = { $count } entrées de '{ $name }' copiées sur le serveur. Le coffre désigne désormais la copie distante ; le fichier { $path } est inchangé.
 remote-store-recovered = { $count } entrées de { $label } récupérées dans { $path }.
 remote-store-rekeyed = { $count } entrées réécrites avec les clés actuelles.
+remote-pq-wrappings-classic-devices = { $count } appareils actifs ont des destinataires classiques et ne reçoivent aucune clé de coffre tant qu'ils ne changent pas leurs clés avec 'pasejo server keys --recipient age1pq1...'.
+remote-store-has-classic-wrappings = Le serveur détient encore des enveloppes des clés du coffre distant '{ $store_name }' qu'une clé classique ouvre : quiconque casse cette clé avec un ordinateur quantique pourrait déchiffrer le coffre. Supprimez-les avec 'pasejo store purge'.
+remote-store-purged = { $wrappings } enveloppes classiques et { $objects } versions d'objets du coffre '{ $store_name }' supprimées.
+remote-device-keys-changed = Les clés de coffre de cet appareil dans l'organisation '{ $org }' vont désormais au nouveau destinataire ; les coffres dont il détenait les clés reçoivent de nouvelles clés dès que leurs actions en attente s'exécutent.
+remote-recovery-recipient-label = le destinataire de récupération
+error-remote-purge-classic-devices = Le coffre '{ $store_name }' enveloppe encore ses clés pour des destinataires classiques : { $devices }. Ces appareils changent leurs clés avec 'pasejo server keys', ou l'organisation exige des enveloppes post-quantiques avec 'pasejo org settings --pq-wrappings true', avant que le coffre puisse être purgé.
+error-remote-classic-recipient = L'organisation exige des enveloppes post-quantiques : utilisez un destinataire post-quantique (age1pq1..., age1tagpq1...).
 
 ## Remote administration
 error-remote-emergency-unregistered = La connexion d'urgence nécessite un appareil déjà enregistré auprès de { $url }.

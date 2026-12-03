@@ -2000,6 +2000,46 @@ fl_log!(
     count
 );
 fl_log!(info, remote_store_rekeyed, "remote-store-rekeyed", count);
+fl_log!(
+    warn,
+    remote_pq_wrappings_classic_devices,
+    "remote-pq-wrappings-classic-devices",
+    count
+);
+fl_log!(
+    warn,
+    remote_store_has_classic_wrappings,
+    "remote-store-has-classic-wrappings",
+    store_name
+);
+fl_log!(
+    info,
+    remote_store_purged,
+    "remote-store-purged",
+    store_name,
+    wrappings,
+    objects
+);
+fl_log!(
+    info,
+    remote_device_keys_changed,
+    "remote-device-keys-changed",
+    org
+);
+fl_string!(
+    remote_recovery_recipient_label,
+    "remote-recovery-recipient-label"
+);
+fl_string!(
+    error_remote_purge_classic_devices,
+    "error-remote-purge-classic-devices",
+    store_name,
+    devices
+);
+fl_string!(
+    error_remote_classic_recipient,
+    "error-remote-classic-recipient"
+);
 
 // Paper devices
 fl_log!(

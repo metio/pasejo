@@ -366,6 +366,50 @@ impl OrgStorage for Db {
         Ok(stored)
     }
 
+    async fn store_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>> {
+        let rows = sqlx::query(self.sql("SELECT epoch, device, full_keys, ciphertext FROM wrappings WHERE store = $1 ORDER BY epoch, device"))
+            .bind(store.to_string())
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| wrapping(row, db::id(row, "device")?))
+            .collect::<anyhow::Result<_>>()?)
+    }
+
+    async fn purge_wrappings(
+        &self,
+        store: Id,
+        wrappings: &[(u64, Id)],
+        epochs: &[u64],
+    ) -> StorageResult<(u64, u64)> {
+        let mut transaction = self.begin().await?;
+        let mut deleted_wrappings = 0;
+        for (epoch, device) in wrappings {
+            deleted_wrappings += sqlx::query(
+                self.sql("DELETE FROM wrappings WHERE store = $1 AND epoch = $2 AND device = $3"),
+            )
+            .bind(store.to_string())
+            .bind(to_i64(*epoch))
+            .bind(device.to_string())
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+        }
+        let mut deleted_objects = 0;
+        for epoch in epochs {
+            deleted_objects +=
+                sqlx::query(self.sql("DELETE FROM objects WHERE store = $1 AND epoch = $2"))
+                    .bind(store.to_string())
+                    .bind(to_i64(*epoch))
+                    .execute(&mut *transaction)
+                    .await?
+                    .rows_affected();
+        }
+        transaction.commit().await?;
+        Ok((deleted_wrappings, deleted_objects))
+    }
+
     async fn chain(&self, store: Id) -> StorageResult<Vec<ChainLink>> {
         let rows = sqlx::query(self.sql(
             "SELECT epoch, prev_names, prev_data FROM chain_links WHERE store = $1 ORDER BY epoch",

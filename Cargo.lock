@@ -112,7 +112,7 @@ dependencies = [
  "curve25519-dalek 5.1.0",
  "hkdf 0.13.0",
  "hmac 0.13.0",
- "hpke 0.15.2",
+ "hpke",
  "i18n-embed",
  "i18n-embed-fl",
  "is-terminal",
@@ -148,7 +148,7 @@ dependencies = [
  "chacha20poly1305 0.11.0",
  "cookie-factory",
  "hkdf 0.13.0",
- "hpke 0.15.2",
+ "hpke",
  "io_tee",
  "nom 8.0.0",
  "rand 0.10.3",
@@ -2827,31 +2827,12 @@ dependencies = [
 
 [[package]]
 name = "hpke"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4917627a14198c3603282c5158b815ad5534795451d3c074b53cf3cee0960b11"
-dependencies = [
- "aead 0.5.2",
- "aes-gcm 0.10.3",
- "chacha20poly1305 0.10.1",
- "digest 0.10.7",
- "generic-array",
- "hkdf 0.12.4",
- "hmac 0.12.1",
- "rand_core 0.6.4",
- "sha2 0.10.9",
- "subtle",
- "x25519-dalek 2.0.1",
- "zeroize",
-]
-
-[[package]]
-name = "hpke"
 version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34d620bb85b79e01a3447fa82ac496a7b8e1c4e63d961c18593f0a80f2f4741b"
 dependencies = [
  "aead 0.6.1",
+ "aes-gcm 0.11.1",
  "chacha20poly1305 0.11.0",
  "curve25519-dalek 5.1.0",
  "hkdf 0.13.0",
@@ -4377,7 +4358,7 @@ dependencies = [
  "chacha20poly1305 0.10.1",
  "ed25519-dalek",
  "hkdf 0.12.4",
- "hpke 0.15.2",
+ "hpke",
  "ml-kem",
  "otp-std",
  "p256 0.13.2",
@@ -4409,7 +4390,7 @@ dependencies = [
  "bech32",
  "ed25519-dalek",
  "hkdf 0.12.4",
- "hpke 0.12.0",
+ "hpke",
  "p256 0.13.2",
  "p384 0.13.1",
  "pasejo-protocol",
@@ -4542,7 +4523,7 @@ dependencies = [
  "clap",
  "hkdf 0.12.4",
  "hmac 0.12.1",
- "hpke 0.15.2",
+ "hpke",
  "otp-std",
  "p256 0.13.2",
  "pasejo-protocol",

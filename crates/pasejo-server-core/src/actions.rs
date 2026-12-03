@@ -244,7 +244,12 @@ fn key_actions(
             let stale_names = holds_names.clone().any(|device| {
                 !entitled.full.contains(&device) && !entitled.names_only.contains(&device)
             });
-            if stale_full || stale_names {
+            // A device that changed its recipient after the epoch began may
+            // hold a wrapping to its old one, which only a new epoch retires.
+            let rekeyed = holds_names
+                .clone()
+                .any(|device| state.rekeyed_after(device, record.seq));
+            if stale_full || stale_names || rekeyed {
                 actions.push(Action::RotateEpoch {
                     store: *store,
                     epoch: epoch + 1,
@@ -448,6 +453,42 @@ mod tests {
             pending(inputs(org.log.state(), &policy, &stranger)),
             vec![Action::RotateEpoch { store, epoch: 1 }]
         );
+    }
+
+    #[test]
+    fn a_device_that_changed_its_recipient_retires_the_epoch_it_holds() {
+        let mut org = Org::new();
+        let store = Id::random();
+        org.append(Body::StoreCreate { store });
+        org.append(Body::StoreEpoch {
+            store,
+            epoch: 0,
+            names_commit: pasejo_protocol::Hash([1; 32]),
+            data_commit: pasejo_protocol::Hash([2; 32]),
+            full: vec![org.device],
+            names_only: Vec::new(),
+        });
+        let policy = Policy::default();
+        let held = BTreeMap::from([(store, BTreeMap::from([(org.device, true)]))]);
+        assert!(pending(inputs(org.log.state(), &policy, &held)).is_empty());
+        org.append(Body::DeviceKeys {
+            device: org.device,
+            recipient: "age1pq1qyqszqgpqyqszqgpqyqs3290gq".to_owned(),
+            attestation: None,
+        });
+        assert_eq!(
+            pending(inputs(org.log.state(), &policy, &held)),
+            vec![Action::RotateEpoch { store, epoch: 1 }]
+        );
+        org.append(Body::StoreEpoch {
+            store,
+            epoch: 1,
+            names_commit: pasejo_protocol::Hash([3; 32]),
+            data_commit: pasejo_protocol::Hash([4; 32]),
+            full: vec![org.device],
+            names_only: Vec::new(),
+        });
+        assert!(pending(inputs(org.log.state(), &policy, &held)).is_empty());
     }
 
     #[test]

@@ -8,7 +8,7 @@ import { describe, test } from "node:test";
 import { cosign, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPadded, unpad } from "../js/crypto.js";
 import { isOnCurve } from "../js/curve.js";
-import { blank, fingerprintMatches, hasControl, parseRecord, validName, validRecipient } from "../js/device.js";
+import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
 import { entryJson } from "../js/log.js";
 import { Context, addSignature, message, open as openEnvelope, parseEnvelope, seal as sealEnvelope, sign, verify, verifyBy } from "../js/envelope.js";
@@ -103,6 +103,20 @@ describe("device records", () => {
     assert.equal(validRecipient("age", "pgp"), false);
     assert.equal(validRecipient("age", "age1\u{e9}"), false);
     assert.equal(validRecipient("ssh", "age1abc"), false);
+  });
+
+  test("post-quantum recipients are X-Wing keys and post-quantum age recipients", () => {
+    assert.equal(validRecipient("hpke", b64(new Uint8Array(1216))), true);
+    assert.equal(validRecipient("hpke", b64(new Uint8Array(1215))), false);
+    assert.equal(postQuantum("hpke", b64(new Uint8Array(1216))), true);
+    assert.equal(postQuantum("hpke", b64(new Uint8Array(32))), false);
+    assert.equal(postQuantum("age", "age1pq1qqqqzzz"), true);
+    assert.equal(postQuantum("age", "AGE1TAGPQ1QQQQZZZ"), true);
+    assert.equal(postQuantum("age", "age1tag1qqqqzzz"), false);
+    assert.equal(postQuantum("age", "age1yubikey1qqqqzzz"), false);
+    assert.equal(postQuantum("age", "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"), false);
+    assert.equal(postQuantum("age", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5"), false);
+    assert.equal(postQuantum("age", "age1pq"), false);
   });
 
   test("records with malformed fields are refused", () => {

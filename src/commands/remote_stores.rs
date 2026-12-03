@@ -199,6 +199,64 @@ pub fn rekey(configuration: &Configuration, store_name: Option<&String>) -> Resu
     Ok(())
 }
 
+/// `pasejo store purge`: retires every wrapping of a remote store's keys
+/// that a classic key opens. Pending actions rotate the store's keys once a
+/// classic device has lost its entitlement or a device changed its keys;
+/// rewriting every entry seals it under the new epoch, and the server then
+/// deletes the classic wrappings of all epochs and the object versions
+/// sealed under an epoch they exposed.
+pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Result<()> {
+    let registration = require_store(configuration, store_name)?;
+    let Some(location) = &registration.remote else {
+        anyhow::bail!(i18n::error_remote_store_required(&registration.name));
+    };
+    let (_, org, store) = funnel::locate(configuration, location)?;
+    let mut context = OrgContext::open(configuration, Some(&org.id))?;
+    let state = context.log.state();
+    let now = context.remote.client.now();
+    let entitled = state.entitled(store, now);
+    let mut classic: Vec<String> = entitled
+        .full
+        .iter()
+        .chain(&entitled.names_only)
+        .filter_map(|device| state.active_device(*device))
+        .filter(|device| !device.post_quantum())
+        .map(|device| device.label.clone())
+        .collect();
+    if let Some(recipient) = &state.recovery
+        && entitled
+            .full
+            .contains(&pasejo_protocol::device::recovery_id(recipient))
+        && !pasejo_protocol::device::post_quantum(
+            pasejo_protocol::device::DeviceKind::Age,
+            recipient,
+        )
+    {
+        classic.push(i18n::remote_recovery_recipient_label());
+    }
+    if !classic.is_empty() {
+        anyhow::bail!(i18n::error_remote_purge_classic_devices(
+            &registration.name,
+            &classic.join(", ")
+        ));
+    }
+    settle(configuration, &mut context, store)?;
+    let mut opened = connect(configuration, store_name)?;
+    let next = opened
+        .remote
+        .client
+        .rekey(&opened.log, &opened.ring, &opened.snapshot)
+        .localized()?;
+    opened.advance(next)?;
+    let purged = opened.remote.client.purge(&opened.log, store).localized()?;
+    i18n::remote_store_purged(
+        &registration.name,
+        &purged.wrappings.to_string(),
+        &purged.objects.to_string(),
+    );
+    Ok(())
+}
+
 pub fn rotation(configuration: &Configuration, args: &StoreRotationArgs) -> Result<()> {
     let opened = connect(configuration, args.store_selection.store.as_ref())?;
     let context = OrgContext::open(configuration, Some(&opened.org.id))?;

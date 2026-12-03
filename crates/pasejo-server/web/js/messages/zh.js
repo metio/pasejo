@@ -136,6 +136,7 @@ export default {
   "entry-member-remove": "移除 {user}",
   "entry-device-add": "添加 {user} 的设备 {label}",
   "entry-device-revoke": "吊销设备 {device}",
+  "entry-device-keys": "设备 {device} 更换其密钥的接收者",
   "entry-recovery-set": "设置恢复接收者",
   "entry-recovery-clear": "移除恢复接收者",
   "entry-team-create": "创建团队 {name}",

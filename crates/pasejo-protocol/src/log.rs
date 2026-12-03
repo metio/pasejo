@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceKind, DeviceRecord, recovery_id, validate_recipient};
+use crate::device::{DeviceKind, DeviceRecord, post_quantum, recovery_id, validate_recipient};
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope, verify};
 use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
@@ -29,6 +29,8 @@ pub enum Approval {
     Automatic,
 }
 
+// Each flag is a field of the signed wire format, so they stay plain bools.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Settings {
     pub device_approval: Approval,
@@ -39,6 +41,13 @@ pub struct Settings {
     /// it after reconnecting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline_reads: bool,
+    /// Whether store keys reach only post-quantum recipients (see
+    /// [`crate::device::post_quantum`]). While it is on, devices and a
+    /// recovery recipient whose wrappings a classic key opens are entitled to
+    /// nothing, the log refuses to add them, and servers refuse classic
+    /// wrappings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pq_wrappings: bool,
 }
 
 /// Organization roles.
@@ -174,6 +183,17 @@ pub enum Body {
     DeviceAdd { device: DeviceRecord },
     #[serde(rename = "device.revoke")]
     DeviceRevoke { device: Id },
+    /// A device replaces the recipient its keys are wrapped to, signed by
+    /// itself, so it needs no second approval. The attestation replaces the
+    /// recorded one, which attested the old recipient; without one the
+    /// record has none.
+    #[serde(rename = "device.keys")]
+    DeviceKeys {
+        device: Id,
+        recipient: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attestation: Option<crate::attestation::DeviceAttestation>,
+    },
     #[serde(rename = "recovery.set")]
     RecoverySet { recipient: Option<String> },
     #[serde(rename = "team.create")]
@@ -207,13 +227,14 @@ pub enum Body {
 
 impl Body {
     /// Every kind [`Self::kind`] names, as it appears on the wire.
-    pub const KINDS: [&'static str; 14] = [
+    pub const KINDS: [&'static str; 15] = [
         "org.genesis",
         "org.settings",
         "org.policy",
         "member.role",
         "device.add",
         "device.revoke",
+        "device.keys",
         "recovery.set",
         "team.create",
         "team.member",
@@ -234,6 +255,7 @@ impl Body {
             Self::MemberRole { .. } => "member.role",
             Self::DeviceAdd { .. } => "device.add",
             Self::DeviceRevoke { .. } => "device.revoke",
+            Self::DeviceKeys { .. } => "device.keys",
             Self::RecoverySet { .. } => "recovery.set",
             Self::TeamCreate { .. } => "team.create",
             Self::TeamMember { .. } => "team.member",
@@ -349,6 +371,8 @@ pub enum Rejection {
     UnentitledRecipient,
     #[error("the recovery recipient is invalid")]
     InvalidRecovery,
+    #[error("the organization requires post-quantum recipients")]
+    ClassicRecipient,
 }
 
 /// A device, whether it is still active, and when the log added it.
@@ -357,6 +381,9 @@ pub struct DeviceState {
     pub record: DeviceRecord,
     pub active: bool,
     pub added: Millis,
+    /// The sequence number of the last `device.keys` entry that changed the
+    /// device's recipient. Wrappings stored before it went to the old one.
+    pub keys_seq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,19 +540,27 @@ impl OrgState {
             return recipients;
         }
         for user in self.store_users(store, now) {
-            for device in self.devices_of(user) {
+            for device in self
+                .devices_of(user)
+                .filter(|device| self.may_receive(device))
+            {
                 match device.kind {
                     DeviceKind::Age => recipients.full.insert(device.id),
                     DeviceKind::Hpke => recipients.names_only.insert(device.id),
                 };
             }
         }
-        if let Some(recipient) = &self.recovery {
+        if let Some(recipient) = &self.recovery
+            && (!self.settings.pq_wrappings || post_quantum(DeviceKind::Age, recipient))
+        {
             recipients.full.insert(recovery_id(recipient));
         }
         for (user, role) in &self.members {
             if matches!(role, Role::Admin | Role::Auditor) {
-                for device in self.devices_of(*user) {
+                for device in self
+                    .devices_of(*user)
+                    .filter(|device| self.may_receive(device))
+                {
                     if !recipients.full.contains(&device.id) {
                         recipients.names_only.insert(device.id);
                     }
@@ -533,6 +568,24 @@ impl OrgState {
             }
         }
         recipients
+    }
+
+    /// Whether `device` may receive store keys under the organization's
+    /// settings: always, unless post-quantum wrappings are required and its
+    /// recipient is classic.
+    #[must_use]
+    pub fn may_receive(&self, device: &DeviceRecord) -> bool {
+        !self.settings.pq_wrappings || device.post_quantum()
+    }
+
+    /// Whether `device` changed its recipient after entry `seq`, so a
+    /// wrapping stored then went to its old recipient.
+    #[must_use]
+    pub fn rekeyed_after(&self, device: Id, seq: u64) -> bool {
+        self.devices
+            .get(&device)
+            .and_then(|state| state.keys_seq)
+            .is_some_and(|keys_seq| keys_seq > seq)
     }
 
     /// Whether `id` names the current recovery recipient.
@@ -586,6 +639,9 @@ impl OrgLog {
         if device.is_paper() {
             return Err(Rejection::Genesis);
         }
+        if settings.pq_wrappings && !device.post_quantum() {
+            return Err(Rejection::ClassicRecipient);
+        }
         if name.trim().is_empty() || name.len() > 200 {
             return Err(Rejection::InvalidName);
         }
@@ -609,6 +665,7 @@ impl OrgLog {
                 record: device.clone(),
                 active: true,
                 added: entry.time,
+                keys_seq: None,
             },
         );
         let state = OrgState {
@@ -1011,6 +1068,14 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                     state.members.get(&user) == Some(&Role::Admin)
                 })?;
             }
+            if settings.pq_wrappings
+                && state
+                    .recovery
+                    .as_deref()
+                    .is_some_and(|recipient| !post_quantum(DeviceKind::Age, recipient))
+            {
+                return Err(Rejection::ClassicRecipient);
+            }
             state.settings = *settings;
         }
         Body::OrgPolicy { set, unset } => {
@@ -1076,6 +1141,9 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             device.validate().map_err(|_| Rejection::InvalidDevice)?;
             VerifyingKey::from_bytes(&device.signing_key.0)
                 .map_err(|_| Rejection::InvalidDevice)?;
+            if !state.may_receive(device) {
+                return Err(Rejection::ClassicRecipient);
+            }
             require_member(state, device.user)?;
             if state.used.contains(&device.id) {
                 return Err(Rejection::DuplicateIdentifier);
@@ -1092,6 +1160,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                     record: device.clone(),
                     active: true,
                     added: entry.time,
+                    keys_seq: None,
                 },
             );
         }
@@ -1106,6 +1175,30 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 device.active = false;
             }
         }
+        Body::DeviceKeys {
+            device,
+            recipient,
+            attestation,
+        } => {
+            let target = state
+                .active_device(*device)
+                .ok_or(Rejection::UnknownDevice)?;
+            if entry.author != *device {
+                return Err(Rejection::Unauthorized("change the keys of another device"));
+            }
+            validate_recipient(target.kind, recipient).map_err(|_| Rejection::InvalidDevice)?;
+            if *recipient == target.recipient {
+                return Err(Rejection::InvalidDevice);
+            }
+            if state.settings.pq_wrappings && !post_quantum(target.kind, recipient) {
+                return Err(Rejection::ClassicRecipient);
+            }
+            if let Some(device) = state.devices.get_mut(device) {
+                device.record.recipient.clone_from(recipient);
+                device.record.attestation.clone_from(attestation);
+                device.keys_seq = Some(entry.seq);
+            }
+        }
         Body::RecoverySet { recipient } => {
             require_admin(state, author, "set the recovery recipient")?;
             if state.settings.two_admin {
@@ -1116,6 +1209,9 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             if let Some(recipient) = recipient {
                 validate_recipient(DeviceKind::Age, recipient)
                     .map_err(|_| Rejection::InvalidRecovery)?;
+                if state.settings.pq_wrappings && !post_quantum(DeviceKind::Age, recipient) {
+                    return Err(Rejection::ClassicRecipient);
+                }
             }
             state.recovery.clone_from(recipient);
         }

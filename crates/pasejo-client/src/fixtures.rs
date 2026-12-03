@@ -105,6 +105,7 @@ impl Fixture {
             keys.names_only()
         };
         Keys {
+            classic: false,
             wrappings: vec![Wrapping {
                 epoch: current,
                 device: self.device.id,

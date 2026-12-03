@@ -23,6 +23,9 @@ pub struct KeyRing {
     pub store: Id,
     pub current: u64,
     epochs: BTreeMap<u64, EpochKeys>,
+    /// Whether the server reported a wrapping of the store's keys that a
+    /// classic key opens, for any device and epoch.
+    pub classic: bool,
 }
 
 impl KeyRing {
@@ -59,6 +62,7 @@ impl KeyRing {
             store,
             current: epoch,
             epochs,
+            classic: previous.is_some_and(|ring| ring.classic),
         }
     }
 
@@ -115,6 +119,7 @@ impl KeyRing {
             store,
             current,
             epochs,
+            classic: keys.classic,
         })
     }
 }
@@ -300,6 +305,7 @@ mod tests {
         let keys = pasejo_protocol::api::Keys {
             wrappings: Vec::new(),
             chain: Vec::new(),
+            classic: false,
         };
         assert!(
             KeyRing::open(

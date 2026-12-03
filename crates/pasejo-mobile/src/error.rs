@@ -395,7 +395,8 @@ impl From<pasejo_client::Unavailable> for MobileError {
             | Unavailable::NamesOnlyKeys
             | Unavailable::NoRecoveryRecipient
             | Unavailable::PasskeysRefused(_)
-            | Unavailable::InvalidPasskey(..) => Self::invalid(InvalidReason::Unsupported),
+            | Unavailable::InvalidPasskey(..)
+            | Unavailable::ClassicWrapping => Self::invalid(InvalidReason::Unsupported),
         }
     }
 }

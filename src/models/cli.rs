@@ -155,6 +155,22 @@ pub enum ServerCommands {
 
     /// Show the servers, organizations and sessions of this installation
     Status,
+
+    /// Change the age recipient this device's store keys are wrapped to,
+    /// in every organization of a server, without a new approval
+    Keys(ServerKeysArgs),
+}
+
+#[derive(Args)]
+pub struct ServerKeysArgs {
+    /// The server's base URL. Defaults to the only registered server
+    #[arg(value_hint = clap::ValueHint::Url)]
+    pub url: Option<String>,
+
+    /// The new age recipient. Defaults to the recipient of the first global
+    /// identity
+    #[arg(long)]
+    pub recipient: Option<String>,
 }
 
 #[derive(Args)]
@@ -570,6 +586,11 @@ pub struct OrgSettingsArgs {
     /// reads reach the audit log only when the device reports them
     #[arg(long)]
     pub offline_reads: Option<bool>,
+
+    /// Whether store keys reach only post-quantum recipients; classic
+    /// devices then receive no keys until they change their keys
+    #[arg(long)]
+    pub pq_wrappings: Option<bool>,
 
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,
@@ -2000,6 +2021,10 @@ pub enum StoreCommands {
 
     /// Rewrite every entry of a remote store under its current keys
     Rekey(StoreSelectionArgs),
+
+    /// Rotate a remote store's keys, rewrite its entries and delete every
+    /// wrapping of its keys that a classic key opens
+    Purge(StoreSelectionArgs),
 
     /// List what a user who lost access could still know
     Rotation(StoreRotationArgs),

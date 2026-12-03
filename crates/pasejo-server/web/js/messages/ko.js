@@ -136,6 +136,7 @@ export default {
   "entry-member-remove": "{user} 제거",
   "entry-device-add": "{user}의 기기 {label} 추가",
   "entry-device-revoke": "기기 {device} 폐기",
+  "entry-device-keys": "기기 {device}이(가) 키의 수신자를 변경",
   "entry-recovery-set": "복구 수신자 설정",
   "entry-recovery-clear": "복구 수신자 제거",
   "entry-team-create": "팀 {name} 만들기",

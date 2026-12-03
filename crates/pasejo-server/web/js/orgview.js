@@ -125,6 +125,8 @@ export function describeEntry(entry, state, names, labels) {
       return { key: "entry-device-add", args: { label: body.device.label, user: user(body.device.user) } };
     case "device.revoke":
       return { key: "entry-device-revoke", args: { device: state.devices.get(body.device)?.record.label ?? body.device } };
+    case "device.keys":
+      return { key: "entry-device-keys", args: { device: state.devices.get(body.device)?.record.label ?? body.device } };
     case "recovery.set":
       return { key: body.recipient === null ? "entry-recovery-clear" : "entry-recovery-set", args: {} };
     case "team.create":

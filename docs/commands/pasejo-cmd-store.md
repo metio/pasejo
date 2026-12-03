@@ -20,6 +20,7 @@ Commands:
   add-remote     Register a store that exists on a server
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
+  purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
   rotation       List what a user who lost access could still know
   migrate        Copy a file store to a server and register the copy in its place
   help           Print this message or the help of the given subcommand(s)
@@ -48,6 +49,8 @@ A remote store lives on a pasejo server instead of in a local file. Secret names
 `store grant PRINCIPAL ROLE` gives a member (by email address) or a team (by name) the role `reader`, `writer` or `admin` on the selected remote store, optionally until the end of the UTC day `--expires YYYY-MM-DD`. `none` takes a grant away. The command then wraps the store's keys for newly entitled devices, or rotates them when someone lost access.
 
 `store rotation EMAIL` lists the entries a person who lost access read while they had it and that were not written since. Change those secrets at their source and write them again; `store rekey` rewrites every entry under the current keys.
+
+While the server still holds a wrapping of a remote store's keys that a classic key opens, every command on the store warns once. `store purge` removes them: it runs the store's pending actions, which give the store new keys once a device changed its keys or lost its entitlement, rewrites every entry under the current keys, and has the server delete every classic wrapping of the store together with the entry versions written under keys those wrappings exposed. It refuses while a device or recovery recipient entitled to the store's keys is still classic; such a device changes its keys with `pasejo server keys`, or the organization requires post-quantum wrappings with `pasejo org settings --pq-wrappings true`. Copies of the server's database and exports made before the purge still hold the classic wrappings.
 
 `store migrate --to-remote ORG` copies a file store into a new remote store of the organization and points the registration at it. The store file is left in place.
 

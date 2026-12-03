@@ -8,7 +8,17 @@
 
 import { b64, fromUtf8, isId, sha256, unb64 } from "./encoding.js";
 import { Context, verify, verifyBy } from "./envelope.js";
-import { blank, byteLength, parseRecord, recoveryId, validName, validRecipient, validRecord } from "./device.js";
+import {
+  blank,
+  byteLength,
+  parseAttestation,
+  parseRecord,
+  postQuantum,
+  recoveryId,
+  validName,
+  validRecipient,
+  validRecord,
+} from "./device.js";
 import { isOnCurve } from "./curve.js";
 
 export class Rejection extends Error {
@@ -123,7 +133,16 @@ function settings(value) {
     two_admin: bool(settingsObject.two_admin),
     auto_join: bool(settingsObject.auto_join),
     offline_reads: settingsObject.offline_reads === undefined ? false : bool(settingsObject.offline_reads),
+    pq_wrappings: settingsObject.pq_wrappings === undefined ? false : bool(settingsObject.pq_wrappings),
   };
+}
+
+function attestation(value) {
+  try {
+    return parseAttestation(value);
+  } catch {
+    throw malformed();
+  }
 }
 
 function principal(value) {
@@ -201,6 +220,11 @@ const BODIES = {
   }),
   "device.add": (body) => ({ device: record(body.device) }),
   "device.revoke": (body) => ({ device: id(body.device) }),
+  "device.keys": (body) => ({
+    device: id(body.device),
+    recipient: string(body.recipient),
+    attestation: optional(body.attestation, attestation),
+  }),
   "recovery.set": (body) => ({ recipient: optional(body.recipient, string) }),
   "team.create": (body) => ({ team: id(body.team), name: string(body.name) }),
   "team.member": (body) => ({
@@ -271,12 +295,15 @@ function recordJson(device) {
 
 /**
  * The JSON object of settings in the wire form, which leaves out
- * `offline_reads` while it is false.
+ * `offline_reads` and `pq_wrappings` while they are false.
  */
 export function settingsJson(settings) {
   const json = { device_approval: settings.device_approval, two_admin: settings.two_admin, auto_join: settings.auto_join };
   if (settings.offline_reads) {
     json.offline_reads = true;
+  }
+  if (settings.pq_wrappings) {
+    json.pq_wrappings = true;
   }
   return json;
 }
@@ -294,6 +321,12 @@ function bodyJson(kind, body) {
       };
     case "device.add":
       return { device: recordJson(body.device) };
+    case "device.keys":
+      return {
+        device: body.device,
+        recipient: body.recipient,
+        ...(body.attestation === null || body.attestation === undefined ? {} : { attestation: body.attestation }),
+      };
     case "store.grant": {
       const json = { store: body.store, principal: body.principal, role: body.role };
       if (body.expires !== null && body.expires !== undefined) {
@@ -389,17 +422,18 @@ export function entitled(state, store, now, recoveryDevice = state.recoveryDevic
   if (!storeState || storeState.deleted) {
     return { full, namesOnly };
   }
+  const receiving = (user) => devicesOf(state, user).filter((device) => mayReceive(state, device));
   for (const user of storeUsers(state, store, now)) {
-    for (const device of devicesOf(state, user)) {
+    for (const device of receiving(user)) {
       (device.kind === "age" ? full : namesOnly).add(device.id);
     }
   }
-  if (recoveryDevice) {
+  if (recoveryDevice && (!state.settings.pq_wrappings || postQuantum("age", state.recovery))) {
     full.add(recoveryDevice);
   }
   for (const [user, role] of state.members) {
     if (role === "admin" || role === "auditor") {
-      for (const device of devicesOf(state, user)) {
+      for (const device of receiving(user)) {
         if (!full.has(device.id)) {
           namesOnly.add(device.id);
         }
@@ -407,6 +441,20 @@ export function entitled(state, store, now, recoveryDevice = state.recoveryDevic
     }
   }
   return { full, namesOnly };
+}
+
+/**
+ * Whether `device` may receive store keys: always, unless the organization
+ * requires post-quantum wrappings and its recipient is classic.
+ */
+export function mayReceive(state, device) {
+  return !state.settings.pq_wrappings || postQuantum(device.kind, device.recipient);
+}
+
+/** Whether `device` changed its recipient after entry `seq`. */
+export function rekeyedAfter(state, device, seq) {
+  const keysSeq = state.devices.get(device)?.keysSeq;
+  return keysSeq !== undefined && keysSeq !== null && keysSeq > seq;
 }
 
 function adminCount(state) {
@@ -460,6 +508,9 @@ function apply(state, entry, signers, recovery) {
       if (state.settings.two_admin || body.settings.two_admin) {
         requireTwo(signers, isAdmin);
       }
+      if (body.settings.pq_wrappings && state.recovery !== null && !postQuantum("age", state.recovery)) {
+        throw new Rejection("ClassicRecipient");
+      }
       state.settings = { ...body.settings };
       break;
     case "org.policy":
@@ -510,6 +561,9 @@ function apply(state, entry, signers, recovery) {
       if (!validRecord(device) || !isOnCurve(device.signingKey)) {
         throw new Rejection("InvalidDevice");
       }
+      if (!mayReceive(state, device)) {
+        throw new Rejection("ClassicRecipient");
+      }
       requireMember(state, device.user);
       if (state.used.has(device.id)) {
         throw new Rejection("DuplicateIdentifier");
@@ -519,7 +573,7 @@ function apply(state, entry, signers, recovery) {
         throw new Rejection("Unauthorized", "add devices of other users");
       }
       state.used.add(device.id);
-      state.devices.set(device.id, { record: device, active: true });
+      state.devices.set(device.id, { record: device, active: true, keysSeq: null });
       break;
     }
     case "device.revoke": {
@@ -533,6 +587,29 @@ function apply(state, entry, signers, recovery) {
       state.devices.get(body.device).active = false;
       break;
     }
+    case "device.keys": {
+      const target = activeDevice(state, body.device);
+      if (!target) {
+        throw new Rejection("UnknownDevice");
+      }
+      if (signers[0][0] !== body.device) {
+        throw new Rejection("Unauthorized", "change the keys of another device");
+      }
+      if (!validRecipient(target.kind, body.recipient) || body.recipient === target.recipient) {
+        throw new Rejection("InvalidDevice");
+      }
+      if (state.settings.pq_wrappings && !postQuantum(target.kind, body.recipient)) {
+        throw new Rejection("ClassicRecipient");
+      }
+      const deviceState = state.devices.get(body.device);
+      deviceState.record = {
+        ...target,
+        recipient: body.recipient,
+        attestation: body.attestation === null ? undefined : body.attestation,
+      };
+      deviceState.keysSeq = entry.seq;
+      break;
+    }
     case "recovery.set":
       requireAdmin(state, author, "set the recovery recipient");
       if (state.settings.two_admin) {
@@ -540,6 +617,9 @@ function apply(state, entry, signers, recovery) {
       }
       if (body.recipient !== null && !validRecipient("age", body.recipient)) {
         throw new Rejection("InvalidRecovery");
+      }
+      if (body.recipient !== null && state.settings.pq_wrappings && !postQuantum("age", body.recipient)) {
+        throw new Rejection("ClassicRecipient");
       }
       state.recovery = body.recipient;
       state.recoveryDevice = recovery;
@@ -733,7 +813,7 @@ function genesisState(entry, hash) {
     name,
     settings: { ...orgSettings },
     members: new Map([[founder, "admin"]]),
-    devices: new Map([[device.id, { record: device, active: true }]]),
+    devices: new Map([[device.id, { record: device, active: true, keysSeq: null }]]),
     recovery: null,
     recoveryDevice: null,
     teams: new Map(),
@@ -783,6 +863,9 @@ export class OrgLog {
     }
     if (device.protection === "paper") {
       throw new Rejection("Genesis");
+    }
+    if (entry.body.settings.pq_wrappings && !postQuantum(device.kind, device.recipient)) {
+      throw new Rejection("ClassicRecipient");
     }
     if (blank(name) || byteLength(name) > 200) {
       throw new Rejection("InvalidName");
@@ -1012,7 +1095,7 @@ export function parseIndexPayload(payload) {
 
 /** The settings an organization starts with, as `pasejo_protocol::log::Settings::default`. */
 export function defaultSettings() {
-  return { device_approval: "manual", two_admin: false, auto_join: false, offline_reads: false };
+  return { device_approval: "manual", two_admin: false, auto_join: false, offline_reads: false, pq_wrappings: false };
 }
 
 /** The genesis entry founding `org`, with `device` as its founder's first device. */

@@ -447,6 +447,13 @@ remote-store-created = Se creó el almacén remoto '{ $name }' con el identifica
 remote-store-migrated = Se copiaron { $count } entradas de '{ $name }' al servidor. El almacén ahora apunta a la copia remota; el archivo { $path } no ha cambiado.
 remote-store-recovered = Se recuperaron { $count } entradas de { $label } en { $path }.
 remote-store-rekeyed = Se reescribieron { $count } entradas con las claves actuales.
+remote-pq-wrappings-classic-devices = { $count } dispositivos activos tienen destinatarios clásicos y no reciben claves de almacén hasta que cambien sus claves con 'pasejo server keys --recipient age1pq1...'.
+remote-store-has-classic-wrappings = El servidor aún guarda envolturas de las claves del almacén remoto '{ $store_name }' que abre una clave clásica: quien rompa esa clave con un ordenador cuántico podría descifrar el almacén. Elimínalas con 'pasejo store purge'.
+remote-store-purged = Se eliminaron { $wrappings } envolturas clásicas y { $objects } versiones de objetos del almacén '{ $store_name }'.
+remote-device-keys-changed = Las claves de almacén de este dispositivo en la organización '{ $org }' van ahora al nuevo destinatario; los almacenes cuyas claves tenía reciben claves nuevas en cuanto se ejecuten sus acciones pendientes.
+remote-recovery-recipient-label = el destinatario de recuperación
+error-remote-purge-classic-devices = El almacén '{ $store_name }' aún envuelve sus claves para destinatarios clásicos: { $devices }. Esos dispositivos cambian sus claves con 'pasejo server keys', o la organización exige envolturas poscuánticas con 'pasejo org settings --pq-wrappings true', antes de poder purgar el almacén.
+error-remote-classic-recipient = La organización exige envolturas poscuánticas: usa un destinatario poscuántico (age1pq1..., age1tagpq1...).
 
 ## Remote administration
 error-remote-emergency-unregistered = El inicio de sesión de emergencia necesita un dispositivo ya registrado en { $url }.

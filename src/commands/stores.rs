@@ -63,6 +63,7 @@ pub fn dispatch(
         StoreCommands::AddRemote(args) => remote_stores::add(configuration, args),
         StoreCommands::Grant(args) => remote_stores::grant(configuration, args),
         StoreCommands::Rekey(args) => remote_stores::rekey(configuration, args.store.as_ref()),
+        StoreCommands::Purge(args) => remote_stores::purge(configuration, args.store.as_ref()),
         StoreCommands::Rotation(args) => remote_stores::rotation(configuration, args),
         StoreCommands::Migrate(args) => remote_stores::migrate(configuration, args, offline),
     }

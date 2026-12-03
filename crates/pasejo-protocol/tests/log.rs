@@ -1801,6 +1801,7 @@ fn settings_survive_replay() {
             two_admin: false,
             auto_join: true,
             offline_reads: false,
+            pq_wrappings: false,
         },
     );
     org.store(&founder);
@@ -2444,4 +2445,221 @@ fn paper_devices_receive_keys_like_other_age_devices() {
     let store = org.store(&admin);
     let entitled = org.log.state().entitled(store, org.time);
     assert!(entitled.full.contains(&sheet.id()));
+}
+
+// Post-quantum wrappings and key changes
+
+/// An `age1pq1…` recipient; the log reads only its human-readable part.
+const PQ_AGE: &str = "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
+
+fn pq_settings() -> Settings {
+    Settings {
+        pq_wrappings: true,
+        ..Settings::default()
+    }
+}
+
+fn pq_dev(user: Id) -> Dev {
+    let mut device = Dev::new(user, DeviceKind::Age);
+    device.record.recipient = PQ_AGE.to_owned();
+    device
+}
+
+#[test]
+fn a_device_changes_its_own_recipient_without_an_approval() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    let member = org.member(&founder, RoleChange::Member);
+    org.append(
+        &member,
+        Body::DeviceKeys {
+            device: member.id(),
+            recipient: PQ_AGE.to_owned(),
+            attestation: None,
+        },
+    );
+    let state = org.log.state();
+    let seq = state.next_seq - 1;
+    assert_eq!(state.devices[&member.id()].record.recipient, PQ_AGE);
+    assert_eq!(state.devices[&member.id()].keys_seq, Some(seq));
+    assert!(state.rekeyed_after(member.id(), seq - 1));
+    assert!(!state.rekeyed_after(member.id(), seq));
+    assert!(!state.rekeyed_after(founder.id(), 0));
+}
+
+#[test]
+fn only_the_device_itself_changes_its_keys() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    let member = org.member(&founder, RoleChange::Member);
+    let keys = |device: Id, recipient: &str| Body::DeviceKeys {
+        device,
+        recipient: recipient.to_owned(),
+        attestation: None,
+    };
+    assert_eq!(
+        org.try_append(&founder, keys(member.id(), PQ_AGE)),
+        Err(Rejection::Unauthorized("change the keys of another device"))
+    );
+    assert_eq!(
+        org.try_append(&member, keys(member.id(), AGE)),
+        Err(Rejection::InvalidDevice)
+    );
+    assert_eq!(
+        org.try_append(&member, keys(member.id(), "pgp key")),
+        Err(Rejection::InvalidDevice)
+    );
+    assert_eq!(
+        org.try_append(&member, keys(Id::random(), PQ_AGE)),
+        Err(Rejection::UnknownDevice)
+    );
+    org.append(
+        &member,
+        Body::DeviceRevoke {
+            device: member.id(),
+        },
+    );
+    assert_eq!(
+        org.try_append(&founder, keys(member.id(), PQ_AGE)),
+        Err(Rejection::UnknownDevice)
+    );
+}
+
+#[test]
+fn required_post_quantum_wrappings_refuse_classic_recipients() {
+    let founder = pq_dev(Id::random());
+    let mut org = Org::with_settings(&founder, pq_settings());
+    let classic = Dev::new(Id::random(), DeviceKind::Age);
+    org.append(
+        &founder,
+        Body::MemberRole {
+            user: classic.user(),
+            role: RoleChange::Member,
+        },
+    );
+    assert_eq!(
+        org.try_append(
+            &founder,
+            Body::DeviceAdd {
+                device: classic.record.clone()
+            }
+        ),
+        Err(Rejection::ClassicRecipient)
+    );
+    let browser = Dev::new(classic.user(), DeviceKind::Hpke);
+    assert_eq!(
+        org.try_append(
+            &founder,
+            Body::DeviceAdd {
+                device: browser.record.clone()
+            }
+        ),
+        Err(Rejection::ClassicRecipient)
+    );
+    let mut xwing = Dev::new(classic.user(), DeviceKind::Hpke);
+    xwing.record.recipient = b64(&[9; 1216]);
+    org.append(
+        &founder,
+        Body::DeviceAdd {
+            device: xwing.record.clone(),
+        },
+    );
+    assert_eq!(
+        org.try_append(
+            &founder,
+            Body::RecoverySet {
+                recipient: Some(AGE.to_owned())
+            }
+        ),
+        Err(Rejection::ClassicRecipient)
+    );
+    org.append(
+        &founder,
+        Body::RecoverySet {
+            recipient: Some(PQ_AGE.to_owned()),
+        },
+    );
+    assert_eq!(
+        org.try_append(
+            &founder,
+            Body::DeviceKeys {
+                device: founder.id(),
+                recipient: AGE.to_owned(),
+                attestation: None,
+            }
+        ),
+        Err(Rejection::ClassicRecipient)
+    );
+}
+
+#[test]
+fn a_classic_founder_cannot_found_a_post_quantum_organization() {
+    let founder = founder();
+    let envelope = genesis(
+        Id::random(),
+        "Example",
+        founder.record.clone(),
+        pq_settings(),
+        1_000,
+        &founder.key,
+    )
+    .unwrap();
+    assert_eq!(
+        OrgLog::genesis(envelope).err(),
+        Some(Rejection::ClassicRecipient)
+    );
+}
+
+#[test]
+fn requiring_post_quantum_wrappings_leaves_classic_devices_without_keys() {
+    let founder = founder();
+    let mut org = Org::new(&founder);
+    let member = org.member(&founder, RoleChange::Member);
+    let store = org.store(&founder);
+    org.grant(
+        &founder,
+        store,
+        Principal::User(member.user()),
+        StoreRoleChange::Reader,
+    );
+    org.append(
+        &founder,
+        Body::RecoverySet {
+            recipient: Some(AGE.to_owned()),
+        },
+    );
+    assert_eq!(
+        org.try_append(
+            &founder,
+            Body::OrgSettings {
+                settings: pq_settings()
+            }
+        ),
+        Err(Rejection::ClassicRecipient)
+    );
+    org.append(
+        &founder,
+        Body::RecoverySet {
+            recipient: Some(PQ_AGE.to_owned()),
+        },
+    );
+    org.append(
+        &member,
+        Body::DeviceKeys {
+            device: member.id(),
+            recipient: PQ_AGE.to_owned(),
+            attestation: None,
+        },
+    );
+    org.append(
+        &founder,
+        Body::OrgSettings {
+            settings: pq_settings(),
+        },
+    );
+    let entitled = org.log.state().entitled(store, org.time);
+    assert!(entitled.full.contains(&member.id()));
+    assert!(entitled.full.contains(&recovery_id(PQ_AGE)));
+    assert!(!entitled.full.contains(&founder.id()));
+    assert!(!entitled.names_only.contains(&founder.id()));
 }

@@ -447,6 +447,13 @@ remote-store-created = リモートストア '{ $name }' を識別子 { $store }
 remote-store-migrated = '{ $name }' の { $count } 件のエントリをサーバーにコピーしました。ストアは今後リモートのコピーを参照します。ファイル { $path } は変更されていません。
 remote-store-recovered = { $label } の { $count } 件のエントリを { $path } に復旧しました。
 remote-store-rekeyed = { $count } 件のエントリを現在の鍵で書き直しました。
+remote-pq-wrappings-classic-devices = { $count } 台のアクティブなデバイスは従来型の受信者を持ち、'pasejo server keys --recipient age1pq1...' で鍵を変更するまでストアの鍵を受け取りません。
+remote-store-has-classic-wrappings = サーバーには、従来型の鍵で開けられるリモートストア '{ $store_name }' の鍵のラッピングがまだ残っています。量子コンピューターでその鍵を破った者はストアを復号できる可能性があります。'pasejo store purge' で削除してください。
+remote-store-purged = ストア '{ $store_name }' の従来型ラッピング { $wrappings } 件とオブジェクトのバージョン { $objects } 件を削除しました。
+remote-device-keys-changed = 組織 '{ $org }' におけるこのデバイスのストア鍵は新しい受信者に送られるようになりました。このデバイスが鍵を持っていたストアは、保留中のアクションが実行されると新しい鍵を受け取ります。
+remote-recovery-recipient-label = 復旧用の受信者
+error-remote-purge-classic-devices = ストア '{ $store_name }' はまだ従来型の受信者のために鍵をラップしています: { $devices }。ストアを消去する前に、それらのデバイスが 'pasejo server keys' で鍵を変更するか、組織が 'pasejo org settings --pq-wrappings true' でポスト量子ラッピングを必須にしてください。
+error-remote-classic-recipient = 組織はポスト量子ラッピングを必須としています。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使用してください。
 
 ## Remote administration
 error-remote-emergency-unregistered = 緊急サインインには { $url } に登録済みのデバイスが必要です。

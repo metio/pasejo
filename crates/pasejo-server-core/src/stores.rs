@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use pasejo_protocol::api::{ChainLink, Commit, ErrorCode, WrappingUpload};
+use pasejo_protocol::api::{ChainLink, Commit, ErrorCode, Wrapping, WrappingUpload};
 use pasejo_protocol::log::{OrgLog, Recipients, StoreRole, StoreState};
 use pasejo_protocol::store::IndexPayload;
 use pasejo_protocol::{Hash, Id, Millis};
@@ -83,6 +83,82 @@ pub fn check_targets(recipients: &Recipients, wrappings: &[WrappingUpload]) -> A
         }
     }
     Ok(())
+}
+
+/// Whether wrappings of the organization must be post-quantum: when its log
+/// requires them, or when the server requires them of every organization.
+#[must_use]
+pub const fn post_quantum_required(log: &OrgLog, server_requires: bool) -> bool {
+    server_requires || log.state().settings.pq_wrappings
+}
+
+/// Refuses classic wrappings while post-quantum ones are required (see
+/// [`pasejo_protocol::wrapping::post_quantum`]).
+pub fn check_post_quantum(required: bool, wrappings: &[WrappingUpload]) -> ApiResult<()> {
+    if required
+        && wrappings
+            .iter()
+            .any(|wrapping| !pasejo_protocol::wrapping::post_quantum(&wrapping.ciphertext.0))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Rejected,
+            "post-quantum wrappings are required",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether any of `wrappings` opens with a classic key.
+#[must_use]
+pub fn any_classic(wrappings: &[Wrapping]) -> bool {
+    wrappings
+        .iter()
+        .any(|wrapping| !pasejo_protocol::wrapping::post_quantum(&wrapping.ciphertext.0))
+}
+
+/// What a purge of classic wrappings deletes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurgePlan {
+    /// Every classic wrapping, by epoch and device.
+    pub wrappings: Vec<(u64, Id)>,
+    /// The epochs a classic wrapping exposed, whose object versions go too.
+    pub epochs: BTreeSet<u64>,
+}
+
+/// The purge of `store`'s classic wrappings, given all its wrappings and the
+/// epochs its latest object versions are sealed under.
+///
+/// A purge deletes the classic wrappings of every epoch and the object
+/// versions sealed under an epoch one of them exposed. Older epoch keys then
+/// stay reachable only through the chain from the current epoch, so the
+/// current epoch must already be post-quantum, and every latest object
+/// version must be sealed under it, or the purge would delete live values.
+pub fn purge_plan(
+    current: u64,
+    wrappings: &[Wrapping],
+    latest_epochs: impl IntoIterator<Item = u64>,
+) -> ApiResult<PurgePlan> {
+    let mut plan = PurgePlan::default();
+    for wrapping in wrappings {
+        if pasejo_protocol::wrapping::post_quantum(&wrapping.ciphertext.0) {
+            continue;
+        }
+        if wrapping.epoch == current {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "the current epoch has classic wrappings; rotate the store's keys first",
+            ));
+        }
+        plan.wrappings.push((wrapping.epoch, wrapping.device));
+        plan.epochs.insert(wrapping.epoch);
+    }
+    if latest_epochs.into_iter().any(|epoch| epoch != current) {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "entries are sealed under an older epoch; rewrite them first",
+        ));
+    }
+    Ok(plan)
 }
 
 /// The chain link an epoch upload must store: none for epoch 0, and the
@@ -473,6 +549,80 @@ mod tests {
             prev_names: Bytes(vec![byte; 8]),
             prev_data: Bytes(vec![byte; 8]),
         }
+    }
+
+    fn stored(epoch: u64, ciphertext: Vec<u8>) -> Wrapping {
+        Wrapping {
+            epoch,
+            device: Id::random(),
+            full: true,
+            ciphertext: Bytes(ciphertext),
+        }
+    }
+
+    fn pq_wrapping() -> Vec<u8> {
+        b"age-encryption.org/v1\n-> mlkem768x25519 enc\nbody\n--- mac\n".to_vec()
+    }
+
+    fn classic_wrapping() -> Vec<u8> {
+        b"age-encryption.org/v1\n-> X25519 share\nbody\n--- mac\n".to_vec()
+    }
+
+    #[test]
+    fn required_post_quantum_wrappings_refuse_classic_ones() {
+        let device = Id::random();
+        let pq = WrappingUpload {
+            device,
+            full: true,
+            ciphertext: Bytes(pq_wrapping()),
+        };
+        let classic = WrappingUpload {
+            ciphertext: Bytes(classic_wrapping()),
+            ..pq.clone()
+        };
+        assert!(check_post_quantum(true, std::slice::from_ref(&pq)).is_ok());
+        assert!(check_post_quantum(false, std::slice::from_ref(&classic)).is_ok());
+        assert_eq!(
+            check_post_quantum(true, &[pq, classic]).unwrap_err().code,
+            ErrorCode::Rejected
+        );
+        let mut org = Org::new(Settings::default());
+        assert!(!post_quantum_required(&org.log, false));
+        assert!(post_quantum_required(&org.log, true));
+        org.log = Org::new(Settings {
+            pq_wrappings: false,
+            ..Settings::default()
+        })
+        .log;
+        assert!(!post_quantum_required(&org.log, false));
+    }
+
+    #[test]
+    fn a_purge_deletes_classic_wrappings_and_the_epochs_they_exposed() {
+        let wrappings = [
+            stored(0, classic_wrapping()),
+            stored(0, pq_wrapping()),
+            stored(1, pq_wrapping()),
+            stored(2, pq_wrapping()),
+        ];
+        assert!(any_classic(&wrappings));
+        assert!(!any_classic(&wrappings[1..]));
+        let plan = purge_plan(2, &wrappings, [2, 2]).unwrap();
+        assert_eq!(plan.wrappings, vec![(0, wrappings[0].device)]);
+        assert_eq!(plan.epochs, BTreeSet::from([0]));
+        assert_eq!(
+            purge_plan(2, &wrappings, [2, 1]).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        let current_classic = [stored(2, classic_wrapping())];
+        assert_eq!(
+            purge_plan(2, &current_classic, []).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        assert_eq!(
+            purge_plan(2, &wrappings[1..], [2]).unwrap(),
+            PurgePlan::default()
+        );
     }
 
     #[test]
