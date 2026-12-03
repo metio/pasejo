@@ -24,10 +24,12 @@ pub mod grant;
 pub mod maintenance;
 #[cfg(test)]
 mod memory;
+pub mod operator;
 pub mod organization;
 pub mod routing;
 pub mod schema;
 pub mod serving;
+pub mod snapshot;
 pub mod sql;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod workers;

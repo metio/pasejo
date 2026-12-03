@@ -19,6 +19,11 @@
 //! posted to it from its object's alarm, signed as the self-hosted server
 //! signs them.
 //!
+//! With a snapshot bucket bound, the organization alarm also writes the
+//! organization's nightly snapshot to R2, and the operator's routes under
+//! `/_operator/orgs/{org}/…` restore an object from a snapshot or from a
+//! point in time (see [`snapshots`]).
+//!
 //! API requests run the handlers the self-hosted server runs (see
 //! [`crate::serving`]): the front answers `GET /v1/server` and `/healthz`
 //! itself, authenticates an organization request at the account object its
@@ -34,6 +39,7 @@
 
 mod abuse;
 mod analytics;
+mod snapshots;
 mod sql;
 mod webhook;
 
@@ -283,6 +289,9 @@ fn object_request(
 
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<Response> {
+    if request.path().starts_with(crate::operator::PREFIX) {
+        return snapshots::operator(request, &env).await;
+    }
     match routing::route(&request.path()) {
         Route::Organization(org) => forward(request, &env, org).await,
         Route::Front => front(request, &env).await,
@@ -1046,11 +1055,20 @@ impl DurableObject for Organization {
         let keys = server_keys(&self.env);
         let wanted = self
             .storage
-            .wanted_alarm(&settings(&self.env), keys.is_some(), now)
+            .wanted_alarm_with(
+                &settings(&self.env),
+                keys.is_some(),
+                snapshots::R2::from_env(&self.env).is_some(),
+                now,
+            )
             .map_err(failed)?;
         let rearmed = keep_armed(&self.state.storage(), wanted, now).await?;
         if request.path() == routing::WATCHDOG_PATH {
             return watched(rearmed);
+        }
+        let path = request.path();
+        if let Some(answer) = snapshots::object_call(self, &path, &mut request).await {
+            return answer;
         }
         if request.path() == SIGN_IN_NETWORK_PATH {
             let Ok(query) = request.json::<NetworkQuery>().await else {
@@ -1103,12 +1121,19 @@ impl DurableObject for Organization {
         let keys = server_keys(&self.env);
         if keys.is_none() {
             console_error!(
-                "organization alarm: no {MASTER_KEY}, no checkpoints written or webhooks delivered"
+                "organization alarm: no {MASTER_KEY}, no checkpoints, webhooks or snapshots written"
             );
         }
+        let bucket = snapshots::R2::from_env(&self.env);
         let (ran, next) = self
             .storage
-            .alarm(&settings(&self.env), keys.as_ref(), &webhook::Fetcher, now)
+            .alarm_with(
+                &settings(&self.env),
+                keys.as_ref(),
+                &webhook::Fetcher,
+                bucket.as_ref(),
+                now,
+            )
             .await
             .map_err(failed)?;
         report(&self.env, "organization", &ran);

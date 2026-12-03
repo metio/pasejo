@@ -46,6 +46,17 @@ database_name = "pasejo-directory"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+# Nightly snapshots of every organization object, written by the
+# organization alarm under orgs/<org>/<YYYY-MM-DD>, sealed with a key
+# derived from MASTER_KEY, and deleted by the alarm after 30 days. The
+# bucket lives in the EU jurisdiction, as the objects do; its jurisdiction
+# cannot change once it exists. A lifecycle rule on the prefix orgs/ that
+# expires objects after 35 days catches organizations whose alarm stopped.
+[[r2_buckets]]
+binding = "SNAPSHOTS"
+bucket_name = "pasejo-snapshots"
+jurisdiction = "eu"
+
 # The watchdog: each run checks the alarms of the next page of
 # organizations in the directory (`crate::maintenance::WATCHDOG_BATCH`).
 [triggers]
@@ -59,6 +70,10 @@ crons = ["23 * * * *"]
 #   MASTER_KEY        the server's master key, base64url of 32 bytes; it
 #                     also seals the secrets of organization webhooks
 #   TURNSTILE_SECRET  the secret of the staging Turnstile widget
+#   OPERATOR_TOKEN_SHA256
+#                     the SHA-256, in hex, of the operator's bearer token
+#                     for the restore routes under /_operator/; without
+#                     it those routes answer 404
 # staging.pasejo.org lies outside app.pasejo.org, so a staging page cannot
 # ask for the production relying party's passkeys.
 [env.staging]
@@ -93,6 +108,11 @@ class_name = "Account"
 [[env.staging.durable_objects.bindings]]
 name = "GRANTS"
 class_name = "Grant"
+
+[[env.staging.r2_buckets]]
+binding = "SNAPSHOTS"
+bucket_name = "pasejo-staging-snapshots"
+jurisdiction = "eu"
 
 [[env.staging.d1_databases]]
 binding = "DIRECTORY"
