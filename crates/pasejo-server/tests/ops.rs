@@ -115,7 +115,15 @@ async fn the_console_is_locked_down_by_its_policy() {
         index.header("content-security-policy").as_deref(),
         Some(CONSOLE_CSP)
     );
-    assert!(CONSOLE_CSP.contains("frame-ancestors 'none'") && !CONSOLE_CSP.contains("unsafe"));
+    assert!(CONSOLE_CSP.contains("frame-ancestors 'none'"));
+    // The only relaxation is compiling WebAssembly: no eval, no inline
+    // script, no other origin.
+    assert!(CONSOLE_CSP.contains("script-src 'self' 'wasm-unsafe-eval';"));
+    assert!(
+        !CONSOLE_CSP
+            .replace("'wasm-unsafe-eval'", "")
+            .contains("unsafe")
+    );
     assert_eq!(
         index.header("cross-origin-opener-policy").as_deref(),
         Some("same-origin")

@@ -45,7 +45,9 @@ use pasejo_protocol::tree::{
     InclusionProof, TreeHead, TreeHeadPayload, TreeLeaf, TreePin, check_anchor, prove, root,
     verify_inclusion,
 };
-use pasejo_protocol::wrapping::{hpke_keypair, unwrap_hpke, wrap_hpke, wrap_hpke_with_rng};
+use pasejo_protocol::wrapping::{
+    hpke_keypair, unwrap_hpke, unwrap_xwing, wrap_hpke, wrap_hpke_with_rng,
+};
 use pasejo_protocol::{Bytes, Error};
 use rand_core::{CryptoRng, RngCore};
 use serde_json::{Value, json};
@@ -75,6 +77,7 @@ fn the_committed_vectors_verify() {
     verify_padding(&vectors["padding"]);
     verify_derive(&vectors["derive"]);
     verify_hpke(&vectors["hpke"]);
+    verify_xwing(&vectors["xwing"]);
     verify_fingerprints(&vectors["fingerprints"]);
     verify_attestation(&vectors["attestation"]);
 }
@@ -2675,6 +2678,133 @@ fn hpke_vectors() -> Value {
     })
 }
 
+/// The `Counting` generator behind the `rand_core` 0.10 traits HPKE takes.
+struct Counting10(Counting);
+
+impl hpke::rand_core::TryRng for Counting10 {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.0.next_u32())
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(self.0.next_u64())
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.fill_bytes(dst);
+        Ok(())
+    }
+}
+
+impl hpke::rand_core::TryCryptoRng for Counting10 {}
+
+const XWING_SEED: [u8; 32] = [0x61; 32];
+const XWING_STORE: Id = Id([0x52; 16]);
+const XWING_EPOCH: u64 = 4;
+const XWING_DEVICE: Id = Id([22; 16]);
+
+/// The two halves of an X-Wing seed as section 5.2 of
+/// draft-connolly-cfrg-xwing-kem-11 expands them: the 64-byte ML-KEM-768
+/// seed and the X25519 secret.
+fn xwing_expand(seed: &[u8; 32]) -> ([u8; 64], [u8; 32]) {
+    use shake::{ExtendableOutput, Update, XofReader};
+    let mut shake = shake::Shake256::default();
+    shake.update(seed);
+    let mut reader = shake.finalize_xof();
+    let mut mlkem = [0u8; 64];
+    let mut x25519 = [0u8; 32];
+    reader.read(&mut mlkem);
+    reader.read(&mut x25519);
+    (mlkem, x25519)
+}
+
+fn xwing_public(seed: &[u8; 32]) -> Vec<u8> {
+    use hpke::{Deserializable, Kem, Serializable};
+    let private = <hpke::kem::XWingRejectNonContrib as Kem>::PrivateKey::from_bytes(seed).unwrap();
+    hpke::kem::XWingRejectNonContrib::sk_to_pk(&private)
+        .to_bytes()
+        .to_vec()
+}
+
+fn xwing_wrapped(public: &[u8], names: &Key) -> Vec<u8> {
+    let keys = EpochKeys {
+        names: names.clone(),
+        data: None,
+    };
+    wrap_hpke_with_rng(
+        XWING_STORE,
+        XWING_EPOCH,
+        XWING_DEVICE,
+        public,
+        &keys,
+        &mut Counting(0x24),
+    )
+    .unwrap()
+}
+
+/// An X-Wing wrapping that carries a data key as well, which `wrap_hpke`
+/// refuses to build and every browser must refuse to open.
+fn xwing_wrapped_with_data_key(public: &[u8], names: &Key, data: &Key) -> Vec<u8> {
+    use hpke::{Deserializable, Serializable};
+    let plain = json!({
+        "store": XWING_STORE,
+        "epoch": XWING_EPOCH,
+        "names_key": b64(&names.0),
+        "data_key": b64(&data.0),
+    });
+    let aad = [
+        XWING_STORE.as_bytes().as_slice(),
+        &XWING_EPOCH.to_be_bytes(),
+        XWING_DEVICE.as_bytes(),
+    ]
+    .concat();
+    let recipient =
+        <hpke::kem::XWingRejectNonContrib as hpke::Kem>::PublicKey::from_bytes(public).unwrap();
+    let (encapped, ciphertext) = hpke::single_shot_seal_with_rng::<
+        hpke::aead::AesGcm256,
+        hpke::kdf::HkdfSha256,
+        hpke::kem::XWingRejectNonContrib,
+    >(
+        &hpke::OpModeS::Base,
+        &recipient,
+        b"pasejo wrapping v2",
+        &serde_json::to_vec(&plain).unwrap(),
+        &aad,
+        &mut Counting10(Counting(0x35)),
+    )
+    .unwrap();
+    [
+        b"pasejo wrapping v2\n".as_slice(),
+        &encapped.to_bytes(),
+        &ciphertext,
+    ]
+    .concat()
+}
+
+/// An X-Wing browser key and wrappings to it. The key is given as its
+/// 32-byte seed and as the split halves a browser holds (the ML-KEM seed
+/// and the X25519 secret), expanded from that seed, so the browser's split
+/// key is the draft's key.
+fn xwing_vectors() -> Value {
+    let (mlkem, x25519) = xwing_expand(&XWING_SEED);
+    let public = xwing_public(&XWING_SEED);
+    let names = Key([0x45; 32]);
+    json!({
+        "seed": b64(&XWING_SEED),
+        "mlkem_seed": b64(&mlkem),
+        "x25519_private": b64(&x25519),
+        "public": b64(&public),
+        "store": XWING_STORE,
+        "epoch": XWING_EPOCH,
+        "device": XWING_DEVICE,
+        "names_key": b64(&names.0),
+        "wrapped": b64(&xwing_wrapped(&public, &names)),
+        "with_data_key": b64(&xwing_wrapped_with_data_key(&public, &names, &Key([0x46; 32]))),
+    })
+}
+
 fn fingerprints() -> Value {
     let admin = founder();
     let hash = Hash([0xab; 32]);
@@ -2714,6 +2844,7 @@ fn generate() -> Value {
         "padding": padding(),
         "derive": derive_vectors(),
         "hpke": hpke_vectors(),
+        "xwing": xwing_vectors(),
         "fingerprints": fingerprints(),
         "attestation": attestation_vectors(),
     })
@@ -3229,6 +3360,37 @@ fn verify_hpke(vectors: &Value) {
     )
     .unwrap();
     assert_eq!(keys.names, names);
+}
+
+fn verify_xwing(vectors: &Value) {
+    let seed = key32(&vectors["seed"]);
+    let (mlkem, x25519) = xwing_expand(&seed);
+    assert_eq!(b64(&mlkem), vectors["mlkem_seed"].as_str().unwrap());
+    assert_eq!(b64(&x25519), vectors["x25519_private"].as_str().unwrap());
+    let public = bytes(&vectors["public"]);
+    assert_eq!(public, xwing_public(&seed));
+    let names = Key(key32(&vectors["names_key"]));
+    assert_eq!(
+        b64(&xwing_wrapped(&public, &names)),
+        vectors["wrapped"].as_str().unwrap(),
+        "the counting generator reproduces the wrapping"
+    );
+    let store = id(&vectors["store"]);
+    let epoch = vectors["epoch"].as_u64().unwrap();
+    let device = id(&vectors["device"]);
+    let keys = unwrap_xwing(store, epoch, device, &seed, &bytes(&vectors["wrapped"])).unwrap();
+    assert_eq!(keys.names, names);
+    assert!(
+        unwrap_xwing(
+            store,
+            epoch,
+            device,
+            &seed,
+            &bytes(&vectors["with_data_key"])
+        )
+        .is_err(),
+        "a browser wrapping never carries a data key"
+    );
 }
 
 fn verify_fingerprints(vectors: &Value) {

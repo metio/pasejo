@@ -770,7 +770,7 @@ async fn names_only_devices_read_the_index_but_never_secrets() {
         .await
         .ok::<Value>();
     // A full wrapping to a browser is refused; a names-only one is accepted.
-    let mut full = wrappings(store, 0, &keys, &[Target::Hpke(browser.record.id, public)]);
+    let mut full = wrappings(store, 0, &keys, &[Target::Hpke(browser.record.id, &public)]);
     full[0].full = true;
     alice
         .client
@@ -789,7 +789,7 @@ async fn names_only_devices_read_the_index_but_never_secrets() {
         store,
         0,
         &keys,
-        &[Target::Hpke(browser.record.id, public)],
+        &[Target::Hpke(browser.record.id, &public)],
     )
     .await;
 

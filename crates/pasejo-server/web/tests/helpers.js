@@ -3,6 +3,11 @@
 
 import { readFileSync } from "node:fs";
 import { concat, unb64 } from "../js/encoding.js";
+import { provide } from "../js/xwing.js";
+
+// Node's fetch reads no file URLs, so the console's WebAssembly module is
+// handed to xwing.js from disk for every script that imports these helpers.
+provide(readFileSync(new URL("../js/xwing.wasm", import.meta.url)));
 
 const VECTORS = new URL("../../../pasejo-protocol/vectors/console.json", import.meta.url);
 

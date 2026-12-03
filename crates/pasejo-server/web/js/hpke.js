@@ -1,16 +1,24 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// HPKE (RFC 9180) in base mode with DHKEM(X25519, HKDF-SHA256),
-// HKDF-SHA256 and AES-256-GCM, built from WebCrypto's X25519, HMAC and
-// AES-GCM so the console loads no third-party code.
+// HPKE (RFC 9180) in base mode with HKDF-SHA256 and AES-256-GCM, built
+// from WebCrypto's X25519, HMAC and AES-GCM. The KEM is DHKEM(X25519,
+// HKDF-SHA256) here; X-Wing (xwing.js) hands its shared secret to
+// `openWithSecret`.
 
 import { concat, utf8 } from "./encoding.js";
 
 const subtle = () => globalThis.crypto.subtle;
 
 const KEM_SUITE = concat(utf8("KEM"), new Uint8Array([0x00, 0x20]));
-const HPKE_SUITE = concat(utf8("HPKE"), new Uint8Array([0x00, 0x20, 0x00, 0x01, 0x00, 0x02]));
+/** The KEM identifiers of DHKEM(X25519, HKDF-SHA256) and X-Wing (draft-ietf-hpke-pq-03). */
+export const KEM_X25519 = 0x0020;
+export const KEM_XWING = 0x647a;
+
+function hpkeSuite(kem) {
+  return concat(utf8("HPKE"), new Uint8Array([kem >> 8, kem & 0xff, 0x00, 0x01, 0x00, 0x02]));
+}
+
 const VERSION = utf8("HPKE-v1");
 const HASH_LEN = 32;
 
@@ -52,7 +60,8 @@ export function importPrivate(raw, extractable = false) {
   ]);
 }
 
-async function dh(privateKey, publicRaw) {
+/** X25519 of a private CryptoKey and a raw public key. */
+export async function dh(privateKey, publicRaw) {
   const publicKey = await subtle().importKey("raw", publicRaw, { name: "X25519" }, false, []);
   return new Uint8Array(await subtle().deriveBits({ name: "X25519", public: publicKey }, privateKey, 256));
 }
@@ -62,15 +71,16 @@ async function sharedSecret(dhResult, enc, recipientPublic) {
   return labeledExpand(KEM_SUITE, prk, "shared_secret", concat(enc, recipientPublic), 32);
 }
 
-async function schedule(secret, info) {
+async function schedule(secret, info, kem) {
+  const suite = hpkeSuite(kem);
   const empty = new Uint8Array(0);
-  const pskIdHash = await labeledExtract(HPKE_SUITE, empty, "psk_id_hash", empty);
-  const infoHash = await labeledExtract(HPKE_SUITE, empty, "info_hash", info);
+  const pskIdHash = await labeledExtract(suite, empty, "psk_id_hash", empty);
+  const infoHash = await labeledExtract(suite, empty, "info_hash", info);
   const context = concat(new Uint8Array([0]), pskIdHash, infoHash);
-  const prk = await labeledExtract(HPKE_SUITE, secret, "secret", empty);
+  const prk = await labeledExtract(suite, secret, "secret", empty);
   return {
-    key: await labeledExpand(HPKE_SUITE, prk, "key", context, 32),
-    nonce: await labeledExpand(HPKE_SUITE, prk, "base_nonce", context, 12),
+    key: await labeledExpand(suite, prk, "key", context, 32),
+    nonce: await labeledExpand(suite, prk, "base_nonce", context, 12),
   };
 }
 
@@ -98,7 +108,7 @@ export async function seal(recipientPublic, info, aad, plaintext, ikm = globalTh
   const ephemeral = await deriveKeyPair(ikm);
   const enc = ephemeral.publicKey;
   const secret = await sharedSecret(await dh(ephemeral.privateKey, recipientPublic), enc, recipientPublic);
-  const { key, nonce } = await schedule(secret, info);
+  const { key, nonce } = await schedule(secret, info, KEM_X25519);
   const aes = await subtle().importKey("raw", key, { name: "AES-GCM" }, false, ["encrypt"]);
   const ciphertext = await subtle().encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, aes, plaintext);
   return { enc, ciphertext: new Uint8Array(ciphertext) };
@@ -107,7 +117,12 @@ export async function seal(recipientPublic, info, aad, plaintext, ikm = globalTh
 /** Opens what `seal` produced with the recipient's private CryptoKey. */
 export async function open(privateKey, recipientPublic, enc, info, aad, ciphertext) {
   const secret = await sharedSecret(await dh(privateKey, enc), enc, recipientPublic);
-  const { key, nonce } = await schedule(secret, info);
+  return openWithSecret(secret, KEM_X25519, info, aad, ciphertext);
+}
+
+/** Opens a ciphertext with the shared secret the KEM `kem` decapsulated. */
+export async function openWithSecret(secret, kem, info, aad, ciphertext) {
+  const { key, nonce } = await schedule(secret, info, kem);
   const aes = await subtle().importKey("raw", key, { name: "AES-GCM" }, false, ["decrypt"]);
   return new Uint8Array(
     await subtle().decrypt({ name: "AES-GCM", iv: nonce, additionalData: aad }, aes, ciphertext),

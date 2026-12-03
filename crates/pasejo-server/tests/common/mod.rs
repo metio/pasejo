@@ -899,7 +899,7 @@ pub mod stores {
     /// A device a wrapping goes to.
     pub enum Target<'a> {
         Age(&'a Member),
-        Hpke(Id, [u8; 32]),
+        Hpke(Id, &'a [u8]),
     }
 
     impl Member {

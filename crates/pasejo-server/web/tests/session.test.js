@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api, ApiError } from "../js/api.js";
-import { browserName, createDevice, deviceFingerprint, enrollmentRequest, loadOrCreateDevice } from "../js/devicekeys.js";
-import { recordFingerprint } from "../js/device.js";
+import { browserName, createDevice, deviceFingerprint, enrollmentRequest, loadOrCreateDevice, unsealSeed } from "../js/devicekeys.js";
+import { postQuantum, recordFingerprint } from "../js/device.js";
 import { b64, unb64, utf8 } from "../js/encoding.js";
 import { Context, verify } from "../js/envelope.js";
+import * as hpke from "../js/hpke.js";
 import { proofMessage } from "../js/request.js";
+import { mlkemPublicKey } from "../js/xwing.js";
 import { append, appendFresh, auditEvents, cosignProposal, fetchLog, proposals, serverKey, treeHeads } from "../js/session.js";
 import { errorResponse, fakeFetch, memoryStore, signingKey } from "./helpers.js";
 import { ADMIN, NOW, ORG, READER, WRITER, browserDevice, fakeServer } from "./server.js";
@@ -99,8 +101,27 @@ describe("device keys", () => {
     await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", device.signingKey));
     await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", device.hpkeKey));
     assert.equal(device.signingPublic.length, 32);
-    assert.equal(device.hpkePublic.length, 32);
     assert.match(device.id, /^[0-9a-f]{32}$/);
+  });
+
+  test("are X-Wing keys whose ML-KEM seed is sealed by a non-extractable key bound to the device", async () => {
+    const device = await createDevice("Firefox console");
+    assert.equal(device.hpkePublic.length, 1216);
+    assert.ok(postQuantum("hpke", b64(device.hpkePublic)));
+    assert.equal(device.sealKey.extractable, false);
+    await assert.rejects(globalThis.crypto.subtle.exportKey("raw", device.sealKey));
+    const seed = await unsealSeed(device);
+    assert.equal(seed.length, 64);
+    assert.deepEqual(await mlkemPublicKey(seed), device.hpkePublic.subarray(0, 1184));
+    const x25519 = await hpke.publicOf(device.hpkeKey);
+    assert.deepEqual(device.hpkePublic.subarray(1184), x25519);
+    await assert.rejects(unsealSeed({ ...device, id: "0".repeat(32) }));
+  });
+
+  test("survive a structured clone, as IndexedDB stores them", async () => {
+    const device = structuredClone(await createDevice("Firefox console"));
+    assert.equal((await unsealSeed(device)).length, 64);
+    assert.equal(device.hpkeKey.extractable, false);
   });
 
   test("are created once and then reused", async () => {

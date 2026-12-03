@@ -9,7 +9,7 @@
 import { ApiError } from "./api.js";
 import { b64, randomId, sha256, unb64Fixed } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseEnvelope, seal } from "./envelope.js";
-import { claim, deviceRecord, enrollmentRequest } from "./devicekeys.js";
+import { claim, deviceRecord, enrollmentRequest, recipientOf } from "./devicekeys.js";
 import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
@@ -191,7 +191,7 @@ export async function cosignProposal(api, log, device, proposal) {
 export async function loadStore(api, log, device, store, pin) {
   const org = log.state.org;
   const keys = await api.get(`/v1/orgs/${org}/stores/${store}/keys`);
-  const ring = await openNames(log, store, device.id, keys, device.hpkeKey, device.hpkePublic);
+  const ring = await openNames(log, store, device.id, keys, recipientOf(device));
   const answer = await api.get(`/v1/orgs/${org}/stores/${store}/index`);
   if (!answer.index) {
     return { index: null, pin };

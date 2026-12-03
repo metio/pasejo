@@ -15,7 +15,13 @@ use rust_embed::RustEmbed;
 #[exclude = "package.json"]
 struct Assets;
 
-pub const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// The console's content security policy.
+///
+/// `'wasm-unsafe-eval'` lets the console compile its own WebAssembly module
+/// (`js/xwing.wasm`, the ML-KEM half of its X-Wing device key); it allows
+/// neither `eval` nor inline script, and `'self'` still limits where modules
+/// come from.
+pub const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next() {
@@ -26,6 +32,8 @@ fn content_type(path: &str) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("ico") => "image/x-icon",
+        // WebAssembly.instantiateStreaming refuses any other type.
+        Some("wasm") => "application/wasm",
         _ => "application/octet-stream",
     }
 }
@@ -120,6 +128,9 @@ mod tests {
             asset("js/app.js").headers()[header::CONTENT_TYPE],
             "text/javascript; charset=utf-8"
         );
+        let module = asset("js/xwing.wasm");
+        assert_eq!(module.status(), StatusCode::OK);
+        assert_eq!(module.headers()[header::CONTENT_TYPE], "application/wasm");
         for path in [
             "tests/e2e.js",
             "tests/server.js",
