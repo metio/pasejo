@@ -26,9 +26,9 @@ use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
-use pasejo_protocol::encoding::{Hash, b64};
+use pasejo_protocol::encoding::{Bytes, Hash, b64};
 use pasejo_protocol::envelope::{Envelope, Signer};
-use pasejo_protocol::log::{OrgLog, PolicySetting, Settings, StoreRole, StoreState};
+use pasejo_protocol::log::{Body, OrgLog, PolicySetting, Settings, StoreRole, StoreState};
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
@@ -166,6 +166,11 @@ struct State {
     device: Id,
     label: String,
     signing_key: String,
+    /// The ML-DSA-65 half of the signing key, once the session knows it: a
+    /// session claimed or bound since then takes only hybrid proofs. A
+    /// state without one belongs to a device that signed classic so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ml_dsa_key: Option<String>,
     recipient: String,
     checkpoint_key: Option<String>,
     org: Option<Id>,
@@ -522,12 +527,17 @@ impl Inner {
         true
     }
 
+    /// Keeps a session the signer just claimed, which knows the signer's
+    /// ML-DSA half when it has one.
     fn remember_session(&mut self, session: &Session) {
         self.state.session = Some(StoredSession {
             token: session.token.to_string(),
             expires: session.expires,
             user: session.user,
         });
+        if let Some(key) = self.client.device.signer.ml_dsa_key() {
+            self.state.ml_dsa_key = Some(b64(&key));
+        }
     }
 
     fn forget(&mut self) {
@@ -1060,6 +1070,7 @@ impl Device {
             device: Id::random(),
             label,
             signing_key: b64(&signer.verifying_key()),
+            ml_dsa_key: signer.ml_dsa_key().map(|key| b64(&key)),
             recipient: identity.recipient(),
             checkpoint_key: None,
             org: None,
@@ -1095,7 +1106,9 @@ impl Device {
     /// # Errors
     ///
     /// Fails for malformed state and for a signer whose public key is not
-    /// the device's.
+    /// the device's. A signer with an ML-DSA half is accepted for a device
+    /// that signed classic so far; [`Device::upgrade_signing`] then records
+    /// that half.
     #[uniffi::constructor]
     pub fn restore(
         state: String,
@@ -1109,7 +1122,10 @@ impl Device {
         }
         check_server_url(&state.server)?;
         let signer = SignerAdapter::new(signer)?;
-        if b64(&signer.verifying_key()) != state.signing_key {
+        let ml_dsa = signer.ml_dsa_key().map(|key| b64(&key));
+        if b64(&signer.verifying_key()) != state.signing_key
+            || state.ml_dsa_key.is_some() && state.ml_dsa_key != ml_dsa
+        {
             return Err(MobileError::key("the signing key is not this device's"));
         }
         Ok(Arc::new(Self {
@@ -1652,6 +1668,93 @@ impl Device {
         inner.state.recipient = recipient;
         inner.state.offline.clear();
         inner.stores.clear();
+        Ok(())
+    }
+
+    /// Whether [`Device::upgrade_signing`] has work left: the signer has an
+    /// ML-DSA half that the session or the cached membership log does not
+    /// know yet, and the organization still admits classic signers.
+    #[must_use]
+    pub fn signing_upgrade_pending(&self) -> bool {
+        let inner = self.lock_inner();
+        let Some(key) = inner.client.device.signer.ml_dsa_key() else {
+            return false;
+        };
+        if inner.state.ml_dsa_key.is_none() {
+            return true;
+        }
+        let log = inner
+            .log
+            .clone()
+            .or_else(|| OrgLog::replay(inner.state.log.clone()).ok());
+        log.is_some_and(|log| {
+            log.state().hybrid_since.is_none()
+                && log
+                    .state()
+                    .active_device(inner.state.device)
+                    .is_some_and(|record| record.ml_dsa_key.as_ref().map(|k| &k.0) != Some(&key))
+        })
+    }
+
+    /// Moves a phone enrolled with a classic signing key to the hybrid
+    /// signer the app now passes (Ed25519 plus ML-DSA-65, see
+    /// [`crate::hybrid_signer`]): the session takes the ML-DSA key on
+    /// through a claim sent with a classic proof, and the organization
+    /// records it with a `device.signing` entry the hybrid key signs as
+    /// proof of possession. A device that is not active yet records it
+    /// once approved, by calling this again; a repeated call does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a classic signer, when the server refuses, and when the
+    /// organization requires hybrid signatures already, because a classic
+    /// device can no longer sign there and has to enroll anew.
+    pub fn upgrade_signing(&self) -> Result<(), MobileError> {
+        let mut inner = self.lock_inner();
+        let key = inner
+            .client
+            .device
+            .signer
+            .ml_dsa_key()
+            .ok_or_else(|| MobileError::key("the signer has no ML-DSA half"))?;
+        // A session claimed with the hybrid key, or bound to it before,
+        // takes only hybrid proofs, so the classic proof of the binding is
+        // sent only while the state names no ML-DSA key.
+        if inner.state.ml_dsa_key.is_none() {
+            if inner.state.session.is_some() {
+                let bound = match inner.client.upgrade_session() {
+                    Err(error) if error.is(ErrorCode::Forbidden) => Ok(()),
+                    other => other,
+                };
+                inner.checked(bound)?;
+            }
+            inner.state.ml_dsa_key = Some(b64(&key));
+        }
+        if inner.state.org.is_some() {
+            let device = inner.state.device;
+            let mut log = inner.fetch_log()?.clone();
+            let classic = log
+                .state()
+                .active_device(device)
+                .is_some_and(|record| record.ml_dsa_key.is_none());
+            if classic {
+                if log.state().hybrid_since.is_some() {
+                    return Err(MobileError::key(
+                        "the organization requires hybrid signatures; enroll this device anew",
+                    ));
+                }
+                let appended = inner.client.append_fresh(
+                    &mut log,
+                    Body::DeviceSigning {
+                        device,
+                        ml_dsa_key: Bytes(key.clone()),
+                    },
+                );
+                inner.checked(appended)?;
+                inner.state.log = log.entries().to_vec();
+                inner.log = Some(log);
+            }
+        }
         Ok(())
     }
 

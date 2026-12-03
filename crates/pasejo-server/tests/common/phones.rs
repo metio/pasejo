@@ -40,6 +40,9 @@ pub fn clock(harness: &Harness) -> Clock {
 pub struct Laptop {
     pub client: Client,
     pub identity: age::x25519::Identity,
+    /// The Ed25519 key the laptop signs with, so a test can give it an
+    /// ML-DSA half.
+    pub key: SigningKey,
 }
 
 impl Laptop {
@@ -50,11 +53,12 @@ impl Laptop {
 
 pub async fn laptop(harness: &Harness, subject: &str) -> Laptop {
     let identity = age::x25519::Identity::generate();
+    let key = SigningKey::generate(&mut OsRng);
     let mut client = Client::new(
         &harness.url,
         DeviceIdentity {
             id: Id::random(),
-            signer: Arc::new(SigningKey::generate(&mut OsRng)),
+            signer: Arc::new(key.clone()),
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
             label: "laptop".into(),
@@ -83,7 +87,11 @@ pub async fn laptop(harness: &Harness, subject: &str) -> Laptop {
         sync(|| client.poll_login(&authorization)).unwrap(),
         Poll::Done(_)
     ));
-    Laptop { client, identity }
+    Laptop {
+        client,
+        identity,
+        key,
+    }
 }
 
 /// A phone whose age identity is a split X-Wing key, as the Android app
