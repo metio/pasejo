@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 
+use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::{Fixed, b64};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
-use pasejo_server_core::storage::{MemberStorage, StorageResult, StoredEnrollment};
+use pasejo_server_core::storage::{AccountStorage, MemberStorage, StorageResult, StoredEnrollment};
+use pasejo_server_core::users::MACHINE;
 use sqlx::Row;
 use sqlx::any::AnyRow;
 
@@ -147,5 +149,13 @@ impl MemberStorage for Db {
             .execute(self.pool())
             .await?;
         Ok(())
+    }
+
+    async fn machine_user(&self, user: Id) -> StorageResult<bool> {
+        self.user_has_issuer(user, MACHINE).await
+    }
+
+    async fn member_summary(&self, user: Id) -> StorageResult<Option<UserSummary>> {
+        self.user_summary(user).await
     }
 }

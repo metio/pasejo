@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::{Id, Millis};
@@ -159,5 +160,31 @@ impl<C: Connection> MemberStorage for OrganizationDatabase<C> {
             "INSERT INTO stores (id, org, version, index_hash, lookup, created) VALUES ($1, $2, 0, NULL, NULL, $3)",
             params![store, org, created],
         )?)
+    }
+
+    async fn machine_user(&self, user: Id) -> StorageResult<bool> {
+        Ok(self.db.exists(
+            "SELECT 1 AS present FROM users WHERE id = $1 AND machine = 1",
+            params![user],
+        )?)
+    }
+
+    async fn member_summary(&self, user: Id) -> StorageResult<Option<UserSummary>> {
+        Ok(self
+            .db
+            .optional(
+                "SELECT name, email, machine, active FROM users WHERE id = $1",
+                params![user],
+            )?
+            .map(|row| {
+                Ok::<_, anyhow::Error>(UserSummary {
+                    id: user,
+                    name: row.text("name")?,
+                    email: row.text("email")?,
+                    machine: row.flag("machine")?,
+                    active: row.flag("active")?,
+                })
+            })
+            .transpose()?)
     }
 }

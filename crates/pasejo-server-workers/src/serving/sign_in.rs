@@ -11,6 +11,7 @@
 use std::net::IpAddr;
 
 use pasejo_protocol::api::{Me, OrgSummary, TokenResponse};
+use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
 use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::{Id, Millis};
@@ -35,7 +36,7 @@ use super::pages::{
     GRANT_PENDING_PATH, Issued, PASSKEY_SIGN_IN_PATH, PasskeySignIn, Pending, PendingQuery,
     SignedIn, WEB_EXCHANGE_PATH, WebExchange,
 };
-use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
+use super::{AUTHENTICATE_PATH, Check, Effects, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
@@ -56,6 +57,8 @@ pub const ME_PATH: &str = "/_pasejo/me";
 pub const MEMBERSHIP_PATH: &str = "/_pasejo/membership";
 /// Lists the organizations of the account.
 pub const MEMBERSHIPS_PATH: &str = "/_pasejo/memberships";
+/// Ends the account's sessions bound to given device keys.
+pub const REVOKE_SESSIONS_PATH: &str = "/_pasejo/revoke-sessions";
 /// Asks an organization object whether it admits a sign-in.
 pub const SIGN_IN_NETWORK_PATH: &str = "/_pasejo/sign-in-network";
 
@@ -101,6 +104,13 @@ pub struct Membership {
     pub name: String,
     pub member: bool,
     pub present: bool,
+}
+
+/// The device keys whose sessions an account object ends, because an
+/// organization revoked the devices or removed their user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeSessions {
+    pub signing_keys: Vec<Fixed<32>>,
 }
 
 /// A question to an organization object: whether `user` is a member and
@@ -224,6 +234,13 @@ impl<C: Connection> AccountDatabase<C> {
                 Err(error) => Reply::error(error),
             },
             MEMBERSHIPS_PATH => Reply::from_result(self.memberships()),
+            REVOKE_SESSIONS_PATH => match parse::<RevokeSessions>(body) {
+                Ok(request) => match self.revoke_keys(&request).await {
+                    Ok(()) => no_content(),
+                    Err(error) => Reply::error(error),
+                },
+                Err(error) => Reply::error(error),
+            },
             PASSKEY_SIGN_IN_PATH => match parse::<PasskeySignIn>(body) {
                 Ok(call) => Reply::from_result(self.passkey_sign_in(&call, now).await),
                 Err(error) => Reply::error(error),
@@ -431,6 +448,18 @@ impl<C: Connection> AccountDatabase<C> {
         Ok(())
     }
 
+    /// Ends the live sessions bound to the keys `request` names.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `internal` when the database does.
+    pub async fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
+        for signing_key in &request.signing_keys {
+            self.revoke_sessions_of_key(signing_key).await?;
+        }
+        Ok(())
+    }
+
     /// Records or removes an organization of the account, as its
     /// organization object reports a change of membership or enrollment.
     ///
@@ -520,14 +549,19 @@ impl<C: Connection> OrganizationDatabase<C> {
         &self,
         logs: &LogCache,
         operator: &OperatorTable,
+        anchors: &Anchors,
         query: &NetworkQuery,
         now: Millis,
     ) -> ApiResult<NetworkVerdict> {
+        let effects = Effects::default();
         let backend = ObjectBackend {
             db: self,
             logs,
             operator,
             now,
+            keys: None,
+            anchors,
+            effects: &effects,
         };
         let log = backend.log(query.org).await?;
         Ok(NetworkVerdict {

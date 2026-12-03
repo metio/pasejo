@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::{Id, Millis};
 
@@ -54,4 +55,12 @@ pub trait MemberStorage {
 
     /// Creates an empty store the log has just created.
     async fn create_store(&self, org: Id, store: Id, created: Millis) -> StorageResult<()>;
+
+    /// Whether `user` is a machine user.
+    async fn machine_user(&self, user: Id) -> StorageResult<bool>;
+
+    /// What the organization's members see of `user`: name, email, and
+    /// whether they are a machine and active; `None` for a user the
+    /// backend does not know.
+    async fn member_summary(&self, user: Id) -> StorageResult<Option<UserSummary>>;
 }

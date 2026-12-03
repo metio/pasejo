@@ -10,14 +10,14 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::envelope::Envelope;
-use pasejo_protocol::log::OrgLog;
-use pasejo_protocol::{Hash, Id, Millis};
+use pasejo_protocol::log::{Body, OrgLog};
+use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::api::Effect;
 pub use pasejo_server_core::context::{Actor, RequestCtx};
 pub use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log;
 pub use pasejo_server_core::parse_id;
-use pasejo_server_core::storage::{LogStorage, NewOrg};
+use pasejo_server_core::storage::{AccountStorage, LogStorage};
 use tokio::sync::{Notify, RwLock};
 use zeroize::Zeroizing;
 
@@ -155,67 +155,13 @@ impl LogCache {
         Ok(log)
     }
 
+    /// The lock serializing appends to `org`'s log in this process.
     fn append_lock(&self, org: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .appends
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Arc::clone(locks.entry(org).or_default())
-    }
-
-    /// Appends an entry after replaying it against the current log.
-    ///
-    /// # Errors
-    ///
-    /// Fails with `rejected` when replay refuses the entry and with
-    /// `conflict` when another server appended first.
-    pub async fn append(
-        &self,
-        db: &Db,
-        org: Id,
-        envelope: Envelope,
-        operator: &pasejo_protocol::policy::Policy,
-    ) -> ApiResult<(Arc<OrgLog>, u64, Hash)> {
-        let lock = self.append_lock(org);
-        let _guard = lock.lock().await;
-        let current = self.get(db, org).await?;
-        let mut log = (*current).clone();
-        let entry = log.append(envelope.clone())?;
-        crate::policy::admit(&entry, &current, operator)?;
-        if !db.append_log(org, entry.seq, &envelope, entry.time).await? {
-            return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
-        }
-        let log = Arc::new(log);
-        self.logs.write().await.insert(org, Arc::clone(&log));
-        Ok((log, entry.seq, envelope.hash()))
-    }
-
-    /// Stores a genesis entry for a new organization.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the genesis does not verify or the organization exists.
-    pub async fn create(&self, db: &Db, envelope: Envelope, now: Millis) -> ApiResult<Arc<OrgLog>> {
-        let log = OrgLog::genesis(envelope.clone())?;
-        let org = log.state().org;
-        let created = db
-            .create_org(NewOrg {
-                org,
-                name: &log.state().name,
-                created: now,
-                genesis: &envelope,
-                time: log.state().last_time,
-            })
-            .await?;
-        if !created {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "the organization exists",
-            ));
-        }
-        let log = Arc::new(log);
-        self.logs.write().await.insert(org, Arc::clone(&log));
-        Ok(log)
     }
 }
 
@@ -337,6 +283,7 @@ impl AppState {
 
 impl pasejo_server_core::api::Backend for AppState {
     type Storage = Db;
+    type AppendGuard = tokio::sync::OwnedMutexGuard<()>;
 
     fn storage(&self) -> &Db {
         &self.db
@@ -354,8 +301,39 @@ impl pasejo_server_core::api::Backend for AppState {
         crate::plans::admit_route(self, org, method, path).await
     }
 
+    async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()> {
+        crate::plans::admit_entry(self, log, body).await
+    }
+
     fn now(&self) -> Millis {
         self.clock.now()
+    }
+
+    fn anchors(&self) -> &pasejo_protocol::attestation::Anchors {
+        &self.attestation
+    }
+
+    async fn lock_appends(&self, org: Id) -> Self::AppendGuard {
+        self.logs.append_lock(org).lock_owned().await
+    }
+
+    async fn record(&self, ctx: &RequestCtx, event: crate::audit::Event) -> ApiResult<()> {
+        crate::audit::record(self, Some(ctx), event).await?;
+        Ok(())
+    }
+
+    async fn carry_out(&self, effect: Effect) -> ApiResult<()> {
+        match effect {
+            Effect::RevokeSessions { signing_keys, .. } => {
+                for signing_key in &signing_keys {
+                    self.db.revoke_sessions_of_key(signing_key).await?;
+                }
+            }
+            // `GET /v1/me` reads the organizations of an account from the
+            // logs themselves.
+            Effect::Membership(_) => {}
+        }
+        Ok(())
     }
 }
 
