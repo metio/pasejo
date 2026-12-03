@@ -19,13 +19,16 @@ use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use pasejo_protocol::api::{ErrorCode, ServerInfo};
+use pasejo_protocol::api::{CreateOrg, ErrorCode, OrgSummary, ServerInfo};
+use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::log::{Body, Entry, OrgLog};
 use pasejo_protocol::request::Digested;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::api::orgs::found;
 use pasejo_server_core::api::{
-    Authed, Backend, Reply, ServerFacts, org_in_path, refusal, route_org, serve_org, server_info,
+    Authed, Backend, Effect, Reply, ServerFacts, org_in_path, refusal, route_org, serve_org,
+    server_info,
 };
 use pasejo_server_core::audit::{Event, Origin, Sealer, chain};
 use pasejo_server_core::auth::{Session, SessionKind, load_session, verify_proof};
@@ -40,7 +43,8 @@ use serde::{Deserialize, Serialize};
 pub use self::sign_in::{
     Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, ME_PATH,
     MEMBERSHIP_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH,
+    PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_PATH,
+    SIGN_IN_NETWORK_PATH,
 };
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
@@ -308,10 +312,30 @@ struct ObjectBackend<'a, C> {
     logs: &'a LogCache,
     operator: &'a OperatorTable,
     now: Millis,
+    /// The keys audit events are sealed with; requests that record nothing
+    /// run without them.
+    keys: Option<&'a ServerKeys>,
+    anchors: &'a Anchors,
+    effects: &'a Effects,
+}
+
+/// What the handlers of one request asked of other objects, carried out
+/// by the object after it answered (see [`account_call`]).
+#[derive(Debug, Default)]
+pub struct Effects(RefCell<Vec<Effect>>);
+
+impl Effects {
+    /// Takes every effect collected so far.
+    pub fn take(&self) -> Vec<Effect> {
+        std::mem::take(&mut *self.0.borrow_mut())
+    }
 }
 
 impl<C: Connection> Backend for ObjectBackend<'_, C> {
     type Storage = OrganizationDatabase<C>;
+    // An object runs one request at a time, and its storage calls never
+    // yield, so no other append can come between replay and write.
+    type AppendGuard = ();
 
     fn storage(&self) -> &OrganizationDatabase<C> {
         self.db
@@ -351,9 +375,85 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
         Ok(())
     }
 
+    async fn admit_entry(&self, _: &OrgLog, _: &Body) -> ApiResult<()> {
+        Ok(())
+    }
+
     fn now(&self) -> Millis {
         self.now
     }
+
+    fn anchors(&self) -> &Anchors {
+        self.anchors
+    }
+
+    async fn lock_appends(&self, _org: Id) {}
+
+    async fn record(&self, ctx: &RequestCtx, event: Event) -> ApiResult<()> {
+        let keys = self.keys.ok_or_else(ApiError::internal)?;
+        self.db.seal_event(self, keys, ctx, event).await
+    }
+
+    async fn carry_out(&self, effect: Effect) -> ApiResult<()> {
+        self.effects.0.borrow_mut().push(effect);
+        Ok(())
+    }
+}
+
+/// The internal call that carries out `effect` at the account object it
+/// concerns: the account, the path and the body.
+///
+/// # Errors
+///
+/// Fails only when serialization does.
+pub fn account_call(effect: &Effect) -> anyhow::Result<(Id, &'static str, Vec<u8>)> {
+    Ok(match effect {
+        Effect::Membership(change) => (
+            change.user,
+            MEMBERSHIP_PATH,
+            serde_json::to_vec(&Membership {
+                org: change.org,
+                name: change.name.clone(),
+                member: change.member,
+                present: change.present,
+            })?,
+        ),
+        Effect::RevokeSessions { user, signing_keys } => (
+            *user,
+            REVOKE_SESSIONS_PATH,
+            serde_json::to_vec(&RevokeSessions {
+                signing_keys: signing_keys.clone(),
+            })?,
+        ),
+    })
+}
+
+/// The internal path at which an organization object founds the
+/// organization of a `POST /v1/orgs` the front forwards.
+pub const FOUND_PATH: &str = "/_pasejo/found";
+
+/// The organization the genesis of a `POST /v1/orgs` body creates, so the
+/// front can forward the request to that organization's object.
+///
+/// # Errors
+///
+/// Fails with `bad_request` for a body that holds no readable entry.
+pub fn founded_org(body: &[u8]) -> ApiResult<Id> {
+    let request: CreateOrg = serde_json::from_slice(body)?;
+    let entry: Entry = request.genesis.open()?;
+    Ok(entry.org)
+}
+
+/// Whether a hosted account may found an organization.
+///
+/// Hosted accounts carry no email address and the hosted service has no
+/// `[orgs]` list, so the self-hosted grants admit none of them. What will
+/// admit one, an operator's founding grant by account or a subscription,
+/// is not stored by this backend yet; until it is, every account is
+/// refused.
+#[must_use]
+pub const fn may_found(_account: Id) -> bool {
+    false
 }
 
 /// A request as an organization object receives it from the front.
@@ -372,6 +472,9 @@ pub struct ObjectContext<'a> {
     pub logs: &'a LogCache,
     pub keys: &'a ServerKeys,
     pub operator: &'a OperatorTable,
+    pub anchors: &'a Anchors,
+    /// Where the request's effects on other objects are collected.
+    pub effects: &'a Effects,
     pub now: Millis,
 }
 
@@ -418,10 +521,17 @@ impl<C: Connection> OrganizationDatabase<C> {
             logs: context.logs,
             operator: context.operator,
             now: context.now,
+            keys: Some(context.keys),
+            anchors: context.anchors,
+            effects: context.effects,
         };
-        let reply = match route_org(request.method, request.path) {
-            Some((org, route)) => serve_org(&backend, &authed, org, route, request.query).await,
-            None => unavailable(),
+        let reply = if request.method == "POST" && request.path == FOUND_PATH {
+            self.found(&backend, &authed).await
+        } else {
+            match route_org(request.method, request.path) {
+                Some((org, route)) => serve_org(&backend, &authed, org, route, request.query).await,
+                None => unavailable(),
+            }
         };
         if !ctx.audited()
             && let Some(event) = refusal(request.method, request.path, reply.status, reply.code)
@@ -432,6 +542,67 @@ impl<C: Connection> OrganizationDatabase<C> {
             report_unrecorded(&error);
         }
         reply
+    }
+
+    /// Founds the organization of a forwarded `POST /v1/orgs`, whose
+    /// account the front already admitted.
+    ///
+    /// The front lists the organization in the directory after this object
+    /// stored it. When that write fails, the client repeats the request; a
+    /// repeated genesis this object already holds answers `200` with the
+    /// organization and reports the founder's membership again, so the
+    /// front can complete what it left undone.
+    async fn found(&self, backend: &ObjectBackend<'_, C>, authed: &Authed) -> Reply {
+        let error = match found(backend, authed).await {
+            Ok(summary) => return Reply::json(201, &summary),
+            Err(error) => error,
+        };
+        if error.code == ErrorCode::Conflict
+            && let Ok(Some(summary)) = self.repeated_genesis(backend, authed).await
+        {
+            return Reply::json(200, &summary);
+        }
+        Reply::error(error)
+    }
+
+    /// The organization a repeated `POST /v1/orgs` names, when this object
+    /// holds exactly that genesis and the founder is still a member.
+    async fn repeated_genesis(
+        &self,
+        backend: &ObjectBackend<'_, C>,
+        authed: &Authed,
+    ) -> ApiResult<Option<OrgSummary>> {
+        let user = authed.user()?;
+        let request: CreateOrg = authed.json()?;
+        let entry: Entry = request.genesis.open()?;
+        let stored = self.log_after(entry.org, None).await?;
+        if stored
+            .first()
+            .map(pasejo_protocol::envelope::Envelope::hash)
+            != Some(request.genesis.hash())
+        {
+            return Ok(None);
+        }
+        let log = backend.log(entry.org).await?;
+        let state = log.state();
+        if !state.members.contains_key(&user) {
+            return Ok(None);
+        }
+        backend
+            .carry_out(Effect::Membership(
+                pasejo_server_core::api::MembershipChange {
+                    user,
+                    org: state.org,
+                    name: state.name.clone(),
+                    member: true,
+                    present: true,
+                },
+            ))
+            .await?;
+        Ok(Some(OrgSummary {
+            id: state.org,
+            name: state.name.clone(),
+        }))
     }
 
     /// Records a refusal in the chain of the organization the path names.
@@ -448,10 +619,27 @@ impl<C: Connection> OrganizationDatabase<C> {
         let Some(org) = org_in_path(path) else {
             return Ok(());
         };
-        let log = match backend.log(org).await {
-            Ok(log) => log,
+        match backend.log(org).await {
+            Ok(_) => {}
             Err(error) if error.code == ErrorCode::UnknownOrg => return Ok(()),
             Err(error) => return Err(error),
+        }
+        self.seal_event(backend, keys, ctx, event.org(org)).await
+    }
+
+    /// Seals `event` into the chain of its organization for the request
+    /// behind `ctx`, naming the organization's log head, and marks the
+    /// request audited.
+    async fn seal_event(
+        &self,
+        backend: &ObjectBackend<'_, C>,
+        keys: &ServerKeys,
+        ctx: &RequestCtx,
+        event: Event,
+    ) -> ApiResult<()> {
+        let log_head = match event.org {
+            Some(org) => Some(backend.log(org).await?.head()),
+            None => None,
         };
         let actor = ctx.actor();
         let origin = Origin {
@@ -463,12 +651,11 @@ impl<C: Connection> OrganizationDatabase<C> {
         };
         let sealer = Sealer {
             now: backend.now,
-            log_head: Some(log.head()),
+            log_head,
             checkpoint_every: u64::MAX,
             key: &keys.checkpoint,
         };
-        let event = event.org(org);
-        self.append_audit(&chain(Some(org)), |head| {
+        self.append_audit(&chain(event.org), |head| {
             sealer
                 .seal(head, event, origin)
                 .map_err(|error| StorageError::from(anyhow::Error::from(error)))

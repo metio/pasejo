@@ -11,7 +11,10 @@
 //! storage futures are.
 
 mod access;
+mod effects;
+mod enrollments;
 pub mod grants;
+mod log;
 pub mod logins;
 pub mod orgs;
 pub mod passkeys;
@@ -22,25 +25,37 @@ mod server;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::attestation::Anchors;
+use pasejo_protocol::log::{Body, OrgLog};
 use pasejo_protocol::{Id, Millis};
 use serde::de::DeserializeOwned;
 
 pub use self::access::OrgAccess;
+pub use self::effects::{Effect, MembershipChange};
+pub use self::enrollments::{enroll, enrollments, membership_of, users};
+pub use self::log::{append, cosign, proposals, propose};
 pub use self::refusal::{audited_path, org_in_path, refusal};
 pub use self::reply::Reply;
 pub use self::server::{ServerFacts, server_info};
+use crate::audit::Event;
 use crate::auth::{Session, SessionKind};
 use crate::context::RequestCtx;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::OperatorTable;
 use crate::storage::{LogStorage, MemberStorage, ScimStorage};
 
-/// What the shared handlers run against: one backend's storage, its
-/// replayed membership logs, the operator's policy and its clock.
+/// What the shared handlers run against.
+///
+/// One backend's storage, its replayed membership logs, the operator's
+/// policy, its clock, its audit chains and what it does beyond its own
+/// storage when the log changes.
 #[allow(async_fn_in_trait)]
 pub trait Backend {
     type Storage: LogStorage + MemberStorage + ScimStorage;
+
+    /// What [`Backend::lock_appends`] holds while an entry is checked and
+    /// stored.
+    type AppendGuard;
 
     fn storage(&self) -> &Self::Storage;
 
@@ -62,7 +77,44 @@ pub trait Backend {
     /// Fails with `plan_lapsed` or `plan_disabled`, or when storage fails.
     async fn admit_route(&self, org: Id, method: &str, path: &str) -> ApiResult<()>;
 
+    /// Refuses an entry to `log`'s organization that its plan does not
+    /// allow.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `plan_lapsed`, `plan_disabled` or `plan_limit`, or when
+    /// storage fails.
+    async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()>;
+
     fn now(&self) -> Millis;
+
+    /// The roots and revocations device attestations are checked against.
+    fn anchors(&self) -> &Anchors;
+
+    /// Serializes the appends to `org`'s log within this backend, so that
+    /// an append checked against the current log is not overtaken by
+    /// another before it is stored. Storage refuses a second entry at the
+    /// same sequence number either way; the guard only spares concurrent
+    /// requests a conflict answer.
+    async fn lock_appends(&self, org: Id) -> Self::AppendGuard;
+
+    /// Records `event` in its chain for the request behind `ctx`, and marks
+    /// the request audited.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the event cannot be stored; the handler must then not
+    /// serve what the event describes.
+    async fn record(&self, ctx: &RequestCtx, event: Event) -> ApiResult<()>;
+
+    /// Carries out what a change of the log asks of the rest of the
+    /// backend: ending sessions, and keeping the organizations an account
+    /// lists.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the backend cannot.
+    async fn carry_out(&self, effect: Effect) -> ApiResult<()>;
 }
 
 /// An authenticated request: a live session, a verified request proof and
@@ -116,8 +168,22 @@ impl Authed {
 pub enum OrgRoute {
     /// `GET /v1/orgs/{org}/log`
     Log,
+    /// `POST /v1/orgs/{org}/log`
+    Append,
+    /// `POST /v1/orgs/{org}/log/proposals`
+    Propose,
+    /// `GET /v1/orgs/{org}/log/proposals`
+    Proposals,
+    /// `POST /v1/orgs/{org}/log/proposals/{proposal}/cosign`
+    Cosign { proposal: Id },
+    /// `POST /v1/orgs/{org}/enrollments`
+    Enroll,
+    /// `GET /v1/orgs/{org}/enrollments`
+    Enrollments,
     /// `GET /v1/orgs/{org}/enrollments/{device}`
     EnrollmentStatus { device: Id },
+    /// `GET /v1/orgs/{org}/users`
+    Users,
 }
 
 impl OrgRoute {
@@ -127,7 +193,14 @@ impl OrgRoute {
     pub const fn pattern(self) -> (&'static str, &'static str) {
         match self {
             Self::Log => ("GET", "/v1/orgs/{org}/log"),
+            Self::Append => ("POST", "/v1/orgs/{org}/log"),
+            Self::Propose => ("POST", "/v1/orgs/{org}/log/proposals"),
+            Self::Proposals => ("GET", "/v1/orgs/{org}/log/proposals"),
+            Self::Cosign { .. } => ("POST", "/v1/orgs/{org}/log/proposals/{id}/cosign"),
+            Self::Enroll => ("POST", "/v1/orgs/{org}/enrollments"),
+            Self::Enrollments => ("GET", "/v1/orgs/{org}/enrollments"),
             Self::EnrollmentStatus { .. } => ("GET", "/v1/orgs/{org}/enrollments/{device}"),
+            Self::Users => ("GET", "/v1/orgs/{org}/users"),
         }
     }
 }
@@ -141,9 +214,18 @@ pub fn route_org(method: &str, path: &str) -> Option<(Id, OrgRoute)> {
     let org = crate::parse_id(segments.next()?).ok()?;
     let route = match (method, segments.collect::<Vec<_>>().as_slice()) {
         ("GET", ["log"]) => OrgRoute::Log,
+        ("POST", ["log"]) => OrgRoute::Append,
+        ("POST", ["log", "proposals"]) => OrgRoute::Propose,
+        ("GET", ["log", "proposals"]) => OrgRoute::Proposals,
+        ("POST", ["log", "proposals", proposal, "cosign"]) => OrgRoute::Cosign {
+            proposal: crate::parse_id(proposal).ok()?,
+        },
+        ("POST", ["enrollments"]) => OrgRoute::Enroll,
+        ("GET", ["enrollments"]) => OrgRoute::Enrollments,
         ("GET", ["enrollments", device]) => OrgRoute::EnrollmentStatus {
             device: crate::parse_id(device).ok()?,
         },
+        ("GET", ["users"]) => OrgRoute::Users,
         _ => return None,
     };
     Some((org, route))
@@ -154,6 +236,14 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
     url::form_urlencoded::parse(query?.as_bytes())
         .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
+}
+
+/// `201` with the value, or the refusal.
+fn created<T: serde::Serialize>(result: ApiResult<T>) -> Reply {
+    match result {
+        Ok(value) => Reply::json(201, &value),
+        Err(error) => Reply::error(error),
+    }
 }
 
 /// Serves an organization route for an authenticated request.
@@ -175,9 +265,18 @@ pub async fn serve_org<B: Backend>(
             let since = query_value(query, "since").and_then(|since| since.parse().ok());
             Reply::from_result(orgs::log_page(backend, authed, org, since).await)
         }
+        OrgRoute::Append => Reply::from_result(append(backend, authed, org).await),
+        OrgRoute::Propose => created(propose(backend, authed, org).await),
+        OrgRoute::Proposals => Reply::from_result(proposals(backend, authed, org).await),
+        OrgRoute::Cosign { proposal } => {
+            Reply::from_result(cosign(backend, authed, org, proposal).await)
+        }
+        OrgRoute::Enroll => created(enroll(backend, authed, org).await),
+        OrgRoute::Enrollments => Reply::from_result(enrollments(backend, authed, org).await),
         OrgRoute::EnrollmentStatus { device } => {
             Reply::from_result(orgs::enrollment_status(backend, authed, org, device).await)
         }
+        OrgRoute::Users => Reply::from_result(users(backend, authed, org).await),
     }
 }
 
@@ -197,6 +296,26 @@ mod tests {
             route_org("GET", &format!("/v1/orgs/{org}/enrollments/{device}")),
             Some((org, OrgRoute::EnrollmentStatus { device }))
         );
+        let proposal = Id::random();
+        for (method, path, route) in [
+            ("POST", "log".to_owned(), OrgRoute::Append),
+            ("POST", "log/proposals".to_owned(), OrgRoute::Propose),
+            ("GET", "log/proposals".to_owned(), OrgRoute::Proposals),
+            (
+                "POST",
+                format!("log/proposals/{proposal}/cosign"),
+                OrgRoute::Cosign { proposal },
+            ),
+            ("POST", "enrollments".to_owned(), OrgRoute::Enroll),
+            ("GET", "enrollments".to_owned(), OrgRoute::Enrollments),
+            ("GET", "users".to_owned(), OrgRoute::Users),
+        ] {
+            assert_eq!(
+                route_org(method, &format!("/v1/orgs/{org}/{path}")),
+                Some((org, route)),
+                "{method} {path}"
+            );
+        }
     }
 
     #[test]
@@ -218,8 +337,10 @@ mod tests {
     fn other_requests_are_not_routed() {
         let org = Id::random();
         for (method, path) in [
-            ("POST", format!("/v1/orgs/{org}/log")),
+            ("PUT", format!("/v1/orgs/{org}/log")),
             ("GET", format!("/v1/orgs/{org}/log/x")),
+            ("POST", format!("/v1/orgs/{org}/log/proposals/nope/cosign")),
+            ("POST", format!("/v1/orgs/{org}/users")),
             ("GET", format!("/v1/orgs/{org}/enrollments/nope")),
             ("GET", "/v1/orgs/nope/log".to_owned()),
             ("GET", format!("/v1/orgs/{org}")),

@@ -136,36 +136,53 @@ fn founded(founder: &Person) -> (OrganizationDatabase<Memory>, Id) {
     (db, org)
 }
 
-struct Object {
-    db: OrganizationDatabase<Memory>,
-    logs: LogCache,
+pub(super) struct Object {
+    pub(super) db: OrganizationDatabase<Memory>,
+    pub(super) logs: LogCache,
     keys: ServerKeys,
     operator: OperatorTable,
+    anchors: Anchors,
+    pub(super) effects: Effects,
 }
 
 impl Object {
-    fn new(db: OrganizationDatabase<Memory>) -> Self {
+    pub(super) fn new(db: OrganizationDatabase<Memory>) -> Self {
         Self {
             db,
             logs: LogCache::default(),
             keys: keys(),
             operator: OperatorTable::new(),
+            anchors: Anchors::bundled(),
+            effects: Effects::default(),
         }
     }
 
     fn serve(&self, method: &str, path: &str, query: Option<&str>, actor: &Forwarded) -> Reply {
+        self.serve_body(method, path, query, b"", actor)
+    }
+
+    pub(super) fn serve_body(
+        &self,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        body: &[u8],
+        actor: &Forwarded,
+    ) -> Reply {
         ready(self.db.serve(
             ObjectContext {
                 logs: &self.logs,
                 keys: &self.keys,
                 operator: &self.operator,
+                anchors: &self.anchors,
+                effects: &self.effects,
                 now: NOW,
             },
             ForwardedRequest {
                 method,
                 path,
                 query,
-                body: b"",
+                body,
                 actor,
             },
         ))
@@ -721,6 +738,7 @@ fn organizations_answer_whether_they_admit_a_sign_in() {
         ready(object.db.sign_in_network(
             &object.logs,
             &object.operator,
+            &object.anchors,
             &NetworkQuery {
                 org,
                 user,
@@ -756,3 +774,5 @@ fn bodies_are_limited_like_the_self_hosted_server() {
     assert_eq!(error.code, ErrorCode::TooLarge);
     assert!(require_body_size("/v1/orgs/x/stores/y/commits", BODY_LIMIT + 1).is_ok());
 }
+
+mod organizations;

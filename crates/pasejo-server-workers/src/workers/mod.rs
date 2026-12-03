@@ -35,8 +35,12 @@
 //! `/auth/verify`, signs in with a passkey their account object verifies,
 //! and decides the grant (see [`crate::serving::pages`]). The pages' module
 //! and stylesheet are the console's static files, which wrangler serves
-//! from the assets directory before a request reaches the Worker. Routes
-//! the shared handlers do not serve yet answer `unavailable`.
+//! from the assets directory before a request reaches the Worker.
+//! `POST /v1/orgs` founds an organization at the object its genesis names
+//! and then lists it in the directory. What an organization's log changes
+//! ask of accounts, their organizations and their sessions, the object
+//! sends to the account objects after it answered. Routes the shared
+//! handlers do not serve yet answer `unavailable`.
 
 mod abuse;
 mod analytics;
@@ -47,7 +51,8 @@ mod webhook;
 use std::net::IpAddr;
 
 use js_sys::{Function, Reflect, Uint8Array};
-use pasejo_protocol::api::{ErrorBody, ErrorCode, TokenRequest, purpose};
+use pasejo_protocol::api::{ErrorBody, ErrorCode, OrgSummary, TokenRequest, purpose};
+use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Fixed, sha256};
 use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, token_from_header};
@@ -87,11 +92,11 @@ use crate::serving::pages::{
     decision, device_page, flow_page, sign_in_call, verify_request,
 };
 use crate::serving::{
-    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, Forwarded, ForwardedRequest,
-    GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ME_PATH,
-    MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
-    hosted_server_info, require_body_size, require_listed,
+    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, Effects, FOUND_PATH, Forwarded,
+    ForwardedRequest, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache,
+    ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, account_call,
+    client_address, founded_org, hosted_server_info, may_found, require_body_size, require_listed,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -311,6 +316,7 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/v1/auth/token") => token(request, env).await,
         (Method::Post, "/v1/auth/logout") => logout(request, env).await,
         (Method::Get, "/v1/me") => me(request, env).await,
+        (Method::Post, "/v1/orgs") => create_org(request, env).await,
         (Method::Get, "/auth/verify") => verify(request, env).await,
         (Method::Post, "/auth/verify/approve") => approve(request, env).await,
         (Method::Post, "/auth/passkey/sign-in/options") => sign_in_options(request, env).await,
@@ -968,6 +974,33 @@ async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
     if let Err(error) = require_listed(&directory, org).await {
         return respond(Reply::error(error));
     }
+    let url = request.url()?;
+    to_organization(
+        env,
+        org,
+        &request,
+        authenticated,
+        ip,
+        url.as_str(),
+        request.method(),
+        &body,
+    )
+    .await
+}
+
+/// Sends a request to the object of `org` with the actor the account
+/// object accepted.
+#[allow(clippy::too_many_arguments)]
+async fn to_organization(
+    env: &Env,
+    org: Id,
+    request: &Request,
+    authenticated: Authenticated,
+    ip: IpAddr,
+    url: &str,
+    method: Method,
+    body: &[u8],
+) -> Result<Response> {
     let user_agent = request
         .headers()
         .get("user-agent")
@@ -985,12 +1018,66 @@ async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
         .id_from_name(&org.to_string())?
         .get_stub()?
         .fetch_with_request(object_request(
-            request.url()?.as_str(),
-            request.method(),
+            url,
+            method,
             headers,
-            (!body.is_empty()).then_some(body.as_slice()),
+            (!body.is_empty()).then_some(body),
         )?)
         .await
+}
+
+/// `POST /v1/orgs`: founds an organization at the object its genesis
+/// names, then lists it in the directory.
+///
+/// The object stores the genesis first, so the directory never lists an
+/// organization no object holds. When the directory write fails, the
+/// client's repeated request reaches the object again, which answers the
+/// organization it already holds, and the write is repeated.
+async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let (account, check) = match check_of(&request, &body)? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let mut answer = call(&account_stub(env, account)?, AUTHENTICATE_PATH, &check).await?;
+    if answer.status_code() != 200 {
+        return refused_by_account(env, ip, answer).await;
+    }
+    let authenticated: Authenticated = answer.json().await?;
+    if !may_found(account) {
+        let error = ApiError::forbidden("you may not create organizations");
+        Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
+        return respond(Reply::error(error));
+    }
+    let org = match founded_org(&body) {
+        Ok(org) => org,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let mut answer = to_organization(
+        env,
+        org,
+        &request,
+        authenticated,
+        ip,
+        &format!("{INTERNAL_ORIGIN}{FOUND_PATH}"),
+        Method::Post,
+        &body,
+    )
+    .await?;
+    if !matches!(answer.status_code(), 200 | 201) {
+        return Ok(answer);
+    }
+    let summary: OrgSummary = answer.json().await?;
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    if let Err(error) = directory.put_org(summary.id, &summary.name, now()).await {
+        console_error!("cannot list organization {}: {error:#}", summary.id);
+        return respond(Reply::error(ApiError::internal()));
+    }
+    respond(Reply::json(201, &summary))
 }
 
 /// The cron trigger: sends the watchdog's check to the next page of
@@ -1037,6 +1124,45 @@ pub struct Organization {
     storage: OrganizationDatabase<ObjectSql>,
     logs: LogCache,
     operator: OperatorTable,
+    anchors: Anchors,
+}
+
+impl Organization {
+    /// Carries out what a request asked of account objects. A call that
+    /// fails is logged: the request's own change is stored already, and
+    /// its answer goes out regardless.
+    async fn carry_out(&self, effects: &Effects) {
+        for effect in effects.take() {
+            let (account, path, body) = match account_call(&effect) {
+                Ok(call) => call,
+                Err(error) => {
+                    console_error!("cannot encode an account call: {error:#}");
+                    continue;
+                }
+            };
+            let sent = async {
+                let headers = Headers::new();
+                headers.set("content-type", "application/json")?;
+                account_stub(&self.env, account)?
+                    .fetch_with_request(object_request(
+                        &format!("{INTERNAL_ORIGIN}{path}"),
+                        Method::Post,
+                        headers,
+                        Some(&body),
+                    )?)
+                    .await
+            }
+            .await;
+            match sent {
+                Ok(answer) if answer.status_code() < 300 => {}
+                Ok(answer) => console_error!(
+                    "account {account} answered {path} with {}",
+                    answer.status_code()
+                ),
+                Err(error) => console_error!("cannot reach account {account} for {path}: {error}"),
+            }
+        }
+    }
 }
 
 impl DurableObject for Organization {
@@ -1049,6 +1175,7 @@ impl DurableObject for Organization {
             storage,
             logs: LogCache::default(),
             operator: OperatorTable::new(),
+            anchors: Anchors::bundled(),
         }
     }
 
@@ -1078,7 +1205,7 @@ impl DurableObject for Organization {
             };
             return respond(Reply::from_result(
                 self.storage
-                    .sign_in_network(&self.logs, &self.operator, &query, now)
+                    .sign_in_network(&self.logs, &self.operator, &self.anchors, &query, now)
                     .await,
             ));
         }
@@ -1097,6 +1224,7 @@ impl DurableObject for Organization {
         let url = request.url()?;
         let method = request.method().to_string();
         let body = request.bytes().await?;
+        let effects = Effects::default();
         let reply = self
             .storage
             .serve(
@@ -1104,6 +1232,8 @@ impl DurableObject for Organization {
                     logs: &self.logs,
                     keys: &keys,
                     operator: &self.operator,
+                    anchors: &self.anchors,
+                    effects: &effects,
                     now,
                 },
                 ForwardedRequest {
@@ -1115,6 +1245,7 @@ impl DurableObject for Organization {
                 },
             )
             .await;
+        self.carry_out(&effects).await;
         respond(reply)
     }
 

@@ -15,6 +15,7 @@
 
 pub mod abuse;
 pub mod actions;
+pub mod admission;
 pub mod analytics;
 pub mod api;
 pub mod audit;
