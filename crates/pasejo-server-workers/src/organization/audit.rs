@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! [`AuditStorage`] of an organization object: the organization's audit
-//! chain, its checkpoints and the positions of the sinks that export it.
+//! chain, its checkpoints, the tree heads signed over its chains and the
+//! positions of the sinks that export it.
 
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::Signature;
+use pasejo_protocol::tree::{TreeHead, TreeHeadPayload, TreeLeaf};
 use pasejo_protocol::{Hash, Millis};
+use pasejo_server_core::audit::sort_leaves;
 use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::storage::{
     AuditHead, AuditStorage, NewCheckpoint, SealedEvent, StorageError, StorageResult,
@@ -25,7 +28,36 @@ fn head(row: &Row) -> anyhow::Result<AuditHead> {
     })
 }
 
+fn tree_head(row: &Row) -> anyhow::Result<TreeHead> {
+    Ok(TreeHead {
+        payload: Bytes(row.blob("payload")?),
+        signature: Fixed(
+            row.blob("signature")?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("malformed tree head signature"))?,
+        ),
+    })
+}
+
+fn tree_leaf(row: &Row) -> anyhow::Result<TreeLeaf> {
+    Ok(TreeLeaf {
+        chain: row.text("chain")?,
+        seq: row.uint("seq")?,
+        hash: Hash(row.bytes32("hash")?),
+    })
+}
+
 impl<C: Connection> OrganizationDatabase<C> {
+    fn latest_tree_head(&self) -> anyhow::Result<Option<(u64, TreeHead)>> {
+        self.db
+            .optional(
+                "SELECT seq, payload, signature FROM audit_trees ORDER BY seq DESC LIMIT 1",
+                &[],
+            )?
+            .map(|row| Ok((row.uint("seq")?, tree_head(&row)?)))
+            .transpose()
+    }
+
     fn audit_head(&self, chain: &str) -> anyhow::Result<Option<AuditHead>> {
         self.db
             .optional(
@@ -242,6 +274,81 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
             )?;
             Ok(u64::try_from(removed.len()).unwrap_or(u64::MAX))
         })
+    }
+
+    async fn sign_tree<F>(&self, seal: F) -> StorageResult<bool>
+    where
+        F: FnOnce(Option<TreeHead>, Vec<TreeLeaf>) -> StorageResult<Option<TreeHead>>,
+    {
+        self.db.transaction(|| {
+            let latest = self.latest_tree_head()?.map(|(_, head)| head);
+            let mut leaves = self
+                .db
+                .query("SELECT chain, seq, hash FROM audit_heads", &[])?
+                .iter()
+                .map(tree_leaf)
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            sort_leaves(&mut leaves);
+            let Some(head) = seal(latest, leaves.clone())? else {
+                return Ok(false);
+            };
+            let payload: TreeHeadPayload =
+                serde_json::from_slice(&head.payload.0).map_err(anyhow::Error::from)?;
+            self.db.run(
+                "INSERT INTO audit_trees (seq, payload, signature, time) VALUES ($1, $2, $3, $4)",
+                params![
+                    payload.seq,
+                    head.payload.0.clone(),
+                    head.signature.0.to_vec(),
+                    payload.time
+                ],
+            )?;
+            self.db.run(
+                "DELETE FROM audit_tree_leaves WHERE tree < $1",
+                params![payload.seq.saturating_sub(1)],
+            )?;
+            for (position, leaf) in leaves.iter().enumerate() {
+                self.db.run(
+                    "INSERT INTO audit_tree_leaves (tree, position, chain, seq, hash) VALUES ($1, $2, $3, $4, $5)",
+                    params![
+                        payload.seq,
+                        position as u64,
+                        leaf.chain.as_str(),
+                        leaf.seq,
+                        leaf.hash.0.to_vec()
+                    ],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
+    async fn latest_tree(&self) -> StorageResult<Option<(TreeHead, Vec<TreeLeaf>)>> {
+        let Some((seq, head)) = self.latest_tree_head()? else {
+            return Ok(None);
+        };
+        let leaves = self
+            .db
+            .query(
+                "SELECT chain, seq, hash FROM audit_tree_leaves WHERE tree = $1 ORDER BY position",
+                params![seq],
+            )?
+            .iter()
+            .map(tree_leaf)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(Some((head, leaves)))
+    }
+
+    async fn tree_heads(&self, since: u64, until: u64, limit: u64) -> StorageResult<Vec<TreeHead>> {
+        Ok(self
+            .db
+            .query(
+                "SELECT payload, signature FROM audit_trees WHERE seq > $1 AND seq <= $2 ORDER BY seq LIMIT $3",
+                params![since, until, limit],
+            )?
+            .iter()
+            .map(tree_head)
+            .collect::<anyhow::Result<_>>()?)
     }
 
     async fn sink_position(&self, sink: &str, chain: &str) -> StorageResult<Option<u64>> {
