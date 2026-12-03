@@ -340,6 +340,7 @@ mod audit {
     use pasejo_protocol::checkpoint::AuditEvent;
     use pasejo_protocol::encoding::Fixed;
     use pasejo_protocol::envelope::Signature;
+    use pasejo_protocol::tree::{TreeHead, TreeHeadPayload, TreeLeaf};
     use pasejo_server_core::error::ApiError;
     use pasejo_server_core::storage::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
 
@@ -510,6 +511,137 @@ mod audit {
             .map(|(seq, _)| *seq)
             .collect();
         assert_eq!(checkpoints, vec![4]);
+    }
+
+    fn tree(seq: u64, time: Millis) -> TreeHead {
+        TreeHead {
+            payload: Bytes(
+                serde_json::to_vec(&TreeHeadPayload {
+                    seq,
+                    time,
+                    size: 0,
+                    root: Hash::default(),
+                    prev: Hash::default(),
+                })
+                .unwrap(),
+            ),
+            signature: Fixed([u8::try_from(seq % 256).unwrap(); 64]),
+        }
+    }
+
+    /// Appends an event to `chain` at `time`.
+    fn append_to(db: &OrganizationDatabase<Memory>, chain: &str, time: Millis) -> AuditEvent {
+        ready(db.append_audit(chain, |head| {
+            Ok(SealedEvent {
+                event: event(head, time),
+                checkpoint: None,
+            })
+        }))
+        .unwrap()
+    }
+
+    fn leaves_kept(db: &OrganizationDatabase<Memory>) -> Vec<u64> {
+        db.db
+            .query(
+                "SELECT DISTINCT tree FROM audit_tree_leaves ORDER BY tree",
+                &[],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| row.uint("tree").unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn tree_heads_are_signed_over_the_heads_of_every_chain() {
+        let (db, _, _) = founded();
+        assert!(
+            !ready(db.sign_tree(|latest, leaves| {
+                assert!(latest.is_none());
+                assert!(leaves.is_empty());
+                Ok(None)
+            }))
+            .unwrap()
+        );
+        assert!(ready(db.latest_tree()).unwrap().is_none());
+
+        let org = append(&db, 10, false);
+        let other = append_to(&db, "account-chain", 11);
+        let expected = vec![
+            TreeLeaf {
+                chain: "account-chain".into(),
+                seq: other.seq,
+                hash: other.hash,
+            },
+            TreeLeaf {
+                chain: CHAIN.into(),
+                seq: org.seq,
+                hash: org.hash,
+            },
+        ];
+        assert!(
+            ready(db.sign_tree(|latest, leaves| {
+                assert!(latest.is_none());
+                assert_eq!(leaves, expected);
+                Ok(Some(tree(1, 20)))
+            }))
+            .unwrap()
+        );
+        assert_eq!(
+            ready(db.latest_tree()).unwrap(),
+            Some((tree(1, 20), expected.clone()))
+        );
+
+        let moved = append(&db, 30, false);
+        assert!(
+            ready(db.sign_tree(|latest, leaves| {
+                assert_eq!(latest, Some(tree(1, 20)));
+                assert_eq!(leaves[1].seq, moved.seq);
+                Ok(Some(tree(2, 40)))
+            }))
+            .unwrap()
+        );
+        assert_eq!(
+            ready(db.latest_tree()).unwrap().unwrap().1[1].hash,
+            moved.hash
+        );
+    }
+
+    #[test]
+    fn a_failing_tree_seal_writes_nothing() {
+        let (db, _, _) = founded();
+        append(&db, 10, false);
+        assert!(ready(db.sign_tree(|_, _| Err(anyhow::anyhow!("refused").into()))).is_err());
+        assert!(ready(db.latest_tree()).unwrap().is_none());
+        assert!(leaves_kept(&db).is_empty());
+    }
+
+    #[test]
+    fn the_leaves_of_the_latest_two_tree_heads_are_kept() {
+        let (db, _, _) = founded();
+        for seq in 1..=4 {
+            append(&db, seq * 10, false);
+            assert!(ready(db.sign_tree(|_, _| Ok(Some(tree(seq, seq * 10))))).unwrap());
+        }
+        assert_eq!(leaves_kept(&db), vec![3, 4]);
+    }
+
+    #[test]
+    fn tree_heads_are_listed_after_since_up_to_until() {
+        let (db, _, _) = founded();
+        for seq in 1..=5 {
+            append(&db, seq * 10, false);
+            ready(db.sign_tree(|_, _| Ok(Some(tree(seq, seq * 10))))).unwrap();
+        }
+        assert_eq!(
+            ready(db.tree_heads(1, 4, 10)).unwrap(),
+            vec![tree(2, 20), tree(3, 30), tree(4, 40)]
+        );
+        assert_eq!(
+            ready(db.tree_heads(0, 5, 2)).unwrap(),
+            vec![tree(1, 10), tree(2, 20)]
+        );
+        assert!(ready(db.tree_heads(5, 9, 10)).unwrap().is_empty());
     }
 
     #[test]
