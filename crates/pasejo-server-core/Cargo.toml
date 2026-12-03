@@ -43,6 +43,9 @@ getrandom = { version = "0.2.17", features = ["js"] }
 getrandom_03 = { package = "getrandom", version = "0.3.4", features = ["wasm_js"] }
 # The clock reads `Date.now()` there; see `clock::platform_now`.
 js-sys = { version = "0.3.107" }
+# age draws its keys and nonces through rand 0.10 and getrandom 0.4, which
+# takes the JavaScript backend from the `wasm_js` feature alone.
+getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
 
 [dev-dependencies]
 futures = { version = "0.3.31", default-features = false, features = ["executor"] }
