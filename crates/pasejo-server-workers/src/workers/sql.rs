@@ -106,7 +106,7 @@ impl Connection for ObjectSql {
                     &mut callback,
                 );
             Reflect::get(&self.storage, &JsValue::from_str("transactionSync"))
-                .and_then(|function| function.dyn_into::<Function>().map_err(JsValue::from))
+                .and_then(JsCast::dyn_into::<Function>)
                 .and_then(|function| {
                     Reflect::apply(&function, &self.storage, &Array::of1(closure.as_js_value()))
                 })
