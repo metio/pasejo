@@ -178,6 +178,16 @@ impl Schedule {
         }
     }
 
+    /// Moves `task`, if scheduled, to `next` and forgets its failures: for
+    /// a task due at a fixed time of day rather than one interval after its
+    /// last run.
+    pub fn reschedule(&mut self, task: Task, next: Millis) {
+        if let Some(slot) = self.tasks.get_mut(&task) {
+            slot.next = next;
+            slot.failures = 0;
+        }
+    }
+
     /// The slot of `task`.
     #[must_use]
     pub fn slot(&self, task: Task) -> Option<Slot> {

@@ -47,8 +47,10 @@ database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
 # Nightly snapshots of every organization object, written by the
-# organization alarm under orgs/<org>/<YYYY-MM-DD>, sealed with a key
-# derived from MASTER_KEY, and deleted by the alarm after 30 days. The
+# organization alarm at SNAPSHOT_TIME (02:00 UTC unless set) under
+# orgs/<org>/<YYYY-MM-DD>, sealed with a key derived from the SNAPSHOT_KEY
+# secret, and deleted by the alarm after 30 days; without that secret no
+# snapshot is written. The
 # bucket lives in the EU jurisdiction, as the objects do; its jurisdiction
 # cannot change once it exists. A lifecycle rule on the prefix orgs/ that
 # expires objects after 35 days catches organizations whose alarm stopped.
@@ -70,6 +72,9 @@ crons = ["23 * * * *"]
 #   MASTER_KEY        the server's master key, base64url of 32 bytes; it
 #                     also seals the secrets of organization webhooks
 #   TURNSTILE_SECRET  the secret of the staging Turnstile widget
+#   SNAPSHOT_KEY      the key snapshots are sealed with, base64url of 32
+#                     bytes, kept apart from MASTER_KEY; without it no
+#                     snapshot is written or restored
 #   OPERATOR_TOKEN_SHA256
 #                     the SHA-256, in hex, of the operator's bearer token
 #                     for the restore routes under /_operator/; without
@@ -96,6 +101,15 @@ PASSKEY_ORIGINS = "https://staging.pasejo.org"
 # app redirects to its application id's scheme; debug builds carry the
 # ".debug" suffix.
 APP_REDIRECT_URIS = "wtf.metio.pasejo:/auth,wtf.metio.pasejo.debug:/auth"
+# The time of day, HH:MM in UTC, organization objects write their nightly
+# snapshot at.
+SNAPSHOT_TIME = "02:00"
+# The Cloudflare Access application in front of /_operator/: the team
+# domain (<team>.cloudflareaccess.com) and the application's audience tag.
+# Unset, the operator's routes answer 404. Fill both in once the
+# application exists.
+# ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
+# ACCESS_AUDIENCE = "<audience tag>"
 
 [[env.staging.durable_objects.bindings]]
 name = "ORGANIZATIONS"

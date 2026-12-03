@@ -18,6 +18,7 @@
 // which over JavaScript values is not `Send`, and the traits ask for none.
 #![allow(clippy::unused_async_trait_impl, clippy::future_not_send)]
 
+pub mod access;
 pub mod account;
 pub mod directory;
 pub mod grant;

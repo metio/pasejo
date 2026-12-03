@@ -29,7 +29,7 @@ use pasejo_server_core::storage::{
 use pasejo_server_core::webhook::{Delivered, Transport};
 
 use crate::params;
-use crate::snapshot::{Bucket, NoBucket, write_snapshot};
+use crate::snapshot::{Bucket, NoBucket, Snapshots, next_at, write_snapshot};
 use crate::sql::{Connection, Database};
 use crate::{AccountDatabase, OrganizationDatabase};
 
@@ -123,6 +123,16 @@ pub fn organization_policy(settings: &Settings, signs: bool, delivers: bool) -> 
         policy = policy.every(Task::Webhook, WEBHOOK_INTERVAL);
     }
     policy
+}
+
+/// Gives a snapshot task the schedule has not seen yet its first run at
+/// the next `time_of_day`, so the first snapshot, too, falls on the fixed
+/// time rather than on the alarm that found the bucket and key.
+fn place_snapshot(schedule: &mut Schedule, policy: &Policy, time_of_day: Millis, now: Millis) {
+    if schedule.slot(Task::Snapshot).is_none() {
+        schedule.reconcile(policy, now);
+        schedule.reschedule(Task::Snapshot, next_at(now, time_of_day));
+    }
 }
 
 /// `policy` with a daily snapshot when `snapshots` is set.
@@ -227,12 +237,18 @@ impl<C: Connection> OrganizationDatabase<C> {
         transport: &T,
         now: Millis,
     ) -> anyhow::Result<(Report, Option<Millis>)> {
-        self.alarm_with(settings, keys, transport, None::<&NoBucket>, now)
-            .await
+        self.alarm_with(
+            settings,
+            keys,
+            transport,
+            None::<Snapshots<'_, NoBucket>>,
+            now,
+        )
+        .await
     }
 
-    /// [`Self::alarm`] with the bucket nightly snapshots go to. Snapshots
-    /// are written only with the server's keys, which seal them.
+    /// [`Self::alarm`] with where nightly snapshots go. Snapshots need no
+    /// server keys: their own key seals them.
     ///
     /// # Errors
     ///
@@ -242,16 +258,19 @@ impl<C: Connection> OrganizationDatabase<C> {
         settings: &Settings,
         keys: Option<&ServerKeys>,
         transport: &T,
-        bucket: Option<&B>,
+        snapshots: Option<Snapshots<'_, B>>,
         now: Millis,
     ) -> anyhow::Result<(Report, Option<Millis>)> {
         let delivers = keys.is_some() && self.has_webhook()?;
-        let snapshots = keys.is_some() && bucket.is_some();
         let policy = with_snapshots(
             organization_policy(settings, keys.is_some(), delivers),
-            snapshots,
+            snapshots.is_some(),
         );
+        let snapshots = snapshots.as_ref();
         let mut schedule = self.schedule()?;
+        if let Some(snapshots) = snapshots {
+            place_snapshot(&mut schedule, &policy, snapshots.time_of_day, now);
+        }
         let report = run_due(&mut schedule, &policy, now, |task| async move {
             match (task, keys) {
                 (Task::Checkpoint, Some(keys)) => {
@@ -260,9 +279,9 @@ impl<C: Connection> OrganizationDatabase<C> {
                 (Task::Webhook, Some(keys)) => {
                     Ok(self.deliver_webhooks(transport, keys, now).await?.outcome())
                 }
-                (Task::Snapshot, Some(keys)) => {
-                    if let Some(bucket) = bucket {
-                        write_snapshot(self, bucket, keys, now).await?;
+                (Task::Snapshot, _) => {
+                    if let Some(snapshots) = snapshots {
+                        write_snapshot(self, snapshots.bucket, snapshots.key, now).await?;
                     }
                     Ok(Outcome::Done)
                 }
@@ -276,6 +295,16 @@ impl<C: Connection> OrganizationDatabase<C> {
             }
         })
         .await;
+        // A snapshot that ran is next due at the fixed time of day, not one
+        // day after this run; a failed one keeps its backoff.
+        if let Some(snapshots) = snapshots
+            && report
+                .ran
+                .iter()
+                .any(|(task, result)| *task == Task::Snapshot && result.is_ok())
+        {
+            schedule.reschedule(Task::Snapshot, next_at(now, snapshots.time_of_day));
+        }
         save(&self.db, &schedule)?;
         Ok((report, schedule.next()))
     }
@@ -289,27 +318,28 @@ impl<C: Connection> OrganizationDatabase<C> {
         keyed: bool,
         now: Millis,
     ) -> anyhow::Result<Option<Millis>> {
-        self.wanted_alarm_with(settings, keyed, false, now)
+        self.wanted_alarm_with(settings, keyed, None, now)
     }
 
-    /// [`Self::wanted_alarm`] for an object that has a snapshot bucket
-    /// when `bucketed` is set.
+    /// [`Self::wanted_alarm`] for an object that writes snapshots at the
+    /// time of day `snapshots` names, if any.
     pub fn wanted_alarm_with(
         &self,
         settings: &Settings,
         keyed: bool,
-        bucketed: bool,
+        snapshots: Option<Millis>,
         now: Millis,
     ) -> anyhow::Result<Option<Millis>> {
         let delivers = keyed && self.has_webhook()?;
         let mut schedule = self.schedule()?;
-        schedule.reconcile(
-            &with_snapshots(
-                organization_policy(settings, keyed, delivers),
-                keyed && bucketed,
-            ),
-            now,
+        let policy = with_snapshots(
+            organization_policy(settings, keyed, delivers),
+            snapshots.is_some(),
         );
+        if let Some(time_of_day) = snapshots {
+            place_snapshot(&mut schedule, &policy, time_of_day, now);
+        }
+        schedule.reconcile(&policy, now);
         Ok(schedule.next())
     }
 }

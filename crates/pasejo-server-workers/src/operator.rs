@@ -3,14 +3,16 @@
 
 //! The operator's restore routes of the hosted service.
 //!
-//! `/_operator/orgs/{org}/…` answers only a bearer token whose SHA-256, in
-//! lowercase hex, is the Worker's `OPERATOR_TOKEN_SHA256` secret; without
-//! that secret the routes do not exist. They list, take and delete an
-//! organization's snapshots and restore its object from a snapshot or from
-//! a point in time. Organization admins have no part in them: a restore
-//! rolls back the whole organization, which is the operator's incident to
-//! run, and the organization learns of it through the `org.restore` event
-//! in its audit chain.
+//! `/_operator/orgs/{org}/…` sits behind a Cloudflare Access application
+//! and answers only a request that carries both a valid Access token (see
+//! [`crate::access`]) and a bearer token whose SHA-256, in lowercase hex,
+//! is the Worker's `OPERATOR_TOKEN_SHA256` secret; without the secret or
+//! the Access variables the routes do not exist. They list, take and
+//! delete an organization's snapshots, restore its object from a snapshot
+//! or from a point in time, and undo a point-in-time recovery. Organization
+//! admins have no part in them: a restore rolls back the whole organization,
+//! which is the operator's incident to run, and the organization learns of it
+//! through the `org.restore` event in its audit chain.
 //!
 //! The front checks the token and calls the organization's object at the
 //! internal paths below, which no outside request reaches, because the
@@ -35,6 +37,10 @@ pub const SNAPSHOT_RESTORE_PATH: &str = "/_pasejo/snapshot/restore";
 /// Arranges a point-in-time recovery for the object's next start
 /// ([`PointInTime`]); answers [`Scheduled`].
 pub const RECOVERY_SCHEDULE_PATH: &str = "/_pasejo/recovery/schedule";
+/// Arranges a recovery to a bookmark, such as the undo bookmark of an
+/// earlier recovery, for the object's next start ([`RestoreBookmark`]);
+/// answers [`Scheduled`].
+pub const RECOVERY_BOOKMARK_PATH: &str = "/_pasejo/recovery/bookmark";
 /// Restarts the object, which completes the arranged recovery.
 pub const RECOVERY_RESTART_PATH: &str = "/_pasejo/recovery/restart";
 /// Records the completed recovery in the organization's chain
@@ -54,6 +60,8 @@ pub enum Call {
     RestoreSnapshot,
     /// `POST …/restore/point-in-time` with [`PointInTime`].
     RestorePointInTime,
+    /// `POST …/restore/undo` with the undo bookmark of a recovery.
+    UndoRecovery,
 }
 
 /// The organization and call of an operator route, or `None` for any
@@ -69,6 +77,7 @@ pub fn route(method: &str, path: &str) -> Option<(Id, Call)> {
         ("DELETE", "snapshots") => Call::DeleteSnapshots,
         ("POST", "restore/snapshot") => Call::RestoreSnapshot,
         ("POST", "restore/point-in-time") => Call::RestorePointInTime,
+        ("POST", "restore/undo") => Call::UndoRecovery,
         _ => return None,
     };
     Some((org, call))
@@ -123,6 +132,13 @@ pub struct PointInTime {
     pub time: Millis,
 }
 
+/// The body of a recovery to a bookmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreBookmark {
+    pub org: Id,
+    pub bookmark: String,
+}
+
 /// The bookmarks of an arranged recovery: the one restored, and the one of
 /// the state just before the recovery, which undoes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +151,8 @@ pub struct Scheduled {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordRecovery {
     pub org: Id,
-    pub time: Millis,
+    /// The point in time recovered to; `None` for a recovery to a bookmark.
+    pub time: Option<Millis>,
     pub bookmark: String,
     pub undo: String,
 }
@@ -152,6 +169,12 @@ pub struct RestoreReport {
     /// undoes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
+    /// The restored organization's name and creation time, which the
+    /// front lists in the directory after a snapshot restore.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<Millis>,
 }
 
 #[cfg(test)]
@@ -187,6 +210,10 @@ mod tests {
         assert_eq!(
             route("POST", &path("restore/point-in-time")),
             Some((org, Call::RestorePointInTime))
+        );
+        assert_eq!(
+            route("POST", &path("restore/undo")),
+            Some((org, Call::UndoRecovery))
         );
         assert_eq!(route("GET", &path("restore/snapshot")), None);
         assert_eq!(route("POST", &path("snapshots/extra")), None);
