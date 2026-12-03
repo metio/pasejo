@@ -3,16 +3,21 @@
 
 //! The bridge's device keys.
 //!
-//! An identifier, the Ed25519 key that signs its requests and claims, and
-//! the age identity store keys are wrapped to. `pasejo-bridge keygen` writes
-//! them as one JSON file, which the operator stores in a Kubernetes Secret and
-//! mounts read-only. New keys carry a hybrid post-quantum age identity;
-//! device files with an X25519 identity keep working.
+//! An identifier, the signing key of its requests, claims and log entries,
+//! and the age identity store keys are wrapped to. `pasejo-bridge keygen`
+//! writes them as one JSON file, which the operator stores in a Kubernetes
+//! Secret and mounts read-only. New keys carry a hybrid post-quantum age
+//! identity and a hybrid signing key: Ed25519 plus the 32-byte seed of an
+//! ML-DSA-65 key. Device files with an X25519 identity or without an
+//! ML-DSA seed keep working; `pasejo-bridge upgrade-key` writes a copy of
+//! such a file with an ML-DSA seed added, which the bridge records in the
+//! organization's log (`device.signing`) on its next start.
 
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result};
@@ -21,6 +26,8 @@ use pasejo_client::transport::DeviceIdentity;
 use pasejo_protocol::Id;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::envelope::{HybridKey, Signer};
+use pasejo_protocol::hybrid::{ML_DSA_SEED_LEN, MlDsaKey};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -29,12 +36,19 @@ use zeroize::{Zeroize, Zeroizing};
 pub struct DeviceFile {
     pub id: String,
     pub signing_key: String,
+    /// The seed of the ML-DSA-65 half of the signing key; absent in files
+    /// written before signing keys were hybrid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa_seed: Option<String>,
     pub identity: String,
 }
 
 impl Drop for DeviceFile {
     fn drop(&mut self) {
         self.signing_key.zeroize();
+        if let Some(seed) = &mut self.ml_dsa_seed {
+            seed.zeroize();
+        }
         self.identity.zeroize();
     }
 }
@@ -86,17 +100,47 @@ impl FromStr for AgeIdentity {
 pub struct Device {
     pub id: Id,
     pub signing_key: SigningKey,
+    /// The ML-DSA-65 half of the signing key, `None` for a classic device.
+    pub ml_dsa: Option<MlDsaKey>,
     pub identity: AgeIdentity,
 }
 
 impl Device {
-    /// New random keys.
+    /// New random keys, with a hybrid signing key.
     #[must_use]
     pub fn generate() -> Self {
         Self {
             id: Id::random(),
             signing_key: SigningKey::generate(&mut OsRng),
+            ml_dsa: Some(MlDsaKey::generate()),
             identity: AgeIdentity::PostQuantum(age::pq::Identity::generate()),
+        }
+    }
+
+    /// The same device with an ML-DSA-65 half from a fresh seed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the signing key has one already.
+    pub fn upgraded(self) -> Result<Self> {
+        if self.ml_dsa.is_some() {
+            anyhow::bail!("device {} has a hybrid signing key already", self.id);
+        }
+        Ok(Self {
+            ml_dsa: Some(MlDsaKey::generate()),
+            ..self
+        })
+    }
+
+    /// The signer of the device's requests, claims and log entries.
+    #[must_use]
+    pub fn signer(&self) -> Arc<dyn Signer> {
+        match &self.ml_dsa {
+            Some(ml_dsa) => Arc::new(HybridKey {
+                ed25519: self.signing_key.clone(),
+                ml_dsa: MlDsaKey::from_seed(&ml_dsa.seed()),
+            }),
+            None => Arc::new(self.signing_key.clone()),
         }
     }
 
@@ -111,7 +155,7 @@ impl Device {
     pub fn identity(&self, label: &str) -> DeviceIdentity {
         DeviceIdentity {
             id: self.id,
-            signer: std::sync::Arc::new(self.signing_key.clone()),
+            signer: self.signer(),
             kind: DeviceKind::Age,
             recipient: self.recipient(),
             label: label.to_owned(),
@@ -135,6 +179,7 @@ impl Device {
         let file = DeviceFile {
             id: self.id.to_string(),
             signing_key: b64(self.signing_key.as_bytes()),
+            ml_dsa_seed: self.ml_dsa.as_ref().map(|key| b64(&*key.seed())),
             identity: self.identity.secret().expose_secret().to_owned(),
         };
         Ok(Zeroizing::new(serde_json::to_string_pretty(&file)?))
@@ -155,9 +200,22 @@ impl Device {
             .context("the signing key is not 32 bytes long")?;
         let identity = AgeIdentity::from_str(file.identity.trim())
             .map_err(|error| anyhow::anyhow!("malformed age identity: {error}"))?;
+        let ml_dsa = file
+            .ml_dsa_seed
+            .as_deref()
+            .map(|text| -> Result<MlDsaKey> {
+                let seed = Zeroizing::new(unb64(text).context("malformed ML-DSA seed")?);
+                let seed: [u8; ML_DSA_SEED_LEN] = seed
+                    .as_slice()
+                    .try_into()
+                    .context("the ML-DSA seed is not 32 bytes long")?;
+                Ok(MlDsaKey::from_seed(&Zeroizing::new(seed)))
+            })
+            .transpose()?;
         Ok(Self {
             id,
             signing_key: SigningKey::from_bytes(&key),
+            ml_dsa,
             identity,
         })
     }
@@ -215,6 +273,12 @@ mod tests {
         assert_eq!(loaded.signing_key.as_bytes(), device.signing_key.as_bytes());
         assert_eq!(loaded.recipient(), device.recipient());
         assert!(loaded.recipient().starts_with("age1pq1"));
+        assert_eq!(
+            loaded.signer().ml_dsa_key(),
+            device.signer().ml_dsa_key(),
+            "keygen writes a hybrid signing key"
+        );
+        assert!(loaded.signer().ml_dsa_key().is_some());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -242,6 +306,26 @@ mod tests {
     }
 
     #[test]
+    fn a_classic_device_file_loads_and_upgrades_to_a_hybrid_signing_key() {
+        let device = Device::generate();
+        let mut file: serde_json::Value = serde_json::from_str(&device.to_json().unwrap()).unwrap();
+        file.as_object_mut().unwrap().remove("ml_dsa_seed");
+        let classic = Device::from_json(&file.to_string()).unwrap();
+        assert!(classic.signer().ml_dsa_key().is_none());
+        assert!(!classic.to_json().unwrap().contains("ml_dsa_seed"));
+        let upgraded = classic.upgraded().unwrap();
+        assert_eq!(upgraded.id, device.id);
+        assert_eq!(
+            upgraded.signer().verifying_key(),
+            device.signer().verifying_key()
+        );
+        assert_eq!(upgraded.recipient(), device.recipient());
+        assert!(upgraded.signer().ml_dsa_key().is_some());
+        assert_ne!(upgraded.signer().ml_dsa_key(), device.signer().ml_dsa_key());
+        assert!(upgraded.upgraded().is_err());
+    }
+
+    #[test]
     fn malformed_files_are_refused() {
         let device = Device::generate();
         let good: serde_json::Value = serde_json::from_str(&device.to_json().unwrap()).unwrap();
@@ -250,6 +334,8 @@ mod tests {
             ("signing_key", "AAAA"),
             ("signing_key", "!"),
             ("identity", "AGE-SECRET-KEY-1NOPE"),
+            ("ml_dsa_seed", "AAAA"),
+            ("ml_dsa_seed", "!"),
         ] {
             let mut bad = good.clone();
             bad[field] = value.into();

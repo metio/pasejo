@@ -16,7 +16,8 @@ use pasejo_client::store::{Kind, Snapshot};
 use pasejo_client::transport::{Client, system_clock};
 use pasejo_client::workload::{DEFAULT_TOKEN_COMMAND_TIMEOUT, run_token_command};
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::encoding::Bytes;
+use pasejo_protocol::log::{Body, OrgLog};
 use pasejo_protocol::store::{ObjectPlain, Pin};
 use pasejo_protocol::{Hash, Id};
 use zeroize::Zeroizing;
@@ -149,8 +150,48 @@ impl Bridge {
         }
     }
 
+    /// Records the ML-DSA half of a hybrid signing key for a device the log
+    /// still knows with a classic one (`device.signing`, signed by the
+    /// hybrid key). Once the organization requires hybrid signatures, the
+    /// entry is refused and the device needs new keys to sign anything;
+    /// it keeps reading.
+    fn record_signing_key(&self, log: &mut OrgLog) -> Outcome<()> {
+        let Some(key) = self.client.device.signer.ml_dsa_key() else {
+            return Ok(());
+        };
+        let classic = log
+            .state()
+            .active_device(self.device.id)
+            .is_some_and(|record| record.ml_dsa_key.is_none());
+        if !classic {
+            return Ok(());
+        }
+        if log.state().hybrid_since.is_some() {
+            // Reads need no signature the log checks, so they go on; any
+            // entry or index this device signed would be refused.
+            tracing::warn!(
+                device = %self.device.id,
+                "the organization requires hybrid signatures and knows this device's classic key only; enroll new device keys"
+            );
+            return Ok(());
+        }
+        self.client
+            .append_fresh(
+                log,
+                Body::DeviceSigning {
+                    device: self.device.id,
+                    ml_dsa_key: Bytes(key),
+                },
+            )
+            .map_err(Failure::unavailable)?;
+        tracing::info!(device = %self.device.id, "recorded the hybrid signing key");
+        Ok(())
+    }
+
     /// Signs in, verifies the membership log against the pinned genesis
     /// and checks that the device is active, enrolling it when it is not.
+    /// An active device whose file holds a hybrid signing key the log does
+    /// not know yet records it.
     ///
     /// # Errors
     ///
@@ -169,7 +210,7 @@ impl Bridge {
             }
             other => other,
         };
-        let log = fetched.map_err(Failure::unavailable)?;
+        let mut log = fetched.map_err(Failure::unavailable)?;
         if log.state().active_device(self.device.id).is_none() {
             let pending = self
                 .client
@@ -185,6 +226,7 @@ impl Bridge {
                 self.fingerprint()
             )));
         }
+        self.record_signing_key(&mut log)?;
         Ok(self.log.insert(log))
     }
 
