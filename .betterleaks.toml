@@ -39,3 +39,8 @@ regexes = ['''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
 [[allowlists]]
 description = "Console test vectors, generated from fixed seeds by crates/pasejo-protocol/tests/vectors.rs; their base64 payloads protect no real data"
 paths = ['''^crates/pasejo-protocol/vectors/console\.json$''']
+
+[[allowlists]]
+description = "Translations of the word \"password\" naming a release kind in the browser log; they hold no secret"
+regexTarget = "line"
+regexes = ['''^browser-log-kind-password = ''']
