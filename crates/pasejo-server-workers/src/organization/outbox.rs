@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::analytics::Metric;
 use pasejo_server_core::api::Effect;
 use pasejo_server_core::maintenance::MINUTE;
 use pasejo_server_core::storage::{NewOrg, StorageResult};
@@ -43,6 +44,10 @@ pub const FIRST_RETRY: Millis = 10_000;
 /// The longest wait between two attempts of a call.
 pub const MAX_RETRY: Millis = 30 * MINUTE;
 
+/// Every this many failed attempts of one call, a delivery reports it as
+/// stuck. The call is retried regardless.
+pub const STUCK_EVERY: u64 = 10;
+
 /// How long a call waits after its `attempts`-th failure.
 #[must_use]
 pub fn retry_after(attempts: u64) -> Millis {
@@ -61,12 +66,15 @@ pub trait AccountTransport {
 }
 
 /// What a delivery did.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Delivered {
     /// Calls the account objects accepted.
     pub accepted: usize,
     /// Calls that failed and wait for a retry.
     pub failed: usize,
+    /// One metric per call whose failed attempts reached a multiple of
+    /// [`STUCK_EVERY`] in this delivery.
+    pub stuck: Vec<Metric>,
 }
 
 /// Session revocations first.
@@ -211,6 +219,12 @@ impl<C: Connection> OrganizationDatabase<C> {
                     params![id, attempts, now.saturating_add(retry_after(attempts))],
                 )?;
                 delivered.failed += 1;
+                if attempts % STUCK_EVERY == 0 {
+                    delivered.stuck.push(Metric::StuckEffect {
+                        revocation: path == REVOKE_SESSIONS_PATH,
+                        attempts,
+                    });
+                }
                 waiting.insert(key);
             }
         }
@@ -238,6 +252,7 @@ impl<C: Connection> OrganizationDatabase<C> {
             let round = self.deliver_round(transport, now).await?;
             total.accepted += round.accepted;
             total.failed += round.failed;
+            total.stuck.extend(round.stuck);
             if round.accepted == 0 {
                 break;
             }

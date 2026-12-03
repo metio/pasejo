@@ -13,6 +13,7 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::envelope::{Context, Envelope, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, next_entry, seal_entry};
+use pasejo_server_core::analytics::Metric;
 use pasejo_server_core::storage::OrgStorage;
 
 use super::*;
@@ -679,4 +680,28 @@ fn an_entry_refused_by_storage_leaves_no_account_calls() {
             .unwrap()
     );
     assert_eq!(founded.object.db.effects_waiting().unwrap(), waiting);
+}
+
+#[test]
+fn a_call_failing_again_and_again_is_reported_every_ten_attempts_and_kept() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    let people = [&founder];
+    let accounts = Accounts::new(&people);
+    accounts.down.set(true);
+    let mut reported = Vec::new();
+    for attempt in 1..=25_u64 {
+        let at = founded.object.db.effects_due().unwrap().unwrap();
+        let delivered = ready(founded.object.db.deliver_effects(&accounts, at)).unwrap();
+        assert_eq!(delivered.failed, 1, "attempt {attempt}");
+        reported.extend(delivered.stuck);
+    }
+    assert_eq!(
+        reported,
+        [10, 20].map(|attempts| Metric::StuckEffect {
+            revocation: false,
+            attempts,
+        })
+    );
+    assert_eq!(founded.object.db.effects_waiting().unwrap(), 1);
 }

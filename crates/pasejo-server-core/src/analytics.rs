@@ -27,6 +27,10 @@ pub enum Metric {
     AuditEvent { refused: bool },
     /// A run of an object's alarm, and how many of its tasks failed.
     Alarm { failed: u64 },
+    /// A call to an account object that failed `attempts` times and is
+    /// still retried; `revocation` tells a session revocation from a
+    /// membership. It names no account.
+    StuckEffect { revocation: bool, attempts: u64 },
 }
 
 /// One data point: what the Analytics Engine binding writes.
@@ -94,6 +98,20 @@ impl Metric {
                 vec![1.0],
             ),
             Self::Alarm { failed } => (vec!["alarm"], vec![count(failed)]),
+            Self::StuckEffect {
+                revocation,
+                attempts,
+            } => (
+                vec![
+                    "stuck-effect",
+                    if revocation {
+                        "revoke-sessions"
+                    } else {
+                        "membership"
+                    },
+                ],
+                vec![count(attempts)],
+            ),
         };
         DataPoint {
             index: org,
@@ -182,6 +200,18 @@ mod tests {
         assert_eq!(
             Metric::AuditEvent { refused: true }.data_point(None).blobs,
             vec!["audit-event", "refused"]
+        );
+        assert_eq!(
+            Metric::StuckEffect {
+                revocation: true,
+                attempts: 20
+            }
+            .data_point(None),
+            DataPoint {
+                index: None,
+                blobs: vec!["stuck-effect", "revoke-sessions"],
+                doubles: vec![20.0],
+            }
         );
     }
 }

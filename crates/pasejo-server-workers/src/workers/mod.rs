@@ -1200,11 +1200,18 @@ impl Organization {
             .await;
         self.delivering.set(false);
         match delivered {
-            Ok(delivered) if delivered.failed > 0 => console_error!(
-                "{} account calls failed and wait for a retry",
-                delivered.failed
-            ),
-            Ok(_) => {}
+            Ok(delivered) => {
+                if delivered.failed > 0 {
+                    console_error!(
+                        "{} account calls failed and wait for a retry",
+                        delivered.failed
+                    );
+                }
+                let analytics = Analytics::from_env(&self.env);
+                for metric in delivered.stuck {
+                    analytics.record(None, metric);
+                }
+            }
             Err(error) => console_error!("cannot deliver account calls: {error:#}"),
         }
     }
