@@ -5,6 +5,8 @@
 //! object, with the account calls its effects turn into delivered to the
 //! account objects.
 
+use std::cell::{Cell, RefCell};
+
 use pasejo_protocol::api::{
     Append, Appended, Cosign, Enrollment, EnrollmentRequest, Enrollments, Proposal, Proposals,
     Users,
@@ -14,6 +16,7 @@ use pasejo_protocol::log::{Body, Role, RoleChange, next_entry, seal_entry};
 use pasejo_server_core::storage::OrgStorage;
 
 use super::*;
+use crate::organization::outbox::{AccountTransport, Delivered, FIRST_RETRY};
 
 /// The object, with an organization `founder` founded through it.
 struct Founded {
@@ -41,20 +44,70 @@ fn genesis_of(founder: &Person, org: Id, device: Id, settings: Settings) -> Enve
     .unwrap()
 }
 
-/// Delivers the account calls of the object's effects to the people's
-/// account objects, as the organization object sends them.
-fn deliver(object: &Object, people: &[&Person]) -> usize {
-    let effects = object.effects.take();
-    for effect in &effects {
-        let (account, path, body) = account_call(effect).unwrap();
-        let person = people
+/// The account objects of the people of a test, reached as an
+/// organization object reaches them. It records every call, and can be
+/// unreachable, refuse the next calls, or lose the answers of calls the
+/// accounts carried out.
+struct Accounts<'a> {
+    people: &'a [&'a Person],
+    down: Cell<bool>,
+    refuse_next: Cell<usize>,
+    lose_answers: Cell<bool>,
+    calls: RefCell<Vec<(Id, String)>>,
+}
+
+impl<'a> Accounts<'a> {
+    fn new(people: &'a [&'a Person]) -> Self {
+        Self {
+            people,
+            down: Cell::new(false),
+            refuse_next: Cell::new(0),
+            lose_answers: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn paths(&self) -> Vec<&'static str> {
+        self.calls
+            .borrow()
+            .iter()
+            .map(|(_, path)| {
+                if path == REVOKE_SESSIONS_PATH {
+                    "revoke"
+                } else {
+                    "membership"
+                }
+            })
+            .collect()
+    }
+}
+
+impl AccountTransport for Accounts<'_> {
+    async fn deliver(&self, account: Id, path: &str, body: &[u8]) -> anyhow::Result<bool> {
+        self.calls.borrow_mut().push((account, path.to_owned()));
+        anyhow::ensure!(!self.down.get(), "the account is unreachable");
+        if self.refuse_next.get() > 0 {
+            self.refuse_next.set(self.refuse_next.get() - 1);
+            return Ok(false);
+        }
+        let person = self
+            .people
             .iter()
             .find(|person| person.user == account)
             .expect("an account of the test");
-        let reply = ready(person.account.serve(path, &body, NOW));
+        let reply = person.account.serve(path, body, NOW).await;
         assert_eq!(reply.status, 204, "{path}");
+        Ok(!self.lose_answers.get())
     }
-    effects.len()
+}
+
+/// Delivers the object's stored account calls to the people's account
+/// objects, and answers how many they accepted.
+fn deliver(object: &Object, people: &[&Person]) -> usize {
+    let delivered = ready(object.db.deliver_effects(&Accounts::new(people), NOW)).unwrap();
+    assert_eq!(delivered.failed, 0);
+    assert_eq!(object.db.effects_waiting().unwrap(), 0);
+    delivered.accepted
 }
 
 impl Founded {
@@ -260,7 +313,7 @@ fn a_genesis_naming_another_user_or_device_is_refused() {
         );
         assert!(matches!(reply.status, 400 | 403), "{}", reply.status);
     }
-    assert_eq!(object.effects.take(), Vec::new());
+    assert_eq!(object.db.effects_waiting().unwrap(), 0);
 }
 
 #[test]
@@ -457,19 +510,14 @@ fn revoking_a_device_ends_its_sessions_and_removing_a_member_their_organization(
     deliver(&founded.object, &[&founder, &joiner]);
     let entry = founded.entry(&founder, founded.device, Body::DeviceRevoke { device });
     assert_eq!(founded.append(&founder, entry).status, 200);
-    let effects = founded.object.effects.take();
+    let people = [&joiner];
+    let accounts = Accounts::new(&people);
+    let delivered = ready(founded.object.db.deliver_effects(&accounts, NOW)).unwrap();
+    assert_eq!((delivered.accepted, delivered.failed), (1, 0));
     assert_eq!(
-        effects,
-        vec![Effect::RevokeSessions {
-            user: joiner.user,
-            signing_keys: vec![Fixed(joiner.key.verifying_key().to_bytes())],
-        }]
+        *accounts.calls.borrow(),
+        vec![(joiner.user, REVOKE_SESSIONS_PATH.to_owned())]
     );
-    for effect in &effects {
-        let (account, path, body) = account_call(effect).unwrap();
-        assert_eq!(account, joiner.user);
-        assert_eq!(ready(joiner.account.serve(path, &body, NOW)).status, 204);
-    }
     assert!(
         joiner
             .authenticate(&joiner.check("GET", "/v1/me", b""))
@@ -486,4 +534,149 @@ fn revoking_a_device_ends_its_sessions_and_removing_a_member_their_organization(
     assert_eq!(founded.append(&founder, entry).status, 200);
     deliver(&founded.object, &[&founder, &joiner]);
     assert_eq!(joiner.account.memberships().unwrap(), Vec::new());
+}
+
+#[test]
+fn a_call_the_account_missed_is_delivered_by_a_later_alarm() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    let people = [&founder];
+    let accounts = Accounts::new(&people);
+    accounts.down.set(true);
+    let delivered = ready(founded.object.db.deliver_effects(&accounts, NOW)).unwrap();
+    assert_eq!((delivered.accepted, delivered.failed), (0, 1));
+    assert_eq!(founder.account.memberships().unwrap(), Vec::new());
+    assert_eq!(
+        founded.object.db.effects_due().unwrap(),
+        Some(NOW + FIRST_RETRY)
+    );
+    accounts.down.set(false);
+    let early = ready(founded.object.db.deliver_effects(&accounts, NOW + 1)).unwrap();
+    assert_eq!(early, Delivered::default());
+    assert_eq!(
+        accounts.calls.borrow().len(),
+        1,
+        "a call waits for its retry"
+    );
+    let later = ready(
+        founded
+            .object
+            .db
+            .deliver_effects(&accounts, NOW + FIRST_RETRY),
+    )
+    .unwrap();
+    assert_eq!((later.accepted, later.failed), (1, 0));
+    assert_eq!(founder.account.memberships().unwrap().len(), 1);
+    assert_eq!(founded.object.db.effects_due().unwrap(), None);
+    assert_eq!(founded.object.db.effects_waiting().unwrap(), 0);
+}
+
+#[test]
+fn calls_delivered_again_change_nothing_at_the_account() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let founded = Founded::new(&founder);
+    let device = Id::random();
+    founded.admit(&founder, &joiner, device, RoleChange::Member);
+    let entry = founded.entry(&founder, founded.device, Body::DeviceRevoke { device });
+    assert_eq!(founded.append(&founder, entry).status, 200);
+    let people = [&founder, &joiner];
+    let accounts = Accounts::new(&people);
+    accounts.lose_answers.set(true);
+    let lost = ready(founded.object.db.deliver_effects(&accounts, NOW)).unwrap();
+    assert_eq!(lost.accepted, 0);
+    let before = (
+        founder.account.memberships().unwrap(),
+        joiner.account.memberships().unwrap(),
+    );
+    accounts.lose_answers.set(false);
+    let mut at = NOW;
+    while let Some(due) = founded.object.db.effects_due().unwrap() {
+        at = at.max(due);
+        ready(founded.object.db.deliver_effects(&accounts, at)).unwrap();
+    }
+    assert_eq!(
+        (
+            founder.account.memberships().unwrap(),
+            joiner.account.memberships().unwrap()
+        ),
+        before
+    );
+    assert!(before.1[0].member);
+    assert!(
+        joiner
+            .authenticate(&joiner.check("GET", "/v1/me", b""))
+            .is_err()
+    );
+}
+
+#[test]
+fn calls_to_one_account_keep_their_order_after_revocations() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let founded = Founded::new(&founder);
+    deliver(&founded.object, &[&founder]);
+    let device = Id::random();
+    assert_eq!(founded.enroll(&joiner, device).status, 201);
+    founded.admit(&founder, &joiner, device, RoleChange::Member);
+    let entry = founded.entry(
+        &founder,
+        founded.device,
+        Body::MemberRole {
+            user: joiner.user,
+            role: RoleChange::None,
+        },
+    );
+    assert_eq!(founded.append(&founder, entry).status, 200);
+    let people = [&joiner];
+    let accounts = Accounts::new(&people);
+    accounts.refuse_next.set(2);
+    let first = ready(founded.object.db.deliver_effects(&accounts, NOW)).unwrap();
+    assert_eq!((first.accepted, first.failed), (0, 2));
+    assert_eq!(
+        accounts.paths(),
+        ["revoke", "membership"],
+        "a refused call holds back the later calls of its account and path"
+    );
+    let rest = ready(
+        founded
+            .object
+            .db
+            .deliver_effects(&accounts, NOW + FIRST_RETRY),
+    )
+    .unwrap();
+    assert_eq!((rest.accepted, rest.failed), (5, 0));
+    assert_eq!(
+        accounts.paths(),
+        [
+            "revoke",
+            "membership",
+            "revoke",
+            "membership",
+            "membership",
+            "membership",
+            "membership",
+        ]
+    );
+    assert_eq!(joiner.account.memberships().unwrap(), Vec::new());
+}
+
+#[test]
+fn an_entry_refused_by_storage_leaves_no_account_calls() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    let waiting = founded.object.db.effects_waiting().unwrap();
+    let genesis = ready(founded.object.db.log_after(founded.org, None)).unwrap()[0].clone();
+    let effect = Effect::RevokeSessions {
+        user: founder.user,
+        signing_keys: Vec::new(),
+    };
+    assert!(
+        !founded
+            .object
+            .db
+            .append_with_effects(founded.org, 0, &genesis, NOW, &[effect], NOW)
+            .unwrap()
+    );
+    assert_eq!(founded.object.db.effects_waiting().unwrap(), waiting);
 }

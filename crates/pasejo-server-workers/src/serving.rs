@@ -22,6 +22,7 @@ use std::sync::Arc;
 use pasejo_protocol::api::{CreateOrg, ErrorCode, OrgSummary, ServerInfo};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
+use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::{Body, Entry, OrgLog};
 use pasejo_protocol::request::Digested;
 use pasejo_protocol::{Id, Millis};
@@ -37,7 +38,9 @@ use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::{catch_up, is_current, last_seq};
 use pasejo_server_core::policy::OperatorTable;
-use pasejo_server_core::storage::{AuditStorage, Directory, LogStorage, NewUser, StorageError};
+use pasejo_server_core::storage::{
+    AuditStorage, Directory, LogStorage, NewOrg, NewUser, StorageError,
+};
 use serde::{Deserialize, Serialize};
 
 pub use self::sign_in::{
@@ -316,19 +319,6 @@ struct ObjectBackend<'a, C> {
     /// run without them.
     keys: Option<&'a ServerKeys>,
     anchors: &'a Anchors,
-    effects: &'a Effects,
-}
-
-/// What the handlers of one request asked of other objects, carried out
-/// by the object after it answered (see [`account_call`]).
-#[derive(Debug, Default)]
-pub struct Effects(RefCell<Vec<Effect>>);
-
-impl Effects {
-    /// Takes every effect collected so far.
-    pub fn take(&self) -> Vec<Effect> {
-        std::mem::take(&mut *self.0.borrow_mut())
-    }
 }
 
 impl<C: Connection> Backend for ObjectBackend<'_, C> {
@@ -394,9 +384,26 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
         self.db.seal_event(self, keys, ctx, event).await
     }
 
+    /// Stores the effect's account call for delivery after the request.
     async fn carry_out(&self, effect: Effect) -> ApiResult<()> {
-        self.effects.0.borrow_mut().push(effect);
-        Ok(())
+        Ok(self.db.enqueue_effects(&[effect], self.now)?)
+    }
+
+    async fn commit_entry(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        effects: Vec<Effect>,
+    ) -> ApiResult<bool> {
+        Ok(self
+            .db
+            .append_with_effects(org, seq, envelope, time, &effects, self.now)?)
+    }
+
+    async fn commit_genesis(&self, org: NewOrg<'_>, effects: Vec<Effect>) -> ApiResult<bool> {
+        Ok(self.db.create_org_with_effects(&org, &effects, self.now)?)
     }
 }
 
@@ -473,8 +480,6 @@ pub struct ObjectContext<'a> {
     pub keys: &'a ServerKeys,
     pub operator: &'a OperatorTable,
     pub anchors: &'a Anchors,
-    /// Where the request's effects on other objects are collected.
-    pub effects: &'a Effects,
     pub now: Millis,
 }
 
@@ -523,7 +528,6 @@ impl<C: Connection> OrganizationDatabase<C> {
             now: context.now,
             keys: Some(context.keys),
             anchors: context.anchors,
-            effects: context.effects,
         };
         let reply = if request.method == "POST" && request.path == FOUND_PATH {
             self.found(&backend, &authed).await
@@ -576,11 +580,7 @@ impl<C: Connection> OrganizationDatabase<C> {
         let request: CreateOrg = authed.json()?;
         let entry: Entry = request.genesis.open()?;
         let stored = self.log_after(entry.org, None).await?;
-        if stored
-            .first()
-            .map(pasejo_protocol::envelope::Envelope::hash)
-            != Some(request.genesis.hash())
-        {
+        if stored.first().map(Envelope::hash) != Some(request.genesis.hash()) {
             return Ok(None);
         }
         let log = backend.log(entry.org).await?;

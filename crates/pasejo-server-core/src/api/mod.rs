@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use pasejo_protocol::attestation::Anchors;
+use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::{Body, OrgLog};
 use pasejo_protocol::{Id, Millis};
 use serde::de::DeserializeOwned;
@@ -42,7 +43,7 @@ use crate::auth::{Session, SessionKind};
 use crate::context::RequestCtx;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::OperatorTable;
-use crate::storage::{LogStorage, MemberStorage, ScimStorage};
+use crate::storage::{LogStorage, MemberStorage, NewOrg, ScimStorage};
 
 /// What the shared handlers run against.
 ///
@@ -107,14 +108,42 @@ pub trait Backend {
     /// serve what the event describes.
     async fn record(&self, ctx: &RequestCtx, event: Event) -> ApiResult<()>;
 
-    /// Carries out what a change of the log asks of the rest of the
-    /// backend: ending sessions, and keeping the organizations an account
-    /// lists.
+    /// Carries out what a change of an organization asks of the rest of
+    /// the backend: ending sessions, and keeping the organizations an
+    /// account lists.
     ///
     /// # Errors
     ///
     /// Fails when the backend cannot.
     async fn carry_out(&self, effect: Effect) -> ApiResult<()>;
+
+    /// Stores an accepted entry at `seq` together with the effects it asks
+    /// for. A backend that delivers effects later keeps them in the same
+    /// transaction as the entry, so no entry is stored without them.
+    /// Answers `false` and stores and carries out nothing when another
+    /// entry holds `seq`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage does.
+    async fn commit_entry(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        effects: Vec<Effect>,
+    ) -> ApiResult<bool>;
+
+    /// Creates an organization with its genesis together with the effects
+    /// the founding asks for, as [`Backend::commit_entry`] stores an entry.
+    /// Answers `false` and stores and carries out nothing when the
+    /// organization exists.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage does.
+    async fn commit_genesis(&self, org: NewOrg<'_>, effects: Vec<Effect>) -> ApiResult<bool>;
 }
 
 /// An authenticated request: a live session, a verified request proof and

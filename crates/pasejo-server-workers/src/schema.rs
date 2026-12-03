@@ -38,8 +38,9 @@ pub const GRANT: &[Version] = &[(
 ///
 /// It holds the membership log and proposals, enrollments and join
 /// requests, stores, objects, wrappings and chain links, the organization's
-/// audit chain and webhook, reviews and SCIM provisioning, and the users who
-/// act in the organization as the account objects describe them.
+/// audit chain and webhook, reviews and SCIM provisioning, the users who
+/// act in the organization as the account objects describe them, and the
+/// calls to account objects still to be delivered.
 pub const ORGANIZATION: &[Version] = &[
     (
         1,
@@ -72,6 +73,13 @@ pub const ORGANIZATION: &[Version] = &[
         3,
         &[
             "CREATE TABLE org_webhooks (org TEXT PRIMARY KEY, url TEXT NOT NULL, sealed_secret BLOB NOT NULL, created INTEGER NOT NULL, rotated INTEGER NOT NULL)",
+        ],
+    ),
+    (
+        4,
+        &[
+            "CREATE TABLE account_effects (id INTEGER PRIMARY KEY, account TEXT NOT NULL, path TEXT NOT NULL, body BLOB NOT NULL, priority INTEGER NOT NULL, created INTEGER NOT NULL, attempts INTEGER NOT NULL, next_attempt INTEGER NOT NULL)",
+            "CREATE INDEX account_effects_due ON account_effects (priority, id)",
         ],
     ),
     (

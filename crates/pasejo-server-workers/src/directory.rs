@@ -7,14 +7,11 @@
 //! organizations or looked up before an object is chosen lives here. The
 //! directory only ever learns facts an organization object already
 //! decided: the front Worker writes an organization after its object
-//! stored the genesis, and an enrollment after its object stored the
-//! request. A failed directory write therefore leaves a fact missing from
-//! the listing, never a fact the organization does not hold. The operator's
-//! founding grants live here too, since they belong to no organization. The
-//! schema is the files in `migrations/`, applied in order with `wrangler d1
-//! migrations apply`.
-
-use std::collections::BTreeSet;
+//! stored the genesis. A failed directory write therefore leaves a fact
+//! missing from the listing, never a fact the organization does not hold.
+//! The operator's founding grants live here too, since they belong to no
+//! organization. The schema is the files in `migrations/`, applied in order
+//! with `wrangler d1 migrations apply`.
 
 use pasejo_protocol::api::OrgSummary;
 use pasejo_protocol::{Id, Millis};
@@ -47,18 +44,6 @@ impl<C: AsyncConnection> DirectoryDatabase<C> {
             params![org, name, created],
         )
         .await?;
-        Ok(())
-    }
-
-    /// Records whether `user` has a pending enrollment in `org`, as the
-    /// organization's object last answered.
-    pub async fn set_enrolling(&self, user: Id, org: Id, enrolling: bool) -> StorageResult<()> {
-        let statement = if enrolling {
-            "INSERT INTO enrolling (user_id, org) VALUES ($1, $2) ON CONFLICT DO NOTHING"
-        } else {
-            "DELETE FROM enrolling WHERE user_id = $1 AND org = $2"
-        };
-        query_async(&self.db, statement, params![user, org]).await?;
         Ok(())
     }
 }
@@ -144,18 +129,6 @@ impl<C: AsyncConnection> Directory for DirectoryDatabase<C> {
         .is_empty())
     }
 
-    async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>> {
-        Ok(query_async(
-            &self.db,
-            "SELECT org FROM enrolling WHERE user_id = $1",
-            params![user],
-        )
-        .await?
-        .iter()
-        .map(|row| row.id("org"))
-        .collect::<anyhow::Result<_>>()?)
-    }
-
     async fn emergency_until(&self) -> StorageResult<Option<Millis>> {
         Ok(query_async(
             &self.db,
@@ -233,9 +206,12 @@ pub(crate) mod tests {
     use crate::memory::{Memory, ready};
     use crate::sql::Connection;
 
-    const MIGRATIONS: [&str; 2] = [
+    /// The migrations in the order `wrangler d1 migrations apply` runs
+    /// them.
+    const MIGRATIONS: &[&str] = &[
         include_str!("../migrations/0001_directory.sql"),
         include_str!("../migrations/0002_founding_grants.sql"),
+        include_str!("../migrations/0003_drop_enrolling.sql"),
     ];
 
     pub(crate) fn open() -> DirectoryDatabase<Memory> {
@@ -272,17 +248,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn enrollments_are_recorded_until_the_organization_decides() {
+    fn the_directory_keeps_no_enrollments() {
         let directory = open();
-        let (user, org) = (Id::random(), Id::random());
-        ready(directory.set_enrolling(user, org, true)).unwrap();
-        ready(directory.set_enrolling(user, org, true)).unwrap();
-        assert_eq!(
-            ready(directory.orgs_enrolling(user)).unwrap(),
-            BTreeSet::from([org])
-        );
-        ready(directory.set_enrolling(user, org, false)).unwrap();
-        assert!(ready(directory.orgs_enrolling(user)).unwrap().is_empty());
+        assert!(ready(query_async(&directory.db, "SELECT 1 FROM enrolling", &[])).is_err());
     }
 
     #[test]

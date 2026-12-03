@@ -496,16 +496,17 @@ pub trait AccountStorage {
 }
 
 /// The storage shared by every organization: which organizations exist,
-/// which an account belongs to, and server-wide settings.
+/// and server-wide settings.
+///
+/// Which organizations an account belongs to each backend answers its own
+/// way: the self-hosted server from its enrollments and logs, a hosted
+/// account object from its memberships.
 #[allow(async_fn_in_trait)]
 pub trait Directory {
     /// Every organization, oldest first.
     async fn orgs(&self) -> StorageResult<Vec<OrgSummary>>;
 
     async fn org_exists(&self, org: Id) -> StorageResult<bool>;
-
-    /// The organizations `user` asked to join and is not yet decided on.
-    async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>>;
 
     /// When the emergency window closes, as the operator last set it; zero
     /// or a past time when it is closed.

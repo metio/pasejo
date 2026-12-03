@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::{Body, OrgLog};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::Effect;
@@ -17,7 +18,7 @@ pub use pasejo_server_core::context::{Actor, RequestCtx};
 pub use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log;
 pub use pasejo_server_core::parse_id;
-use pasejo_server_core::storage::{AccountStorage, LogStorage};
+use pasejo_server_core::storage::{AccountStorage, LogStorage, NewOrg};
 use tokio::sync::{Notify, RwLock};
 use zeroize::Zeroizing;
 
@@ -334,6 +335,36 @@ impl pasejo_server_core::api::Backend for AppState {
             Effect::Membership(_) => {}
         }
         Ok(())
+    }
+
+    /// Stores the entry, then carries out its effects. Both live in this
+    /// database, and revoking sessions is repeatable, so a failure between
+    /// the two leaves nothing a retry of the effect cannot finish.
+    async fn commit_entry(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        effects: Vec<Effect>,
+    ) -> ApiResult<bool> {
+        if !self.db.append_log(org, seq, envelope, time).await? {
+            return Ok(false);
+        }
+        for effect in effects {
+            pasejo_server_core::api::Backend::carry_out(self, effect).await?;
+        }
+        Ok(true)
+    }
+
+    async fn commit_genesis(&self, org: NewOrg<'_>, effects: Vec<Effect>) -> ApiResult<bool> {
+        if !self.db.create_org(org).await? {
+            return Ok(false);
+        }
+        for effect in effects {
+            pasejo_server_core::api::Backend::carry_out(self, effect).await?;
+        }
+        Ok(true)
     }
 }
 
