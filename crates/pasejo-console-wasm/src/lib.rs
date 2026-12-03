@@ -25,11 +25,24 @@
 //! | 1184..1216  | -                | `ct_X` (in)      |
 //! | 1216..1248  | -                | `pk_X` (in)      |
 //! | 1248..1280  | -                | `ss` (out)       |
+//!
+//! It also verifies the ML-DSA-65 half of hybrid signatures (FIPS 204,
+//! algorithm 3, with the context string of RFC 10073's
+//! `id-MLDSA65-Ed25519-SHA512`), which `WebCrypto` lacks as well. Script
+//! builds the message representative `M'` with `WebCrypto`'s SHA-512 and
+//! writes key, signature and `M'` into a second buffer, [`verify_buffer`]:
+//!
+//! | Range        | [`verify_ml_dsa`]      |
+//! |--------------|------------------------|
+//! | 0..1952      | public key (in)        |
+//! | 1952..5261   | signature (in)         |
+//! | 5261..5645   | `M'` (in, `len` bytes) |
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
 use core::cell::UnsafeCell;
 
+use ml_dsa::{EncodedVerifyingKey, MlDsa65, VerifyingKey};
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{Ciphertext, DecapsulationKey, MlKem768, Seed};
 use sha3::{Digest, Sha3_256};
@@ -59,6 +72,72 @@ const XWING_LABEL: &[u8] = b"\\.//^\\";
 /// Status codes the exports return.
 const OK: i32 = 0;
 const INVALID: i32 = 1;
+
+/// Length of an ML-DSA-65 public key.
+pub const MLDSA_PUBLIC_LEN: usize = 1952;
+/// Length of an ML-DSA-65 signature.
+pub const MLDSA_SIGNATURE_LEN: usize = 3309;
+/// Longest `M'`: prefix, label, context length, a 255-byte context and a
+/// SHA-512 digest.
+pub const MLDSA_MESSAGE_LEN: usize = 32 + 30 + 1 + 255 + 64;
+const VERIFY_SIGNATURE: usize = MLDSA_PUBLIC_LEN;
+const VERIFY_MESSAGE: usize = VERIFY_SIGNATURE + MLDSA_SIGNATURE_LEN;
+/// Length of the verification buffer.
+pub const VERIFY_BUFFER_LEN: usize = VERIFY_MESSAGE + MLDSA_MESSAGE_LEN;
+/// ML-DSA's context string: the label of `id-MLDSA65-Ed25519-SHA512`.
+const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
+
+struct VerifyBuffer(UnsafeCell<[u8; VERIFY_BUFFER_LEN]>);
+
+// SAFETY: as for `Buffer`.
+unsafe impl Sync for VerifyBuffer {}
+
+static VERIFY: VerifyBuffer = VerifyBuffer(UnsafeCell::new([0; VERIFY_BUFFER_LEN]));
+
+/// Where the verification buffer starts in linear memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn verify_buffer() -> *mut u8 {
+    VERIFY.0.get().cast()
+}
+
+/// Length of the verification buffer, so script can check the layout.
+#[unsafe(no_mangle)]
+pub const extern "C" fn verify_buffer_len() -> usize {
+    VERIFY_BUFFER_LEN
+}
+
+/// Verifies the ML-DSA-65 signature in the verification buffer over its
+/// first `len` message bytes. Returns `OK` only for a valid signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn verify_ml_dsa(len: usize) -> i32 {
+    if len > MLDSA_MESSAGE_LEN {
+        return INVALID;
+    }
+    // SAFETY: the exports never call each other.
+    let buffer = unsafe { &*VERIFY.0.get() };
+    if verify_ml_dsa_in(buffer, len) {
+        OK
+    } else {
+        INVALID
+    }
+}
+
+fn verify_ml_dsa_in(buffer: &[u8; VERIFY_BUFFER_LEN], len: usize) -> bool {
+    let Ok(encoded) = EncodedVerifyingKey::<MlDsa65>::try_from(&buffer[..VERIFY_SIGNATURE]) else {
+        return false;
+    };
+    let key = VerifyingKey::<MlDsa65>::decode(&encoded);
+    let Ok(signature) =
+        ml_dsa::Signature::<MlDsa65>::try_from(&buffer[VERIFY_SIGNATURE..VERIFY_MESSAGE])
+    else {
+        return false;
+    };
+    key.verify_with_context(
+        &buffer[VERIFY_MESSAGE..VERIFY_MESSAGE + len],
+        COMPOSITE_LABEL,
+        &signature,
+    )
+}
 
 struct Buffer(UnsafeCell<[u8; BUFFER_LEN]>);
 
@@ -238,5 +317,23 @@ mod tests {
         assert_eq!(decapsulate(), INVALID);
         wipe();
         assert!(read(0, BUFFER_LEN).iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn ml_dsa_signatures_of_the_protocol_verify_and_tampered_ones_do_not() {
+        use pasejo_protocol::hybrid::{MlDsaKey, message};
+
+        let key = MlDsaKey::from_seed(&[5; 32]);
+        let representative = message(b"pasejo:checkpoint/v1", b"payload");
+        let signature = key.sign(&representative);
+        let mut buffer = [0; super::VERIFY_BUFFER_LEN];
+        buffer[..super::VERIFY_SIGNATURE].copy_from_slice(&key.public_key());
+        buffer[super::VERIFY_SIGNATURE..super::VERIFY_MESSAGE].copy_from_slice(&signature);
+        buffer[super::VERIFY_MESSAGE..super::VERIFY_MESSAGE + representative.len()]
+            .copy_from_slice(&representative);
+        assert!(super::verify_ml_dsa_in(&buffer, representative.len()));
+        assert!(!super::verify_ml_dsa_in(&buffer, representative.len() - 1));
+        buffer[super::VERIFY_MESSAGE] ^= 1;
+        assert!(!super::verify_ml_dsa_in(&buffer, representative.len()));
     }
 }

@@ -635,3 +635,7 @@ transfer-one-time-password-moved = Einmalpasswort '{ $source_path }' aus Speiche
 transfer-target-readers = Speicher '{ $target_store }' hat andere Leser als Speicher '{ $source_store }': { $readers }
 error-transfer-same-store-file = Die Speicher '{ $source_store }' und '{ $target_store }' verwenden dieselbe Datei '{ $path }'. Kopieren Sie innerhalb eines Speichers, indem Sie --to-store weglassen.
 error-transfer-source-kept = '{ $target_path }' wurde in Speicher '{ $target_store }' geschrieben, aber '{ $source_path }' konnte nicht aus Speicher '{ $source_store }' entfernt werden: Der Eintrag existiert jetzt in beiden Speichern.
+error-remote-anchor-mismatch = Das Mitgliederprotokoll der Organisation { $org } enthält den Eintrag nicht, der gespeichert wurde, als sie begann, hybride Signaturen zu verlangen. Der Server zeigt möglicherweise eine andere Organisation; fragen Sie eine Administratorin, bevor Sie fortfahren.
+error-remote-classic-devices = Diese Geräte signieren noch allein mit Ed25519: { $devices }. Führen Sie zuerst `pasejo org upgrade-key` auf jedem von ihnen aus oder widerrufen Sie sie.
+remote-anchor-pinned = Die Organisation { $name } verlangt jetzt hybride Signaturen; der Eintrag, ab dem sie das tut, wurde gespeichert.
+remote-device-key-upgraded = Dieses Gerät signiert jetzt mit Ed25519 und ML-DSA-65. Sein neuer Fingerabdruck ist { $fingerprint }.

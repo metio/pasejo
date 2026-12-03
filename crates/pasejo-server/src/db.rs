@@ -38,6 +38,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         10,
         include_str!("../migrations/sqlite/0010_daily_allowances.sql"),
     ),
+    (
+        11,
+        include_str!("../migrations/sqlite/0011_hybrid_signatures.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -66,6 +70,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (
         10,
         include_str!("../migrations/postgres/0010_daily_allowances.sql"),
+    ),
+    (
+        11,
+        include_str!("../migrations/postgres/0011_hybrid_signatures.sql"),
     ),
 ];
 
@@ -294,6 +302,21 @@ pub fn optional_id(row: &AnyRow, column: &str) -> anyhow::Result<Option<Id>> {
 /// Fails when the column is missing.
 pub fn uint(row: &AnyRow, column: &str) -> anyhow::Result<u64> {
     Ok(to_u64(row.try_get::<i64, _>(column)?))
+}
+
+/// Reads a nullable base64url text column.
+///
+/// # Errors
+///
+/// Fails when the column is missing or does not hold base64url.
+pub fn optional_b64(row: &AnyRow, column: &str) -> anyhow::Result<Option<pasejo_protocol::Bytes>> {
+    row.try_get::<Option<String>, _>(column)?
+        .map(|text| {
+            pasejo_protocol::encoding::unb64(&text)
+                .map(pasejo_protocol::Bytes)
+                .with_context(|| format!("column {column} is not base64url"))
+        })
+        .transpose()
 }
 
 /// Reads a 32-byte column.

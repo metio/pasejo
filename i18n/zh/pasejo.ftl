@@ -635,3 +635,7 @@ transfer-one-time-password-moved = 已将一次性密码 '{ $source_path }' 从�
 transfer-target-readers = 存储 '{ $target_store }' 的读取者与存储 '{ $source_store }' 不同：{ $readers }
 error-transfer-same-store-file = 存储 '{ $source_store }' 和 '{ $target_store }' 使用同一个文件 '{ $path }'。要在一个存储内复制，请省略 --to-store。
 error-transfer-source-kept = 已将 '{ $target_path }' 写入存储 '{ $target_store }'，但无法从存储 '{ $source_store }' 中删除 '{ $source_path }'：该条目现在同时存在于两个存储中。
+error-remote-anchor-mismatch = 组织 { $org } 的成员日志中没有它开始要求混合签名时固定的条目。服务器可能显示的是另一个组织；继续之前请询问管理员。
+error-remote-classic-devices = 以下设备仍只用 Ed25519 签名：{ $devices }。请先在每台设备上运行 `pasejo org upgrade-key`，或吊销它们。
+remote-anchor-pinned = 组织 { $name } 现在要求混合签名；已固定它开始要求的条目。
+remote-device-key-upgraded = 此设备现在使用 Ed25519 和 ML-DSA-65 签名。它的新指纹是 { $fingerprint }。

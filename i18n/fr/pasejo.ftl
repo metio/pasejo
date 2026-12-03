@@ -635,3 +635,7 @@ transfer-one-time-password-moved = Mot de passe à usage unique '{ $source_path 
 transfer-target-readers = Le coffre '{ $target_store }' a d'autres lecteurs que le coffre '{ $source_store }' : { $readers }
 error-transfer-same-store-file = Les coffres '{ $source_store }' et '{ $target_store }' utilisent le même fichier '{ $path }'. Copiez au sein d'un seul coffre en omettant --to-store.
 error-transfer-source-kept = '{ $target_path }' a été écrit dans le coffre '{ $target_store }', mais '{ $source_path }' n'a pas pu être supprimé du coffre '{ $source_store }' : l'entrée existe maintenant dans les deux coffres.
+error-remote-anchor-mismatch = Le journal des membres de l'organisation { $org } ne contient pas l'entrée épinglée lorsqu'elle a commencé à exiger des signatures hybrides. Le serveur montre peut-être une autre organisation ; demandez à un administrateur avant de continuer.
+error-remote-classic-devices = Ces appareils signent encore avec Ed25519 seul : { $devices }. Exécutez d'abord `pasejo org upgrade-key` sur chacun d'eux, ou révoquez-les.
+remote-anchor-pinned = L'organisation { $name } exige désormais des signatures hybrides ; l'entrée à partir de laquelle elle le fait a été épinglée.
+remote-device-key-upgraded = Cet appareil signe désormais avec Ed25519 et ML-DSA-65. Sa nouvelle empreinte est { $fingerprint }.

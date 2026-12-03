@@ -3734,6 +3734,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "shake",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "ml-kem"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4339,7 +4354,9 @@ name = "pasejo-console-wasm"
 version = "0.0.0"
 dependencies = [
  "hpke",
+ "ml-dsa",
  "ml-kem",
+ "pasejo-protocol",
  "sha3",
  "x25519-dalek 2.0.1",
  "zeroize",
@@ -4403,6 +4420,7 @@ dependencies = [
  "ed25519-dalek",
  "hkdf 0.12.4",
  "hpke",
+ "ml-dsa",
  "p256 0.13.2",
  "p384 0.13.1",
  "pasejo-protocol",

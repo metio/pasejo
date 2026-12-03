@@ -635,3 +635,7 @@ transfer-one-time-password-moved = 일회용 비밀번호 '{ $source_path }'을(
 transfer-target-readers = 저장소 '{ $target_store }'에는 저장소 '{ $source_store }'와(과) 다른 읽기 권한자가 있습니다: { $readers }
 error-transfer-same-store-file = 저장소 '{ $source_store }'와(과) '{ $target_store }'이(가) 같은 파일 '{ $path }'을(를) 사용합니다. 한 저장소 안에서 복사하려면 --to-store를 생략하세요.
 error-transfer-source-kept = '{ $target_path }'을(를) 저장소 '{ $target_store }'에 기록했지만 저장소 '{ $source_store }'에서 '{ $source_path }'을(를) 제거하지 못했습니다. 항목이 이제 두 저장소 모두에 있습니다.
+error-remote-anchor-mismatch = 조직 { $org }의 구성원 로그에 하이브리드 서명을 요구하기 시작할 때 고정한 항목이 없습니다. 서버가 다른 조직을 보여 주고 있을 수 있습니다. 계속하기 전에 관리자에게 문의하세요.
+error-remote-classic-devices = 다음 기기는 아직 Ed25519만으로 서명합니다: { $devices }. 먼저 각 기기에서 `pasejo org upgrade-key`를 실행하거나 기기를 취소하세요.
+remote-anchor-pinned = 조직 { $name }이(가) 이제 하이브리드 서명을 요구합니다. 그 시작 항목을 고정했습니다.
+remote-device-key-upgraded = 이 기기는 이제 Ed25519와 ML-DSA-65로 서명합니다. 새 지문은 { $fingerprint }입니다.

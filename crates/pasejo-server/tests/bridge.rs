@@ -255,7 +255,11 @@ impl World {
             .unwrap();
         self.alice
             .client
-            .run_actions(&mut self.log, &self.alice.identities(), &[0; 32])
+            .run_actions(
+                &mut self.log,
+                &self.alice.identities(),
+                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+            )
             .unwrap();
     }
 

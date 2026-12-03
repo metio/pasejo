@@ -4,7 +4,7 @@
 //! The sqlx backend of [`AccountStorage`].
 
 use pasejo_protocol::api::UserSummary;
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::encoding::{Fixed, b64};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::auth::{SessionKind, SessionRecord};
 use pasejo_server_core::error::is_unique_violation;
@@ -137,20 +137,21 @@ impl AccountStorage for Db {
     }
 
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
-        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)"))
+        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked, ml_dsa_key) VALUES ($1, $2, $3, $4, $5, $6, 0, $7)"))
             .bind(session.token_hash.to_vec())
             .bind(session.user.map(|user| user.to_string()))
             .bind(session.signing_key.0.to_vec())
             .bind(session.kind.label())
             .bind(to_i64(session.created))
             .bind(to_i64(session.expires))
+            .bind(session.ml_dsa_key.map(b64))
             .execute(self.pool())
             .await?;
         Ok(())
     }
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
-        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
+        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.ml_dsa_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
             .bind(token_hash.to_vec())
             .fetch_optional(self.pool())
             .await?
@@ -162,6 +163,7 @@ impl AccountStorage for Db {
             token_hash: token_hash.to_vec(),
             user: db::optional_id(&row, "user_id")?,
             signing_key: Fixed(db::bytes32(&row, "signing_key")?),
+            ml_dsa_key: db::optional_b64(&row, "ml_dsa_key")?,
             kind: SessionKind::parse(&kind)
                 .ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))?,
             expires: db::uint(&row, "expires")?,
@@ -170,6 +172,15 @@ impl AccountStorage for Db {
                 .try_get::<Option<i64>, _>("active")?
                 .map(|active| active == 1),
         }))
+    }
+
+    async fn set_session_ml_dsa_key(&self, token_hash: &[u8], key: &[u8]) -> StorageResult<()> {
+        sqlx::query(self.sql("UPDATE sessions SET ml_dsa_key = $1 WHERE token_hash = $2"))
+            .bind(b64(key))
+            .bind(token_hash.to_vec())
+            .execute(self.pool())
+            .await?;
+        Ok(())
     }
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()> {

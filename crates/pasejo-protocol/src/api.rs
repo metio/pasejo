@@ -130,6 +130,10 @@ pub struct ErrorBody {
 pub struct ServerInfo {
     pub version: String,
     pub checkpoint_key: Fixed<32>,
+    /// The ML-DSA-65 half of the checkpoint key, endorsed by the Ed25519
+    /// half.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_endorsement: Option<crate::checkpoint::KeyEndorsement>,
     pub oidc: bool,
     /// Whether people sign in with passkeys on the server's own pages.
     #[serde(default)]
@@ -449,7 +453,7 @@ pub struct Committed {
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum Action {
     ApproveDevice {
-        enrollment: Enrollment,
+        enrollment: Box<Enrollment>,
     },
     JoinMember {
         user: Id,
@@ -735,6 +739,8 @@ pub mod purpose {
     /// A paper device's sign-in; the claim's value is the server's
     /// challenge.
     pub const PAPER: &str = "paper";
+    /// Adds the ML-DSA-65 half of the device's key to its session.
+    pub const SESSION_KEYS: &str = "session-keys";
 }
 
 /// A challenge a paper device signs to sign in: it is valid until
@@ -743,6 +749,14 @@ pub mod purpose {
 pub struct PaperChallenge {
     pub challenge: String,
     pub expires: Millis,
+}
+
+/// A hybrid `token/v1` claim of purpose `session-keys` by the session's own
+/// Ed25519 key, which binds the claim's ML-DSA-65 key to the session; from
+/// then on the session takes only hybrid request proofs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionKeys {
+    pub claim: crate::envelope::Envelope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

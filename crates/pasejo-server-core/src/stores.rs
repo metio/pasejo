@@ -416,6 +416,7 @@ mod tests {
             let founder = Id::random();
             let device = Id::random();
             let record = DeviceRecord {
+                ml_dsa_key: None,
                 id: device,
                 user: founder,
                 kind: DeviceKind::Age,

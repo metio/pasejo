@@ -1,17 +1,20 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! A device's files in the local data directory: its signing key, its
-//! session and the organization logs it verified, all mode `0600`.
+//! A device's files in the local data directory: its signing key (the
+//! Ed25519 seed, and the ML-DSA-65 seed of a hybrid key), its session and
+//! the organization logs it verified, all mode `0600`.
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use ed25519_dalek::SigningKey;
 use pasejo_client::Session;
 use pasejo_protocol::encoding::{b64, unb64};
-use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::envelope::{Envelope, HybridKey, Signer};
+use pasejo_protocol::hybrid::MlDsaKey;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Id, Millis};
 use rand_core::OsRng;
@@ -56,6 +59,10 @@ impl DeviceFiles {
         self.dir.join("signing.key")
     }
 
+    fn ml_dsa_key_path(&self) -> PathBuf {
+        self.dir.join("signing-ml-dsa.key")
+    }
+
     fn session_path(&self) -> PathBuf {
         self.dir.join("session.json")
     }
@@ -64,16 +71,68 @@ impl DeviceFiles {
         self.dir.join("orgs").join(format!("{org}.json"))
     }
 
-    /// Generates and stores a new signing key.
+    /// Generates and stores a new hybrid signing key.
     ///
     /// # Errors
     ///
     /// Fails when the key cannot be written.
-    pub fn create_signing_key(&self) -> Result<SigningKey> {
+    pub fn create_signing_key(&self) -> Result<HybridKey> {
         let key = SigningKey::generate(&mut OsRng);
         let text = Zeroizing::new(b64(key.as_bytes()));
         atomic_write::write(&self.signing_key_path(), text.as_bytes())?;
+        Ok(HybridKey {
+            ed25519: key,
+            ml_dsa: self.create_ml_dsa_key()?,
+        })
+    }
+
+    /// Generates and stores the ML-DSA-65 half of the signing key, which
+    /// makes a classic device hybrid.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the key cannot be written.
+    pub fn create_ml_dsa_key(&self) -> Result<MlDsaKey> {
+        let key = MlDsaKey::generate();
+        let text = Zeroizing::new(b64(key.seed().as_slice()));
+        atomic_write::write(&self.ml_dsa_key_path(), text.as_bytes())?;
         Ok(key)
+    }
+
+    /// The ML-DSA-65 half of the signing key, if the device has one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the key exists but is malformed.
+    pub fn ml_dsa_key(&self) -> Result<Option<MlDsaKey>> {
+        let path = self.ml_dsa_key_path();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let display = path.display().to_string();
+        let text = Zeroizing::new(
+            fs::read_to_string(&path)
+                .with_context(|| i18n::error_remote_signing_key_unreadable(&display))?,
+        );
+        let bytes = Zeroizing::new(unb64(text.trim()).ok().unwrap_or_default());
+        let seed: &[u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!(i18n::error_remote_signing_key_unreadable(&display)))?;
+        Ok(Some(MlDsaKey::from_seed(seed)))
+    }
+
+    /// The device's signer: hybrid once it has an ML-DSA-65 half.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a key is missing or malformed.
+    pub fn signer(&self) -> Result<Arc<dyn Signer>> {
+        let ed25519 = self.signing_key()?;
+        Ok(match self.ml_dsa_key()? {
+            Some(ml_dsa) => Arc::new(HybridKey { ed25519, ml_dsa }),
+            None => Arc::new(ed25519),
+        })
     }
 
     /// # Errors
@@ -192,7 +251,14 @@ mod tests {
         let (_temp, files) = files();
         assert!(files.signing_key().is_err());
         let key = files.create_signing_key().unwrap();
-        assert_eq!(files.signing_key().unwrap().to_bytes(), key.to_bytes());
+        assert_eq!(
+            files.signing_key().unwrap().to_bytes(),
+            key.ed25519.to_bytes()
+        );
+        assert_eq!(
+            files.signer().unwrap().ml_dsa_key(),
+            Some(key.ml_dsa.public_key())
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -13,7 +13,8 @@ import { claim, deviceRecord, enrollmentRequest, recipientOf } from "./devicekey
 import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
-import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
+import { cosign, endorsedKeys, verifyCheckpoint, verifyTrail } from "./audit.js";
+import { recordKeys } from "./device.js";
 import { checkAnchor, checkLeaf, verifyTreeHead } from "./tree.js";
 
 /** Exchanges the single-use console cookie for a session bound to the device key. */
@@ -47,7 +48,17 @@ export async function serverKey(api, store) {
   if (!pinned) {
     await store.put("server-key", key);
   }
-  return { key, info };
+  // The ML-DSA half is pinned once the pinned Ed25519 key endorsed it, and
+  // a server that drops or changes it afterwards is refused.
+  const keys = await endorsedKeys(key, info.checkpoint_endorsement);
+  const pinnedMlDsa = await store.get("server-ml-dsa-key");
+  if (pinnedMlDsa && (!keys.mlDsa || b64(pinnedMlDsa) !== b64(keys.mlDsa))) {
+    throw new ProtocolError("the server's checkpoint key differs from the pinned one");
+  }
+  if (!pinnedMlDsa && keys.mlDsa) {
+    await store.put("server-ml-dsa-key", keys.mlDsa);
+  }
+  return { key, keys, info };
 }
 
 /**
@@ -300,7 +311,10 @@ export async function verifyAudit(api, log, key, store = null) {
     events,
     serverKey: key,
     check: (seq, payload) => checkPayload(org, seq, payload, log),
-    cosigner: (device) => log.state.devices.get(device)?.record.signingKey,
+    cosigner: (device) => {
+      const record = log.state.devices.get(device)?.record;
+      return record && recordKeys(record);
+    },
   });
   const anchor = await verifyAnchor(api, { route: `/v1/orgs/${org}/audit/tree`, chain: org, key, store, events });
   return { events, ...result, ...anchor };

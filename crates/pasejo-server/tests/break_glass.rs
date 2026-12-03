@@ -529,11 +529,14 @@ async fn break_glass_reads_signed_checkpoints_of_the_server_chain() {
     let events = audit::events(&harness.state, SERVER_CHAIN, 0, 1000)
         .await
         .unwrap();
+    let keys = info
+        .checkpoint_endorsement
+        .as_ref()
+        .unwrap()
+        .verify(&info.checkpoint_key.0)
+        .unwrap();
     for entry in &listed.checkpoints {
-        let payload = entry
-            .checkpoint
-            .verify_server(&info.checkpoint_key.0)
-            .unwrap();
+        let payload = entry.checkpoint.verify_server_keys(&keys).unwrap();
         assert_eq!(payload.org, None);
         assert_eq!(payload.log_head, None);
         assert_eq!(payload.seq, entry.seq);

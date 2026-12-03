@@ -28,6 +28,8 @@ pub struct NewCheckpoint {
     pub seq: u64,
     pub payload: Vec<u8>,
     pub signature: [u8; 64],
+    /// The ML-DSA-65 half of a hybrid server signature.
+    pub ml_dsa_signature: Option<Vec<u8>>,
     pub time: Millis,
 }
 

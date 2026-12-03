@@ -4,8 +4,10 @@
 //! Running the pending actions the server computes.
 
 use pasejo_protocol::api::Action;
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::log::{Approval, Body, OrgLog, RoleChange, StoreRoleChange};
 
+use crate::audit::server_keys_for;
 use crate::error::{Error, Result, Unavailable};
 use crate::store::Changes;
 use crate::transport::Client;
@@ -32,7 +34,7 @@ impl Client {
         &self,
         log: &mut OrgLog,
         identities: &[Box<dyn age::Identity>],
-        server_key: &[u8; 32],
+        server_key: &PublicKeys,
     ) -> Result<Vec<Outcome>> {
         self.run_actions_where(log, identities, server_key, |_| true)
     }
@@ -46,7 +48,7 @@ impl Client {
         &self,
         log: &mut OrgLog,
         identities: &[Box<dyn age::Identity>],
-        server_key: &[u8; 32],
+        server_key: &PublicKeys,
         wanted: impl Fn(&Action) -> bool,
     ) -> Result<Vec<Outcome>> {
         let org = log.state().org;
@@ -72,7 +74,7 @@ impl Client {
         log: &mut OrgLog,
         action: &Action,
         identities: &[Box<dyn age::Identity>],
-        server_key: &[u8; 32],
+        server_key: &PublicKeys,
     ) -> Result<Option<String>> {
         match action {
             Action::ApproveDevice { enrollment } => {
@@ -197,7 +199,12 @@ impl Client {
 
     /// Co-signs checkpoint `seq` when the server signed it and its log head
     /// is part of `log`.
-    fn cosign_due(&self, log: &OrgLog, seq: u64, server_key: &[u8; 32]) -> Result<Option<String>> {
+    fn cosign_due(
+        &self,
+        log: &OrgLog,
+        seq: u64,
+        server_key: &PublicKeys,
+    ) -> Result<Option<String>> {
         let org = log.state().org;
         let entry = self
             .checkpoints(org, seq.saturating_sub(1))?
@@ -206,7 +213,7 @@ impl Client {
             .ok_or_else(|| Error::from(Unavailable::CheckpointGone(seq)))?;
         let payload = entry
             .checkpoint
-            .verify_server(server_key)
+            .verify_server_keys(&server_keys_for(&entry.checkpoint, server_key))
             .map_err(|_| Error::verification("the checkpoint is not signed by the server"))?;
         if payload
             .log_head

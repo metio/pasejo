@@ -31,6 +31,14 @@ const PK_X = CT_X + SHARE_LEN;
 const SS = PK_X + SHARE_LEN;
 const BUFFER_LEN = SS + SHARE_LEN;
 
+// The layout of the module's verification buffer.
+export const MLDSA_PUBLIC_LEN = 1952;
+export const MLDSA_SIGNATURE_LEN = 3309;
+const MLDSA_MESSAGE_LEN = 32 + 30 + 1 + 255 + 64;
+const VERIFY_SIGNATURE = MLDSA_PUBLIC_LEN;
+const VERIFY_MESSAGE = VERIFY_SIGNATURE + MLDSA_SIGNATURE_LEN;
+const VERIFY_BUFFER_LEN = VERIFY_MESSAGE + MLDSA_MESSAGE_LEN;
+
 export class XWingError extends Error {}
 
 let module = null;
@@ -42,7 +50,7 @@ async function instantiate(source) {
       ? await WebAssembly.instantiateStreaming(resolved)
       : await WebAssembly.instantiate(resolved);
   const exports = instance.exports;
-  if (exports.buffer_len() !== BUFFER_LEN) {
+  if (exports.buffer_len() !== BUFFER_LEN || exports.verify_buffer_len() !== VERIFY_BUFFER_LEN) {
     throw new XWingError("xwing.wasm has an unexpected buffer layout");
   }
   return exports;
@@ -81,6 +89,27 @@ async function run(name, inputs, output, length) {
   } finally {
     wasm.wipe();
   }
+}
+
+/**
+ * Whether the ML-DSA-65 `signature` by `key` covers the message
+ * representative `message`, with the context string of RFC 10073's
+ * id-MLDSA65-Ed25519-SHA512.
+ */
+export async function verifyMlDsa(key, message, signature) {
+  if (
+    key.length !== MLDSA_PUBLIC_LEN ||
+    signature.length !== MLDSA_SIGNATURE_LEN ||
+    message.length > MLDSA_MESSAGE_LEN
+  ) {
+    return false;
+  }
+  const wasm = await exports();
+  const buffer = new Uint8Array(wasm.memory.buffer, wasm.verify_buffer(), VERIFY_BUFFER_LEN);
+  buffer.set(key, 0);
+  buffer.set(signature, VERIFY_SIGNATURE);
+  buffer.set(message, VERIFY_MESSAGE);
+  return wasm.verify_ml_dsa(message.length) === 0;
 }
 
 function checkSeed(seed) {

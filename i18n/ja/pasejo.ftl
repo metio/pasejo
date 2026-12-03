@@ -635,3 +635,7 @@ transfer-one-time-password-moved = ワンタイムパスワード '{ $source_pat
 transfer-target-readers = ストア '{ $target_store }' にはストア '{ $source_store }' とは異なる読者がいます: { $readers }
 error-transfer-same-store-file = ストア '{ $source_store }' と '{ $target_store }' は同じファイル '{ $path }' を使用しています。1 つのストア内でコピーするには --to-store を省略してください。
 error-transfer-source-kept = '{ $target_path }' をストア '{ $target_store }' に書き込みましたが、ストア '{ $source_store }' から '{ $source_path }' を削除できませんでした。エントリは両方のストアに存在します。
+error-remote-anchor-mismatch = 組織 { $org } のメンバーログに、ハイブリッド署名の要求を開始したときに固定したエントリがありません。サーバーが別の組織を表示している可能性があります。続行する前に管理者に確認してください。
+error-remote-classic-devices = 次のデバイスはまだ Ed25519 のみで署名しています: { $devices }。先にそれぞれで `pasejo org upgrade-key` を実行するか、失効させてください。
+remote-anchor-pinned = 組織 { $name } はハイブリッド署名を要求するようになりました。その開始エントリを固定しました。
+remote-device-key-upgraded = このデバイスは Ed25519 と ML-DSA-65 で署名するようになりました。新しいフィンガープリントは { $fingerprint } です。

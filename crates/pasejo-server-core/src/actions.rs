@@ -112,7 +112,9 @@ pub fn pending(inputs: PendingInputs<'_>) -> Vec<Action> {
     } = inputs;
     let mut actions: Vec<Action> = enrollments
         .into_iter()
-        .map(|enrollment| Action::ApproveDevice { enrollment })
+        .map(|enrollment| Action::ApproveDevice {
+            enrollment: Box::new(enrollment),
+        })
         .collect();
     actions.extend(joiners.into_iter().map(|joiner| Action::JoinMember {
         user: joiner.user,

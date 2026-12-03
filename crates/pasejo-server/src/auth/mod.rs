@@ -16,6 +16,7 @@ use axum::extract::{FromRequest, Request};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::log::{OrgLog, Role};
 use pasejo_protocol::request::{
     NONCE_HEADER, PROOF_HEADER, Received, TIMESTAMP_HEADER, check, token_from_header,
@@ -32,7 +33,7 @@ use serde::de::DeserializeOwned;
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
 
-/// Creates a session bound to `signing_key` and returns its token. The
+/// Creates a session bound to `keys` and returns its token. The
 /// session lasts `lifetime`, and never past `ends_by`.
 ///
 /// # Errors
@@ -41,7 +42,7 @@ use crate::state::{AppState, RequestCtx};
 pub async fn create_session(
     state: &AppState,
     user: Option<Id>,
-    signing_key: &Fixed<32>,
+    keys: &PublicKeys,
     kind: SessionKind,
     lifetime: Millis,
     ends_by: Option<Millis>,
@@ -54,7 +55,8 @@ pub async fn create_session(
         .insert_session(NewSession {
             token_hash: &sha256(token.as_bytes()),
             user,
-            signing_key,
+            signing_key: &keys.ed25519,
+            ml_dsa_key: keys.ml_dsa.as_ref().map(|key| key.0.as_slice()),
             kind,
             created: now,
             expires,
@@ -206,7 +208,7 @@ impl FromRequest<AppState> for Authed {
                 body: &body,
                 token: &token,
             },
-            &session.signing_key,
+            &session.keys(),
             now,
         )
         .map_err(|error| ApiError::new(ErrorCode::InvalidProof, error.to_string()))?;
@@ -278,7 +280,7 @@ impl OrgAccess {
             user.and_then(|user| {
                 log.state()
                     .devices_of(user)
-                    .find(|device| device.signing_key == authed.session.signing_key)
+                    .find(|device| authed.session.speaks_for(device))
                     .filter(|device| device.is_paper() == paper)
                     .cloned()
             })

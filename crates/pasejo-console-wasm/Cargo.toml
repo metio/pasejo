@@ -3,7 +3,7 @@
 
 [package]
 name = "pasejo-console-wasm"
-description = "The ML-KEM-768 half of the browser console's X-Wing device key, compiled to WebAssembly"
+description = "The ML-KEM-768 half of the browser console's X-Wing device key and ML-DSA-65 verification, compiled to WebAssembly"
 # A fixed version: the committed module must not change when a release sets
 # the workspace version.
 version = "0.0.0"
@@ -18,10 +18,12 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false, features = ["zeroize"] }
 sha3 = { version = "0.12.0", default-features = false }
 zeroize = { version = "1.8.2", default-features = false }
 
 [dev-dependencies]
+pasejo-protocol = { path = "../pasejo-protocol" }
 hpke = { version = "0.15.2", default-features = false, features = ["aes", "alloc", "getrandom", "mlkem", "x25519"] }
 x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }

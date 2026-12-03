@@ -39,6 +39,7 @@ impl Dev {
         };
         Self {
             record: DeviceRecord {
+                ml_dsa_key: None,
                 id: Id::random(),
                 user,
                 kind,

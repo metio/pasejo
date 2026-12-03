@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod device;
 pub mod encoding;
 pub mod envelope;
+pub mod hybrid;
 pub mod log;
 pub mod padding;
 pub mod passkey;

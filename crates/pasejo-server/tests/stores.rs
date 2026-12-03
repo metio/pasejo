@@ -748,6 +748,7 @@ async fn names_only_devices_read_the_index_but_never_secrets() {
     let (private, public) = hpke_keypair();
     let browser = Member {
         record: DeviceRecord {
+            ml_dsa_key: None,
             id: Id::random(),
             user: alice.user(),
             kind: DeviceKind::Hpke,

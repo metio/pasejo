@@ -1336,6 +1336,7 @@ mod tests {
     fn a_device_that_declared_nothing_counts_by_its_kind() {
         use crate::device::DeviceKind;
         let record = |kind, protection| DeviceRecord {
+            ml_dsa_key: None,
             id: Id([1; 16]),
             user: Id([2; 16]),
             kind,

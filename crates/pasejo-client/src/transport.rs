@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pasejo_protocol::api::{ClientKind, ErrorBody, user_agent};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, try_prove};
 use pasejo_protocol::{Id, Millis};
@@ -61,6 +61,7 @@ impl DeviceIdentity {
             kind: self.kind,
             recipient: self.recipient.clone(),
             signing_key: Fixed(self.signer.verifying_key()),
+            ml_dsa_key: self.signer.ml_dsa_key().map(Bytes),
             label: self.label.clone(),
             protection: self.protection,
             attestation: self.attestation.clone(),
@@ -74,7 +75,24 @@ impl DeviceIdentity {
             self.kind,
             &self.recipient,
             &self.signer.verifying_key(),
+            self.signer.ml_dsa_key().as_deref(),
         )
+    }
+}
+
+/// The Ed25519 half of a device key alone.
+struct ClassicHalf<'a>(&'a dyn Signer);
+
+impl Signer for ClassicHalf<'_> {
+    fn verifying_key(&self) -> [u8; 32] {
+        self.0.verifying_key()
+    }
+
+    fn sign_message(
+        &self,
+        message: &[u8],
+    ) -> std::result::Result<[u8; 64], pasejo_protocol::Error> {
+        self.0.sign_message(message)
     }
 }
 
@@ -259,9 +277,23 @@ impl Client {
         authenticated: bool,
         limit: u64,
     ) -> Result<(u16, Vec<u8>)> {
+        let signer = authenticated.then_some(&*self.device.signer);
+        self.send_signed(method, path, body, signer, limit)
+    }
+
+    /// Sends a request with a proof by `signer`, if any, and accepts answers
+    /// up to `limit` bytes.
+    fn send_signed(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        signer: Option<&dyn Signer>,
+        limit: u64,
+    ) -> Result<(u16, Vec<u8>)> {
         let url = format!("{}{path}", self.base);
         let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
-        if authenticated {
+        if let Some(signer) = signer {
             let session = self.session.as_ref().ok_or(Error::NoSession)?;
             let proof = try_prove(
                 method,
@@ -269,7 +301,7 @@ impl Client {
                 self.now(),
                 body.as_deref().unwrap_or_default(),
                 &session.token,
-                &*self.device.signer,
+                signer,
             )?;
             headers.push(("authorization", proof.authorization));
             headers.push((TIMESTAMP_HEADER, proof.timestamp));
@@ -380,6 +412,29 @@ impl Client {
     ) -> Result<()> {
         let body = body.map(Self::encode).transpose()?;
         let (status, bytes) = self.send(method, path, body, true)?;
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(api_error(status, &bytes))
+        }
+    }
+
+    /// A `POST` whose proof carries only the Ed25519 half of the device key,
+    /// for a session that does not know the ML-DSA half yet.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses.
+    pub fn call_empty_with_classic_proof<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
+        let classic = ClassicHalf(&*self.device.signer);
+        let (status, bytes) =
+            self.send_signed(
+            "POST",
+            path,
+            Some(Self::encode(body)?),
+            Some(&classic),
+            ANSWER_LIMIT,
+        )?;
         if (200..300).contains(&status) {
             Ok(())
         } else {

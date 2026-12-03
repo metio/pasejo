@@ -717,6 +717,7 @@ async fn two_admin_changes_go_through_proposals() {
     assert_eq!(listed.proposals, vec![proposal.clone()]);
     // Alice cannot co-sign her own proposal into acceptance.
     let own = Signature {
+        ml_dsa: None,
         device: alice.record.id,
         signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &alice.client.key)),
     };
@@ -730,6 +731,7 @@ async fn two_admin_changes_go_through_proposals() {
         .expect(StatusCode::BAD_REQUEST, "rejected");
     // A signature by another key under bob's device is refused.
     let forged = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &carol.client.key)),
     };
@@ -741,6 +743,7 @@ async fn two_admin_changes_go_through_proposals() {
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
     let cosignature = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &bob.client.key)),
     };
@@ -830,6 +833,7 @@ async fn a_proposal_goes_stale_when_the_log_moves_on() {
         .await
         .ok::<Appended>();
     let cosignature = Signature {
+        ml_dsa: None,
         device: bob.record.id,
         signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &bob.client.key)),
     };

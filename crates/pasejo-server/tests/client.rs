@@ -57,10 +57,18 @@ fn clock(harness: &Harness) -> Clock {
 }
 
 fn unsigned(harness: &Harness, label: &str) -> Device {
+    unsigned_with(harness, label, Arc::new(SigningKey::generate(&mut OsRng)))
+}
+
+fn unsigned_with(
+    harness: &Harness,
+    label: &str,
+    signer: Arc<dyn pasejo_protocol::envelope::Signer>,
+) -> Device {
     let identity = age::x25519::Identity::generate();
     let device = DeviceIdentity {
         id: Id::random(),
-        signer: std::sync::Arc::new(SigningKey::generate(&mut OsRng)),
+        signer,
         kind: DeviceKind::Age,
         recipient: identity.to_public().to_string(),
         label: label.into(),
@@ -94,7 +102,10 @@ async fn approve_in_browser(harness: &Harness, verification: &str, subject: &str
 }
 
 async fn signed_in(harness: &Harness, subject: &str) -> Device {
-    let mut device = unsigned(harness, "laptop");
+    sign_in(harness, subject, unsigned(harness, "laptop")).await
+}
+
+async fn sign_in(harness: &Harness, subject: &str, mut device: Device) -> Device {
     let authorization = sync(|| device.client.start_login()).unwrap();
     approve_in_browser(harness, &authorization.verification_uri_complete, subject).await;
     match sync(|| device.client.poll_login(&authorization)).unwrap() {
@@ -163,7 +174,13 @@ async fn signing_in_waits_for_approval_and_ends_on_logout() {
     assert!(info.oidc && info.break_glass);
     assert_eq!(
         info.checkpoint_key.0,
-        harness.state.keys.checkpoint.verifying_key().to_bytes()
+        harness
+            .state
+            .keys
+            .checkpoint
+            .ed25519
+            .verifying_key()
+            .to_bytes()
     );
     let authorization = sync(|| device.client.start_login()).unwrap();
     assert!(matches!(
@@ -246,6 +263,87 @@ async fn machines_sign_in_with_workload_tokens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_classic_organization_moves_to_hybrid_signatures() {
+    use pasejo_protocol::envelope::HybridKey;
+    use pasejo_protocol::hybrid::MlDsaKey;
+    use pasejo_protocol::log::Rejection;
+
+    let harness = Harness::start().await;
+    let key = SigningKey::generate(&mut OsRng);
+    let classic = unsigned_with(&harness, "laptop", Arc::new(key.clone()));
+    let mut alice = sign_in(&harness, "alice", classic).await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    assert!(log.anchor().is_none());
+    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "s")).unwrap();
+    let mut changes = Changes::default();
+    changes.secrets.insert("a".into(), Some("1".into()));
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+
+    // The device gains an ML-DSA key: the session takes it on through a
+    // claim with a classic proof, then the device records it in the log.
+    let ml_dsa = MlDsaKey::generate();
+    let ml_dsa_key = ml_dsa.public_key();
+    alice.client.device.signer = Arc::new(HybridKey {
+        ed25519: key,
+        ml_dsa,
+    });
+    sync(|| alice.client.upgrade_session()).unwrap();
+    assert!(sync(|| alice.client.upgrade_session()).is_err());
+    sync(|| {
+        alice.client.append_fresh(
+            &mut log,
+            Body::DeviceSigning {
+                device: alice.client.device.id,
+                ml_dsa_key: pasejo_protocol::encoding::Bytes(ml_dsa_key),
+            },
+        )
+    })
+    .unwrap();
+    sync(|| alice.client.append_fresh(&mut log, Body::OrgHybrid {})).unwrap();
+    let (seq, anchor) = log.anchor().unwrap();
+    let mut changes = Changes::default();
+    changes.secrets.insert("b".into(), Some("2".into()));
+    sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+
+    // A hybrid device joins and sees the same anchor; a classic one cannot
+    // be added any more.
+    let bob = sign_in(
+        &harness,
+        "bob",
+        unsigned_with(&harness, "laptop", Arc::new(HybridKey::generate())),
+    )
+    .await;
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
+    let fetched = sync(|| bob.client.fetch_log(org, None, None)).unwrap();
+    fetched.check_pin(seq, &anchor).unwrap();
+    assert_eq!(fetched.fingerprint_hash(), anchor);
+
+    let carol = signed_in(&harness, "carol").await;
+    sync(|| carol.client.enroll(org)).unwrap();
+    let enrollment = sync(|| alice.client.enrollments(org))
+        .unwrap()
+        .into_iter()
+        .find(|enrollment| enrollment.device.id == carol.client.device.id)
+        .unwrap();
+    let refused = sync(|| {
+        alice.client.append_fresh(
+            &mut log,
+            Body::DeviceAdd {
+                device: enrollment.device,
+            },
+        )
+    })
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains(&Rejection::ClassicSignature.to_string()),
+        "{refused}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_store_round_trips_between_two_members() {
     let harness = Harness::start().await;
     let alice = signed_in(&harness, "alice").await;
@@ -285,9 +383,11 @@ async fn a_store_round_trips_between_two_members() {
     let pending = sync(|| alice.client.actions(org)).unwrap();
     assert!(pending.iter().any(|action| matches!(action, Action::WrapKeys { devices, .. } if devices.contains(&bob.client.device.id))));
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(
@@ -563,9 +663,11 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
     })
     .unwrap();
     sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     let bob_log = sync(|| bob.client.fetch_log(org, None, None)).unwrap();
@@ -593,9 +695,11 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
     })
     .unwrap();
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(
@@ -663,9 +767,11 @@ async fn automatic_approval_admits_members_devices_only() {
     sync(|| bob.client.enroll(org)).unwrap();
     sync(|| carol.client.enroll(org)).unwrap();
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(log.state().active_device(bob.client.device.id).is_some());
@@ -698,9 +804,11 @@ async fn automatic_approval_admits_members_devices_only() {
     .unwrap();
     sync(|| dave.client.enroll(manual)).unwrap();
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut manual_log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut manual_log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     let reason = outcomes
@@ -853,9 +961,11 @@ async fn reviews_and_their_revocations_run_through_actions() {
     .unwrap();
     assert_eq!(sync(|| carol.client.reviews(org)).unwrap().len(), 1);
     sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(
@@ -879,13 +989,22 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
     let mut changes = Changes::default();
     changes.secrets.insert("a".into(), Some("1".into()));
     sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
-    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let key = harness.state.keys.checkpoint.public();
     let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     assert!(
         verified.events > 5 && verified.checkpoints >= 2,
         "{verified:?}"
     );
-    assert!(sync(|| alice.client.verify_audit(org, &[1; 32], None, None, None)).is_err());
+    assert!(
+        sync(|| alice.client.verify_audit(
+            org,
+            &pasejo_protocol::envelope::PublicKeys::classic([1; 32]),
+            None,
+            None,
+            None,
+        ))
+        .is_err()
+    );
 
     // Co-signing covers every checkpoint once.
     // Co-signing records events, which may produce further checkpoints;
@@ -1269,9 +1388,11 @@ async fn shared() -> Shared {
     })
     .unwrap();
     sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     Shared {
@@ -1499,9 +1620,11 @@ async fn a_names_only_device_reads_names_but_not_values() {
     let auditor = signed_in(&s.harness, "audrey").await;
     sync(|| join(&s.alice, &mut s.log, &auditor, RoleChange::Auditor));
     sync(|| {
-        s.alice
-            .client
-            .run_actions(&mut s.log, &s.alice.identities(), &[0; 32])
+        s.alice.client.run_actions(
+            &mut s.log,
+            &s.alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     let log = sync(|| auditor.client.fetch_log(s.org, None, None)).unwrap();
@@ -1559,9 +1682,11 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
     })
     .unwrap();
     sync(|| {
-        s.alice
-            .client
-            .run_actions(&mut s.log, &s.alice.identities(), &[0; 32])
+        s.alice.client.run_actions(
+            &mut s.log,
+            &s.alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
 
@@ -1573,9 +1698,11 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
     sync(|| s.alice.client.commit(&s.log, &ring, &view, &changes)).unwrap();
     let (_, empty) = sync(|| s.alice.client.create_store(&mut s.log, "empty")).unwrap();
     sync(|| {
-        s.alice
-            .client
-            .run_actions(&mut s.log, &s.alice.identities(), &[0; 32])
+        s.alice.client.run_actions(
+            &mut s.log,
+            &s.alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
 
@@ -1649,9 +1776,11 @@ async fn a_recovery_export_with_a_withheld_object_is_detected() {
     })
     .unwrap();
     sync(|| {
-        s.alice
-            .client
-            .run_actions(&mut s.log, &s.alice.identities(), &[0; 32])
+        s.alice.client.run_actions(
+            &mut s.log,
+            &s.alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     let mut export = sync(|| s.alice.client.recovery_export(s.org)).unwrap();
@@ -1827,9 +1956,11 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
     })
     .unwrap();
     sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(sync(|| bob.client.keys(&log, store, &bob.identities())).is_ok());
@@ -1861,9 +1992,11 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
     }
 
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     assert!(

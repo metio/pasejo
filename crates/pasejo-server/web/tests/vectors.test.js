@@ -18,7 +18,8 @@ import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwin
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
 import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
-import { eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
+import { endorsedKeys, eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
+import { recordKeys } from "../js/device.js";
 import { proofMessage } from "../js/request.js";
 import { checkAnchor, leafHash, prove, root, verifyInclusion } from "../js/tree.js";
 import { vectors, publicKey, signingKey } from "./helpers.js";
@@ -322,6 +323,35 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
+});
+
+describe("hybrid signatures", () => {
+  const vector = vectors.hybrid;
+
+  test("a hybrid genesis verifies and anchors the organization", async () => {
+    const log = await OrgLog.genesis(parseEnvelope(vector.genesis));
+    assert.deepEqual(log.anchor, vector.anchor);
+    assert.equal(log.fingerprintHash, vector.anchor.hash);
+    await assert.rejects(OrgLog.genesis(parseEnvelope(vector.stripped)), { code: "BadSignature" });
+    assert.deepEqual(envelopeJson(parseEnvelope(vector.genesis)), vector.genesis);
+  });
+
+  test("a hybrid device's fingerprint covers its ML-DSA key", async () => {
+    const record = parseRecord(vector.device);
+    assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey, record.mlDsaKey), vector.fingerprint);
+  });
+
+  test("a hybrid checkpoint verifies under the endorsed keys only", async () => {
+    const serverKey = unb64(vector.server_key);
+    const keys = await endorsedKeys(serverKey, vector.endorsement);
+    await verifyCheckpoint(vector.checkpoint, keys);
+    await assert.rejects(verifyCheckpoint({ ...vector.checkpoint, server_ml_dsa: undefined }, keys));
+    const record = parseRecord(vector.device);
+    assert.equal(await verifyCosignature(vector.checkpoint, record.id, recordKeys(record)), true);
+    assert.equal(await verifyCosignature(vector.checkpoint, record.id, record.signingKey), false);
+    const forged = { ...vector.endorsement, ml_dsa_key: vector.device.ml_dsa_key };
+    await assert.rejects(endorsedKeys(serverKey, forged));
+  });
 });
 
 describe("policies", () => {

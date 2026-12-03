@@ -257,7 +257,7 @@ pub async fn cosign(
         &org.to_string(),
         seq,
         request.signature,
-        &device.signing_key.0,
+        &device.keys(),
     )
     .await?;
     audit::record(

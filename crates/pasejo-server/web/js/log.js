@@ -7,19 +7,21 @@
 // crates/pasejo-protocol/vectors/console.json pin that.
 
 import { b64, fromUtf8, isId, sha256, unb64 } from "./encoding.js";
-import { Context, verify, verifyBy } from "./envelope.js";
+import { Context, verifyBy, verifyWith } from "./envelope.js";
 import {
   blank,
   byteLength,
   parseAttestation,
   parseRecord,
   postQuantum,
+  recordKeys,
   recoveryId,
   validName,
   validRecipient,
   validRecord,
 } from "./device.js";
 import { isOnCurve } from "./curve.js";
+import { MLDSA_PUBLIC_LEN } from "./xwing.js";
 
 export class Rejection extends Error {
   constructor(code, detail = "") {
@@ -220,6 +222,8 @@ const BODIES = {
   }),
   "device.add": (body) => ({ device: record(body.device) }),
   "device.revoke": (body) => ({ device: id(body.device) }),
+  "device.signing": (body) => ({ device: id(body.device), ml_dsa_key: unb64(string(body.ml_dsa_key)) }),
+  "org.hybrid": () => ({}),
   "device.keys": (body) => ({
     device: id(body.device),
     recipient: string(body.recipient),
@@ -287,6 +291,7 @@ function recordJson(device) {
     kind: device.kind,
     recipient: device.recipient,
     signing_key: b64(device.signingKey),
+    ...(device.mlDsaKey === undefined ? {} : { ml_dsa_key: b64(device.mlDsaKey) }),
     label: device.label,
     ...(device.protection === undefined ? {} : { protection: device.protection }),
     ...(device.attestation === undefined ? {} : { attestation: device.attestation }),
@@ -561,6 +566,9 @@ function apply(state, entry, signers, recovery) {
       if (!validRecord(device) || !isOnCurve(device.signingKey)) {
         throw new Rejection("InvalidDevice");
       }
+      if (state.hybridSince !== null && !device.mlDsaKey) {
+        throw new Rejection("ClassicSignature");
+      }
       if (!mayReceive(state, device)) {
         throw new Rejection("ClassicRecipient");
       }
@@ -574,6 +582,30 @@ function apply(state, entry, signers, recovery) {
       }
       state.used.add(device.id);
       state.devices.set(device.id, { record: device, active: true, keysSeq: null });
+      break;
+    }
+    case "org.hybrid":
+      requireAdmin(state, author, "require hybrid signatures");
+      if (state.settings.two_admin) {
+        requireTwo(signers, isAdmin);
+      }
+      if (state.hybridSince !== null) {
+        throw new Rejection("AlreadyHybrid");
+      }
+      state.hybridSince = entry.seq;
+      break;
+    case "device.signing": {
+      const target = activeDevice(state, body.device);
+      if (!target) {
+        throw new Rejection("UnknownDevice");
+      }
+      if (entry.author !== body.device) {
+        throw new Rejection("Unauthorized", "add the signing key of another device");
+      }
+      if (target.mlDsaKey || state.hybridSince !== null || body.ml_dsa_key.length !== MLDSA_PUBLIC_LEN) {
+        throw new Rejection("InvalidDevice");
+      }
+      target.mlDsaKey = body.ml_dsa_key;
       break;
     }
     case "device.revoke": {
@@ -748,10 +780,12 @@ function apply(state, entry, signers, recovery) {
   }
 }
 
-async function checkSignatures(state, envelope, author) {
+async function checkSignatures(state, envelope, entry) {
+  const author = entry.author;
   if (envelope.signatures[0]?.device !== author) {
     throw new Rejection("AuthorNotFirstSigner");
   }
+  const hybridOnly = state.hybridSince !== null || entry.kind === "org.hybrid";
   const seen = new Set();
   const signers = [];
   for (const signature of envelope.signatures) {
@@ -763,7 +797,13 @@ async function checkSignatures(state, envelope, author) {
     if (!device) {
       throw new Rejection("InactiveSigner");
     }
-    if (!(await verify(Context.LogEntry, envelope.payload, device.signingKey, signature.signature))) {
+    // A device adding its ML-DSA key proves possession of it.
+    const proving = entry.kind === "device.signing" && entry.body.device === signature.device && !device.mlDsaKey;
+    const keys = proving ? { ed25519: device.signingKey, mlDsa: entry.body.ml_dsa_key } : recordKeys(device);
+    if (hybridOnly && !keys.mlDsa) {
+      throw new Rejection("ClassicSignature");
+    }
+    if (!(await verifyWith(Context.LogEntry, envelope.payload, keys, signature.signature, signature.mlDsa))) {
       throw new Rejection("BadSignature");
     }
     signers.push([signature.device, device.user]);
@@ -820,6 +860,7 @@ function genesisState(entry, hash) {
     stores: new Map(),
     policy: new Map(),
     used: new Set([device.id]),
+    hybridSince: device.mlDsaKey === undefined ? null : 0,
     nextSeq: 1,
     head: hash,
     lastTime: entry.time,
@@ -873,7 +914,8 @@ export class OrgLog {
     if (envelope.signatures.length !== 1 || envelope.signatures[0].device !== device.id) {
       throw new Rejection("AuthorNotFirstSigner");
     }
-    if (!(await verify(Context.LogEntry, envelope.payload, device.signingKey, envelope.signatures[0].signature))) {
+    const signature = envelope.signatures[0];
+    if (!(await verifyWith(Context.LogEntry, envelope.payload, recordKeys(device), signature.signature, signature.mlDsa))) {
       throw new Rejection("BadSignature");
     }
     const hash = b64(await sha256(envelope.payload));
@@ -934,6 +976,20 @@ export class OrgLog {
 
   get genesisHash() {
     return this.#hashes[0];
+  }
+
+  /**
+   * The entry from which the organization requires hybrid signatures, as
+   * {seq, hash}, or null while it accepts classic ones.
+   */
+  get anchor() {
+    const seq = this.#state.hybridSince;
+    return seq === null ? null : { seq, hash: this.#hashes[seq] };
+  }
+
+  /** The hash joining members compare: the anchor's, else the genesis'. */
+  get fingerprintHash() {
+    return this.anchor?.hash ?? this.genesisHash;
   }
 
   /**
@@ -1006,7 +1062,7 @@ export class OrgLog {
     if (entry.time < state.lastTime) {
       throw new Rejection("TimeWentBackwards");
     }
-    const signers = await checkSignatures(state, envelope, entry.author);
+    const signers = await checkSignatures(state, envelope, entry);
     if (entry.kind === "org.policy") {
       checkPolicyPatch(entry.body, envelope.payload.length);
     }
@@ -1052,7 +1108,10 @@ export class OrgLog {
     if (!device) {
       throw new ProtocolError("index author is not an active device");
     }
-    if (!(await verifyBy(envelope, Context.Index, author, device.signingKey))) {
+    if (state.hybridSince !== null && !device.mlDsaKey) {
+      throw new ProtocolError("index author signs with Ed25519 alone");
+    }
+    if (!(await verifyBy(envelope, Context.Index, author, recordKeys(device)))) {
       throw new ProtocolError("signature");
     }
     const role = storeRole(state, payload.store, device.user, payload.time);

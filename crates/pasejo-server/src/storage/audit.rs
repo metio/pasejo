@@ -4,7 +4,7 @@
 //! The sqlx backend of [`AuditStorage`].
 
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::encoding::{Bytes, Fixed, b64};
 use pasejo_protocol::envelope::Signature;
 use pasejo_protocol::tree::{TreeHead, TreeLeaf};
 use pasejo_protocol::{Hash, Millis};
@@ -55,12 +55,13 @@ impl Db {
         chain: &str,
         checkpoint: NewCheckpoint,
     ) -> StorageResult<()> {
-        sqlx::query(self.sql("INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time) VALUES ($1, $2, $3, $4, '[]', $5)"))
+        sqlx::query(self.sql("INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time, ml_dsa_signature) VALUES ($1, $2, $3, $4, '[]', $5, $6)"))
             .bind(chain.to_owned())
             .bind(to_i64(checkpoint.seq))
             .bind(checkpoint.payload)
             .bind(checkpoint.signature.to_vec())
             .bind(to_i64(checkpoint.time))
+            .bind(checkpoint.ml_dsa_signature.as_deref().map(b64))
             .execute(&mut **transaction)
             .await?;
         sqlx::query(self.sql(
@@ -195,7 +196,7 @@ impl AuditStorage for Db {
     }
 
     async fn checkpoints(&self, chain: &str, since: u64) -> StorageResult<Vec<(u64, Checkpoint)>> {
-        let rows = sqlx::query(self.sql("SELECT seq, payload, signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq"))
+        let rows = sqlx::query(self.sql("SELECT seq, payload, signature, ml_dsa_signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq"))
             .bind(chain.to_owned())
             .bind(to_i64(since))
             .fetch_all(self.pool())
@@ -213,6 +214,7 @@ impl AuditStorage for Db {
                             .try_into()
                             .map_err(|_| anyhow::anyhow!("malformed checkpoint signature"))?,
                     ),
+                    server_ml_dsa: db::optional_b64(row, "ml_dsa_signature")?,
                     cosignatures: serde_json::from_str(&cosignatures)
                         .map_err(anyhow::Error::from)?,
                 },

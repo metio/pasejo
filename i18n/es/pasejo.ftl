@@ -635,3 +635,7 @@ transfer-one-time-password-moved = Contraseña de un solo uso '{ $source_path }'
 transfer-target-readers = El almacén '{ $target_store }' tiene otros lectores que el almacén '{ $source_store }': { $readers }
 error-transfer-same-store-file = Los almacenes '{ $source_store }' y '{ $target_store }' usan el mismo archivo '{ $path }'. Copie dentro de un almacén omitiendo --to-store.
 error-transfer-source-kept = Se escribió '{ $target_path }' en el almacén '{ $target_store }', pero no se pudo eliminar '{ $source_path }' del almacén '{ $source_store }': la entrada existe ahora en ambos almacenes.
+error-remote-anchor-mismatch = El registro de miembros de la organización { $org } no contiene la entrada fijada cuando empezó a exigir firmas híbridas. Puede que el servidor muestre otra organización; consulte a un administrador antes de continuar.
+error-remote-classic-devices = Estos dispositivos aún firman solo con Ed25519: { $devices }. Ejecute primero `pasejo org upgrade-key` en cada uno o revóquelos.
+remote-anchor-pinned = La organización { $name } ahora exige firmas híbridas; se fijó la entrada a partir de la cual lo hace.
+remote-device-key-upgraded = Este dispositivo ahora firma con Ed25519 y ML-DSA-65. Su nueva huella es { $fingerprint }.
