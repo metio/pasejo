@@ -32,6 +32,9 @@ pub fn read_encrypted(path: &Path) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use age::x25519;
     use assert_fs::TempDir;
 

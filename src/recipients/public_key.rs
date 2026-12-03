@@ -109,6 +109,7 @@ fn split_keys_body(body: &str) -> anyhow::Result<Vec<(String, String)>> {
 /// RSA moduli outside age's bounds) from the rest and returns their key
 /// types. Lines age rejects as malformed stay in the first list so they
 /// surface as an encryption error instead of being dropped.
+#[allow(deprecated)] // SSH keys stay recipients.
 fn partition_encryptable(keys: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<String>) {
     let mut encryptable = vec![];
     let mut unsupported_key_types = vec![];

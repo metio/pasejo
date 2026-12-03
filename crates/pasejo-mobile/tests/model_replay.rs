@@ -11,6 +11,9 @@
 //! witness, and `PASEJO_MODEL_TRACES` names another directory to replay
 //! instead, such as fresh random runs.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -24,10 +24,10 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-age = { version = "0.12.0", default-features = false }
-age-core = { version = "0.12.0" }
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
+age-core = { version = "0.13.0" }
 base64 = { version = "0.22.1" }
-bech32 = { version = "0.11.1" }
+bech32 = { version = "0.12.0" }
 chacha20poly1305 = { version = "0.10.1" }
 ed25519-dalek = { version = "2.2.0" }
 hkdf = { version = "0.12.4" }

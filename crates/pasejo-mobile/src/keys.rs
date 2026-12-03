@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use age_core::format::{FILE_KEY_BYTES, FileKey, Stanza};
 use age_core::primitives::{aead_decrypt, hkdf};
+use age_core::secrecy::ExposeSecret;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
@@ -181,9 +182,8 @@ impl age::Identity for AgreementIdentity {
         aead_decrypt(&key, FILE_KEY_BYTES, &stanza.body)
             .ok()
             .map(|plain| {
-                let plain = Zeroizing::new(plain);
                 Ok(FileKey::init_with_mut(|file_key| {
-                    file_key.copy_from_slice(&plain);
+                    file_key.copy_from_slice(plain.expose_secret());
                 }))
             })
     }
@@ -204,6 +204,8 @@ impl AgreementIdentity {
 /// Fails when the key is not 32 bytes.
 // UniFFI passes arguments from the foreign side as owned values.
 #[allow(clippy::needless_pass_by_value)]
+// Platform key stores agree on X25519 only, so device keys stay classic.
+#[allow(deprecated)]
 #[uniffi::export]
 pub fn recipient(public_key: Vec<u8>) -> Result<String, MobileError> {
     let public = key32(&public_key, "the public key")?;
@@ -293,6 +295,8 @@ impl age::Identity for Shared {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
 
     use std::io::{Read, Write};
 

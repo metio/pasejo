@@ -26,12 +26,16 @@ impl age::Callbacks for Silent {
     }
 }
 
-/// Parses an X25519, SSH or plugin recipient.
+/// Parses a post-quantum, X25519, SSH or plugin recipient.
 ///
 /// # Errors
 ///
 /// Fails for anything else, or when a plugin recipient's plugin is missing.
+#[allow(deprecated)] // Classic device recipients stay supported.
 pub fn parse(text: &str) -> Result<Box<dyn age::Recipient>> {
+    if let Ok(recipient) = text.parse::<age::pq::Recipient>() {
+        return Ok(Box::new(recipient));
+    }
     if let Ok(recipient) = text.parse::<age::x25519::Recipient>() {
         return Ok(Box::new(recipient));
     }
@@ -53,7 +57,16 @@ pub fn parse(text: &str) -> Result<Box<dyn age::Recipient>> {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use super::*;
+
+    #[test]
+    fn post_quantum_recipients_parse_without_a_plugin() {
+        let identity = age::pq::Identity::generate();
+        assert!(parse(&identity.to_public().to_string()).is_ok());
+    }
 
     #[test]
     fn x25519_and_ssh_recipients_parse() {

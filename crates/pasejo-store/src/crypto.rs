@@ -101,6 +101,8 @@ fn read_plaintext(mut reader: impl Read, capacity: usize) -> std::io::Result<Zer
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
 
     use age::x25519;
 

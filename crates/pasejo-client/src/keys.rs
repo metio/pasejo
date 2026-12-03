@@ -168,6 +168,9 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use pasejo_protocol::api::ChainLink;
     use pasejo_protocol::crypto::seal_chain;
     use pasejo_protocol::encoding::Bytes;

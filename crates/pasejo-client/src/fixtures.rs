@@ -4,6 +4,9 @@
 //! An organization log with one store and two epochs, built locally for
 //! unit tests.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;

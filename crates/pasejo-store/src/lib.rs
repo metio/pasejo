@@ -19,6 +19,7 @@ pub mod merge;
 mod model;
 pub mod recipient;
 pub mod secret_service;
+pub mod tag;
 pub mod yubikey;
 
 pub use pasejo_protocol::passkey::Passkey;

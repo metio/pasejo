@@ -48,7 +48,8 @@ fn default_label() -> String {
 }
 
 /// The recipient of the first global identity whose public half pasejo can
-/// derive: an X25519 identity, or an SSH key with a `.pub` file beside it.
+/// derive: a post-quantum or X25519 identity, or an SSH key with a `.pub`
+/// file beside it.
 fn derive_recipient(configuration: &Configuration) -> Result<String> {
     for identity in &configuration.identities {
         if let Some(recipient) = recipient_of(&identity.file) {
@@ -58,10 +59,16 @@ fn derive_recipient(configuration: &Configuration) -> Result<String> {
     anyhow::bail!(i18n::error_remote_recipient_required())
 }
 
+#[allow(deprecated)] // Classic identities still name a device recipient.
 fn recipient_of(path: &Path) -> Option<String> {
     let text = zeroize::Zeroizing::new(fs::read_to_string(path).ok()?);
     for line in text.lines() {
         let line = line.trim();
+        if line.starts_with("AGE-SECRET-KEY-PQ-")
+            && let Ok(identity) = line.parse::<age::pq::Identity>()
+        {
+            return Some(identity.to_public().to_string());
+        }
         if line.starts_with("AGE-SECRET-KEY-")
             && let Ok(identity) = line.parse::<age::x25519::Identity>()
         {

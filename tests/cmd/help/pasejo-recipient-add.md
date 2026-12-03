@@ -12,6 +12,7 @@ Options:
       --github <GITHUB>          The GitHub username to add as recipient
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
+      --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help
@@ -32,6 +33,7 @@ Options:
       --github <GITHUB>          The GitHub username to add as recipient
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
+      --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help
@@ -52,6 +54,7 @@ Options:
       --github <GITHUB>          The GitHub username to add as recipient
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
+      --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help

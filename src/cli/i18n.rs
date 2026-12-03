@@ -899,6 +899,16 @@ fl_string!(
     "error-cannot-remove-last-recipient"
 );
 fl_string!(
+    error_recipients_mix_post_quantum_and_classic,
+    "error-recipients-mix-post-quantum-and-classic",
+    post_quantum,
+    classic
+);
+fl_string!(
+    error_replacement_locks_identities_out,
+    "error-replacement-locks-identities-out"
+);
+fl_string!(
     error_cannot_decrypt_common_ancestor_store,
     "error-cannot-decrypt-common-ancestor-store"
 );

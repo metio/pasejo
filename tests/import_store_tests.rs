@@ -5,6 +5,9 @@
 //! directories whose files are encrypted here with the `age` crate, the way
 //! passage and gopass's age backend write them.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 mod common;
 
 use std::fs;

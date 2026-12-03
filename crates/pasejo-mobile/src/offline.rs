@@ -75,6 +75,9 @@ impl Opened {
     ///
     /// Fails when any record does not open.
     pub fn open(identity: &dyn age::Identity, records: &[Record]) -> Result<Self, MobileError> {
+        // The key lives in memory for one unlock period and never leaves the
+        // process, so nothing sealed to it can be collected for later.
+        #[allow(deprecated)]
         let key = age::x25519::Identity::generate();
         let recipient = key.to_public().to_string();
         let mut stores: BTreeMap<Id, Store> = BTreeMap::new();
@@ -124,6 +127,9 @@ pub fn seal(
     version: u64,
     plain: &Plain,
 ) -> Result<Record, MobileError> {
+    // The offline copy is sealed to the device's own X25519 key, which the
+    // platform key store holds.
+    #[allow(deprecated)]
     let recipient = age::x25519::Recipient::from_str(recipient)
         .map_err(|error| MobileError::key(error.to_string()))?;
     let json = Zeroizing::new(
@@ -179,6 +185,8 @@ pub fn upsert(records: &mut Vec<Record>, record: Record) {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
 
     use pasejo_protocol::store::OtpParams;
 

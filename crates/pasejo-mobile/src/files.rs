@@ -19,7 +19,7 @@ use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
-    ParsedRecipient, RecipientError, encryption_recipients, parse_recipient,
+    ParsedRecipient, RecipientError, encryption_recipients, mixed_protection, parse_recipient,
 };
 use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore};
 use zeroize::Zeroizing;
@@ -405,6 +405,9 @@ fn unwritable(store: &PasswordStore) -> Option<String> {
         Ok(_) => None,
         Err(RecipientError::Unsupported(unsupported)) => Some(unsupported.public_key),
         Err(RecipientError::Invalid { public_key }) => Some(public_key),
+        // This device's own key is classic, so a post-quantum recipient is
+        // the one it cannot encrypt to alongside it.
+        Err(RecipientError::MixedProtection { post_quantum, .. }) => Some(post_quantum),
     }
 }
 
@@ -638,8 +641,9 @@ impl FileStores {
     /// # Errors
     ///
     /// Fails while locked, for an unknown store, for a key that does not
-    /// parse or that this device cannot encrypt to, for a key already
-    /// listed and while a save is not written.
+    /// parse or that this device cannot encrypt to (a post-quantum key next
+    /// to classic ones counts, since age refuses to combine them), for a key
+    /// already listed and while a save is not written.
     pub fn add_recipient(
         &self,
         id: String,
@@ -666,6 +670,20 @@ impl FileStores {
             .any(|entry| entry.public_key == public_key)
         {
             return Err(FileRefusal::RecipientListed.into());
+        }
+        // age encrypts a file to post-quantum or to classic recipients, never
+        // to both, so a recipient that would mix them cannot be written to.
+        if mixed_protection(
+            opened
+                .store
+                .recipients
+                .iter()
+                .map(|entry| entry.public_key.as_str())
+                .chain(std::iter::once(public_key.as_str())),
+        )
+        .is_some()
+        {
+            return Err(FileRefusal::RecipientUnsupported.into());
         }
         opened
             .edit()?
@@ -1036,6 +1054,11 @@ impl FileStores {
                     recipient: public_key,
                 });
             }
+            Err(RecipientError::MixedProtection { post_quantum, .. }) => {
+                return Ok(SaveOutcome::Unwritable {
+                    recipient: post_quantum,
+                });
+            }
         };
         let bytes = pasejo_store::encrypt_store(&target, &recipients)
             .map_err(|_| MobileError::from(FileRefusal::EncryptionFailed))?;
@@ -1222,6 +1245,8 @@ impl FileStores {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
 
     use pasejo_store::Recipient;
 
@@ -1653,8 +1678,14 @@ mod tests {
         let hrp = bech32::Hrp::parse("age1fido2-hmac").unwrap();
         let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
         let (_, public) = laptop();
+        let post_quantum = age::pq::Identity::generate().to_public().to_string();
         for (name, key, refusal) in [
             ("token", plugin.as_str(), FileRefusal::RecipientUnsupported),
+            (
+                "post-quantum next to the device's classic key",
+                post_quantum.as_str(),
+                FileRefusal::RecipientUnsupported,
+            ),
             ("junk", "not a key", FileRefusal::NotAKey),
             ("me", phone.recipient.as_str(), FileRefusal::RecipientListed),
             ("", public.as_str(), FileRefusal::NameMissing),
@@ -1742,6 +1773,39 @@ mod tests {
         let saved = decrypted(&phone, &written);
         assert!(saved.passkeys.is_empty());
         assert_eq!(saved.secrets["mail"], "hunter2");
+    }
+
+    #[test]
+    fn a_store_mixing_post_quantum_and_classic_recipients_is_read_only() {
+        let phone = phone();
+        let post_quantum = age::pq::Identity::generate().to_public().to_string();
+        // age writes no such file, but another tool may list recipients the
+        // file is not encrypted to.
+        let listed = store(&[&phone.recipient, &post_quantum], &[]);
+        let bytes = pasejo_store::encrypt_store(
+            &listed,
+            &encryption_recipients(&listed.recipients[..1]).unwrap(),
+        )
+        .unwrap();
+        let files = FileStores::new();
+        files
+            .open(
+                "f".into(),
+                "personal".into(),
+                bytes.clone(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let recipients = files.recipients("f".into()).unwrap();
+        assert!(recipients.iter().all(|recipient| recipient.supported));
+        assert_eq!(
+            files.save("f".into(), bytes, None),
+            Ok(SaveOutcome::Unchanged)
+        );
+        assert_eq!(
+            files.unwritable("f".into()).unwrap(),
+            Some(post_quantum.clone())
+        );
     }
 
     #[test]
