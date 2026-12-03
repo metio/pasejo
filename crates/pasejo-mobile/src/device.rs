@@ -1629,6 +1629,32 @@ impl Device {
         })
     }
 
+    /// Makes `identity`'s recipient this device's in the organization with
+    /// a `device.keys` entry the device signs itself, so a classic phone
+    /// moves to a post-quantum identity without a second approval. Stores
+    /// whose keys the device holds get a new epoch, wrapped to the new
+    /// recipient, once an admin's client runs their pending actions; until
+    /// then their current keys open only with the old identity. The offline
+    /// copy, sealed to the old recipient, is cleared.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the log or the server refuses the entry, for a recipient
+    /// equal to the current one, and when the organization requires
+    /// post-quantum wrappings and `identity` is classic.
+    pub fn change_keys(&self, identity: Arc<DecryptionIdentity>) -> Result<(), MobileError> {
+        let recipient = identity.recipient();
+        let mut inner = self.lock_inner();
+        let mut log = inner.fetch_log()?.clone();
+        inner.client.change_keys(&mut log, &recipient, None)?;
+        inner.state.log = log.entries().to_vec();
+        inner.log = Some(log);
+        inner.state.recipient = recipient;
+        inner.state.offline.clear();
+        inner.stores.clear();
+        Ok(())
+    }
+
     /// Opens the keys of every store this device holds a wrapping for,
     /// using `identity`, and returns the stores with their entry names. The
     /// keys stay in memory until [`Device::lock`].

@@ -53,6 +53,8 @@ use serde_json::{Value, json};
 const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/console.json");
 const AGE: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
 const RECOVERY: &str = "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg";
+/// A post-quantum age recipient; the log checks only its form.
+const PQ_AGE: &str = "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq";
 
 #[test]
 fn the_committed_vectors_verify() {
@@ -1208,6 +1210,7 @@ fn two_admin_scenario() -> Value {
         two_admin: true,
         auto_join: true,
         offline_reads: false,
+        pq_wrappings: false,
     };
     s.refused(
         "enabling two-admin alone",
@@ -1431,6 +1434,127 @@ fn paper_scenario() -> Value {
         "the paper device revokes a device of its user",
         &sheet,
         Body::DeviceRevoke { device: admin.id() },
+    );
+    s.finish()
+}
+
+/// Devices changing their own keys, and an organization moving to
+/// post-quantum wrappings: classic devices and recovery recipients lose
+/// their entitlement and cannot be added.
+fn post_quantum_scenario() -> Value {
+    let admin = founder();
+    let mut s = Scenario::new("post-quantum", &admin, Settings::default());
+    let member = s.member(&admin, 2, RoleChange::Member);
+    let mut browser = Dev::new(3, member.user(), DeviceKind::Hpke);
+    browser.record.recipient = b64(&[3; 1216]);
+    s.ok(
+        "an X-Wing browser device",
+        &admin,
+        Body::DeviceAdd {
+            device: browser.record.clone(),
+        },
+    );
+    let keys = |device: &Dev, recipient: &str| Body::DeviceKeys {
+        device: device.id(),
+        recipient: recipient.to_owned(),
+        attestation: None,
+    };
+    s.refused(
+        "an admin cannot change the keys of another device",
+        &admin,
+        keys(&member, PQ_AGE),
+    );
+    s.refused("an unchanged recipient", &member, keys(&member, AGE));
+    s.refused(
+        "an X25519 key of the wrong length",
+        &browser,
+        Body::DeviceKeys {
+            device: browser.id(),
+            recipient: b64(&[3; 33]),
+            attestation: None,
+        },
+    );
+    s.ok(
+        "a device changes its own keys",
+        &member,
+        keys(&member, PQ_AGE),
+    );
+    s.ok(
+        "set a classic recovery recipient",
+        &admin,
+        Body::RecoverySet {
+            recipient: Some(RECOVERY.into()),
+        },
+    );
+    let required = Settings {
+        pq_wrappings: true,
+        ..Settings::default()
+    };
+    s.refused(
+        "post-quantum wrappings with a classic recovery recipient",
+        &admin,
+        Body::OrgSettings { settings: required },
+    );
+    s.ok(
+        "a post-quantum recovery recipient",
+        &admin,
+        Body::RecoverySet {
+            recipient: Some(PQ_AGE.into()),
+        },
+    );
+    s.ok(
+        "require post-quantum wrappings",
+        &admin,
+        Body::OrgSettings { settings: required },
+    );
+    s.refused(
+        "a classic recovery recipient",
+        &admin,
+        Body::RecoverySet {
+            recipient: Some(RECOVERY.into()),
+        },
+    );
+    s.refused(
+        "a classic device",
+        &admin,
+        Body::DeviceAdd {
+            device: Dev::new(4, member.user(), DeviceKind::Age).record,
+        },
+    );
+    s.refused(
+        "a device changes to a classic recipient",
+        &member,
+        keys(&member, AGE),
+    );
+    let store = Id([0x52; 16]);
+    s.ok("a store", &member, Body::StoreCreate { store });
+    s.refused(
+        "an epoch for the classic founder",
+        &member,
+        epoch_body(
+            store,
+            0,
+            vec![member.id(), recovery_id(PQ_AGE)],
+            vec![admin.id(), browser.id()],
+        ),
+    );
+    s.ok(
+        "an epoch for post-quantum recipients",
+        &member,
+        epoch_body(
+            store,
+            0,
+            vec![member.id(), recovery_id(PQ_AGE)],
+            vec![browser.id()],
+        ),
+    );
+    s.ok(
+        "the founder moves to a post-quantum recipient",
+        &admin,
+        keys(
+            &admin,
+            "age1tagpq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs",
+        ),
     );
     s.finish()
 }
@@ -1808,6 +1932,7 @@ fn geneses() -> Value {
                     two_admin: true,
                     auto_join: true,
                     offline_reads: false,
+                    pq_wrappings: false,
                 },
             ),
         ),
@@ -2576,6 +2701,7 @@ fn generate() -> Value {
             epochs_scenario(),
             policies_scenario(),
             paper_scenario(),
+            post_quantum_scenario(),
         ],
         "policy": policy_vectors(),
         "geneses": geneses(),

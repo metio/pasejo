@@ -13,6 +13,8 @@ Options:
           Whether users signing in through the identity provider join automatically [possible values: true, false]
       --offline-reads <OFFLINE_READS>
           Whether devices may keep an offline copy of secret values, whose reads reach the audit log only when the device reports them [possible values: true, false]
+      --pq-wrappings <PQ_WRAPPINGS>
+          Whether store keys reach only post-quantum recipients; classic devices then receive no keys until they change their keys [possible values: true, false]
   -o, --org <ORG>
           Name or identifier of the organization. Defaults to the only registered organization
   -v, --verbose...
@@ -39,6 +41,8 @@ Options:
           Whether users signing in through the identity provider join automatically [possible values: true, false]
       --offline-reads <OFFLINE_READS>
           Whether devices may keep an offline copy of secret values, whose reads reach the audit log only when the device reports them [possible values: true, false]
+      --pq-wrappings <PQ_WRAPPINGS>
+          Whether store keys reach only post-quantum recipients; classic devices then receive no keys until they change their keys [possible values: true, false]
   -o, --org <ORG>
           Name or identifier of the organization. Defaults to the only registered organization
   -v, --verbose...
@@ -65,6 +69,8 @@ Options:
           Whether users signing in through the identity provider join automatically [possible values: true, false]
       --offline-reads <OFFLINE_READS>
           Whether devices may keep an offline copy of secret values, whose reads reach the audit log only when the device reports them [possible values: true, false]
+      --pq-wrappings <PQ_WRAPPINGS>
+          Whether store keys reach only post-quantum recipients; classic devices then receive no keys until they change their keys [possible values: true, false]
   -o, --org <ORG>
           Name or identifier of the organization. Defaults to the only registered organization
   -v, --verbose...

@@ -448,6 +448,13 @@ remote-store-created = Entfernten Speicher '{ $name }' mit der Kennung { $store 
 remote-store-migrated = { $count } Einträge von '{ $name }' auf den Server kopiert. Der Speicher verweist jetzt auf die entfernte Kopie; die Datei { $path } ist unverändert.
 remote-store-recovered = { $count } Einträge von { $label } nach { $path } wiederhergestellt.
 remote-store-rekeyed = { $count } Einträge mit den aktuellen Schlüsseln neu geschrieben.
+remote-pq-wrappings-classic-devices = { $count } aktive Geräte haben klassische Empfänger und erhalten keine Speicherschlüssel, bis sie ihre Schlüssel mit 'pasejo server keys --recipient age1pq1...' ändern.
+remote-store-has-classic-wrappings = Der Server hält noch Verpackungen der Schlüssel des entfernten Speichers '{ $store_name }', die ein klassischer Schlüssel öffnet: Wer diesen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Lösche sie mit 'pasejo store purge'.
+remote-store-purged = { $wrappings } klassische Verpackungen und { $objects } Objektversionen des Speichers '{ $store_name }' gelöscht.
+remote-device-keys-changed = Die Speicherschlüssel dieses Geräts in der Organisation '{ $org }' gehen jetzt an den neuen Empfänger; Speicher, deren Schlüssel es hielt, erhalten neue Schlüssel, sobald ihre ausstehenden Aktionen laufen.
+remote-recovery-recipient-label = der Wiederherstellungsempfänger
+error-remote-purge-classic-devices = Der Speicher '{ $store_name }' verpackt seine Schlüssel noch für klassische Empfänger: { $devices }. Diese Geräte ändern ihre Schlüssel mit 'pasejo server keys', oder die Organisation verlangt mit 'pasejo org settings --pq-wrappings true' Post-Quanten-Verpackungen, bevor der Speicher bereinigt werden kann.
+error-remote-classic-recipient = Die Organisation verlangt Post-Quanten-Verpackungen: Verwende einen Post-Quanten-Empfänger (age1pq1..., age1tagpq1...).
 
 ## Remote administration
 error-remote-emergency-unregistered = Die Notfall-Anmeldung braucht ein Gerät, das bereits bei { $url } registriert ist.

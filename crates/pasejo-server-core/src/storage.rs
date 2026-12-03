@@ -183,6 +183,19 @@ pub trait OrgStorage {
         wrappings: &[WrappingUpload],
     ) -> StorageResult<usize>;
 
+    /// Every wrapping of `store`, of every epoch and device.
+    async fn store_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>>;
+
+    /// Deletes the wrappings `wrappings` names by epoch and device, and every
+    /// object version sealed under one of `epochs`, atomically. Answers how
+    /// many wrappings and object versions it deleted.
+    async fn purge_wrappings(
+        &self,
+        store: Id,
+        wrappings: &[(u64, Id)],
+        epochs: &[u64],
+    ) -> StorageResult<(u64, u64)>;
+
     /// The epoch chain links of `store`, oldest first.
     async fn chain(&self, store: Id) -> StorageResult<Vec<ChainLink>>;
 

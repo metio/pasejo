@@ -136,6 +136,7 @@ export default {
   "entry-member-remove": "{user} を削除",
   "entry-device-add": "{user} のデバイス {label} を追加",
   "entry-device-revoke": "デバイス {device} を失効",
+  "entry-device-keys": "デバイス {device} が鍵の受信者を変更",
   "entry-recovery-set": "復旧用受信者を設定",
   "entry-recovery-clear": "復旧用受信者を削除",
   "entry-team-create": "チーム {name} を作成",

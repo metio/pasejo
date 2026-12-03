@@ -448,6 +448,13 @@ remote-store-created = Created the remote store '{ $name }' with identifier { $s
 remote-store-migrated = Copied { $count } entries of '{ $name }' to the server. The store now refers to the remote copy; the file { $path } is unchanged.
 remote-store-recovered = Recovered { $count } entries of { $label } into { $path }.
 remote-store-rekeyed = Rewrote { $count } entries under the current keys.
+remote-pq-wrappings-classic-devices = { $count } active devices have classic recipients and receive no store keys until they change their keys with 'pasejo server keys --recipient age1pq1...'.
+remote-store-has-classic-wrappings = The server still holds wrappings of the keys of the remote store '{ $store_name }' that a classic key opens: whoever breaks that key with a quantum computer could decrypt the store. Delete them with 'pasejo store purge'.
+remote-store-purged = Deleted { $wrappings } classic wrappings and { $objects } object versions of the store '{ $store_name }'.
+remote-device-keys-changed = This device's store keys in the organization '{ $org }' now go to the new recipient; stores whose keys it held get new keys once their pending actions run.
+remote-recovery-recipient-label = the recovery recipient
+error-remote-purge-classic-devices = The store '{ $store_name }' still wraps its keys for classic recipients: { $devices }. Those devices change their keys with 'pasejo server keys', or the organization requires post-quantum wrappings with 'pasejo org settings --pq-wrappings true', before the store can be purged.
+error-remote-classic-recipient = The organization requires post-quantum wrappings: use a post-quantum recipient (age1pq1..., age1tagpq1...).
 
 ## Remote administration
 error-remote-emergency-unregistered = Emergency sign-in needs a device that is already registered at { $url }.

@@ -7,6 +7,13 @@ import { EncodingError, concat, hex, isId, sha256, unb64, unb64Fixed, utf8 } fro
 
 export const MAX_LABEL_LEN = 200;
 export const MAX_RECIPIENT_LEN = 2048;
+/** The length of an X25519 HPKE public key, a classic browser device's. */
+export const X25519_PUBLIC_KEY_LEN = 32;
+/** The length of an X-Wing public key: ML-KEM-768's, then X25519's. */
+export const XWING_PUBLIC_KEY_LEN = 1216;
+// The bech32 human-readable parts of age's post-quantum recipients:
+// mlkem768x25519 and the tagged ML-KEM-768 P-256 hybrids.
+const POST_QUANTUM_AGE_PREFIXES = ["age1pq", "age1tagpq"];
 
 // Unicode White_Space, which Rust's str::trim strips. JavaScript's trim
 // also strips U+FEFF, which is no whitespace there.
@@ -39,7 +46,8 @@ export function validRecipient(kind, recipient) {
   }
   if (kind === "hpke") {
     try {
-      return unb64(recipient).length === 32;
+      const length = unb64(recipient).length;
+      return length === X25519_PUBLIC_KEY_LEN || length === XWING_PUBLIC_KEY_LEN;
     } catch {
       return false;
     }
@@ -51,6 +59,28 @@ export function validRecipient(kind, recipient) {
       /^[\x20-\x7e]*$/.test(recipient) &&
       (recipient.startsWith("age1") || recipient.startsWith("ssh-"))
     );
+  }
+  return false;
+}
+
+/**
+ * Whether wrappings to `recipient` resist a quantum computer, as
+ * `pasejo_protocol::device::post_quantum` decides: an HPKE device holds an
+ * X-Wing key, an age device a post-quantum age recipient.
+ */
+export function postQuantum(kind, recipient) {
+  if (kind === "hpke") {
+    try {
+      return unb64(recipient).length === XWING_PUBLIC_KEY_LEN;
+    } catch {
+      return false;
+    }
+  }
+  if (kind === "age") {
+    const separator = recipient.lastIndexOf("1");
+    // ASCII case folding, as Rust's eq_ignore_ascii_case.
+    const hrp = recipient.slice(0, Math.max(separator, 0)).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    return separator !== -1 && POST_QUANTUM_AGE_PREFIXES.includes(hrp);
   }
   return false;
 }
@@ -85,7 +115,7 @@ export function parseRecord(value) {
     signingKey: unb64Fixed(signingKey, 32, "signing key"),
     label,
     protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
-    attestation: attestation(value.attestation),
+    attestation: parseAttestation(value.attestation),
   };
 }
 
@@ -94,7 +124,7 @@ export function parseRecord(value) {
  * reads it. The console keeps it so a record it signs again still carries
  * it; the server checks the chains.
  */
-function attestation(value) {
+export function parseAttestation(value) {
   if (value === undefined || value === null) {
     return undefined;
   }

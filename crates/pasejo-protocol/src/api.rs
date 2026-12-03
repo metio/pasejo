@@ -335,6 +335,17 @@ pub struct RecoveryExport {
 pub struct Keys {
     pub wrappings: Vec<Wrapping>,
     pub chain: Vec<ChainLink>,
+    /// Whether the server still holds a wrapping of the store's keys, for
+    /// any device and epoch, that a classic key opens. A purge deletes them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub classic: bool,
+}
+
+/// What a purge of classic wrappings deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Purged {
+    pub wrappings: u64,
+    pub objects: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

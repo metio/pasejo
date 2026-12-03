@@ -165,6 +165,7 @@ pub fn connect_with(
         policy::allow(&policy, &facts, &org.name, action)?;
     }
     let ring = remote.client.keys(&log, store, &identities).localized()?;
+    crate::recipients::protection::warn_if_remote_classic(&registration.name, ring.classic);
     fs::create_dir_all(registration.path()).with_context(|| {
         i18n::error_failed_to_create_directory(&registration.path().display().to_string())
     })?;

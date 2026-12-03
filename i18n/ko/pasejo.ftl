@@ -448,6 +448,13 @@ remote-store-created = 식별자 { $store }(으)로 원격 저장소 '{ $name }'
 remote-store-migrated = '{ $name }'의 항목 { $count }개를 서버에 복사했습니다. 이제 저장소는 원격 사본을 가리키며 파일 { $path }은(는) 그대로입니다.
 remote-store-recovered = { $label }의 항목 { $count }개를 { $path }(으)로 복구했습니다.
 remote-store-rekeyed = 항목 { $count }개를 현재 키로 다시 썼습니다.
+remote-pq-wrappings-classic-devices = 활성 장치 { $count }개가 기존 방식의 수신자를 가지고 있으며, 'pasejo server keys --recipient age1pq1...'로 키를 변경할 때까지 저장소 키를 받지 않습니다.
+remote-store-has-classic-wrappings = 서버에 기존 방식의 키로 열리는 원격 저장소 '{ $store_name }'의 키 래핑이 아직 남아 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo store purge'로 삭제하세요.
+remote-store-purged = 저장소 '{ $store_name }'의 기존 방식 래핑 { $wrappings }개와 객체 버전 { $objects }개를 삭제했습니다.
+remote-device-keys-changed = 조직 '{ $org }'에서 이 장치의 저장소 키는 이제 새 수신자에게 갑니다. 이 장치가 키를 가지고 있던 저장소는 보류 중인 작업이 실행되면 새 키를 받습니다.
+remote-recovery-recipient-label = 복구 수신자
+error-remote-purge-classic-devices = 저장소 '{ $store_name }'은(는) 아직 기존 방식의 수신자를 위해 키를 래핑합니다: { $devices }. 저장소를 정리하기 전에 해당 장치가 'pasejo server keys'로 키를 변경하거나, 조직이 'pasejo org settings --pq-wrappings true'로 포스트 양자 래핑을 요구해야 합니다.
+error-remote-classic-recipient = 조직이 포스트 양자 래핑을 요구합니다. 포스트 양자 수신자(age1pq1..., age1tagpq1...)를 사용하세요.
 
 ## Remote administration
 error-remote-emergency-unregistered = 긴급 로그인에는 { $url }에 이미 등록된 기기가 필요합니다.

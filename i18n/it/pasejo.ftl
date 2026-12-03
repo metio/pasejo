@@ -448,6 +448,13 @@ remote-store-created = Creato l'archivio remoto '{ $name }' con identificatore {
 remote-store-migrated = Copiate { $count } voci di '{ $name }' sul server. L'archivio ora punta alla copia remota; il file { $path } è invariato.
 remote-store-recovered = Recuperate { $count } voci di { $label } in { $path }.
 remote-store-rekeyed = Riscritte { $count } voci con le chiavi attuali.
+remote-pq-wrappings-classic-devices = { $count } dispositivi attivi hanno destinatari classici e non ricevono chiavi di archivio finché non cambiano le loro chiavi con 'pasejo server keys --recipient age1pq1...'.
+remote-store-has-classic-wrappings = Il server conserva ancora involucri delle chiavi dell'archivio remoto '{ $store_name }' che una chiave classica apre: chi rompe quella chiave con un computer quantistico potrebbe decifrare l'archivio. Eliminali con 'pasejo store purge'.
+remote-store-purged = Eliminati { $wrappings } involucri classici e { $objects } versioni di oggetti dell'archivio '{ $store_name }'.
+remote-device-keys-changed = Le chiavi di archivio di questo dispositivo nell'organizzazione '{ $org }' vanno ora al nuovo destinatario; gli archivi di cui teneva le chiavi ricevono nuove chiavi non appena vengono eseguite le loro azioni in sospeso.
+remote-recovery-recipient-label = il destinatario di recupero
+error-remote-purge-classic-devices = L'archivio '{ $store_name }' avvolge ancora le sue chiavi per destinatari classici: { $devices }. Quei dispositivi cambiano le loro chiavi con 'pasejo server keys', oppure l'organizzazione richiede involucri post-quantistici con 'pasejo org settings --pq-wrappings true', prima che l'archivio possa essere ripulito.
+error-remote-classic-recipient = L'organizzazione richiede involucri post-quantistici: usa un destinatario post-quantistico (age1pq1..., age1tagpq1...).
 
 ## Remote administration
 error-remote-emergency-unregistered = L'accesso di emergenza richiede un dispositivo già registrato presso { $url }.

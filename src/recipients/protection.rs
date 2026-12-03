@@ -50,6 +50,15 @@ pub fn warn_if_classic(store_name: &str, recipients: &[Recipient]) {
     }
 }
 
+/// Warns, at most once per process and together with
+/// [`warn_if_classic`], that the remote store `store_name` still has a
+/// wrapping of its keys that a classic key opens, and how to purge them.
+pub fn warn_if_remote_classic(store_name: &str, classic: bool) {
+    if classic && !WARNED.swap(true, Ordering::Relaxed) {
+        i18n::remote_store_has_classic_wrappings(store_name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

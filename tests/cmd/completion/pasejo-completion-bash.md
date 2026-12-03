@@ -20,7 +20,7 @@ _clap_complete_pasejo() {
         _CLAP_COMPLETE_COMP_TYPE="$_CLAP_COMPLETE_COMP_TYPE" /
         _CLAP_COMPLETE_SPACE="$_CLAP_COMPLETE_SPACE" /
         COMPLETE="bash" /
-        "[CWD]/target/debug/pasejo" -- "${words[@]}" /
+        "/home/seb/.cache/pasejo-target-pq2/debug/pasejo" -- "${words[@]}" /
     ) )
     if [[ $? != 0 ]]; then
         unset COMPREPLY

@@ -10,8 +10,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use pasejo_protocol::api::{
     Commit, Committed, EpochUpload, ErrorCode, IndexResponse, Keys, LookupResponse, ObjectsRequest,
-    ObjectsResponse, OfflineReadsRequest, RecoveryExport, RecoveryStore, Rotation, RotationItem,
-    StoreSummary, Stores, WrappingsUpload,
+    ObjectsResponse, OfflineReadsRequest, Purged, RecoveryExport, RecoveryStore, Rotation,
+    RotationItem, StoreSummary, Stores, WrappingsUpload,
 };
 use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::Envelope;
@@ -51,12 +51,19 @@ async fn store_head(state: &AppState, org: Id, store: Id) -> ApiResult<StoreHead
         .ok_or_else(unknown_store)
 }
 
-/// The keys `device` needs for `store`: its wrappings and the chain links.
+/// The keys `device` needs for `store`: its wrappings, the chain links and
+/// whether a classic wrapping of the store remains.
 async fn keys_of(state: &AppState, store: Id, device: Id) -> ApiResult<Keys> {
     Ok(Keys {
         wrappings: state.db.wrappings(store, device).await?,
         chain: state.db.chain(store).await?,
+        classic: rules::any_classic(&state.db.store_wrappings(store).await?),
     })
+}
+
+/// Whether the organization or this server requires post-quantum wrappings.
+fn post_quantum_required(state: &AppState, access: &OrgAccess) -> bool {
+    rules::post_quantum_required(&access.log, state.config.orgs.require_pq_wrappings)
 }
 
 /// `GET /v1/orgs/{org}/stores`
@@ -186,6 +193,7 @@ pub async fn upload_epoch(
     }
     let request: EpochUpload = authed.json()?;
     rules::check_targets(&recipients, &request.wrappings)?;
+    rules::check_post_quantum(post_quantum_required(&state, &access), &request.wrappings)?;
     if let Some(chain) = rules::epoch_chain(epoch, request.chain.as_ref())? {
         match state.db.chain_link(store, epoch).await? {
             Some(stored) => rules::check_stored_chain(&stored, chain)?,
@@ -239,6 +247,7 @@ pub async fn upload_wrappings(
             "a paper device wraps keys only for devices of its own user",
         ));
     }
+    rules::check_post_quantum(post_quantum_required(&state, &access), &request.wrappings)?;
     let held = state.db.held_wrapping(store, request.epoch, device).await?;
     rules::require_held(held, carries_data)?;
     let stored = state
@@ -261,6 +270,55 @@ pub async fn upload_wrappings(
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /v1/orgs/{org}/stores/{store}/purge`.
+///
+/// Deletes every classic wrapping of the store and the object versions
+/// sealed under an epoch one of them exposed. Only store admins purge, once the
+/// current epoch is post-quantum and every entry is sealed under it.
+pub async fn purge(
+    State(state): State<AppState>,
+    Path((org, store)): Path<(String, String)>,
+    authed: Authed,
+) -> ApiResult<Json<Purged>> {
+    let (org, store) = (parse_id(&org)?, parse_id(&store)?);
+    let access = OrgAccess::load(&state, &authed, org).await?;
+    let now = state.now();
+    rules::entitled(&access.log, store, now)?;
+    if !rules::store_admin(&access.log, access.user, store, now) {
+        audit::record(
+            &state,
+            Some(&authed.ctx),
+            Event::denied("store.purge").org(org).store(store),
+        )
+        .await?;
+        return Err(ApiError::forbidden("only store admins purge"));
+    }
+    let current = rules::current_epoch(&access.log, store)
+        .ok_or_else(|| ApiError::new(ErrorCode::Conflict, "the store has no keys yet"))?;
+    let wrappings = state.db.store_wrappings(store).await?;
+    let latest = state.db.latest_objects(store).await?;
+    let plan = rules::purge_plan(
+        current,
+        &wrappings,
+        latest.iter().map(|object| object.epoch),
+    )?;
+    let epochs: Vec<u64> = plan.epochs.iter().copied().collect();
+    let (wrappings, objects) = state
+        .db
+        .purge_wrappings(store, &plan.wrappings, &epochs)
+        .await?;
+    audit::record(
+        &state,
+        Some(&authed.ctx),
+        Event::ok("store.purge")
+            .org(org)
+            .store(store)
+            .detail(format!("{wrappings} wrappings, {objects} object versions")),
+    )
+    .await?;
+    Ok(Json(Purged { wrappings, objects }))
 }
 
 async fn current_index(state: &AppState, store: Id, version: u64) -> ApiResult<Option<Envelope>> {

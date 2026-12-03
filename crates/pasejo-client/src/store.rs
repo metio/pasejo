@@ -441,6 +441,15 @@ impl Sealer<'_> {
     }
 }
 
+/// Refuses a classic wrapping while the organization requires post-quantum
+/// ones, which the server would refuse too.
+fn refuse_classic(state: &OrgState, ciphertext: &[u8]) -> Result<()> {
+    if state.settings.pq_wrappings && !pasejo_protocol::wrapping::post_quantum(ciphertext) {
+        return Err(Unavailable::ClassicWrapping.into());
+    }
+    Ok(())
+}
+
 /// The wrapping of `keys` for `device`, full or names-only as the log
 /// entitles it.
 ///
@@ -458,10 +467,12 @@ pub fn wrapping_for(
     if state.is_recovery(device) {
         let recipient = state.recovery.as_deref().unwrap_or_default();
         let parsed = crate::recipient::parse(recipient)?;
+        let ciphertext = wrap_age(store, epoch, keys, parsed.as_ref())?;
+        refuse_classic(state, &ciphertext)?;
         return Ok(WrappingUpload {
             device,
             full: true,
-            ciphertext: Bytes(wrap_age(store, epoch, keys, parsed.as_ref())?),
+            ciphertext: Bytes(ciphertext),
         });
     }
     let record = state
@@ -478,12 +489,11 @@ pub fn wrapping_for(
             wrap_age(store, epoch, &wrapped, parsed.as_ref())?
         }
         DeviceKind::Hpke => {
-            let public: [u8; 32] = unb64(&record.recipient)?
-                .try_into()
-                .map_err(|_| Error::verification("malformed hpke recipient"))?;
+            let public = unb64(&record.recipient)?;
             wrap_hpke(store, epoch, device, &public, &keys.names_only())?
         }
     };
+    refuse_classic(state, &ciphertext)?;
     Ok(WrappingUpload {
         device,
         full: full && record.kind == DeviceKind::Age,
@@ -756,6 +766,23 @@ impl Client {
             changes.rewrite.insert((Kind::Passkey, name.clone()));
         }
         self.commit(log, ring, snapshot, &changes)
+    }
+
+    /// Deletes the store's classic wrappings and the object versions sealed
+    /// under an epoch they exposed, once the current epoch is post-quantum
+    /// and every entry is sealed under it ([`Client::rekey`] does that).
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins of the store, and with a conflict while the
+    /// current epoch has classic wrappings or entries remain under an
+    /// older epoch.
+    pub fn purge(&self, log: &OrgLog, store: Id) -> Result<pasejo_protocol::api::Purged> {
+        self.call(
+            "POST",
+            &Self::store_path(log, store, "purge"),
+            &serde_json::json!({}),
+        )
     }
 
     /// Creates a store, its first epoch and its first index version.

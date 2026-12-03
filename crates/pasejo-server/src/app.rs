@@ -93,6 +93,7 @@ pub fn router(state: AppState) -> Router {
             post(stores::commit).layer(DefaultBodyLimit::max(limits.commit_body_bytes)),
         )
         .route("/orgs/{org}/stores/{store}/rotation", get(stores::rotation))
+        .route("/orgs/{org}/stores/{store}/purge", post(stores::purge))
         .route("/orgs/{org}/audit", get(audit_api::events))
         .route("/orgs/{org}/audit/checkpoints", get(audit_api::checkpoints))
         .route("/orgs/{org}/audit/tree", get(audit_api::tree))

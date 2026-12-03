@@ -523,6 +523,7 @@ fn settings(configuration: &Configuration, args: &OrgSettingsArgs) -> Result<()>
         two_admin: args.two_admin.unwrap_or(current.two_admin),
         auto_join: args.auto_join.unwrap_or(current.auto_join),
         offline_reads: args.offline_reads.unwrap_or(current.offline_reads),
+        pq_wrappings: args.pq_wrappings.unwrap_or(current.pq_wrappings),
     };
     if settings == current {
         i18n::remote_settings_unchanged();
@@ -535,6 +536,17 @@ fn settings(configuration: &Configuration, args: &OrgSettingsArgs) -> Result<()>
     }
     if settings.offline_reads && !current.offline_reads {
         i18n::remote_offline_reads_warning();
+    }
+    if settings.pq_wrappings && !current.pq_wrappings {
+        let state = context.log.state();
+        let classic = state
+            .devices
+            .values()
+            .filter(|device| device.active && !device.record.post_quantum())
+            .count();
+        if classic > 0 {
+            i18n::remote_pq_wrappings_classic_devices(&classic.to_string());
+        }
     }
     context.change(Body::OrgSettings { settings })
 }

@@ -17,7 +17,7 @@ use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::encoding::b64;
 
 use crate::cli::i18n;
-use crate::models::cli::{ServerCommands, ServerLoginArgs, ServerLogoutArgs};
+use crate::models::cli::{ServerCommands, ServerKeysArgs, ServerLoginArgs, ServerLogoutArgs};
 use crate::models::configuration::{Configuration, ServerRegistration};
 use crate::remote::connect::{
     self, Remote, normalize_url, parse_hash, split_workload_token_command,
@@ -30,7 +30,52 @@ pub fn dispatch(command: &ServerCommands, configuration: &Configuration) -> Resu
         ServerCommands::Login(args) => login(configuration, args),
         ServerCommands::Logout(args) => logout(configuration, args),
         ServerCommands::Status => status(configuration),
+        ServerCommands::Keys(args) => keys(configuration, args),
     }
+}
+
+/// `pasejo server keys`: records a new recipient for this device in every
+/// organization of the server with a `device.keys` entry the device signs
+/// itself, then keeps it in the configuration. Stores whose keys the device
+/// holds get a new epoch once their pending actions run.
+fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
+    let recipient = match &args.recipient {
+        Some(recipient) => recipient.clone(),
+        None => derive_recipient(configuration)?,
+    };
+    crate::remote::funnel::validate_recipient(&recipient)?;
+    let server = connect::server(configuration, args.url.as_deref())?;
+    let url = server.url.clone();
+    for org in &server.orgs {
+        let mut context = crate::commands::org::OrgContext::open(configuration, Some(&org.id))?;
+        let device = context.remote.client.device.id;
+        let current = context
+            .log
+            .state()
+            .active_device(device)
+            .map(|record| record.recipient.clone());
+        if current.as_deref() == Some(recipient.as_str()) {
+            continue;
+        }
+        let mut log = context.log.clone();
+        context
+            .remote
+            .client
+            .change_keys(&mut log, &recipient, None)
+            .localized()?;
+        context.remote.files.save_log(context.id(), &log)?;
+        i18n::remote_device_keys_changed(&org.name);
+    }
+    let mut configuration = configuration.clone();
+    if let Some(registration) = configuration
+        .servers
+        .iter_mut()
+        .find(|registration| registration.url == url)
+    {
+        registration.recipient = recipient;
+        registration.attestation = None;
+    }
+    configuration.save_configuration()
 }
 
 /// The label a device gets when none is given: the host name.

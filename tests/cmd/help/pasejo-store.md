@@ -16,6 +16,7 @@ Commands:
   add-remote     Register a store that exists on a server
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
+  purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
   rotation       List what a user who lost access could still know
   migrate        Copy a file store to a server and register the copy in its place
   help           Print this message or the help of the given subcommand(s)
@@ -45,6 +46,7 @@ Commands:
   add-remote     Register a store that exists on a server
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
+  purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
   rotation       List what a user who lost access could still know
   migrate        Copy a file store to a server and register the copy in its place
   help           Print this message or the help of the given subcommand(s)
@@ -74,6 +76,7 @@ Commands:
   add-remote     Register a store that exists on a server
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
+  purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
   rotation       List what a user who lost access could still know
   migrate        Copy a file store to a server and register the copy in its place
   help           Print this message or the help of the given subcommand(s)

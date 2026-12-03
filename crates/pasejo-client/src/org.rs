@@ -137,6 +137,34 @@ impl Client {
         }
     }
 
+    /// Replaces the recipient this device's keys are wrapped to with a
+    /// `device.keys` entry signed by the device itself, so no approval is
+    /// repeated. The attestation replaces the recorded one. Pending actions
+    /// then rotate every store whose current keys the device holds, so its
+    /// next wrappings go to the new recipient.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the log or the server refuses the entry.
+    pub fn change_keys(
+        &mut self,
+        log: &mut OrgLog,
+        recipient: &str,
+        attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
+    ) -> Result<Appended> {
+        let appended = self.append_fresh(
+            log,
+            Body::DeviceKeys {
+                device: self.device.id,
+                recipient: recipient.to_owned(),
+                attestation: attestation.clone(),
+            },
+        )?;
+        recipient.clone_into(&mut self.device.recipient);
+        self.device.attestation = attestation;
+        Ok(appended)
+    }
+
     /// Proposes an entry that needs a second admin.
     ///
     /// # Errors

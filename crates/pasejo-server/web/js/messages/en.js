@@ -136,6 +136,7 @@ export default {
   "entry-member-remove": "Remove {user}",
   "entry-device-add": "Add the device {label} of {user}",
   "entry-device-revoke": "Revoke the device {device}",
+  "entry-device-keys": "The device {device} changes the recipient of its keys",
   "entry-recovery-set": "Set the recovery recipient",
   "entry-recovery-clear": "Remove the recovery recipient",
   "entry-team-create": "Create the team {name}",

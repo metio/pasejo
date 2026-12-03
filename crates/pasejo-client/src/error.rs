@@ -141,4 +141,8 @@ pub enum Unavailable {
     /// The changes write a passkey whose fields do not check.
     #[error("the passkey {0} is unusable: {1}")]
     InvalidPasskey(String, pasejo_protocol::passkey::PasskeyError),
+    /// The organization requires post-quantum wrappings and a recipient is
+    /// classic.
+    #[error("the organization requires post-quantum wrappings")]
+    ClassicWrapping,
 }

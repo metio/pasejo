@@ -939,6 +939,97 @@ async fn allowing_offline_reads_warns_and_the_audit_log_names_the_periods() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_moves_to_post_quantum_keys_and_the_purge_retires_classic_wrappings() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("root", "toor\n");
+    let warning = "Delete them with 'pasejo store purge'";
+    let shown = alice.ok(&["secret", "show", "root"]);
+    assert!(shown.all().contains(warning), "{}", shown.all());
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["secret", "show", "root"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german.all().contains("Lösche sie mit 'pasejo store purge'"),
+        "{}",
+        german.all()
+    );
+
+    let required = alice.fails(&["store", "purge"]);
+    assert!(
+        required.contains("still wraps its keys for classic recipients: alice"),
+        "{required}"
+    );
+
+    let post_quantum = age::pq::Identity::generate();
+    let file = alice.path().join("pq-identity");
+    std::fs::write(&file, post_quantum.to_string().expose_secret()).unwrap();
+    alice.ok(&[
+        "identity",
+        "add",
+        "--global",
+        "--file",
+        file.to_str().unwrap(),
+    ]);
+    let changed = alice
+        .ok(&[
+            "server",
+            "keys",
+            "--recipient",
+            &post_quantum.to_public().to_string(),
+        ])
+        .all();
+    assert!(changed.contains("now go to the new recipient"), "{changed}");
+    alice.ok(&["org", "actions", "--run"]);
+    let purged = alice.ok(&["store", "purge"]).all();
+    assert!(purged.contains("classic wrappings and"), "{purged}");
+    assert!(!purged.contains("Deleted 0 classic"), "{purged}");
+
+    let after = alice.ok(&["secret", "show", "root"]);
+    assert_eq!(after.stdout, "toor\n\n");
+    assert!(!after.all().contains(warning), "{}", after.all());
+
+    let pq = alice
+        .ok(&["org", "settings", "--pq-wrappings", "true"])
+        .all();
+    assert!(
+        !pq.contains("active devices have classic recipients"),
+        "{pq}"
+    );
+    let classic = age::x25519::Identity::generate().to_public().to_string();
+    let refused = alice.fails(&["server", "keys", "--recipient", &classic]);
+    assert!(
+        refused.contains("requires post-quantum wrappings"),
+        "{refused}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_requiring_post_quantum_wrappings_refuses_classic_ones() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    alice.create_org("acme");
+    let refused = alice.fails(&["store", "create-remote", "team"]);
+    assert!(
+        refused.contains("post-quantum wrappings are required"),
+        "{refused}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_store_migrates_to_the_server() {
     let harness = Harness::start().await;
     let alice = Installation::new(&harness);
