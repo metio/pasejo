@@ -128,6 +128,10 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - name: Build the server core, the protocol and the Worker
         run: cargo build --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown
+      # crates/pasejo-server/web/js/xwing.wasm is committed; a rebuild with
+      # the pinned toolchain and Cargo.lock must give the same bytes.
+      - name: Check the console's WebAssembly module
+        run: dev/build-console-wasm.sh --check
   # The Quint models of the mobile core (crates/pasejo-mobile/model): its
   # file stores and one phone's Device. No fixed seed: every run explores new
   # paths, and a violation or a failed replay prints the seed that

@@ -218,11 +218,11 @@ describe("browser wrappings", () => {
   test("open only for the store, epoch and device they were sealed for", async () => {
     const { privateKey, raw } = await keys();
     const wrapped = await wrapNames(store, 3, device, raw, names);
-    assert.deepEqual(await unwrapNames(store, 3, device, privateKey, raw, wrapped), names);
-    await assert.rejects(unwrapNames(store, 2, device, privateKey, raw, wrapped), DecryptionError);
-    await assert.rejects(unwrapNames("7".repeat(32), 3, device, privateKey, raw, wrapped), DecryptionError);
-    await assert.rejects(unwrapNames(store, 3, "8".repeat(32), privateKey, raw, wrapped), DecryptionError);
-    await assert.rejects(unwrapNames(store, 3, device, privateKey, raw, wrapped.subarray(0, 20)), DecryptionError);
+    assert.deepEqual(await unwrapNames(store, 3, device, { privateKey, publicKey: raw }, wrapped), names);
+    await assert.rejects(unwrapNames(store, 2, device, { privateKey, publicKey: raw }, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames("7".repeat(32), 3, device, { privateKey, publicKey: raw }, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames(store, 3, "8".repeat(32), { privateKey, publicKey: raw }, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames(store, 3, device, { privateKey, publicKey: raw }, wrapped.subarray(0, 20)), DecryptionError);
   });
 
   async function sealedPlain(plain) {
@@ -234,7 +234,7 @@ describe("browser wrappings", () => {
 
   test("refuse a wrapping that carries a data key", async () => {
     const { privateKey, raw, wrapped } = await sealedPlain({ store, epoch: 0, names_key: b64(names), data_key: b64(names) });
-    await assert.rejects(unwrapNames(store, 0, device, privateKey, raw, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames(store, 0, device, { privateKey, publicKey: raw }, wrapped), DecryptionError);
   });
 
   test("refuse a wrapping whose contents name another store or epoch", async () => {
@@ -245,7 +245,7 @@ describe("browser wrappings", () => {
       { store, epoch: 0, names_key: "!", data_key: null },
     ]) {
       const { privateKey, raw, wrapped } = await sealedPlain(plain);
-      await assert.rejects(unwrapNames(store, 0, device, privateKey, raw, wrapped), DecryptionError, JSON.stringify(plain));
+      await assert.rejects(unwrapNames(store, 0, device, { privateKey, publicKey: raw }, wrapped), DecryptionError, JSON.stringify(plain));
     }
   });
 });

@@ -12,7 +12,9 @@ import { OrgLog, defaultSettings, entitled, entryJson, genesisEntry, parseEntry,
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
-import { importPrivate } from "../js/hpke.js";
+import { importPrivate, publicOf } from "../js/hpke.js";
+import { DecryptionError } from "../js/crypto.js";
+import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwing.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
 import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
@@ -134,7 +136,7 @@ describe("store keys and indexes", () => {
   test("the browser's wrappings open to the committed names keys and the chain reaches back", async () => {
     const log = await replay(store.log);
     const privateKey = await importPrivate(unb64(store.browser.hpke_private));
-    const ring = await openNames(log, store.store, store.browser.id, store.keys, privateKey, unb64(store.browser.hpke_public));
+    const ring = await openNames(log, store.store, store.browser.id, store.keys, { privateKey, publicKey: unb64(store.browser.hpke_public) });
     assert.deepEqual([...ring.keys()].sort(), [0, 1]);
     assert.equal(b64(ring.get(0)), store.names_keys[0]);
     assert.equal(b64(ring.get(1)), store.names_keys[1]);
@@ -262,8 +264,56 @@ test("HPKE: a wrapping from the same ephemeral key matches byte for byte and ope
   const wrapped = await wrapNames(vector.store, vector.epoch, vector.device, unb64(vector.public), unb64(vector.names_key), unb64(vector.ikm));
   assert.equal(b64(wrapped), vector.wrapped);
   const privateKey = await importPrivate(unb64(vector.private));
-  const names = await unwrapNames(vector.store, vector.epoch, vector.device, privateKey, unb64(vector.public), unb64(vector.wrapped));
+  const names = await unwrapNames(vector.store, vector.epoch, vector.device, { privateKey, publicKey: unb64(vector.public) }, unb64(vector.wrapped));
   assert.equal(b64(names), vector.names_key);
+});
+
+describe("X-Wing", () => {
+  const vector = vectors.xwing;
+
+  async function recipient(vector, mlkemSeed = vector.mlkem_seed) {
+    return {
+      privateKey: await importPrivate(unb64(vector.x25519_private)),
+      publicKey: unb64(vector.public),
+      mlkemSeed: async () => unb64(mlkemSeed),
+    };
+  }
+
+  test("the split halves of the seed give the committed public key", async () => {
+    const x25519 = await publicOf(await importPrivate(unb64(vector.x25519_private)));
+    assert.equal(b64(await xwingPublicKey(x25519, unb64(vector.mlkem_seed))), vector.public);
+  });
+
+  test("a v2 wrapping opens to the committed names key", async () => {
+    const names = await unwrapNames(vector.store, vector.epoch, vector.device, await recipient(vector), unb64(vector.wrapped));
+    assert.equal(b64(names), vector.names_key);
+  });
+
+  test("a v2 wrapping opens only for its store, epoch and device, and only with its key", async () => {
+    const wrapped = unb64(vector.wrapped);
+    const key = await recipient(vector);
+    await assert.rejects(unwrapNames(vector.store, vector.epoch + 1, vector.device, key, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames("7".repeat(32), vector.epoch, vector.device, key, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames(vector.store, vector.epoch, "8".repeat(32), key, wrapped), DecryptionError);
+    await assert.rejects(unwrapNames(vector.store, vector.epoch, vector.device, key, wrapped.subarray(0, 600)), DecryptionError);
+    const otherSeed = b64(new Uint8Array(64).fill(3));
+    await assert.rejects(unwrapNames(vector.store, vector.epoch, vector.device, await recipient(vector, otherSeed), wrapped), DecryptionError);
+    const classic = { privateKey: key.privateKey, publicKey: key.publicKey.subarray(1184), mlkemSeed: null };
+    await assert.rejects(unwrapNames(vector.store, vector.epoch, vector.device, classic, wrapped), DecryptionError);
+  });
+
+  test("a v2 wrapping that carries a data key is refused", async () => {
+    await assert.rejects(
+      unwrapNames(vector.store, vector.epoch, vector.device, await recipient(vector), unb64(vector.with_data_key)),
+      DecryptionError,
+    );
+  });
+
+  test("an all-zero X25519 share is refused", async () => {
+    const key = await recipient(vector);
+    const ciphertext = new Uint8Array(1120);
+    await assert.rejects(decapsulate(key.privateKey, key.publicKey, unb64(vector.mlkem_seed), ciphertext), XWingError);
+  });
 });
 
 test("fingerprints and the recovery identifier match", async () => {

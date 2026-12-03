@@ -2835,6 +2835,7 @@ dependencies = [
  "aes-gcm 0.11.1",
  "chacha20poly1305 0.11.0",
  "curve25519-dalek 5.1.0",
+ "getrandom 0.4.3",
  "hkdf 0.13.0",
  "hybrid-array",
  "ml-kem",
@@ -4334,6 +4335,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pasejo-console-wasm"
+version = "0.0.0"
+dependencies = [
+ "hpke",
+ "ml-kem",
+ "sha3",
+ "x25519-dalek 2.0.1",
+ "zeroize",
+]
+
+[[package]]
 name = "pasejo-match"
 version = "1.0.0"
 dependencies = [
@@ -4399,6 +4411,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shake",
  "thiserror 2.0.21",
  "x509-cert",
  "zeroize",

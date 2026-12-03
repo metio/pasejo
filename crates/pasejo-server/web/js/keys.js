@@ -21,10 +21,11 @@ async function check(log, store, epoch, names) {
 }
 
 /**
- * Opens the names keys of `store` from a keys response. Returns a map from
- * epoch to names key, reaching back as far as the chain does.
+ * Opens the names keys of `store` from a keys response with the device's
+ * `recipient` (see wrapping.js). Returns a map from epoch to names key,
+ * reaching back as far as the chain does.
  */
-export async function openNames(log, store, device, keys, privateKey, publicKey) {
+export async function openNames(log, store, device, keys, recipient) {
   const epochs = log.state.stores.get(store)?.epochs.length ?? 0;
   if (epochs === 0) {
     throw new ProtocolError("the store has no keys yet");
@@ -34,7 +35,7 @@ export async function openNames(log, store, device, keys, privateKey, publicKey)
   if (!wrapping) {
     throw new ProtocolError("this device holds no wrapping of the store's keys");
   }
-  let names = await unwrapNames(store, current, device, privateKey, publicKey, unb64(wrapping.ciphertext));
+  let names = await unwrapNames(store, current, device, recipient, unb64(wrapping.ciphertext));
   await check(log, store, current, names);
   const ring = new Map([[current, names]]);
   for (let epoch = current; epoch > 0; epoch--) {

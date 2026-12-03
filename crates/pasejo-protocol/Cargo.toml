@@ -42,3 +42,4 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 
 [dev-dependencies]
 pasejo-protocol = { path = ".", features = ["testing"] }
+shake = { version = "0.1.0", default-features = false }

@@ -157,3 +157,16 @@ opt-level = 3
 # checked on every platform. Every other line is the release's.
 [patch.crates-io]
 webauthn_rp = { path = "vendor/webauthn_rp" }
+
+# The console's WebAssembly module (crates/pasejo-console-wasm), built by
+# dev/build-console-wasm.sh. The built bytes are committed, so the profile
+# favours size and leaves nothing machine-specific in the output.
+[profile.console-wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+incremental = false

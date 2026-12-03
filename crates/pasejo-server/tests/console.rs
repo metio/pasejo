@@ -14,6 +14,7 @@ use std::process::Command;
 use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, totp_now};
 use ed25519_dalek::SigningKey;
+use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Committed, LogPage};
 use pasejo_protocol::crypto::EpochKeys;
@@ -90,7 +91,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
             0,
             &keys,
             None,
-            &[Target::Age(&alice), Target::Hpke(browser.id, hpke_public)],
+            &[Target::Age(&alice), Target::Hpke(browser.id, &hpke_public)],
         )
         .await;
     assert_eq!(
@@ -166,6 +167,126 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
     let last = page.entries.last().unwrap();
     assert_eq!(last.signatures[0].device, browser.id);
+}
+
+#[tokio::test]
+async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requiring_post_quantum_wrappings()
+ {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+
+    // The browser's split X-Wing key, as the console holds it: an X25519
+    // secret and a 64-byte ML-KEM seed.
+    let (browser_key, seed, x25519_private, _) = browser_keys();
+    let mlkem_seed = generate_mlkem_seed();
+    let xwing = split_xwing(
+        software_agreement(x25519_private.to_vec()).unwrap(),
+        mlkem_seed.clone(),
+    )
+    .unwrap();
+    let public = xwing.public_key();
+    let browser = DeviceRecord {
+        id: Id::random(),
+        user: alice.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&public),
+        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        label: "Firefox console".into(),
+        protection: Some(Protection::Browser),
+        attestation: None,
+    };
+    assert!(browser.post_quantum());
+    alice
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: browser.clone(),
+            },
+        )
+        .await
+        .ok::<Value>();
+    alice
+        .append(
+            org,
+            Body::OrgSettings {
+                settings: Settings {
+                    pq_wrappings: true,
+                    ..Settings::default()
+                },
+            },
+        )
+        .await
+        .ok::<Value>();
+
+    // Alice's CLI device is classic, so only the browser is entitled.
+    let store = alice.create_store(org).await;
+    let keys = EpochKeys::generate();
+    let uploaded = alice
+        .start_epoch(
+            org,
+            store,
+            0,
+            &keys,
+            None,
+            &[Target::Hpke(browser.id, &public)],
+        )
+        .await;
+    assert_eq!(
+        uploaded.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        uploaded.text()
+    );
+    let base = IndexPlain {
+        label: "Quantum — prod".into(),
+        ..IndexPlain::default()
+    };
+    let version = draft(
+        &alice,
+        org,
+        store,
+        0,
+        &keys,
+        1,
+        None,
+        &base,
+        &[Write {
+            name: "db/password",
+            id: Id::random(),
+            version: 1,
+            value: "hunter2",
+        }],
+        &[],
+    )
+    .await;
+    commit(&alice, org, store, &version.sign(&alice))
+        .await
+        .ok::<Committed>();
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(
+        node,
+        "e2e-pq.js",
+        &json!({
+            "url": harness.url,
+            "cookie": cookie,
+            "org": org,
+            "store": store,
+            "label": "Quantum — prod",
+            "device": {
+                "id": browser.id,
+                "signing_seed": b64(&seed),
+                "x25519_private": b64(&x25519_private),
+                "mlkem_seed": b64(&mlkem_seed),
+            },
+        }),
+    )
+    .await;
+    assert!(stdout.contains("read the store's names"), "{stdout}");
 }
 
 /// The single-use console sign-in cookie of `subject`, from the identity
