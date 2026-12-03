@@ -6,7 +6,7 @@
 // devices.
 
 import { concat, fromUtf8, sha256, unb64, utf8, b64, unb64Fixed } from "./encoding.js";
-import { Context, sign, verify, verifyWith } from "./envelope.js";
+import { Context, signWith, verify, verifyWith } from "./envelope.js";
 import { ProtocolError } from "./log.js";
 
 /** The hash of an event, as the server computes it. */
@@ -106,9 +106,10 @@ export async function verifyCosignature(checkpoint, device, key) {
   );
 }
 
-/** The co-signature of `device` for a checkpoint. */
-export async function cosign(checkpoint, device, privateKey) {
-  return { device, signature: b64(await sign(Context.Checkpoint, unb64(checkpoint.payload), privateKey)) };
+/** The co-signature of `device` with `signer` for a checkpoint. */
+export async function cosign(checkpoint, device, signer) {
+  const { signature, mlDsa } = await signWith(Context.Checkpoint, unb64(checkpoint.payload), signer);
+  return { device, signature: b64(signature), ...(mlDsa ? { ml_dsa: b64(mlDsa) } : {}) };
 }
 
 /**

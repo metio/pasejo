@@ -10,7 +10,7 @@ import { ApiError } from "./api.js";
 import { plan } from "./actions.js";
 import { bundled as bundledAnchors, requirementOf, shortfall } from "./attestation.js";
 import { fingerprintMatches, orgFingerprint, parseRecord, recordFingerprint } from "./device.js";
-import { deviceFingerprint } from "./devicekeys.js";
+import { deviceFingerprint, hybridDevice } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { activeDevice } from "./log.js";
 import { readableStores, userDisplay } from "./orgview.js";
@@ -18,6 +18,7 @@ import { effective } from "./policy.js";
 import { objectNames } from "./store.js";
 import {
   appendFresh,
+  bindSessionKeys,
   cosignCheckpoint,
   cosignProposal,
   createOrg,
@@ -25,6 +26,7 @@ import {
   fetchLog,
   loadStore,
   proposals,
+  recordSigningKey,
   serverKey,
   signIn,
   signOut,
@@ -136,15 +138,23 @@ export class Console {
     await this.kv.delete("session");
   }
 
-  /** Reuses a stored session, else exchanges a console sign-in cookie for one. */
+  /**
+   * Reuses a stored session, else exchanges a console sign-in cookie for
+   * one. A session claimed before this device had its ML-DSA half takes it
+   * on first, because the device signs every request hybrid from then on.
+   */
   async session() {
     const stored = await this.kv.get("session");
     if (stored && stored.expires > this.now() + SESSION_MARGIN) {
       this.api.session = stored;
+      if (hybridDevice(this.device) && !stored.hybrid) {
+        await bindSessionKeys(this.api, this.device);
+        await this.kv.put("session", { ...stored, hybrid: true });
+      }
       return;
     }
     await signIn(this.api, this.device);
-    await this.kv.put("session", { ...this.api.session });
+    await this.kv.put("session", { ...this.api.session, hybrid: hybridDevice(this.device) });
   }
 
   start() {
@@ -244,11 +254,12 @@ export class Console {
     });
   }
 
-  async enterOrg(org, log) {
-    if (!activeDevice(log.state, this.device.id)) {
+  async enterOrg(org, known) {
+    if (!activeDevice(known.state, this.device.id)) {
       this.set({ screen: "pending", org, deviceFingerprint: await deviceFingerprint(this.device) });
       return;
     }
+    const log = await recordSigningKey(this.api, known, this.device);
     const base = {
       screen: "org",
       org,

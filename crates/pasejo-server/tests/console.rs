@@ -427,3 +427,102 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
     let store = cli.create_store(org).await;
     assert!(cli.log(org).await.state().stores.contains_key(&store));
 }
+
+#[tokio::test]
+async fn the_console_founds_a_hybrid_organization() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let cookie = console_cookie(&harness, "dora").await;
+    let stdout = run_console(
+        node,
+        "e2e-hybrid.js",
+        &json!({
+            "phase": "found",
+            "url": harness.url,
+            "cookie": cookie,
+            "name": "Doraco",
+        }),
+    )
+    .await;
+    let (org, browser) = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("founded "))
+        .and_then(|rest| rest.split_once(" by "))
+        .expect("the founded organization");
+    let org: Id = org.parse().unwrap();
+    let browser: Id = browser.parse().unwrap();
+
+    let reader = harness.member("dora").await;
+    let log = reader.log(org).await;
+    assert_eq!(log.anchor().map(|(seq, _)| seq), Some(0));
+    let founding = &log.state().devices.get(&browser).unwrap().record;
+    assert!(founding.hybrid());
+    let page: LogPage = reader.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    assert!(page.entries[0].signatures[0].ml_dsa.is_some());
+}
+
+#[tokio::test]
+async fn a_classic_browser_admin_gains_a_hybrid_key_and_acts_after_the_cutover() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
+    let browser = DeviceRecord {
+        ml_dsa_key: None,
+        id: Id::random(),
+        user: alice.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&hpke_public),
+        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        label: "Firefox console".into(),
+        protection: None,
+        attestation: None,
+    };
+    alice
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: browser.clone(),
+            },
+        )
+        .await
+        .ok::<Value>();
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(
+        node,
+        "e2e-hybrid.js",
+        &json!({
+            "phase": "upgrade",
+            "url": harness.url,
+            "cookie": cookie,
+            "promote": bob.user(),
+            "device": {
+                "id": browser.id,
+                "signing_seed": b64(&seed),
+                "hpke_private": b64(&hpke_private),
+                "hpke_public": b64(&hpke_public),
+            },
+        }),
+    )
+    .await;
+    assert!(stdout.contains("acted after the cutover"), "{stdout}");
+
+    let log = alice.log(org).await;
+    assert!(log.anchor().is_some());
+    let record = &log.state().devices.get(&browser.id).unwrap().record;
+    assert!(record.hybrid());
+    assert_eq!(log.state().members.get(&bob.user()), Some(&Role::Admin));
+    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    let last = page.entries.last().unwrap();
+    assert_eq!(last.signatures[0].device, browser.id);
+    assert!(last.signatures[0].ml_dsa.is_some());
+}

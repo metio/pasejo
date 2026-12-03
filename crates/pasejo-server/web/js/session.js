@@ -9,7 +9,7 @@
 import { ApiError } from "./api.js";
 import { b64, randomId, sha256, unb64Fixed } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseEnvelope, seal } from "./envelope.js";
-import { claim, deviceRecord, enrollmentRequest, recipientOf } from "./devicekeys.js";
+import { claim, deviceRecord, enrollmentRequest, hybridDevice, recipientOf, signerOf } from "./devicekeys.js";
 import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
@@ -24,6 +24,56 @@ export async function signIn(api, device) {
   });
   api.session = { token: response.token, expires: response.expires, user: response.user };
   return api.session;
+}
+
+/**
+ * Binds the ML-DSA half of a hybrid device's key to a session claimed
+ * before the device had one: a hybrid claim of purpose `session-keys`, sent
+ * with a classic proof. A session that took on the key already refuses it
+ * as forbidden, which counts as success. Returns whether the session is
+ * hybrid now.
+ */
+export async function bindSessionKeys(api, device) {
+  if (!hybridDevice(device)) {
+    return false;
+  }
+  try {
+    await api.request(
+      "POST",
+      "/v1/auth/session/keys",
+      { claim: await claim(device, "session-keys", "", api.now()) },
+      { classic: true },
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 403)) {
+      throw error;
+    }
+  }
+  return true;
+}
+
+/**
+ * Records the device's ML-DSA key in the log of `log`'s organization with
+ * `device.signing`, signed by the hybrid key as proof of possession, when
+ * the device is active there with a classic record and the organization
+ * still admits classic devices. Returns the log, with the entry when one
+ * was appended.
+ */
+export async function recordSigningKey(api, log, device) {
+  const known = log.state.devices.get(device.id);
+  if (
+    !hybridDevice(device) ||
+    !known?.active ||
+    known.record.mlDsaKey ||
+    log.state.hybridSince !== null
+  ) {
+    return log;
+  }
+  const appended = await appendFresh(api, log, device, "device.signing", {
+    device: device.id,
+    ml_dsa_key: b64(device.mlDsaPublic),
+  });
+  return appended.log;
 }
 
 export async function signOut(api) {
@@ -69,7 +119,7 @@ export async function serverKey(api, store) {
  */
 export async function createOrg(api, device, name, org = randomId()) {
   const entry = genesisEntry(org, name, deviceRecord(device, api.session.user), defaultSettings(), api.now());
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, device.signingKey);
+  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
   const log = await OrgLog.genesis(envelope);
   const summary = await api.post("/v1/orgs", { genesis: envelopeJson(envelope) });
   return { org: summary, log };
@@ -142,7 +192,7 @@ export async function fetchLog(api, org, known = null, pinnedGenesis = null) {
  */
 export async function append(api, log, device, kind, body) {
   const entry = nextEntry(log, device.id, api.now(), kind, body);
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, device.signingKey);
+  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
   const trial = log.clone();
   try {
     await trial.append(envelope);
@@ -186,7 +236,7 @@ export async function proposals(api, org) {
  * the entry appends to the current log.
  */
 export async function cosignProposal(api, log, device, proposal) {
-  const signed = await addSignature(proposal.envelope, Context.LogEntry, device.id, device.signingKey);
+  const signed = await addSignature(proposal.envelope, Context.LogEntry, device.id, signerOf(device));
   await log.clone().append(signed);
   const signature = signed.signatures.at(-1);
   await api.post(`/v1/orgs/${log.state.org}/log/proposals/${proposal.id}/cosign`, {
@@ -337,6 +387,6 @@ export async function cosignCheckpoint(api, log, device, key, seq) {
   const payload = await verifyCheckpoint(entry.checkpoint, key);
   checkPayload(org, seq, payload, log);
   await api.post(`/v1/orgs/${org}/audit/checkpoints/${seq}/cosign`, {
-    signature: await cosign(entry.checkpoint, device.id, device.signingKey),
+    signature: await cosign(entry.checkpoint, device.id, signerOf(device)),
   });
 }

@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Signed envelopes: a JSON payload, kept as the bytes that were signed, with
-// Ed25519 signatures under a context label.
+// Ed25519 signatures under a context label, or hybrid Ed25519 + ML-DSA-65
+// signatures (RFC 10073) by devices with an ML-DSA half.
+//
+// A signer is a private Ed25519 CryptoKey, or for a hybrid device
+// `{ ed25519, mlDsaSeed }`: the CryptoKey and a function returning the
+// unsealed 32-byte ML-DSA seed, which is wiped after each signature.
 
 import { EncodingError, b64, concat, fromUtf8, isId, sha256, unb64, unb64Fixed, utf8 } from "./encoding.js";
-import { verifyMlDsa } from "./xwing.js";
+import { signMlDsa, verifyMlDsa } from "./xwing.js";
 
 export const Context = Object.freeze({
   LogEntry: "log-entry/v1",
@@ -143,6 +148,34 @@ export async function sign(context, payload, privateKey) {
   );
 }
 
+/** Whether `signer` is a hybrid signer rather than a bare CryptoKey. */
+export function hybridSigner(signer) {
+  return typeof signer?.mlDsaSeed === "function";
+}
+
+/**
+ * Signs `payload` under `context`: `{signature}` for a classic signer,
+ * `{signature, mlDsa}` with both halves over the composite message for a
+ * hybrid one.
+ */
+export async function signWith(context, payload, signer) {
+  if (!hybridSigner(signer)) {
+    return { signature: await sign(context, payload, signer) };
+  }
+  const representative = await hybridMessage(context, payload);
+  const seed = await signer.mlDsaSeed();
+  let mlDsa;
+  try {
+    mlDsa = await signMlDsa(seed, representative);
+  } finally {
+    seed.fill(0);
+  }
+  const signature = new Uint8Array(
+    await globalThis.crypto.subtle.sign({ name: "Ed25519" }, signer.ed25519, representative),
+  );
+  return { signature, mlDsa };
+}
+
 /** Parses an envelope from its JSON form, keeping the payload bytes. */
 export function parseEnvelope(value) {
   if (typeof value !== "object" || value === null || !Array.isArray(value.signatures)) {
@@ -176,23 +209,20 @@ export function envelopeJson(envelope) {
   };
 }
 
-/** Signs `payload` (serialized as JSON) as `device`. */
-export async function seal(context, payload, device, privateKey) {
+/** Signs `payload` (serialized as JSON) as `device` with `signer`. */
+export async function seal(context, payload, device, signer) {
   const bytes = utf8(JSON.stringify(payload));
   return {
     payload: bytes,
-    signatures: [{ device, signature: await sign(context, bytes, privateKey) }],
+    signatures: [{ device, ...(await signWith(context, bytes, signer)) }],
   };
 }
 
 /** Adds the signature of `device` to an envelope. */
-export async function addSignature(envelope, context, device, privateKey) {
+export async function addSignature(envelope, context, device, signer) {
   return {
     payload: envelope.payload,
-    signatures: [
-      ...envelope.signatures,
-      { device, signature: await sign(context, envelope.payload, privateKey) },
-    ],
+    signatures: [...envelope.signatures, { device, ...(await signWith(context, envelope.payload, signer)) }],
   };
 }
 

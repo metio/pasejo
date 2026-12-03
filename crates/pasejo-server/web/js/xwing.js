@@ -10,8 +10,12 @@
 //
 // Encryptors read only the public key pk_M || pk_X, so a split key is an
 // ordinary X-Wing key to the server and the CLI.
+//
+// WebCrypto has no ML-DSA either, so the module also verifies ML-DSA-65
+// signatures and signs with the ML-DSA-65 half of a browser device's
+// hybrid signing key, whose 32-byte seed script keeps sealed.
 
-import { concat } from "./encoding.js";
+import { concat, random } from "./encoding.js";
 import { dh } from "./hpke.js";
 
 export const MLKEM_SEED_LEN = 64;
@@ -39,6 +43,14 @@ const VERIFY_SIGNATURE = MLDSA_PUBLIC_LEN;
 const VERIFY_MESSAGE = VERIFY_SIGNATURE + MLDSA_SIGNATURE_LEN;
 const VERIFY_BUFFER_LEN = VERIFY_MESSAGE + MLDSA_MESSAGE_LEN;
 
+// The layout of the module's signing buffer: an ML-DSA-65 seed, the
+// signature's randomness, the message representative, and the output.
+export const MLDSA_SEED_LEN = 32;
+const SIGN_RND = MLDSA_SEED_LEN;
+const SIGN_MESSAGE = SIGN_RND + 32;
+const SIGN_OUTPUT = SIGN_MESSAGE + MLDSA_MESSAGE_LEN;
+const SIGN_BUFFER_LEN = SIGN_OUTPUT + MLDSA_SIGNATURE_LEN;
+
 export class XWingError extends Error {}
 
 let module = null;
@@ -50,7 +62,11 @@ async function instantiate(source) {
       ? await WebAssembly.instantiateStreaming(resolved)
       : await WebAssembly.instantiate(resolved);
   const exports = instance.exports;
-  if (exports.buffer_len() !== BUFFER_LEN || exports.verify_buffer_len() !== VERIFY_BUFFER_LEN) {
+  if (
+    exports.buffer_len() !== BUFFER_LEN ||
+    exports.verify_buffer_len() !== VERIFY_BUFFER_LEN ||
+    exports.sign_buffer_len() !== SIGN_BUFFER_LEN
+  ) {
     throw new XWingError("xwing.wasm has an unexpected buffer layout");
   }
   return exports;
@@ -110,6 +126,62 @@ export async function verifyMlDsa(key, message, signature) {
   buffer.set(signature, VERIFY_SIGNATURE);
   buffer.set(message, VERIFY_MESSAGE);
   return wasm.verify_ml_dsa(message.length) === 0;
+}
+
+function checkMlDsaSeed(seed) {
+  if (!(seed instanceof Uint8Array) || seed.length !== MLDSA_SEED_LEN) {
+    throw new XWingError("the ML-DSA seed is not 32 bytes");
+  }
+}
+
+/**
+ * Writes `inputs` into the signing buffer, runs `name` with `args` and
+ * returns `length` bytes of output. The buffers are wiped whatever happens.
+ */
+async function runSigning(name, args, inputs, length) {
+  const wasm = await exports();
+  const buffer = () => new Uint8Array(wasm.memory.buffer, wasm.sign_buffer(), SIGN_BUFFER_LEN);
+  try {
+    for (const [offset, bytes] of inputs) {
+      buffer().set(bytes, offset);
+    }
+    if (wasm[name](...args) !== 0) {
+      throw new XWingError(`${name} refused its input`);
+    }
+    return buffer().slice(SIGN_OUTPUT, SIGN_OUTPUT + length);
+  } finally {
+    wasm.wipe();
+  }
+}
+
+/** The ML-DSA-65 public key of a 32-byte seed (FIPS 204, algorithm 6). */
+export function mlDsaPublicKey(seed) {
+  checkMlDsaSeed(seed);
+  return runSigning("ml_dsa_public_key", [], [[0, seed]], MLDSA_PUBLIC_LEN);
+}
+
+/**
+ * The ML-DSA-65 signature of the key with `seed` over the message
+ * representative `message`, with the context string of RFC 10073's
+ * id-MLDSA65-Ed25519-SHA512. Hedged: `rnd` is fresh randomness from
+ * crypto.getRandomValues unless a test passes all zeros, FIPS 204's
+ * deterministic variant.
+ */
+export function signMlDsa(seed, message, rnd = random(32)) {
+  checkMlDsaSeed(seed);
+  if (message.length > MLDSA_MESSAGE_LEN || rnd.length !== 32) {
+    throw new XWingError("the message representative is too long");
+  }
+  return runSigning(
+    "sign_ml_dsa",
+    [message.length],
+    [
+      [0, seed],
+      [SIGN_RND, rnd],
+      [SIGN_MESSAGE, message],
+    ],
+    MLDSA_SIGNATURE_LEN,
+  );
 }
 
 function checkSeed(seed) {
