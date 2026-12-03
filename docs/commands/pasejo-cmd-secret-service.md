@@ -65,7 +65,7 @@ Each secret below the prefix is one item. Items created through the Secret Servi
 
 ## Starting the service
 
-`secret-service serve` takes the name `org.freedesktop.secrets` on the session bus and serves until interrupted. It refuses to start while another program, such as gnome-keyring-daemon or KWallet, owns the name; `--replace` takes the name over from it instead. A service that loses the name to another program exits.
+`secret-service serve` takes the name `org.freedesktop.secrets` on the session bus and serves until interrupted. It refuses to start while another program, such as gnome-keyring-daemon or KWallet, owns the name; `--replace` takes the name over from it instead, when the owner allows that; an owner that does not is named in the error, and has to be stopped first. A service that loses the name to another program exits.
 
 `secret-service install` writes a D-Bus activation file, which starts the service when the first application asks for it, and a systemd user unit, which starts it with the graphical session once enabled. Neither file is enabled by the command. `--pinentry` writes `PINENTRY_PROGRAM` into the unit, and `PASEJO_CONFIG` is written into it when set. `--print` prints both files instead of writing them.
 

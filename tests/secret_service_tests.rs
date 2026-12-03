@@ -778,6 +778,40 @@ fn a_second_service_refuses_while_the_name_is_owned_unless_it_replaces() {
 }
 
 #[test]
+fn replace_names_an_owner_that_does_not_allow_replacement() {
+    if !tool_available("dbus-daemon") {
+        return;
+    }
+    let world = World::new();
+    world.store("desktop", &[], false);
+    world.export(&desktop_table(""));
+    let owner = world.client();
+    block_on(async {
+        owner
+            .connection
+            .request_name_with_flags(SERVICE, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+            .await
+            .unwrap();
+    });
+    let output = world.service_command(&[], &["--replace"]).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not allow it to be taken over"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("--replace"), "{stderr}");
+    let output = world
+        .service_command(&[], &["--replace"])
+        .env("LANG", "de")
+        .env("LC_ALL", "de")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("erlaubt keine Übernahme"), "{stderr}");
+}
+
+#[test]
 fn aliases_resolve_and_new_collections_and_aliases_are_refused() {
     if !tool_available("dbus-daemon") {
         return;

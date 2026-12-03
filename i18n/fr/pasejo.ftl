@@ -558,6 +558,7 @@ error-secret-service-duplicate-collection = Le coffre '{ $store }' est listé pl
 error-secret-service-remote-store = Le coffre '{ $store }' se trouve sur un serveur. Le Secret Service n'exporte que des fichiers de coffre.
 error-secret-service-unsupported-platform = Le Secret Service n'est disponible que sous Linux.
 error-secret-service-name-taken = Un autre processus possède org.freedesktop.secrets : { $owner }. Arrêtez-le, ou démarrez avec --replace pour reprendre le nom.
+error-secret-service-replace-refused = Un autre processus possède org.freedesktop.secrets et n'autorise pas sa reprise : { $owner }. Arrêtez ce processus, puis redémarrez le Secret Service.
 secret-service-owner-unknown = un processus inconnu
 error-secret-service-name-lost = Un autre processus a repris org.freedesktop.secrets, le Secret Service s'est donc arrêté.
 error-secret-service-bus = Impossible de servir sur le bus de session D-Bus.

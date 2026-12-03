@@ -558,6 +558,7 @@ error-secret-service-duplicate-collection = 저장소 '{ $store }'이(가) [[sec
 error-secret-service-remote-store = 저장소 '{ $store }'은(는) 서버에 있습니다. Secret Service는 저장소 파일만 내보냅니다.
 error-secret-service-unsupported-platform = Secret Service는 Linux에서만 사용할 수 있습니다.
 error-secret-service-name-taken = 다른 프로세스가 org.freedesktop.secrets를 소유하고 있습니다: { $owner }. 해당 프로세스를 중지하거나 --replace로 시작하여 이름을 넘겨받으세요.
+error-secret-service-replace-refused = 다른 프로세스가 org.freedesktop.secrets를 소유하고 있으며 넘겨받기를 허용하지 않습니다: { $owner }. 해당 프로세스를 중지한 뒤 Secret Service를 다시 시작하세요.
 secret-service-owner-unknown = 알 수 없는 프로세스
 error-secret-service-name-lost = 다른 프로세스가 org.freedesktop.secrets를 넘겨받아 Secret Service가 중지되었습니다.
 error-secret-service-bus = D-Bus 세션 버스에서 제공할 수 없습니다.

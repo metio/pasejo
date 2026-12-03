@@ -2265,6 +2265,11 @@ mod secret_service_messages {
         fl!(LANGUAGE_LOADER, "error-secret-service-unsupported-platform")
     }
     fl_string!(
+        error_secret_service_replace_refused,
+        "error-secret-service-replace-refused",
+        owner
+    );
+    fl_string!(
         error_secret_service_name_taken,
         "error-secret-service-name-taken",
         owner

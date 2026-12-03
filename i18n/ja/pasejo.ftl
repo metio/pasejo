@@ -558,6 +558,7 @@ error-secret-service-duplicate-collection = ストア '{ $store }' が [[secret_
 error-secret-service-remote-store = ストア '{ $store }' はサーバー上にあります。Secret Service がエクスポートするのはストアファイルだけです。
 error-secret-service-unsupported-platform = Secret Service は Linux でのみ利用できます。
 error-secret-service-name-taken = 別のプロセスが org.freedesktop.secrets を所有しています: { $owner }。そのプロセスを停止するか、--replace を付けて起動して名前を引き継いでください。
+error-secret-service-replace-refused = 別のプロセスが org.freedesktop.secrets を所有しており、引き継ぎを許可していません: { $owner }。そのプロセスを停止してから、Secret Service を再度起動してください。
 secret-service-owner-unknown = 不明なプロセス
 error-secret-service-name-lost = 別のプロセスが org.freedesktop.secrets を引き継いだため、Secret Service は停止しました。
 error-secret-service-bus = D-Bus のセッションバスで提供できませんでした。

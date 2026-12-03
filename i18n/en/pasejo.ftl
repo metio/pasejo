@@ -558,6 +558,7 @@ error-secret-service-duplicate-collection = The store '{ $store }' is listed mor
 error-secret-service-remote-store = The store '{ $store }' lives on a server. The Secret Service exports only store files.
 error-secret-service-unsupported-platform = The Secret Service is available on Linux only.
 error-secret-service-name-taken = Another process owns org.freedesktop.secrets: { $owner }. Stop it, or start with --replace to take the name over.
+error-secret-service-replace-refused = Another process owns org.freedesktop.secrets and does not allow it to be taken over: { $owner }. Stop that process, then start the Secret Service again.
 secret-service-owner-unknown = an unknown process
 error-secret-service-name-lost = Another process took org.freedesktop.secrets over, so the Secret Service stopped.
 error-secret-service-bus = Could not serve on the D-Bus session bus.
