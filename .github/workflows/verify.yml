@@ -270,15 +270,33 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache
+        if: ${{ !endsWith(matrix.target, '-linux-musl') }}
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
           name: ${{ matrix.target }}
       - name: Set up Rust Target
+        if: ${{ !endsWith(matrix.target, '-linux-musl') }}
         uses: ./.github/actions/rust-target # zizmor: ignore[self-repository] this commit's own action
         with:
           target: ${{ matrix.target }}
       - name: Build Code
+        if: ${{ !endsWith(matrix.target, '-linux-musl') }}
         run: cargo build --release --target ${{ matrix.target }}
+      # The musl binaries are built as the release builds them, in the
+      # container of dev/static.Containerfile.
+      - if: endsWith(matrix.target, '-linux-musl')
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Build the static binary
+        if: endsWith(matrix.target, '-linux-musl')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            aarch64-*) platform=linux/arm64 ;;
+            x86_64-*)  platform=linux/amd64 ;;
+          esac
+          docker buildx build --platform "$platform" --build-arg PACKAGE=pasejo \
+            --file dev/static.Containerfile --output "type=local,dest=target/$TARGET/release" .
       - name: Upload the Windows binary
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

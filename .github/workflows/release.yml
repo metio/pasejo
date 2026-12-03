@@ -89,9 +89,7 @@ jobs:
         if: startsWith(matrix.os, 'ubuntu') && !matrix.cross
         run: |
           case "$TARGET" in
-            aarch64-unknown-linux-gnu)  sudo apt-get -y update; sudo apt-get -y install gcc-aarch64-linux-gnu ;;
-            aarch64-unknown-linux-musl) sudo apt-get -y update; sudo apt-get -y install gcc-aarch64-linux-gnu musl-tools ;;
-            x86_64-unknown-linux-musl)  sudo apt-get -y update; sudo apt-get -y install musl-tools ;;
+            aarch64-unknown-linux-gnu) sudo apt-get -y update; sudo apt-get -y install gcc-aarch64-linux-gnu ;;
           esac
       - name: Point cargo at the linkers
         if: startsWith(matrix.os, 'ubuntu') && !matrix.cross
@@ -99,12 +97,9 @@ jobs:
           case "$TARGET" in
             aarch64-unknown-linux-gnu)
               echo JEMALLOC_SYS_WITH_LG_PAGE=16 >> "$GITHUB_ENV" ;;
-            aarch64-unknown-linux-musl)
-              echo CC=aarch64-linux-gnu-gcc >> "$GITHUB_ENV"
-              echo CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc >> "$GITHUB_ENV"
-              echo CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-Clink-self-contained=yes -Clinker=rust-lld" >> "$GITHUB_ENV"
-              echo JEMALLOC_SYS_WITH_LG_PAGE=16 >> "$GITHUB_ENV" ;;
           esac
+      - if: endsWith(matrix.target, '-linux-musl')
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Install cross
         if: matrix.cross
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -118,6 +113,16 @@ jobs:
         run: |
           if [ "$CROSS" = true ]; then
             cross build --release --target "$TARGET"
+          elif [[ "$TARGET" == *-linux-musl ]]; then
+            # Static musl binaries come from the container of
+            # dev/static.Containerfile, which compiles the C dependencies
+            # against musl's headers.
+            case "$TARGET" in
+              aarch64-*) platform=linux/arm64 ;;
+              x86_64-*)  platform=linux/amd64 ;;
+            esac
+            docker buildx build --platform "$platform" --build-arg PACKAGE=pasejo \
+              --file dev/static.Containerfile --output "type=local,dest=target/$TARGET/release" .
           else
             rustup target add "$TARGET"
             cargo build --release --target "$TARGET"
