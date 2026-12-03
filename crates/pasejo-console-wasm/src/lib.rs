@@ -36,13 +36,29 @@
 //! |--------------|------------------------|
 //! | 0..1952      | public key (in)        |
 //! | 1952..5261   | signature (in)         |
-//! | 5261..5645   | `M'` (in, `len` bytes) |
+//! | 5261..5643   | `M'` (in, `len` bytes) |
+//!
+//! Browser devices sign hybrid too. Their ML-DSA-65 key is a 32-byte seed
+//! (FIPS 204, algorithm 6) that script keeps sealed by a non-extractable
+//! `WebCrypto` key and writes into a third buffer, [`sign_buffer`], only for
+//! one call. Signing is hedged: script draws `rnd` from
+//! `crypto.getRandomValues` (FIPS 204, algorithm 2, line 5).
+//!
+//! | Range       | [`ml_dsa_public_key`] | [`sign_ml_dsa`]        |
+//! |-------------|-----------------------|------------------------|
+//! | 0..32       | seed (in)             | seed (in)              |
+//! | 32..64      | -                     | `rnd` (in)             |
+//! | 64..446     | -                     | `M'` (in, `len` bytes) |
+//! | 446..2398   | public key (out)      | -                      |
+//! | 446..3755   | -                     | signature (out)        |
+//!
+//! [`wipe`] zeroes the exchange buffer and the signing buffer.
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
 use core::cell::UnsafeCell;
 
-use ml_dsa::{EncodedVerifyingKey, MlDsa65, VerifyingKey};
+use ml_dsa::{EncodedVerifyingKey, MlDsa65, SigningKey, VerifyingKey};
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{Ciphertext, DecapsulationKey, MlKem768, Seed};
 use sha3::{Digest, Sha3_256};
@@ -139,6 +155,88 @@ fn verify_ml_dsa_in(buffer: &[u8; VERIFY_BUFFER_LEN], len: usize) -> bool {
     )
 }
 
+/// Length of an ML-DSA seed.
+pub const MLDSA_SEED_LEN: usize = 32;
+const SIGN_RND: usize = MLDSA_SEED_LEN;
+const SIGN_MESSAGE: usize = SIGN_RND + 32;
+const SIGN_OUTPUT: usize = SIGN_MESSAGE + MLDSA_MESSAGE_LEN;
+/// Length of the signing buffer.
+pub const SIGN_BUFFER_LEN: usize = SIGN_OUTPUT + MLDSA_SIGNATURE_LEN;
+
+struct SignBuffer(UnsafeCell<[u8; SIGN_BUFFER_LEN]>);
+
+// SAFETY: as for `Buffer`.
+unsafe impl Sync for SignBuffer {}
+
+static SIGN: SignBuffer = SignBuffer(UnsafeCell::new([0; SIGN_BUFFER_LEN]));
+
+fn with_sign_buffer<T>(action: impl FnOnce(&mut [u8; SIGN_BUFFER_LEN]) -> T) -> T {
+    // SAFETY: the exports never call each other, so no other reference to
+    // the buffer exists while `action` runs.
+    action(unsafe { &mut *SIGN.0.get() })
+}
+
+/// Where the signing buffer starts in linear memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn sign_buffer() -> *mut u8 {
+    SIGN.0.get().cast()
+}
+
+/// Length of the signing buffer, so script can check the layout.
+#[unsafe(no_mangle)]
+pub const extern "C" fn sign_buffer_len() -> usize {
+    SIGN_BUFFER_LEN
+}
+
+fn ml_dsa_key(buffer: &[u8; SIGN_BUFFER_LEN]) -> SigningKey<MlDsa65> {
+    let mut seed = ml_dsa::Seed::default();
+    seed.copy_from_slice(&buffer[..MLDSA_SEED_LEN]);
+    let key = SigningKey::<MlDsa65>::from_seed(&seed);
+    seed.zeroize();
+    key
+}
+
+/// Writes the ML-DSA-65 public key of the seed in the signing buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn ml_dsa_public_key() -> i32 {
+    with_sign_buffer(|buffer| {
+        let key = ml_dsa_key(buffer);
+        buffer[SIGN_OUTPUT..SIGN_OUTPUT + MLDSA_PUBLIC_LEN]
+            .copy_from_slice(&key.expanded_key().verifying_key().encode());
+        OK
+    })
+}
+
+/// Signs the first `len` message bytes of the signing buffer with the seed's
+/// ML-DSA-65 key, the composite label as context string and the buffer's
+/// `rnd`, and writes the signature.
+#[unsafe(no_mangle)]
+pub extern "C" fn sign_ml_dsa(len: usize) -> i32 {
+    if len > MLDSA_MESSAGE_LEN {
+        return INVALID;
+    }
+    with_sign_buffer(|buffer| {
+        let key = ml_dsa_key(buffer);
+        let mut rnd = ml_dsa::B32::default();
+        rnd.copy_from_slice(&buffer[SIGN_RND..SIGN_MESSAGE]);
+        // ML-DSA.Sign builds 0x00 ‖ len(ctx) ‖ ctx ‖ M before
+        // ML-DSA.Sign_internal (FIPS 204, algorithm 2, line 10).
+        #[allow(clippy::cast_possible_truncation)]
+        let header = [0, COMPOSITE_LABEL.len() as u8];
+        let signature = key.expanded_key().sign_internal(
+            &[
+                &header,
+                COMPOSITE_LABEL,
+                &buffer[SIGN_MESSAGE..SIGN_MESSAGE + len],
+            ],
+            &rnd,
+        );
+        rnd.zeroize();
+        buffer[SIGN_OUTPUT..SIGN_OUTPUT + MLDSA_SIGNATURE_LEN].copy_from_slice(&signature.encode());
+        OK
+    })
+}
+
 struct Buffer(UnsafeCell<[u8; BUFFER_LEN]>);
 
 // SAFETY: WebAssembly runs the module on one thread, and native callers go
@@ -204,10 +302,11 @@ pub extern "C" fn decapsulate() -> i32 {
     })
 }
 
-/// Zeroes the exchange buffer.
+/// Zeroes the exchange buffer and the signing buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn wipe() {
     with_buffer(Zeroize::zeroize);
+    with_sign_buffer(Zeroize::zeroize);
 }
 
 fn decapsulation_key(buffer: &[u8; BUFFER_LEN]) -> DecapsulationKey<MlKem768> {
@@ -335,5 +434,54 @@ mod tests {
         assert!(!super::verify_ml_dsa_in(&buffer, representative.len() - 1));
         buffer[super::VERIFY_MESSAGE] ^= 1;
         assert!(!super::verify_ml_dsa_in(&buffer, representative.len()));
+    }
+
+    fn sign_with_buffer(seed: &[u8; 32], rnd: &[u8; 32], message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        with_sign_buffer(|buffer| {
+            buffer[..32].copy_from_slice(seed);
+            buffer[super::SIGN_RND..super::SIGN_MESSAGE].copy_from_slice(rnd);
+            buffer[super::SIGN_MESSAGE..super::SIGN_MESSAGE + message.len()]
+                .copy_from_slice(message);
+        });
+        assert_eq!(ml_dsa_public_key(), OK);
+        let public = with_sign_buffer(|buffer| {
+            buffer[super::SIGN_OUTPUT..super::SIGN_OUTPUT + MLDSA_PUBLIC_LEN].to_vec()
+        });
+        assert_eq!(sign_ml_dsa(message.len()), OK);
+        let signature = with_sign_buffer(|buffer| {
+            buffer[super::SIGN_OUTPUT..super::SIGN_OUTPUT + MLDSA_SIGNATURE_LEN].to_vec()
+        });
+        (public, signature)
+    }
+
+    #[test]
+    fn the_signing_layout_fits_the_buffer() {
+        assert_eq!(
+            SIGN_BUFFER_LEN,
+            32 + 32 + MLDSA_MESSAGE_LEN + MLDSA_SIGNATURE_LEN
+        );
+        assert_eq!(sign_buffer_len(), SIGN_BUFFER_LEN);
+        assert_eq!(sign_ml_dsa(MLDSA_MESSAGE_LEN + 1), INVALID);
+    }
+
+    #[test]
+    fn the_module_signs_as_the_protocol_does() {
+        use pasejo_protocol::hybrid::{MlDsaKey, message, verify_ml_dsa};
+
+        let _serial = SERIAL.lock().unwrap();
+        let seed = [9; 32];
+        let representative = message(b"pasejo:log-entry/v1", b"payload");
+        let (public, signature) = sign_with_buffer(&seed, &[0; 32], &representative);
+        let key = MlDsaKey::from_seed(&seed);
+        assert_eq!(public, key.public_key());
+        assert_eq!(signature, key.sign_with(&representative, &[0; 32]));
+        verify_ml_dsa(&public, &representative, &signature).unwrap();
+
+        let (_, hedged) = sign_with_buffer(&seed, &[1; 32], &representative);
+        assert_ne!(hedged, signature);
+        verify_ml_dsa(&public, &representative, &hedged).unwrap();
+
+        wipe();
+        with_sign_buffer(|buffer| assert!(buffer.iter().all(|byte| *byte == 0)));
     }
 }

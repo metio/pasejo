@@ -2925,9 +2925,18 @@ fn hybrid_vectors() -> Value {
             &ml_dsa,
         )],
     };
+    let seed = ml_dsa.seed();
+    let signing = json!({
+        "seed": b64(&*seed),
+        "ml_dsa_key": b64(&ml_dsa.public_key()),
+        "context": Context::LogEntry.label(),
+        "payload": hybrid.payload,
+        "ml_dsa": signature.ml_dsa,
+    });
     json!({
         "genesis": hybrid,
         "stripped": stripped,
+        "signing": signing,
         "anchor": log.anchor().map(|(seq, hash)| json!({ "seq": seq, "hash": hash })),
         "device": founder.record,
         "fingerprint": founder.record.fingerprint(),
@@ -2965,6 +2974,21 @@ fn verify_hybrid(vectors: &Value) {
     checkpoint
         .verify_cosignature_keys(device.id, &device.keys())
         .unwrap();
+
+    // The browser signs with the ML-DSA half in xwing.wasm; all-zero `rnd`
+    // makes its signature comparable.
+    let signing = &vectors["signing"];
+    let key = pasejo_protocol::hybrid::MlDsaKey::from_seed(&key32(&signing["seed"]));
+    assert_eq!(
+        b64(&key.public_key()),
+        signing["ml_dsa_key"].as_str().unwrap()
+    );
+    let payload: Bytes = serde_json::from_value(signing["payload"].clone()).unwrap();
+    assert_eq!(
+        b64(&key.sign_with(&Context::LogEntry.hybrid_message(&payload.0), &[0; 32])),
+        signing["ml_dsa"].as_str().unwrap()
+    );
+    assert_eq!(signing["context"], Context::LogEntry.label());
 }
 
 fn generate() -> Value {

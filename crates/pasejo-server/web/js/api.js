@@ -40,8 +40,9 @@ function apiError(status, bytes) {
 
 export class Api {
   /**
-   * `signingKey` is the device's private Ed25519 CryptoKey; `fetch` and
-   * `now` are injectable for tests.
+   * `signingKey` is the device's signer (envelope.js): its private Ed25519
+   * CryptoKey, or the hybrid signer of a device with an ML-DSA half.
+   * `fetch` and `now` are injectable for tests.
    */
   constructor({ base = "", signingKey, fetch = globalThis.fetch.bind(globalThis), now = () => Date.now() }) {
     this.base = base;
@@ -51,7 +52,11 @@ export class Api {
     this.session = null;
   }
 
-  async request(method, path, body, { authenticated = true } = {}) {
+  /**
+   * `classic` signs the proof with the Ed25519 half alone, for a session
+   * that does not know the device's ML-DSA half yet.
+   */
+  async request(method, path, body, { authenticated = true, classic = false } = {}) {
     const bytes = body === undefined ? new Uint8Array(0) : utf8(JSON.stringify(body));
     const headers = {};
     if (body !== undefined) {
@@ -61,7 +66,8 @@ export class Api {
       if (!this.session) {
         throw new ApiError(401, "unauthorized", "no session");
       }
-      Object.assign(headers, await prove(method, path, this.now(), bytes, this.session.token, this.signingKey));
+      const signer = classic && this.signingKey?.ed25519 ? this.signingKey.ed25519 : this.signingKey;
+      Object.assign(headers, await prove(method, path, this.now(), bytes, this.session.token, signer));
     }
     let response;
     try {

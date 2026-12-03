@@ -7,14 +7,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
-import { parseEnvelope, Context, envelopeJson, seal, sign } from "../js/envelope.js";
+import { parseEnvelope, Context, envelopeJson, hybridMessage, seal, sign } from "../js/envelope.js";
 import { OrgLog, defaultSettings, entitled, entryJson, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
 import { importPrivate, publicOf } from "../js/hpke.js";
 import { DecryptionError } from "../js/crypto.js";
-import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwing.js";
+import { XWingError, decapsulate, mlDsaPublicKey, publicKey as xwingPublicKey, signMlDsa } from "../js/xwing.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
 import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
@@ -351,6 +351,18 @@ describe("hybrid signatures", () => {
     assert.equal(await verifyCosignature(vector.checkpoint, record.id, record.signingKey), false);
     const forged = { ...vector.endorsement, ml_dsa_key: vector.device.ml_dsa_key };
     await assert.rejects(endorsedKeys(serverKey, forged));
+  });
+
+  test("the module's ML-DSA-65 key and deterministic signature match the protocol's", async () => {
+    const signing = vector.signing;
+    const seed = unb64(signing.seed);
+    assert.equal(b64(await mlDsaPublicKey(seed)), signing.ml_dsa_key);
+    assert.equal(signing.ml_dsa_key, vector.device.ml_dsa_key);
+    const representative = await hybridMessage(signing.context, unb64(signing.payload));
+    assert.equal(b64(await signMlDsa(seed, representative, new Uint8Array(32))), signing.ml_dsa);
+    assert.equal(signing.ml_dsa, vector.genesis.signatures[0].ml_dsa);
+    const hedged = await signMlDsa(seed, representative);
+    assert.notEqual(b64(hedged), signing.ml_dsa);
   });
 });
 
