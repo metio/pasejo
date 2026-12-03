@@ -39,6 +39,8 @@ pub enum Task {
     Retention,
     /// Delivers audit events to the webhook.
     Webhook,
+    /// Writes a snapshot of the organization's rows to the backup bucket.
+    Snapshot,
 }
 
 /// How a task's run ended.

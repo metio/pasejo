@@ -29,6 +29,7 @@ use pasejo_server_core::storage::{
 use pasejo_server_core::webhook::{Delivered, Transport};
 
 use crate::params;
+use crate::snapshot::{Bucket, NoBucket, write_snapshot};
 use crate::sql::{Connection, Database};
 use crate::{AccountDatabase, OrganizationDatabase};
 
@@ -124,6 +125,16 @@ pub fn organization_policy(settings: &Settings, signs: bool, delivers: bool) -> 
     policy
 }
 
+/// `policy` with a daily snapshot when `snapshots` is set.
+#[must_use]
+pub fn with_snapshots(policy: Policy, snapshots: bool) -> Policy {
+    if snapshots {
+        policy.every(Task::Snapshot, DAY)
+    } else {
+        policy
+    }
+}
+
 /// The tasks of an account object: expired sign-in state is pruned every
 /// quarter hour.
 #[must_use]
@@ -216,8 +227,30 @@ impl<C: Connection> OrganizationDatabase<C> {
         transport: &T,
         now: Millis,
     ) -> anyhow::Result<(Report, Option<Millis>)> {
+        self.alarm_with(settings, keys, transport, None::<&NoBucket>, now)
+            .await
+    }
+
+    /// [`Self::alarm`] with the bucket nightly snapshots go to. Snapshots
+    /// are written only with the server's keys, which seal them.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when the schedule cannot be read or stored.
+    pub async fn alarm_with<T: Transport, B: Bucket>(
+        &self,
+        settings: &Settings,
+        keys: Option<&ServerKeys>,
+        transport: &T,
+        bucket: Option<&B>,
+        now: Millis,
+    ) -> anyhow::Result<(Report, Option<Millis>)> {
         let delivers = keys.is_some() && self.has_webhook()?;
-        let policy = organization_policy(settings, keys.is_some(), delivers);
+        let snapshots = keys.is_some() && bucket.is_some();
+        let policy = with_snapshots(
+            organization_policy(settings, keys.is_some(), delivers),
+            snapshots,
+        );
         let mut schedule = self.schedule()?;
         let report = run_due(&mut schedule, &policy, now, |task| async move {
             match (task, keys) {
@@ -226,6 +259,12 @@ impl<C: Connection> OrganizationDatabase<C> {
                 }
                 (Task::Webhook, Some(keys)) => {
                     Ok(self.deliver_webhooks(transport, keys, now).await?.outcome())
+                }
+                (Task::Snapshot, Some(keys)) => {
+                    if let Some(bucket) = bucket {
+                        write_snapshot(self, bucket, keys, now).await?;
+                    }
+                    Ok(Outcome::Done)
                 }
                 (Task::Retention, _) => {
                     if let Some(days) = settings.retention_days {
@@ -250,9 +289,27 @@ impl<C: Connection> OrganizationDatabase<C> {
         keyed: bool,
         now: Millis,
     ) -> anyhow::Result<Option<Millis>> {
+        self.wanted_alarm_with(settings, keyed, false, now)
+    }
+
+    /// [`Self::wanted_alarm`] for an object that has a snapshot bucket
+    /// when `bucketed` is set.
+    pub fn wanted_alarm_with(
+        &self,
+        settings: &Settings,
+        keyed: bool,
+        bucketed: bool,
+        now: Millis,
+    ) -> anyhow::Result<Option<Millis>> {
         let delivers = keyed && self.has_webhook()?;
         let mut schedule = self.schedule()?;
-        schedule.reconcile(&organization_policy(settings, keyed, delivers), now);
+        schedule.reconcile(
+            &with_snapshots(
+                organization_policy(settings, keyed, delivers),
+                keyed && bucketed,
+            ),
+            now,
+        );
         Ok(schedule.next())
     }
 }

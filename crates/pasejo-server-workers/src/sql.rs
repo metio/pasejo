@@ -104,6 +104,18 @@ impl Row {
         Self { columns, values }
     }
 
+    /// The row's column names, in the order of its values.
+    #[must_use]
+    pub fn columns(&self) -> &[String] {
+        &self.columns
+    }
+
+    /// The row's values, in the order of its columns.
+    #[must_use]
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
+
     fn value(&self, column: &str) -> anyhow::Result<&Value> {
         self.columns
             .iter()

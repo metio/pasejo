@@ -360,8 +360,9 @@ async fn run_task(state: &AppState, task: Task) -> anyhow::Result<Outcome> {
                     .map_err(|error| anyhow::anyhow!(error.message))?;
             }
         }
-        // The webhook runs in its own loop, woken by alerts.
-        Task::Webhook => {}
+        // The webhook runs in its own loop, woken by alerts; snapshots are
+        // written by the hosted service's organization objects only.
+        Task::Webhook | Task::Snapshot => {}
     }
     Ok(Outcome::Done)
 }

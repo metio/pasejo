@@ -293,6 +293,15 @@ impl<C: Connection> AccountDatabase<C> {
 #[derive(Debug, Default)]
 pub struct LogCache(RefCell<Option<Arc<OrgLog>>>);
 
+impl LogCache {
+    /// Forgets the replayed log, so the next request replays the stored
+    /// entries again; a restore that moved the stored log backwards needs
+    /// this.
+    pub fn clear(&self) {
+        self.0.borrow_mut().take();
+    }
+}
+
 /// The shared handlers' view of one organization object during a request.
 struct ObjectBackend<'a, C> {
     db: &'a OrganizationDatabase<C>,
