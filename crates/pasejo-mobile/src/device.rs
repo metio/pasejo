@@ -988,6 +988,7 @@ impl Inner {
         let entry = match kind {
             Kind::Secret => base.plain.secrets.get(name),
             Kind::Otp => base.plain.otp.get(name),
+            Kind::Passkey => base.plain.passkeys.get(name),
         };
         if let Some(entry) = entry {
             self.state
@@ -2026,6 +2027,7 @@ impl Device {
         Ok(match kind {
             Kind::Secret => plain.secrets.contains_key(name),
             Kind::Otp => plain.otp.contains_key(name),
+            Kind::Passkey => plain.passkeys.contains_key(name),
         })
     }
 
@@ -2058,6 +2060,12 @@ impl Device {
                 changes.otp.insert(name.to_owned(), Some(otp.clone()));
                 Kind::Otp
             }
+            ObjectPlain::Passkey { passkey } => {
+                changes
+                    .passkeys
+                    .insert(name.to_owned(), Some(passkey.clone()));
+                Kind::Passkey
+            }
         };
         let committed = inner.commit(store, &changes);
         changes
@@ -2085,6 +2093,7 @@ impl Device {
         let known = match kind {
             Kind::Secret => plain.secrets.contains_key(name),
             Kind::Otp => plain.otp.contains_key(name),
+            Kind::Passkey => plain.passkeys.contains_key(name),
         };
         if !known {
             return Err(MobileError::NotFound);
@@ -2096,6 +2105,9 @@ impl Device {
             }
             Kind::Otp => {
                 changes.otp.insert(name.to_owned(), None);
+            }
+            Kind::Passkey => {
+                changes.passkeys.insert(name.to_owned(), None);
             }
         }
         let (base, _) = inner.commit(store, &changes)?;
