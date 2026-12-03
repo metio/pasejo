@@ -17,6 +17,8 @@ use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, verify_signature};
 use pasejo_protocol::log::{Body, Entry, Rejection, Role};
 use pasejo_protocol::policy::Protection;
+use pasejo_server_core::api::orgs as core;
+use pasejo_server_core::api::{ServerFacts, server_info};
 use pasejo_server_core::log::cosign_proposal;
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
 use pasejo_server_core::storage::{Directory, LogStorage, MemberStorage, ScimStorage};
@@ -30,16 +32,15 @@ use crate::{founding, users};
 
 /// `GET /v1/server`
 pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>> {
-    Ok(Json(ServerInfo {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+    Ok(Json(server_info(ServerFacts {
         checkpoint_key: Fixed(state.keys.checkpoint.ed25519.verifying_key().to_bytes()),
         checkpoint_endorsement: Some(state.keys.endorsement.clone()),
         oidc: state.oidc.is_some(),
         passkeys: state.passkeys.is_some(),
         break_glass: state.config.break_glass.enabled,
         emergency_until: emergency_until(&state).await?,
-        policy: crate::policy::operator_settings(&state.config),
-    }))
+        operator: &state.config.policy,
+    })))
 }
 
 /// The organizations `user` belongs to or asked to join.
@@ -133,22 +134,8 @@ pub async fn log(
     authed: Authed,
 ) -> ApiResult<Json<LogPage>> {
     let org = parse_id(&org)?;
-    let access = OrgAccess::load_any_version(&state, &authed, org).await?;
-    let allowed = access.device.is_some()
-        || access.role.is_some()
-        || match access.user {
-            Some(user) => state.db.has_enrollment(org, user).await?,
-            None => false,
-        };
-    if !allowed {
-        return Err(ApiError::forbidden("you are not part of this organization"));
-    }
     let since: Option<u64> = query.get("since").and_then(|since| since.parse().ok());
-    let entries = access.log.entries();
-    let start = since.map_or(0, |since| usize::try_from(since + 1).unwrap_or(usize::MAX));
-    Ok(Json(LogPage {
-        entries: entries.get(start..).unwrap_or_default().to_vec(),
-    }))
+    Ok(Json(core::log_page(&state, &authed, org, since).await?))
 }
 
 /// Applies what the server does beyond storing an accepted entry.
@@ -436,25 +423,7 @@ pub async fn cosign(
 ///
 /// Fails when the database does.
 pub async fn pending_enrollments(state: &AppState, org: Id) -> ApiResult<Vec<Enrollment>> {
-    let log = state.logs.get(&state.db, org).await?;
-    let mut enrollments = Vec::new();
-    for stored in state.db.enrollments(org).await? {
-        let user = stored.record.user;
-        if log.state().devices.contains_key(&stored.record.id)
-            || !stored.user_active
-            || crate::auth::scim_suspended(state, org, user).await?
-        {
-            continue;
-        }
-        enrollments.push(Enrollment {
-            fingerprint: stored.record.fingerprint(),
-            device: stored.record,
-            requested: stored.requested,
-            user_name: stored.user_name,
-            user_email: stored.user_email,
-        });
-    }
-    Ok(enrollments)
+    core::pending_enrollments(state, org).await
 }
 
 /// The protection an enrolling device declares. A machine session's device
@@ -619,21 +588,9 @@ pub async fn enrollment_status(
 ) -> ApiResult<Json<EnrollmentStatus>> {
     let org = parse_id(&org)?;
     let device = parse_id(&device)?;
-    let user = authed.user()?;
-    let access = OrgAccess::load_any_version(&state, &authed, org).await?;
-    let active = access
-        .log
-        .state()
-        .active_device(device)
-        .is_some_and(|record| record.user == user);
-    let pending = pending_enrollments(&state, org)
-        .await?
-        .iter()
-        .any(|enrollment| enrollment.device.id == device && enrollment.device.user == user);
-    if !active && !pending {
-        return Err(ApiError::not_found("no such enrollment"));
-    }
-    Ok(Json(EnrollmentStatus { pending, active }))
+    Ok(Json(
+        core::enrollment_status(&state, &authed, org, device).await?,
+    ))
 }
 
 /// `GET /v1/orgs/{org}/users`

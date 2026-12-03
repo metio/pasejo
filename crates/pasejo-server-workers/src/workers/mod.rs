@@ -19,32 +19,45 @@
 //! posted to it from its object's alarm, signed as the self-hosted server
 //! signs them.
 //!
-//! The server's handlers do not run here yet, so every API route answers
-//! `unavailable`. The request a route will hand an object, carrying the
-//! actor the account object resolved, is not defined yet either.
+//! API requests run the handlers the self-hosted server runs (see
+//! [`crate::serving`]): the front answers `GET /v1/server` and `/healthz`
+//! itself, authenticates an organization request at the account object its
+//! session token names and forwards it with the resolved actor to the
+//! organization's object. Routes the shared handlers do not serve yet
+//! answer `unavailable`.
 
 mod abuse;
 mod analytics;
 mod sql;
 mod webhook;
 
-use js_sys::{Function, Reflect};
-use pasejo_protocol::Millis;
-use pasejo_protocol::api::{ErrorBody, ErrorCode};
+use js_sys::{Function, Reflect, Uint8Array};
+use pasejo_protocol::encoding::{Fixed, sha256};
+use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, token_from_header};
+use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::analytics::{Metric, Recorder};
+use pasejo_server_core::api::Reply;
+use pasejo_server_core::auth::token_account;
 use pasejo_server_core::clock::Clock;
+use pasejo_server_core::error::ApiError;
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
+use pasejo_server_core::policy::OperatorTable;
 use wasm_bindgen::{JsCast, JsValue};
 use worker::{
-    DurableObject, Env, ObjectNamespace, Request, Response, Result, ScheduleContext,
-    ScheduledEvent, State, Storage, console_error, durable_object, event,
+    DurableObject, Env, Headers, Method, ObjectNamespace, Request, RequestInit, Response,
+    ResponseBody, ResponseBuilder, Result, ScheduleContext, ScheduledEvent, State, Storage, Url,
+    console_error, durable_object, event,
 };
 
 use self::analytics::Analytics;
 use self::sql::{D1, ObjectSql};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::routing::{self, Route};
+use crate::serving::{
+    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Forwarded, ForwardedRequest, LogCache,
+    ObjectContext, client_address, hosted_server_info,
+};
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
 
 /// The secret holding the server's master key, base64url of 32 bytes.
@@ -60,14 +73,25 @@ const RETENTION_DAYS: &str = "AUDIT_RETENTION_DAYS";
 /// an absolute URL, and the object reads only its path.
 const INTERNAL_ORIGIN: &str = "https://objects.internal";
 
+/// A reply as a response, with the headers the self-hosted server adds to
+/// every response.
+fn respond(reply: Reply) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("content-type", "application/json")?;
+    headers.set("cache-control", "no-store")?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.set(
+        "strict-transport-security",
+        "max-age=63072000; includeSubDomains",
+    )?;
+    Ok(ResponseBuilder::new()
+        .with_status(reply.status)
+        .with_headers(headers)
+        .body(ResponseBody::Body(reply.body)))
+}
+
 fn unavailable() -> Result<Response> {
-    let body = ErrorBody {
-        code: ErrorCode::Unavailable,
-        message: "this deployment does not serve the request yet".to_owned(),
-        current_version: None,
-        policy: None,
-    };
-    Ok(Response::from_json(&body)?.with_status(ErrorCode::Unavailable.status()))
+    respond(crate::serving::unavailable())
 }
 
 fn failed(error: impl std::fmt::Display) -> worker::Error {
@@ -79,9 +103,8 @@ fn now() -> Millis {
     Clock::default().now()
 }
 
-/// The organization namespace restricted to [`routing::JURISDICTION`].
-fn organizations(env: &Env) -> Result<ObjectNamespace> {
-    let namespace = env.durable_object(routing::ORGANIZATIONS)?;
+/// `namespace` restricted to [`routing::JURISDICTION`].
+fn restricted(namespace: &ObjectNamespace) -> Result<ObjectNamespace> {
     let restrict = Reflect::get(namespace.as_ref(), &JsValue::from_str("jurisdiction"))?
         .dyn_into::<Function>()?;
     Ok(restrict
@@ -90,6 +113,11 @@ fn organizations(env: &Env) -> Result<ObjectNamespace> {
             &JsValue::from_str(routing::JURISDICTION),
         )?
         .unchecked_into())
+}
+
+/// The organization namespace restricted to [`routing::JURISDICTION`].
+fn organizations(env: &Env) -> Result<ObjectNamespace> {
+    restricted(&env.durable_object(routing::ORGANIZATIONS)?)
 }
 
 /// The maintenance settings from the Worker's variables. A value that does
@@ -162,18 +190,116 @@ fn watched(rearmed: bool) -> Result<Response> {
     Response::from_json(&serde_json::json!({ "rearmed": rearmed }))
 }
 
+/// The account namespace restricted to [`routing::JURISDICTION`].
+fn accounts(env: &Env) -> Result<ObjectNamespace> {
+    restricted(&env.durable_object(routing::ACCOUNTS)?)
+}
+
+/// The path and query of `url`, as a client signs them.
+fn path_and_query(url: &Url) -> String {
+    url.query().map_or_else(
+        || url.path().to_owned(),
+        |query| format!("{}?{query}", url.path()),
+    )
+}
+
+/// A request to an object, with an optional body.
+fn object_request(
+    url: &str,
+    method: Method,
+    headers: Headers,
+    body: Option<&[u8]>,
+) -> Result<Request> {
+    let mut init = RequestInit::new();
+    init.with_method(method).with_headers(headers);
+    if let Some(body) = body {
+        init.with_body(Some(Uint8Array::from(body).into()));
+    }
+    Request::new_with_init(url, &init)
+}
+
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<Response> {
     match routing::route(&request.path()) {
-        Route::Organization(org) => {
-            organizations(&env)?
-                .id_from_name(&org.to_string())?
-                .get_stub()?
-                .fetch_with_request(request)
-                .await
-        }
-        Route::Front => unavailable(),
+        Route::Organization(org) => forward(request, &env, org).await,
+        Route::Front => front(&request, &env),
     }
+}
+
+/// The requests the front answers itself.
+fn front(request: &Request, env: &Env) -> Result<Response> {
+    match (request.method(), request.path().as_str()) {
+        (Method::Get, "/healthz") => Response::ok("ok"),
+        (Method::Get, "/v1/server") => server_keys(env).map_or_else(unavailable, |keys| {
+            respond(Reply::json(200, &hosted_server_info(&keys)))
+        }),
+        _ => unavailable(),
+    }
+}
+
+/// Authenticates an organization request at the account object its token
+/// names and forwards it to the organization's object with the actor.
+async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
+    let body = request.bytes().await?;
+    let header = |name: &str| request.headers().get(name).ok().flatten();
+    let Some(token) = header("authorization")
+        .as_deref()
+        .and_then(token_from_header)
+        .map(ToOwned::to_owned)
+    else {
+        return respond(Reply::error(ApiError::unauthorized(
+            "missing session token",
+        )));
+    };
+    let Some(account) = token_account(&token) else {
+        return respond(Reply::error(ApiError::unauthorized("unknown session")));
+    };
+    let url = request.url()?;
+    let method = request.method();
+    let check = Check {
+        token_sha256: Fixed(sha256(token.as_bytes())),
+        method: method.to_string(),
+        path_and_query: path_and_query(&url),
+        timestamp: header(TIMESTAMP_HEADER).unwrap_or_default(),
+        nonce: header(NONCE_HEADER).unwrap_or_default(),
+        proof: header(PROOF_HEADER).unwrap_or_default(),
+        body_sha256: Fixed(sha256(&body)),
+    };
+    let ip = client_address(header("cf-connecting-ip").as_deref());
+    let user_agent = header("user-agent").map(|agent| agent.chars().take(256).collect());
+    let headers = Headers::new();
+    headers.set("content-type", "application/json")?;
+    let mut answer = accounts(env)?
+        .id_from_name(&account.to_string())?
+        .get_stub()?
+        .fetch_with_request(object_request(
+            &format!("{INTERNAL_ORIGIN}{AUTHENTICATE_PATH}"),
+            Method::Post,
+            headers,
+            Some(&serde_json::to_vec(&check).map_err(failed)?),
+        )?)
+        .await?;
+    if answer.status_code() != 200 {
+        return Ok(answer);
+    }
+    let authenticated: Authenticated = answer.json().await?;
+    let actor = Forwarded {
+        authenticated,
+        ip,
+        user_agent,
+    };
+    let headers = Headers::new();
+    headers.set(ACTOR_HEADER, &actor.encode().map_err(failed)?)?;
+    organizations(env)?
+        .id_from_name(&org.to_string())?
+        .get_stub()?
+        .fetch_with_request(object_request(
+            url.as_str(),
+            method,
+            headers,
+            (!body.is_empty()).then_some(body.as_slice()),
+        )?)
+        .await
 }
 
 /// The cron trigger: sends the watchdog's check to the next page of
@@ -218,6 +344,8 @@ pub struct Organization {
     state: State,
     env: Env,
     storage: OrganizationDatabase<ObjectSql>,
+    logs: LogCache,
+    operator: OperatorTable,
 }
 
 impl DurableObject for Organization {
@@ -228,20 +356,56 @@ impl DurableObject for Organization {
             state,
             env,
             storage,
+            logs: LogCache::default(),
+            operator: OperatorTable::new(),
         }
     }
 
-    async fn fetch(&self, request: Request) -> Result<Response> {
+    async fn fetch(&self, mut request: Request) -> Result<Response> {
         let now = now();
+        let keys = server_keys(&self.env);
         let wanted = self
             .storage
-            .wanted_alarm(&settings(&self.env), server_keys(&self.env).is_some(), now)
+            .wanted_alarm(&settings(&self.env), keys.is_some(), now)
             .map_err(failed)?;
         let rearmed = keep_armed(&self.state.storage(), wanted, now).await?;
         if request.path() == routing::WATCHDOG_PATH {
             return watched(rearmed);
         }
-        unavailable()
+        // Refusals are sealed into the organization's chain, which needs
+        // the keys; and only the front sends requests with an actor.
+        let Some(keys) = keys else {
+            return unavailable();
+        };
+        let Some(actor) = request
+            .headers()
+            .get(ACTOR_HEADER)?
+            .and_then(|value| Forwarded::decode(&value).ok())
+        else {
+            return unavailable();
+        };
+        let url = request.url()?;
+        let method = request.method().to_string();
+        let body = request.bytes().await?;
+        let reply = self
+            .storage
+            .serve(
+                ObjectContext {
+                    logs: &self.logs,
+                    keys: &keys,
+                    operator: &self.operator,
+                    now,
+                },
+                ForwardedRequest {
+                    method: &method,
+                    path: url.path(),
+                    query: url.query(),
+                    body: &body,
+                    actor: &actor,
+                },
+            )
+            .await;
+        respond(reply)
     }
 
     async fn alarm(&self) -> Result<Response> {
@@ -282,11 +446,19 @@ impl DurableObject for Account {
         }
     }
 
-    async fn fetch(&self, _request: Request) -> Result<Response> {
+    async fn fetch(&self, mut request: Request) -> Result<Response> {
         let now = now();
         let wanted = self.storage.wanted_alarm(now).map_err(failed)?;
         keep_armed(&self.state.storage(), wanted, now).await?;
-        unavailable()
+        if request.method() != Method::Post || request.path() != AUTHENTICATE_PATH {
+            return unavailable();
+        }
+        let Ok(check) = request.json::<Check>().await else {
+            return respond(Reply::error(ApiError::bad_request("malformed check")));
+        };
+        respond(Reply::from_result(
+            self.storage.authenticate(&check, now).await,
+        ))
     }
 
     async fn alarm(&self) -> Result<Response> {

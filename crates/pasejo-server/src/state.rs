@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -13,6 +13,7 @@ use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Hash, Id, Millis};
+pub use pasejo_server_core::context::{Actor, RequestCtx};
 pub use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log;
 pub use pasejo_server_core::parse_id;
@@ -38,68 +39,6 @@ pub fn load_keys(path: &Path) -> anyhow::Result<ServerKeys> {
             .with_context(|| format!("cannot read master key {}", path.display()))?,
     );
     ServerKeys::parse(&text)
-}
-
-/// Who is behind a request, for audit events.
-#[derive(Debug, Clone, Default)]
-pub struct Actor {
-    pub user: Option<Id>,
-    pub device: Option<Id>,
-    pub session_kind: Option<String>,
-}
-
-/// Per-request context shared between middleware, extractors and handlers.
-#[derive(Debug)]
-pub struct RequestCtx {
-    pub ip: IpAddr,
-    pub user_agent: Option<String>,
-    actor: Mutex<Actor>,
-    audited: AtomicBool,
-}
-
-impl RequestCtx {
-    #[must_use]
-    pub fn new(ip: IpAddr, user_agent: Option<String>) -> Self {
-        Self {
-            ip,
-            user_agent,
-            actor: Mutex::default(),
-            audited: AtomicBool::new(false),
-        }
-    }
-
-    #[must_use]
-    pub fn actor(&self) -> Actor {
-        self.actor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    pub fn set_user(&self, user: Option<Id>, session_kind: &str) {
-        let mut actor = self
-            .actor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        actor.user = user;
-        actor.session_kind = Some(session_kind.to_owned());
-    }
-
-    pub fn set_device(&self, device: Option<Id>) {
-        self.actor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .device = device;
-    }
-
-    pub fn mark_audited(&self) {
-        self.audited.store(true, Ordering::Relaxed);
-    }
-
-    #[must_use]
-    pub fn audited(&self) -> bool {
-        self.audited.load(Ordering::Relaxed)
-    }
 }
 
 /// Counters exported at `/metrics`.
@@ -392,6 +331,30 @@ impl AppState {
 
     #[must_use]
     pub fn now(&self) -> Millis {
+        self.clock.now()
+    }
+}
+
+impl pasejo_server_core::api::Backend for AppState {
+    type Storage = Db;
+
+    fn storage(&self) -> &Db {
+        &self.db
+    }
+
+    async fn log(&self, org: Id) -> ApiResult<Arc<OrgLog>> {
+        self.logs.get(&self.db, org).await
+    }
+
+    fn operator(&self) -> &pasejo_server_core::policy::OperatorTable {
+        &self.config.policy
+    }
+
+    async fn admit_route(&self, org: Id, method: &str, path: &str) -> ApiResult<()> {
+        crate::plans::admit_route(self, org, method, path).await
+    }
+
+    fn now(&self) -> Millis {
         self.clock.now()
     }
 }
