@@ -7,6 +7,6 @@ $ pasejo recipient add --public-key dgdsfgdfg
 Error: Cannot encrypt store
 
 Caused by:
-    Invalid recipient '⁨dgdsfgdfg⁩'.
+    Invalid recipient '⁨dgdsfgdfg⁩': ⁨invalid Bech32 encoding⁩.
 
 ```

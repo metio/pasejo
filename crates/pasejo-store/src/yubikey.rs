@@ -149,7 +149,9 @@ mod tests {
             Some(
                 aead_decrypt(&key, 16, &stanza.body)
                     .map(|plain| {
-                        FileKey::init_with_mut(|file_key| file_key.copy_from_slice(&plain))
+                        FileKey::init_with_mut(|file_key| {
+                            file_key.copy_from_slice(plain.expose_secret())
+                        })
                     })
                     .map_err(|_| DecryptError::DecryptionFailed),
             )

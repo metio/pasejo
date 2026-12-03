@@ -1540,6 +1540,11 @@ pub struct RecipientAddArgs {
     /// The name of the new recipient
     #[arg(short, long)]
     pub name: Option<String>,
+
+    /// Replace every recipient of the store with the new ones, for example to
+    /// move a store to post-quantum recipients
+    #[arg(long)]
+    pub replace: bool,
 }
 
 #[derive(Args)]

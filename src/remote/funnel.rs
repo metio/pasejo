@@ -353,9 +353,11 @@ fn write_pin(path: &Path, pin: Option<Pin>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails for anything but an X25519, SSH or plugin recipient.
+/// Fails for anything but a post-quantum, X25519, SSH or plugin recipient.
 pub fn validate_recipient(recipient: &str) -> Result<()> {
-    let valid = recipient.parse::<age::x25519::Recipient>().is_ok()
+    #[allow(deprecated)] // Classic device recipients stay valid.
+    let valid = recipient.parse::<age::pq::Recipient>().is_ok()
+        || recipient.parse::<age::x25519::Recipient>().is_ok()
         || recipient.parse::<age::ssh::Recipient>().is_ok()
         || recipient.parse::<age::plugin::Recipient>().is_ok();
     if !valid {

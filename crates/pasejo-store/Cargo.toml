@@ -19,10 +19,13 @@ clap = ["dep:clap"]
 
 [dependencies]
 pasejo-protocol = { path = "../pasejo-protocol", version = "=1.0.0", default-features = false }
-age = { version = "0.12.0", features = ["ssh"] }
-age-core = { version = "0.12.0" }
+age = { version = "0.13.0", features = ["ssh"] }
+age-core = { version = "0.13.0" }
 base64 = { version = "0.22.1" }
-bech32 = { version = "0.11.1" }
+bech32 = { version = "0.12.0" }
+hkdf = { version = "0.12.4" }
+hpke = { version = "0.15.2", default-features = false, features = ["alloc", "mlkem", "nistp"] }
+rand = { version = "0.10.1" }
 p256 = { version = "0.13.2", features = ["ecdh"] }
 sha2 = { version = "0.10.9" }
 clap = { version = "4.6.1", features = ["derive"], optional = true }
@@ -34,4 +37,5 @@ toml = { version = "1.1.0" }
 zeroize = { version = "1.8.2", features = ["derive"] }
 
 [dev-dependencies]
+hmac = { version = "0.12.1" }
 ssh-key = { version = "0.6.7", features = ["ecdsa", "ed25519", "getrandom", "p256"] }

@@ -4,6 +4,9 @@
 //! A laptop that founds organizations and a phone running the apps' core,
 //! `pasejo-mobile`, signing in to the harness and enrolling.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

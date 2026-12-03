@@ -5,6 +5,8 @@
 //! fresh database, a mock OpenID Connect provider, a workload token issuer
 //! and clients that sign their requests the way the CLI does.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
 #![allow(
     dead_code,
     clippy::unwrap_used,

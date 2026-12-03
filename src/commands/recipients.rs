@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
+use crate::cli::atomic_write;
 use crate::cli::i18n;
 use crate::commands::store_op::{
     OpenStore, StoreMutation, open_or_create_store, push, require_file_store, require_store,
@@ -12,7 +13,8 @@ use crate::commands::store_op::{
 };
 use crate::models::cli::RecipientCommands;
 use crate::models::configuration::{
-    Configuration, DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS, encrypt_store,
+    Configuration, DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS, decrypt_store_bytes, encrypt_store,
+    encrypt_store_to_bytes,
 };
 use crate::models::password_store::Recipient;
 use crate::recipients;
@@ -41,6 +43,7 @@ pub fn dispatch(
                 args.store_selection.store.as_ref(),
                 &public_key::get(&args.keys, download_timeout)?,
                 args.name.as_ref(),
+                args.replace,
                 offline,
             )
         }
@@ -63,11 +66,19 @@ pub fn dispatch(
 /// [`with_store`]; it goes through [`open_or_create_store`] so both the
 /// bootstrap and the update of an existing store happen under the store
 /// lock.
+///
+/// With `replace`, the new keys become the store's only recipients. age
+/// refuses to encrypt to post-quantum and classic recipients together, so
+/// replacing every recipient in one write is how a store moves to
+/// post-quantum keys. The store is written only when one of the configured
+/// identities opens the new file, so a replacement cannot lock its user
+/// out.
 fn add(
     configuration: &Configuration,
     store_name: Option<&String>,
     public_keys: &[(String, String)],
     name: Option<&String>,
+    replace: bool,
     offline: bool,
 ) -> Result<()> {
     let OpenStore {
@@ -95,9 +106,38 @@ fn add(
         }
     }
 
-    encrypt_store(registration, &store).context(i18n::error_cannot_encrypt_store())?;
+    let replaced: Vec<Recipient> = if replace {
+        let (kept, dropped) =
+            std::mem::take(&mut store.recipients)
+                .into_iter()
+                .partition(|recipient| {
+                    public_keys
+                        .iter()
+                        .any(|key| public_key::normalize(&recipient.public_key) == key.0)
+                });
+        store.recipients = kept;
+        dropped
+    } else {
+        vec![]
+    };
+
+    if replace {
+        let encrypted =
+            encrypt_store_to_bytes(&store).context(i18n::error_cannot_encrypt_store())?;
+        let identities = configuration
+            .read_identities(registration)
+            .context(i18n::error_replacement_locks_identities_out())?;
+        decrypt_store_bytes(&encrypted, &identities)
+            .context(i18n::error_replacement_locks_identities_out())?;
+        atomic_write::write(registration.path(), &encrypted)?;
+    } else {
+        encrypt_store(registration, &store).context(i18n::error_cannot_encrypt_store())?;
+    }
     drop(lock);
 
+    for recipient in &replaced {
+        i18n::recipient_removed(&recipient.public_key);
+    }
     for public_key in public_keys {
         i18n::recipient_added(&public_key.0);
     }

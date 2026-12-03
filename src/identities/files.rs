@@ -251,6 +251,9 @@ fn is_executable_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use age::secrecy::SecretString;
     use assert_fs::TempDir;
 

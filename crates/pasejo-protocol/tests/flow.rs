@@ -5,6 +5,9 @@
 //! creates a store, wraps its keys, writes secrets, rotates the epoch and a
 //! second member reads everything back.
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 use ed25519_dalek::SigningKey;
 use pasejo_protocol::crypto::{
     EpochKeys, check_commitments, data_commitment, names_commitment, open_chain, seal_chain,

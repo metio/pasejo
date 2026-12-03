@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+// Classic keys stay supported next to post-quantum ones.
+#![allow(deprecated)]
+
 #[cfg(unix)]
 mod interactive_tests {
     use std::env;

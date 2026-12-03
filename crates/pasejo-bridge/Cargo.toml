@@ -13,7 +13,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-age = { version = "0.12.0", default-features = false }
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 anyhow = { version = "1.0.100" }
 axum = { version = "0.8.4" }
 clap = { version = "4.6.1", features = ["derive", "env"] }

@@ -1158,6 +1158,9 @@ fn decode_error_request_id(bytes: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use std::io::Cursor;
 
     use super::*;

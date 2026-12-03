@@ -682,6 +682,14 @@ pub fn encrypt_store_to_path(store: &PasswordStore, store_path: &Path) -> Result
     Ok(())
 }
 
+/// Encrypts `store` to its recipients without writing it, for callers that
+/// check the bytes before they replace the store file.
+pub fn encrypt_store_to_bytes(store: &PasswordStore) -> Result<Vec<u8>> {
+    let recipients = recipients::read_recipients(&store.recipients)?;
+    let store_toml = store.to_toml().map_err(password_store::localize)?;
+    pasejo_store::encrypt(&store_toml, &recipients).map_err(password_store::localize)
+}
+
 fn default_hook_commands(synchronizer: &str) -> Option<(Vec<String>, Vec<String>)> {
     match synchronizer {
         "Git" => Some((

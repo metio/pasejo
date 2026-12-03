@@ -244,7 +244,29 @@ pub fn hpke_keypair() -> ([u8; 32], [u8; 32]) {
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use super::*;
+
+    #[cfg(feature = "age")]
+    #[test]
+    fn age_wrappings_round_trip_to_a_post_quantum_recipient() {
+        let identity = age::pq::Identity::generate();
+        let store = Id::random();
+        let keys = EpochKeys::generate();
+        let recipient = identity.to_public();
+        assert!(
+            crate::device::validate_recipient(
+                crate::device::DeviceKind::Age,
+                &recipient.to_string()
+            )
+            .is_ok()
+        );
+        let wrapped = wrap_age(store, 1, &keys, &recipient).unwrap();
+        let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(identity)];
+        assert_eq!(unwrap_age(store, 1, &wrapped, &identities).unwrap(), keys);
+    }
 
     #[cfg(feature = "age")]
     #[test]

@@ -6,7 +6,8 @@
 //! An identifier, the Ed25519 key that signs its requests and claims, and
 //! the age identity store keys are wrapped to. `pasejo-bridge keygen` writes
 //! them as one JSON file, which the operator stores in a Kubernetes Secret and
-//! mounts read-only.
+//! mounts read-only. New keys carry a hybrid post-quantum age identity;
+//! device files with an X25519 identity keep working.
 
 use std::fs;
 use std::io::Write;
@@ -38,11 +39,54 @@ impl Drop for DeviceFile {
     }
 }
 
+/// The age identity of a device.
+#[derive(Clone)]
+pub enum AgeIdentity {
+    /// A hybrid post-quantum identity (`AGE-SECRET-KEY-PQ-1…`).
+    PostQuantum(age::pq::Identity),
+    /// An X25519 identity (`AGE-SECRET-KEY-1…`), from device files written
+    /// before keys were post-quantum.
+    Classic(age::x25519::Identity),
+}
+
+impl AgeIdentity {
+    fn recipient(&self) -> String {
+        match self {
+            Self::PostQuantum(identity) => identity.to_public().to_string(),
+            Self::Classic(identity) => identity.to_public().to_string(),
+        }
+    }
+
+    fn secret(&self) -> age::secrecy::SecretString {
+        match self {
+            Self::PostQuantum(identity) => identity.to_string(),
+            Self::Classic(identity) => identity.to_string(),
+        }
+    }
+
+    fn boxed(&self) -> Box<dyn age::Identity> {
+        match self {
+            Self::PostQuantum(identity) => Box::new(identity.clone()),
+            Self::Classic(identity) => Box::new(identity.clone()),
+        }
+    }
+}
+
+impl FromStr for AgeIdentity {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        age::pq::Identity::from_str(text)
+            .map(Self::PostQuantum)
+            .or_else(|_| age::x25519::Identity::from_str(text).map(Self::Classic))
+    }
+}
+
 /// Loaded device keys.
 pub struct Device {
     pub id: Id,
     pub signing_key: SigningKey,
-    pub identity: age::x25519::Identity,
+    pub identity: AgeIdentity,
 }
 
 impl Device {
@@ -52,14 +96,14 @@ impl Device {
         Self {
             id: Id::random(),
             signing_key: SigningKey::generate(&mut OsRng),
-            identity: age::x25519::Identity::generate(),
+            identity: AgeIdentity::PostQuantum(age::pq::Identity::generate()),
         }
     }
 
     /// The recipient store keys are wrapped to.
     #[must_use]
     pub fn recipient(&self) -> String {
-        self.identity.to_public().to_string()
+        self.identity.recipient()
     }
 
     /// The device as the client presents it, labelled `label`.
@@ -79,7 +123,7 @@ impl Device {
     /// The identities that open this device's wrappings.
     #[must_use]
     pub fn identities(&self) -> Vec<Box<dyn age::Identity>> {
-        vec![Box::new(self.identity.clone())]
+        vec![self.identity.boxed()]
     }
 
     /// The JSON form of the keys.
@@ -91,7 +135,7 @@ impl Device {
         let file = DeviceFile {
             id: self.id.to_string(),
             signing_key: b64(self.signing_key.as_bytes()),
-            identity: self.identity.to_string().expose_secret().to_owned(),
+            identity: self.identity.secret().expose_secret().to_owned(),
         };
         Ok(Zeroizing::new(serde_json::to_string_pretty(&file)?))
     }
@@ -109,7 +153,7 @@ impl Device {
             .as_slice()
             .try_into()
             .context("the signing key is not 32 bytes long")?;
-        let identity = age::x25519::Identity::from_str(file.identity.trim())
+        let identity = AgeIdentity::from_str(file.identity.trim())
             .map_err(|error| anyhow::anyhow!("malformed age identity: {error}"))?;
         Ok(Self {
             id,
@@ -170,7 +214,7 @@ mod tests {
         assert_eq!(loaded.id, device.id);
         assert_eq!(loaded.signing_key.as_bytes(), device.signing_key.as_bytes());
         assert_eq!(loaded.recipient(), device.recipient());
-        assert!(loaded.recipient().starts_with("age1"));
+        assert!(loaded.recipient().starts_with("age1pq1"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -178,6 +222,23 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(device.create(&path).is_err(), "an existing file stays");
+    }
+
+    #[test]
+    #[allow(deprecated)] // Device files written with X25519 keys stay readable.
+    fn device_files_with_an_x25519_identity_still_load() {
+        let classic = age::x25519::Identity::generate();
+        let device = Device::generate();
+        let mut file: serde_json::Value = serde_json::from_str(&device.to_json().unwrap()).unwrap();
+        file["identity"] = classic.to_string().expose_secret().into();
+        let loaded = Device::from_json(&file.to_string()).unwrap();
+        assert_eq!(loaded.recipient(), classic.to_public().to_string());
+        assert_eq!(
+            Device::from_json(&loaded.to_json().unwrap())
+                .unwrap()
+                .recipient(),
+            classic.to_public().to_string()
+        );
     }
 
     #[test]
