@@ -5,7 +5,6 @@
 //! tasks of a serving process.
 
 use std::net::SocketAddr;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::api::{org_in_path, refusal};
 use pasejo_server_core::audit::retention_cutoff;
 use pasejo_server_core::invitations::INVITATION_LIFETIME;
 use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
@@ -244,20 +244,6 @@ async fn metrics(State(state): State<AppState>) -> Response {
     response
 }
 
-/// Whether a refused request on `path` is audited. Paths outside the API
-/// are left out so that scanners probing for files cannot fill the chain.
-fn audited_path(path: &str) -> bool {
-    path.starts_with("/v1/") || path.starts_with("/scim/") || path.starts_with("/auth/")
-}
-
-/// The organization a path names, for attributing a refusal.
-fn org_in_path(path: &str) -> Option<Id> {
-    let rest = path
-        .strip_prefix("/v1/orgs/")
-        .or_else(|| path.strip_prefix("/scim/v2/"))?;
-    Id::from_str(rest.split('/').next()?).ok()
-}
-
 async fn known_org(state: &AppState, org: Id) -> bool {
     state.db.org_exists(org).await.unwrap_or(false)
 }
@@ -282,26 +268,9 @@ async fn wrap(State(state): State<AppState>, mut request: Request, next: Next) -
     let mut response = next.run(request).await;
     let status = response.status();
     let code = response.extensions().get::<ErrorCode>().copied();
-    let polling = matches!(
-        code,
-        Some(ErrorCode::AuthorizationPending | ErrorCode::SlowDown)
-    );
-    if (status.is_client_error() || status.is_server_error())
-        && !ctx.audited()
-        && !polling
-        && audited_path(&path)
+    if !ctx.audited()
+        && let Some(mut event) = refusal(method.as_str(), &path, status.as_u16(), code)
     {
-        let label = code.map_or_else(
-            || status.as_u16().to_string(),
-            |code| {
-                serde_json::to_value(code)
-                    .ok()
-                    .and_then(|value| value.as_str().map(ToOwned::to_owned))
-                    .unwrap_or_default()
-            },
-        );
-        let mut event = Event::denied("request.refused")
-            .detail(format!("{method} {path} {} {label}", status.as_u16()));
         if let Some(org) = org_in_path(&path)
             && known_org(&state, org).await
         {
@@ -436,27 +405,4 @@ pub fn spawn_background(state: &AppState) {
     });
     tokio::spawn(audit::webhook_loop(state.clone()));
     tokio::spawn(audit::org_webhook_loop(state.clone()));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn refusals_name_their_organization() {
-        let org = Id([7; 16]);
-        assert_eq!(org_in_path(&format!("/v1/orgs/{org}/stores")), Some(org));
-        assert_eq!(org_in_path(&format!("/scim/v2/{org}/Users")), Some(org));
-        assert_eq!(org_in_path("/v1/orgs/zzz/stores"), None);
-        assert_eq!(org_in_path("/v1/me"), None);
-    }
-
-    #[test]
-    fn only_api_paths_are_audited() {
-        assert!(audited_path("/v1/me"));
-        assert!(audited_path("/scim/v2/x/Users"));
-        assert!(audited_path("/auth/callback"));
-        assert!(!audited_path("/wp-login.php"));
-        assert!(!audited_path("/console/x.js"));
-    }
 }

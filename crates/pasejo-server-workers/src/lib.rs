@@ -26,6 +26,7 @@ mod memory;
 pub mod organization;
 pub mod routing;
 pub mod schema;
+pub mod serving;
 pub mod sql;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod workers;

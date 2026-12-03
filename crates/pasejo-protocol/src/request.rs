@@ -34,14 +34,35 @@ pub fn message(
     body: &[u8],
     token: &str,
 ) -> Vec<u8> {
+    digested_message(
+        method,
+        path_and_query,
+        timestamp,
+        nonce,
+        &sha256(body),
+        &sha256(token.as_bytes()),
+    )
+}
+
+/// The message of [`message`] from the SHA-256 digests of the body and of
+/// the token, for a verifier that holds the digests instead of the bytes.
+#[must_use]
+pub fn digested_message(
+    method: &str,
+    path_and_query: &str,
+    timestamp: Millis,
+    nonce: &str,
+    body_sha256: &[u8; 32],
+    token_sha256: &[u8; 32],
+) -> Vec<u8> {
     format!(
         "{}\n{}\n{}\n{}\n{}\n{}",
         method.to_ascii_uppercase(),
         path_and_query,
         timestamp,
         nonce,
-        b64(&sha256(body)),
-        b64(&sha256(token.as_bytes())),
+        b64(body_sha256),
+        b64(token_sha256),
     )
     .into_bytes()
 }
@@ -129,6 +150,35 @@ pub struct Received<'a> {
     pub token: &'a str,
 }
 
+/// The parts of a received request the server checks, with the body and
+/// the token replaced by their SHA-256 digests.
+#[derive(Debug, Clone, Copy)]
+pub struct Digested<'a> {
+    pub method: &'a str,
+    pub path_and_query: &'a str,
+    pub timestamp: &'a str,
+    pub nonce: &'a str,
+    pub proof: &'a str,
+    pub body_sha256: [u8; 32],
+    pub token_sha256: [u8; 32],
+}
+
+impl<'a> Digested<'a> {
+    /// The digested form of `received`.
+    #[must_use]
+    pub fn of(received: &Received<'a>) -> Self {
+        Self {
+            method: received.method,
+            path_and_query: received.path_and_query,
+            timestamp: received.timestamp,
+            nonce: received.nonce,
+            proof: received.proof,
+            body_sha256: sha256(received.body),
+            token_sha256: sha256(received.token.as_bytes()),
+        }
+    }
+}
+
 /// Checks a request proof's timestamp window, nonce shape and signature.
 /// Replay protection across requests is the caller's: it must refuse a
 /// nonce it already accepted within [`MAX_SKEW_MILLIS`].
@@ -137,6 +187,20 @@ pub struct Received<'a> {
 ///
 /// Fails for a stale timestamp, a malformed nonce, or a bad signature.
 pub fn check(received: &Received<'_>, keys: &PublicKeys, now: Millis) -> Result<Millis, Error> {
+    check_digested(&Digested::of(received), keys, now)
+}
+
+/// Checks a request proof as [`check`] does, from the digests of the body
+/// and of the token.
+///
+/// # Errors
+///
+/// Fails for a stale timestamp, a malformed nonce, or a bad signature.
+pub fn check_digested(
+    received: &Digested<'_>,
+    keys: &PublicKeys,
+    now: Millis,
+) -> Result<Millis, Error> {
     let timestamp: Millis = received
         .timestamp
         .parse()
@@ -158,13 +222,13 @@ pub fn check(received: &Received<'_>, keys: &PublicKeys, now: Millis) -> Result<
     let ed25519: [u8; 64] = ed25519.try_into().map_err(|_| Error::Encoding("proof"))?;
     verify_raw(
         Context::Request,
-        &message(
+        &digested_message(
             received.method,
             received.path_and_query,
             timestamp,
             received.nonce,
-            received.body,
-            received.token,
+            &received.body_sha256,
+            &received.token_sha256,
         ),
         keys,
         &ed25519,
@@ -213,6 +277,29 @@ mod tests {
             check(&received(&proof, "tok", b"{}"), &public, 1_000_500).unwrap(),
             1_000_000
         );
+    }
+
+    #[test]
+    fn digested_checks_agree_with_checks_over_the_bytes() {
+        let (key, public) = setup();
+        let proof = prove("POST", "/v1/orgs?x=1", 1_000_000, b"{}", "tok", &key);
+        let digested = Digested::of(&received(&proof, "tok", b"{}"));
+        assert_eq!(digested.body_sha256, sha256(b"{}"));
+        assert_eq!(digested.token_sha256, sha256(b"tok"));
+        assert_eq!(
+            check_digested(&digested, &public, 1_000_000).unwrap(),
+            1_000_000
+        );
+        let other_body = Digested {
+            body_sha256: sha256(b"{ }"),
+            ..digested
+        };
+        assert!(check_digested(&other_body, &public, 1_000_000).is_err());
+        let other_token = Digested {
+            token_sha256: sha256(b"other"),
+            ..digested
+        };
+        assert!(check_digested(&other_token, &public, 1_000_000).is_err());
     }
 
     #[test]

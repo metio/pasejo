@@ -3,13 +3,16 @@
 
 //! Sessions and `token/v1` claims.
 
+use std::str::FromStr;
+
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::encoding::{Bytes, Fixed, b64, random};
 use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, TokenClaim, verify_signature};
-use pasejo_protocol::request::MAX_SKEW_MILLIS;
+use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::{ApiError, ApiResult};
+use crate::storage::AccountStorage;
 
 pub const PERSON_LIFETIME: Millis = 12 * 3_600_000;
 pub const BREAK_GLASS_LIFETIME: Millis = 15 * 60_000;
@@ -141,6 +144,70 @@ pub fn session_end(now: Millis, lifetime: Millis, ends_by: Option<Millis>) -> Mi
     ends_by.map_or(now + lifetime, |end| end.min(now + lifetime))
 }
 
+/// The live session whose token hashes to `token_hash`.
+///
+/// # Errors
+///
+/// Fails with `unauthorized` for an unknown, ended or revoked session or a
+/// suspended user, and when storage fails.
+pub async fn load_session<S: AccountStorage>(
+    storage: &S,
+    token_hash: &[u8],
+    now: Millis,
+) -> ApiResult<Session> {
+    storage
+        .session(token_hash)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("unknown session"))?
+        .check(now)
+}
+
+/// Checks the request proof of `received` against `session`'s key and
+/// records its nonce; a nonce seen within the window is refused.
+///
+/// # Errors
+///
+/// Fails with `invalid_proof`, and when storage fails.
+pub async fn verify_proof<S: AccountStorage>(
+    storage: &S,
+    session: &Session,
+    received: &Digested<'_>,
+    now: Millis,
+) -> ApiResult<()> {
+    check_digested(received, &session.keys(), now)
+        .map_err(|error| ApiError::new(ErrorCode::InvalidProof, error.to_string()))?;
+    if storage
+        .remember_nonce(received.nonce, now + NONCE_LIFETIME)
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::new(ErrorCode::InvalidProof, "nonce already used"))
+    }
+}
+
+/// A fresh session token that names `account`.
+///
+/// It is for a deployment that keeps each account's sessions apart: the
+/// account in hexadecimal, a dot and 32 random bytes in base64url. The
+/// stored hash covers the whole token.
+#[must_use]
+pub fn account_token(account: Id) -> String {
+    format!("{account}.{}", b64(&random::<32>()))
+}
+
+/// The account a token of [`account_token`]'s form names. It only says
+/// where to look the session up; a token whose prefix was changed names an
+/// account that holds no session with its hash.
+#[must_use]
+pub fn token_account(token: &str) -> Option<Id> {
+    let (account, secret) = token.split_once('.')?;
+    if secret.is_empty() {
+        return None;
+    }
+    Id::from_str(account).ok()
+}
+
 /// Checks a `token/v1` claim: its signature by the key it names, its
 /// purpose and its freshness.
 ///
@@ -212,6 +279,17 @@ mod tests {
             revoked: false,
             user_active: Some(true),
         }
+    }
+
+    #[test]
+    fn account_tokens_name_their_account() {
+        let account = Id::random();
+        let token = account_token(account);
+        assert_eq!(token_account(&token), Some(account));
+        assert_ne!(account_token(account), token);
+        assert_eq!(token_account(&b64(&[1; 32])), None);
+        assert_eq!(token_account(&format!("{account}.")), None);
+        assert_eq!(token_account("nope.secret"), None);
     }
 
     #[test]

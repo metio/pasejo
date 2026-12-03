@@ -11,27 +11,12 @@ use pasejo_protocol::attestation::requirement::{
 };
 use pasejo_protocol::log::{Approval, Body, Entry, OrgLog, PolicySetting, Settings};
 use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Scope, Source};
+pub use pasejo_server_core::policy::networks;
 use pasejo_server_core::storage::Directory;
 
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
-use crate::net::Network;
 use crate::state::AppState;
-
-/// The most address ranges one `allowed_networks` value may list.
-const MAX_NETWORKS: usize = 64;
-
-/// The address ranges of an `allowed_networks` value: a list of 1 to 64
-/// CIDR ranges.
-fn networks(value: &serde_json::Value) -> Option<Vec<Network>> {
-    let list = value.as_array()?;
-    if list.is_empty() || list.len() > MAX_NETWORKS {
-        return None;
-    }
-    list.iter()
-        .map(|item| item.as_str()?.parse().ok())
-        .collect()
-}
 
 /// Whether this server knows the server-scoped `key` and accepts `value`.
 /// Clients keep such keys without parsing them; the server enforces them.
@@ -86,17 +71,7 @@ fn known(key: &str, scope: Scope, value: &serde_json::Value) -> bool {
 /// The scope a key of the operator's `[policy]` table takes.
 #[must_use]
 pub fn operator_scope(key: &str) -> Scope {
-    if matches!(
-        key,
-        "allowed_networks"
-            | "attestation_required"
-            | "attestation_boot_keys"
-            | "attestation_max_age_seconds"
-    ) {
-        Scope::Server
-    } else {
-        Scope::Client
-    }
+    pasejo_server_core::policy::operator_scope(key)
 }
 
 /// The value of the server-scoped `key` the organization `log` holds.
@@ -170,20 +145,6 @@ pub fn admit_attestation(state: &AppState, log: &OrgLog, entry: &Entry) -> ApiRe
     Ok(())
 }
 
-/// Every layer's `allowed_networks` in force for the organization `log`
-/// describes: the organization's and the operator's. An address must lie
-/// in a range of each.
-fn network_layers(config: &Config, log: &OrgLog) -> Vec<Vec<Network>> {
-    let organization = log
-        .state()
-        .policy
-        .get("allowed_networks")
-        .filter(|held| held.scope == Scope::Server)
-        .and_then(|held| networks(&held.value));
-    let operator = config.policy.get("allowed_networks").and_then(networks);
-    organization.into_iter().chain(operator).collect()
-}
-
 /// Refuses a request from `address` that the organization's or the
 /// operator's `allowed_networks` leaves out.
 ///
@@ -191,17 +152,7 @@ fn network_layers(config: &Config, log: &OrgLog) -> Vec<Vec<Network>> {
 ///
 /// Fails with `policy`, naming `allowed_networks`.
 pub fn require_network(config: &Config, log: &OrgLog, address: std::net::IpAddr) -> ApiResult<()> {
-    if network_layers(config, log)
-        .iter()
-        .all(|ranges| ranges.iter().any(|range| range.contains(address)))
-    {
-        Ok(())
-    } else {
-        Err(ApiError::policy(
-            "allowed_networks",
-            format!("the organization does not allow requests from {address}"),
-        ))
-    }
+    pasejo_server_core::policy::require_network(&config.policy, log, address)
 }
 
 /// Refuses a sign-in of `user` from `address` that every organization of
@@ -267,56 +218,23 @@ pub fn admit_network(entry: &Entry, address: std::net::IpAddr) -> ApiResult<()> 
 /// The operator layer as the server information publishes it.
 #[must_use]
 pub fn operator_settings(config: &Config) -> BTreeMap<String, PolicySetting> {
-    config
-        .policy
-        .iter()
-        .map(|(key, value)| {
-            (
-                key.clone(),
-                PolicySetting {
-                    scope: operator_scope(key),
-                    value: value.clone(),
-                },
-            )
-        })
-        .collect()
+    pasejo_server_core::policy::operator_settings(&config.policy)
 }
 
 /// The operator layer of `config`.
 #[must_use]
 pub fn operator(config: &Config) -> Policy {
-    Policy::operator(&operator_settings(config))
+    pasejo_server_core::policy::operator(&config.policy)
 }
 
 /// The policy the server enforces in the organization `log` describes: its
 /// own merged with the operator layer.
 #[must_use]
 pub fn effective(state: &AppState, log: &OrgLog) -> Policy {
-    Policy::merge(&[Policy::from_log(log), operator(&state.config)])
+    pasejo_server_core::policy::effective(&state.config.policy, log)
 }
 
-/// Refuses a client whose `User-Agent` declares a release below the
-/// effective `min_client_version`.
-///
-/// Requests without a pasejo `User-Agent`, such as the console's, are not
-/// checked: the console is served by the server and is never older than it.
-///
-/// # Errors
-///
-/// Fails with `policy`, naming `min_client_version`.
-pub fn require_version(effective: &Policy, user_agent: Option<&str>) -> ApiResult<()> {
-    if let (Some(minimum), Some(declared)) = (
-        effective.min_client_version,
-        user_agent.and_then(policy::declared_version),
-    ) && declared < minimum
-    {
-        return Err(ApiError::policy(
-            "min_client_version",
-            format!("this organization requires pasejo {minimum} or later"),
-        ));
-    }
-    Ok(())
-}
+pub use pasejo_server_core::policy::require_version;
 
 fn looser(key: &str) -> ApiError {
     ApiError::policy(
