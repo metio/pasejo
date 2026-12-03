@@ -48,6 +48,7 @@ use pasejo_server_core::abuse::{Attempt, Gate, Guarded};
 use pasejo_server_core::analytics::{Metric, Recorder};
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants;
+use pasejo_server_core::api::logins;
 use pasejo_server_core::auth::{check_claim, token_account};
 use pasejo_server_core::clock::Clock;
 use pasejo_server_core::error::ApiError;
@@ -56,6 +57,7 @@ use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
 use pasejo_server_core::pages;
 use pasejo_server_core::passkeys::RelyingParty;
+use pasejo_server_core::passkeys::page::{Finished, Step};
 use pasejo_server_core::policy::{OperatorTable, require_sign_in_network};
 use serde::Serialize;
 use wasm_bindgen::{JsCast, JsValue};
@@ -71,9 +73,10 @@ use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::routing::{self, Route};
 use crate::serving::pages::{
-    self as sign_in_pages, DEVICE_DECISION_PATH, Decided, DeviceDecision, GRANT_PENDING_PATH,
-    Hosted, PASSKEY_SIGN_IN_PATH, Pending, PendingQuery, SignInCall, SignedIn, VerifyRequest,
-    decided, decision, device_page, flow_user_code, sign_in_call, verify_request,
+    self as sign_in_pages, APP_EXCHANGE_PATH, Continuation, DEVICE_DECISION_PATH, Decided,
+    DeviceDecision, Exchange, GRANT_PENDING_PATH, Hosted, Issued, PASSKEY_SIGN_IN_PATH, Pending,
+    PendingQuery, SignInCall, SignedIn, VerifyRequest, WEB_EXCHANGE_PATH, app_page, decided,
+    decision, device_page, flow_page, sign_in_call, verify_request,
 };
 use crate::serving::{
     ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, Forwarded, ForwardedRequest,
@@ -99,6 +102,10 @@ const PASSKEY_RP_ID: &str = "PASSKEY_RP_ID";
 /// The variable naming the origins whose pages may run passkey ceremonies,
 /// separated by commas.
 const PASSKEY_ORIGINS: &str = "PASSKEY_ORIGINS";
+
+/// The variable naming the redirect URIs apps may sign in with, separated
+/// by commas.
+const APP_REDIRECT_URIS: &str = "APP_REDIRECT_URIS";
 
 /// The host of the watchdog's requests to objects; a stub's `fetch` needs
 /// an absolute URL, and the object reads only its path.
@@ -296,6 +303,10 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/auth/verify/approve") => approve(request, env).await,
         (Method::Post, "/auth/passkey/sign-in/options") => sign_in_options(request, env).await,
         (Method::Post, "/auth/passkey/sign-in") => sign_in(request, env).await,
+        (Method::Get, "/auth/app/start") => app_start(request, env).await,
+        (Method::Get, "/auth/web/start") => web_start(request, env).await,
+        (Method::Post, "/v1/auth/app") => app_exchange(request, env).await,
+        (Method::Post, "/v1/auth/web") => web_exchange(request, env).await,
         _ => unavailable(),
     }
 }
@@ -513,20 +524,27 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
 
+/// The comma-separated values of the variable `name`, or `None` when it is
+/// not set.
+fn list_var(env: &Env, name: &str) -> Option<Vec<String>> {
+    Some(
+        env.var(name)
+            .ok()?
+            .to_string()
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
+}
+
 /// The keys and relying party of the sign-in pages, or `None` when the
 /// master key or the relying party is not configured.
 fn sign_in_config(env: &Env) -> Option<(ServerKeys, RelyingParty)> {
     let keys = server_keys(env)?;
     let rp_id = env.var(PASSKEY_RP_ID).ok()?.to_string();
-    let origins = env
-        .var(PASSKEY_ORIGINS)
-        .ok()?
-        .to_string()
-        .split(',')
-        .map(str::trim)
-        .filter(|origin| !origin.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
+    let origins = list_var(env, PASSKEY_ORIGINS)?;
     match RelyingParty::new(&rp_id, origins) {
         Ok(party) => Some((keys, party)),
         Err(error) => {
@@ -633,7 +651,6 @@ async fn sign_in(mut request: Request, env: &Env) -> Result<Response> {
     let SignInCall {
         account,
         call: verification,
-        flow,
     } = match sign_in_call(hosted, &body, now()) {
         Ok(found) => found,
         Err(error) => return refuse(env, ip, error).await,
@@ -653,10 +670,24 @@ async fn sign_in(mut request: Request, env: &Env) -> Result<Response> {
         );
         return Ok(answer);
     }
-    let signed_in: SignedIn = answer.json().await?;
-    let user_code = match flow_user_code(hosted, &flow, now()) {
-        Ok(user_code) => user_code,
-        Err(error) => return respond(Reply::error(error)),
+    let mut signed_in: SignedIn = answer.json().await?;
+    let Continuation::Device { user_code } = verification.then else {
+        let Some(Issued { location, cookie }) = signed_in.login.take() else {
+            return respond(Reply::error(ApiError::internal()));
+        };
+        let mut response = respond(Reply::json(
+            200,
+            &Finished {
+                recovery_codes: None,
+                next: Step::Redirect { location },
+            },
+        ))?;
+        if let Some(cookie) = cookie {
+            response
+                .headers_mut()
+                .set("set-cookie", &logins::web_cookie(&cookie, true))?;
+        }
+        return Ok(response);
     };
     let grant = match pending(env, &user_code).await? {
         Ok(grant) => grant,
@@ -666,6 +697,114 @@ async fn sign_in(mut request: Request, env: &Env) -> Result<Response> {
         200,
         &decision(hosted, signed_in, user_code, grant, now()),
     ))
+}
+
+/// `GET /auth/app/start`: an app's sign-in through the system browser.
+async fn app_start(request: Request, env: &Env) -> Result<Response> {
+    if admit_sign_in(env, client_ip(&request)).await.is_err() {
+        return message(429, "Too many attempts", "Wait a minute and try again.");
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return message(503, "Sign-in unavailable", "passkeys are not enabled");
+    };
+    let redirect_uris = list_var(env, APP_REDIRECT_URIS).unwrap_or_default();
+    let hosted = Hosted {
+        key: &keys.passkeys,
+        party: &party,
+    };
+    match app_page(hosted, request.url()?.query(), &redirect_uris, now()) {
+        Ok(page) => html(200, page, pages::CONSOLE_CSP),
+        Err(error) => message(400, "Sign-in failed", &error.message),
+    }
+}
+
+/// `GET /auth/web/start`: the console's sign-in.
+async fn web_start(request: Request, env: &Env) -> Result<Response> {
+    if admit_sign_in(env, client_ip(&request)).await.is_err() {
+        return message(429, "Too many attempts", "Wait a minute and try again.");
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return message(503, "Sign-in unavailable", "passkeys are not enabled");
+    };
+    let hosted = Hosted {
+        key: &keys.passkeys,
+        party: &party,
+    };
+    html(
+        200,
+        flow_page(hosted, Continuation::Web, now()),
+        pages::CONSOLE_CSP,
+    )
+}
+
+/// Starts a session for the user an account object redeemed a login
+/// for, bound to the claim's key, after the sign-in network check.
+async fn session_for(
+    env: &Env,
+    ip: IpAddr,
+    account: Id,
+    mut redeemed: Response,
+    signing_key: Fixed<32>,
+) -> Result<Response> {
+    if redeemed.status_code() != 200 {
+        return Ok(redeemed);
+    }
+    let Redeemed { user } = redeemed.json().await?;
+    if user != account {
+        return respond(Reply::error(ApiError::internal()));
+    }
+    if let Err(error) = sign_in_network(env, user, ip).await? {
+        return respond(Reply::error(error));
+    }
+    let session = PersonSession { user, signing_key };
+    call(&account_stub(env, user)?, SESSION_PATH, &session).await
+}
+
+/// `POST /v1/auth/app`: exchanges an app sign-in's code and PKCE verifier,
+/// with a claim signed by the device key, for a session bound to that key.
+async fn app_exchange(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    if let Err(error) = admit_sign_in(env, ip).await {
+        return respond(Reply::error(error));
+    }
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let Exchange {
+        claim,
+        account,
+        call: exchange,
+    } = match sign_in_pages::app_exchange(&body, now()) {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let redeemed = call(&account_stub(env, account)?, APP_EXCHANGE_PATH, &exchange).await?;
+    session_for(env, ip, account, redeemed, claim.signing_key).await
+}
+
+/// `POST /v1/auth/web`: exchanges the console's sign-in cookie, with a
+/// claim signed by the browser's device key, for a session bound to it.
+async fn web_exchange(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    if let Err(error) = admit_sign_in(env, ip).await {
+        return respond(Reply::error(error));
+    }
+    let cookies = request.headers().get("cookie")?;
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let Exchange {
+        claim,
+        account,
+        call: exchange,
+    } = match sign_in_pages::web_exchange(&body, cookies.as_deref(), now()) {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let redeemed = call(&account_stub(env, account)?, WEB_EXCHANGE_PATH, &exchange).await?;
+    session_for(env, ip, account, redeemed, claim.signing_key).await
 }
 
 /// `POST /auth/verify/approve`: the decision the signed-in person took,

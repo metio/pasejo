@@ -21,9 +21,19 @@
 //! object takes the decision ([`super::GRANT_DECIDE_PATH`]) and the
 //! account object records it in the account's chain
 //! ([`DEVICE_DECISION_PATH`]).
+//!
+//! An app's or the console's sign-in continues at the account object
+//! itself: having verified the passkey, it issues the app code or the
+//! console cookie, each named `<account hex>.<secret>` like a hosted
+//! session token, so `POST /v1/auth/app` and `POST /v1/auth/web` find the
+//! account that holds it ([`APP_EXCHANGE_PATH`], [`WEB_EXCHANGE_PATH`]).
 
+use pasejo_protocol::api::{TokenRequest, purpose};
 use pasejo_protocol::encoding::{Fixed, b64};
+use pasejo_protocol::envelope::TokenClaim;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::api::logins;
+use pasejo_server_core::auth::{check_claim, token_account};
 use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::flows::{FLOW_LIFETIME, key_fingerprint, normalize_user_code};
 use pasejo_server_core::pages::{Mode, module_page, passkey_attributes};
@@ -31,6 +41,7 @@ use pasejo_server_core::passkeys::page::{Finished, Options, Step};
 use pasejo_server_core::passkeys::{
     self as rules, Assertion, CEREMONY_LIFETIME, Ceremony, CeremonyKind, Purpose, RelyingParty,
 };
+use pasejo_server_core::storage::AppReturn;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,13 +49,13 @@ use serde_json::Value;
 pub const PASSKEY_SIGN_IN_PATH: &str = "/_pasejo/passkey/sign-in";
 /// Records a device grant's decision in the account's chain.
 pub const DEVICE_DECISION_PATH: &str = "/_pasejo/device-decision";
+/// Spends an app login at the account object its code names.
+pub const APP_EXCHANGE_PATH: &str = "/_pasejo/app-exchange";
+/// Spends a console login at the account object its cookie names.
+pub const WEB_EXCHANGE_PATH: &str = "/_pasejo/web-exchange";
 /// Answers the label and key of a pending device grant at its grant
 /// object.
 pub const GRANT_PENDING_PATH: &str = "/_pasejo/grant/pending";
-
-/// The purpose of the only flow the Worker serves: approving a device
-/// grant.
-const DEVICE: &str = "device";
 
 /// What the front needs to run the sign-in pages: the key that seals
 /// their tokens and the relying party passkeys are scoped to.
@@ -54,11 +65,22 @@ pub struct Hosted<'a> {
     pub party: &'a RelyingParty,
 }
 
+/// What a browser sign-in continues with once its person is known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Continuation {
+    /// The decision on the device grant under `user_code`.
+    Device { user_code: String },
+    /// A redirect back to the app with a code it exchanges.
+    App(AppReturn),
+    /// The console, with a cookie it exchanges.
+    Web,
+}
+
 /// A browser sign-in in progress, sealed into the passkey page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flow {
-    pub purpose: String,
-    pub user_code: Option<String>,
+    pub then: Continuation,
     pub expires: Millis,
 }
 
@@ -82,13 +104,39 @@ pub struct PasskeySignIn {
     pub credential: Value,
     pub rp_id: String,
     pub origins: Vec<String>,
+    pub then: Continuation,
 }
 
-/// The account a passkey signed in, and how the decision page names it.
+/// The account a passkey signed in, how the decision page names it, and
+/// the login the account issued for an app or the console.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedIn {
     pub user: Id,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<Issued>,
+}
+
+/// A login an account issued: where the browser continues and, for the
+/// console, the value of its sign-in cookie.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issued {
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie: Option<String>,
+}
+
+/// An app login to exchange at the account object its code names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppExchange {
+    pub code: String,
+    pub verifier: Option<String>,
+}
+
+/// A console login to exchange at the account object its cookie names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebExchange {
+    pub cookie: String,
 }
 
 /// A device grant as the person deciding it sees it.
@@ -136,16 +184,136 @@ pub fn verify_request(query: Option<&str>) -> VerifyRequest {
 /// Hosted sign-up does not run on this page, so it offers none.
 #[must_use]
 pub fn device_page(hosted: Hosted<'_>, user_code: &str, now: Millis) -> String {
+    flow_page(
+        hosted,
+        Continuation::Device {
+            user_code: user_code.to_owned(),
+        },
+        now,
+    )
+}
+
+/// The passkey page of a browser sign-in that continues with `then`.
+#[must_use]
+pub fn flow_page(hosted: Hosted<'_>, then: Continuation, now: Millis) -> String {
     let flow = rules::seal(
         hosted.key,
         Purpose::Flow,
         &Flow {
-            purpose: DEVICE.to_owned(),
-            user_code: Some(user_code.to_owned()),
+            then,
             expires: now + FLOW_LIFETIME,
         },
     );
     module_page(&passkey_attributes(Mode::SignIn, false, Some(&flow)))
+}
+
+/// `GET /auth/app/start`: the passkey page of an app's sign-in through the
+/// system browser, with PKCE (RFC 7636) and a redirect URI among
+/// `redirect_uris`.
+///
+/// # Errors
+///
+/// Fails with `bad_request` for a query `app_return` refuses.
+pub fn app_page(
+    hosted: Hosted<'_>,
+    query: Option<&str>,
+    redirect_uris: &[String],
+    now: Millis,
+) -> ApiResult<String> {
+    let pairs: Vec<(String, String)> = query
+        .into_iter()
+        .flat_map(|query| url::form_urlencoded::parse(query.as_bytes()).into_owned())
+        .collect();
+    let get = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    let app = logins::app_return(
+        get("challenge"),
+        get("redirect_uri"),
+        get("state"),
+        redirect_uris,
+    )?;
+    Ok(flow_page(hosted, Continuation::App(app), now))
+}
+
+/// A login exchange the front passes to the account object that issued
+/// the login: the checked claim, the account and the call.
+#[derive(Debug, Clone)]
+pub struct Exchange<T> {
+    pub claim: TokenClaim,
+    pub account: Id,
+    pub call: T,
+}
+
+/// `POST /v1/auth/app`, before the account object spends the code: the
+/// claim signed by the device key over the code, and the account the code
+/// names.
+///
+/// # Errors
+///
+/// Fails with `bad_request` for a body that does not parse, and as
+/// `check_claim` and [`login_account`] do.
+pub fn app_exchange(body: &[u8], now: Millis) -> ApiResult<Exchange<AppExchange>> {
+    let request: TokenRequest = parse(body)?;
+    let claim = check_claim(&request.claim, purpose::APP, now)?;
+    let account = login_account(&claim.value, "app sign-in")?;
+    let call = AppExchange {
+        code: claim.value.clone(),
+        verifier: request.verifier,
+    };
+    Ok(Exchange {
+        claim,
+        account,
+        call,
+    })
+}
+
+/// `POST /v1/auth/web`, before the account object spends the cookie: the
+/// claim signed by the browser's device key, and the account the cookie in
+/// the `Cookie` header names.
+///
+/// # Errors
+///
+/// Fails with `unauthorized` without a console cookie, and as
+/// [`app_exchange`] does otherwise.
+pub fn web_exchange(
+    body: &[u8],
+    cookies: Option<&str>,
+    now: Millis,
+) -> ApiResult<Exchange<WebExchange>> {
+    let request: TokenRequest = parse(body)?;
+    let claim = check_claim(&request.claim, purpose::WEB, now)?;
+    let cookie = cookies
+        .and_then(web_cookie_value)
+        .ok_or_else(|| ApiError::unauthorized("no console sign-in"))?;
+    let account = login_account(&cookie, "console sign-in")?;
+    Ok(Exchange {
+        claim,
+        account,
+        call: WebExchange { cookie },
+    })
+}
+
+/// The console sign-in cookie in a `Cookie` header.
+#[must_use]
+pub fn web_cookie_value(header: &str) -> Option<String> {
+    header
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == logins::WEB_COOKIE)
+        .map(|(_, value)| value.to_owned())
+}
+
+/// The account an app code or console cookie names, which issued it.
+///
+/// # Errors
+///
+/// Fails with `unauthorized` for a value that names no account.
+pub fn login_account(value: &str, what: &str) -> ApiResult<Id> {
+    token_account(value).ok_or_else(|| ApiError::unauthorized(format!("unknown {what}")))
 }
 
 fn open_flow(hosted: Hosted<'_>, token: &str, now: Millis) -> ApiResult<Flow> {
@@ -205,12 +373,11 @@ pub fn sign_in_options(hosted: Hosted<'_>, body: &[u8], now: Millis) -> ApiResul
 }
 
 /// A sign-in the front hands to the account object: the account the
-/// passkey names, the call, and the flow it continues.
+/// passkey names and the call, which carries what the flow continues with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInCall {
     pub account: Id,
     pub call: PasskeySignIn,
-    pub flow: String,
 }
 
 /// `POST /auth/passkey/sign-in`, before the account object verifies it:
@@ -227,7 +394,7 @@ pub fn sign_in_call(hosted: Hosted<'_>, body: &[u8], now: Millis) -> ApiResult<S
     let flow = ceremony
         .flow
         .ok_or_else(|| ApiError::bad_request("sign in from the device or app"))?;
-    open_flow(hosted, &flow, now)?;
+    let then = open_flow(hosted, &flow, now)?.then;
     let credential = serde_json::to_vec(&request.credential)
         .map_err(|_| ApiError::bad_request("bad credential"))?;
     let assertion = Assertion::parse(&credential)?;
@@ -238,23 +405,9 @@ pub fn sign_in_call(hosted: Hosted<'_>, body: &[u8], now: Millis) -> ApiResult<S
             credential: request.credential,
             rp_id: hosted.party.id().to_owned(),
             origins: hosted.party.origins().to_vec(),
+            then,
         },
-        flow,
     })
-}
-
-/// The user code of the device grant `flow` continues.
-///
-/// # Errors
-///
-/// Fails with `bad_request` for a flow that expired or continues no
-/// device grant.
-pub fn flow_user_code(hosted: Hosted<'_>, flow: &str, now: Millis) -> ApiResult<String> {
-    let flow = open_flow(hosted, flow, now)?;
-    match (flow.purpose.as_str(), flow.user_code) {
-        (DEVICE, Some(user_code)) => Ok(user_code),
-        _ => Err(ApiError::bad_request("unknown sign-in")),
-    }
 }
 
 /// The step after `signed_in` decided to look at the grant `pending`

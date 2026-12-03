@@ -20,10 +20,9 @@ use pasejo_protocol::api::{
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::envelope::PublicKeys;
 use pasejo_server_core::api::grants;
+use pasejo_server_core::api::logins;
 pub use pasejo_server_core::flows::key_fingerprint;
-use pasejo_server_core::flows::{
-    FLOW_LIFETIME, normalize_user_code, pkce_challenge, unreserved, user_code, valid_verifier,
-};
+use pasejo_server_core::flows::{FLOW_LIFETIME, normalize_user_code, user_code};
 use pasejo_server_core::storage::{AccountStorage, AppReturn, Directory, PendingGrant, SignInFlow};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -36,8 +35,6 @@ use crate::error::{ApiError, ApiResult};
 use crate::html::{escape, message, page, user_code_form};
 use crate::state::{AppState, RequestCtx};
 use crate::users;
-
-const WEB_COOKIE: &str = "pasejo_web";
 
 /// Parses a JSON request body into a stable error on failure.
 ///
@@ -239,8 +236,7 @@ pub async fn web_start(State(state): State<AppState>) -> Response {
 }
 
 /// The return of an app sign-in from the `challenge`, `redirect_uri` and
-/// `state` the app sent: a base64url SHA-256, one of `[apps]
-/// redirect_uris`, and 1 to 128 URL-safe characters.
+/// `state` the app sent, checked against `[apps] redirect_uris`.
 ///
 /// # Errors
 ///
@@ -251,27 +247,12 @@ pub fn app_return(
     redirect: Option<&str>,
     app_state: Option<&str>,
 ) -> ApiResult<AppReturn> {
-    let challenge = challenge
-        .filter(|challenge| unb64(challenge).is_ok_and(|bytes| bytes.len() == 32))
-        .ok_or_else(|| ApiError::bad_request("the challenge must be a base64url SHA-256"))?;
-    let redirect = redirect
-        .filter(|redirect| {
-            state
-                .config
-                .apps
-                .redirect_uris
-                .iter()
-                .any(|allowed| allowed == redirect)
-        })
-        .ok_or_else(|| ApiError::bad_request("the redirect URI is not allowed"))?;
-    let app_state = app_state
-        .filter(|value| unreserved(value, 128))
-        .ok_or_else(|| ApiError::bad_request("the state must be 1 to 128 URL-safe characters"))?;
-    Ok(AppReturn {
-        challenge: challenge.to_owned(),
-        redirect: redirect.to_owned(),
-        state: app_state.to_owned(),
-    })
+    logins::app_return(
+        challenge,
+        redirect,
+        app_state,
+        &state.config.apps.redirect_uris,
+    )
 }
 
 /// `GET /auth/app/start`: an app's sign-in through the system browser, with
@@ -515,38 +496,18 @@ pub async fn complete(
         "web" => {
             state.db.delete_flow(flow_state).await?;
             let cookie = b64(&random::<32>());
-            state
-                .db
-                .insert_web_login(&sha256(cookie.as_bytes()), user, now + FLOW_LIFETIME)
-                .await?;
-            let secure = if state.config.https() { "; Secure" } else { "" };
+            logins::issue_web_login(&state.db, &cookie, user, now).await?;
             Ok(Next::Redirect {
-                location: "/console/".to_owned(),
-                cookie: Some(format!(
-                    "{WEB_COOKIE}={cookie}; Path=/v1/auth/web; HttpOnly; SameSite=Strict; Max-Age=600{secure}"
-                )),
+                location: logins::CONSOLE.to_owned(),
+                cookie: Some(logins::web_cookie(&cookie, state.config.https())),
             })
         }
         "app" => {
             state.db.delete_flow(flow_state).await?;
-            let AppReturn {
-                challenge,
-                redirect,
-                state: app_state,
-            } = app.ok_or_else(ApiError::internal)?;
+            let app = app.ok_or_else(ApiError::internal)?;
             let code = b64(&random::<32>());
-            state
-                .db
-                .insert_app_login(
-                    &sha256(code.as_bytes()),
-                    &challenge,
-                    user,
-                    now + FLOW_LIFETIME,
-                )
-                .await?;
-            let separator = if redirect.contains('?') { '&' } else { '?' };
             Ok(Next::Redirect {
-                location: format!("{redirect}{separator}code={code}&state={app_state}"),
+                location: logins::issue_app_login(&state.db, &code, &app, user, now).await?,
                 cookie: None,
             })
         }
@@ -638,17 +599,9 @@ pub async fn web(
     let request: TokenRequest = parse(&body)?;
     let now = state.now();
     let claim = check_claim(&request.claim, purpose::WEB, now)?;
-    let value =
-        cookie(&headers, WEB_COOKIE).ok_or_else(|| ApiError::unauthorized("no console sign-in"))?;
-    let login = state
-        .db
-        .take_web_login(&sha256(value.as_bytes()))
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("unknown console sign-in"))?;
-    if login.expires <= now {
-        return Err(ApiError::unauthorized("the console sign-in expired"));
-    }
-    let user = login.user;
+    let value = cookie(&headers, logins::WEB_COOKIE)
+        .ok_or_else(|| ApiError::unauthorized("no console sign-in"))?;
+    let user = logins::redeem_web_login(&state.db, &value, now).await?;
     crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
@@ -684,26 +637,8 @@ pub async fn app(
     let request: TokenRequest = parse(&body)?;
     let now = state.now();
     let claim = check_claim(&request.claim, purpose::APP, now)?;
-    let verifier = request
-        .verifier
-        .filter(|verifier| valid_verifier(verifier))
-        .ok_or_else(|| {
-            ApiError::bad_request("the verifier must be 43 to 128 URL-safe characters")
-        })?;
-    let login = state
-        .db
-        .take_app_login(&sha256(claim.value.as_bytes()))
-        .await?
-        .ok_or_else(|| ApiError::unauthorized("unknown or used app sign-in"))?;
-    if login.expires <= now {
-        return Err(ApiError::unauthorized("the app sign-in expired"));
-    }
-    if pkce_challenge(&verifier) != login.challenge {
-        return Err(ApiError::unauthorized(
-            "the verifier does not match the challenge",
-        ));
-    }
-    let user = login.user;
+    let user =
+        logins::redeem_app_login(&state.db, &claim.value, request.verifier.as_deref(), now).await?;
     crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
@@ -927,7 +862,7 @@ mod tests {
             header::COOKIE,
             HeaderValue::from_static("a=1; pasejo_web=xyz; b=2"),
         );
-        assert_eq!(cookie(&headers, WEB_COOKIE).as_deref(), Some("xyz"));
+        assert_eq!(cookie(&headers, logins::WEB_COOKIE).as_deref(), Some("xyz"));
         assert_eq!(cookie(&headers, "missing"), None);
     }
 

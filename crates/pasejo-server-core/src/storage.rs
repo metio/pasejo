@@ -255,7 +255,7 @@ pub struct PendingGrant {
 
 /// What an app sign-in returns to: the PKCE challenge, the redirect URI and
 /// the app's own state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppReturn {
     pub challenge: String,
     pub redirect: String,

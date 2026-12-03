@@ -76,6 +76,9 @@ TURNSTILE_HOSTNAME = "staging.pasejo.org"
 # their ceremonies, separated by commas.
 PASSKEY_RP_ID = "staging.pasejo.org"
 PASSKEY_ORIGINS = "https://staging.pasejo.org"
+# The redirect URIs apps may sign in with through /auth/app/start,
+# separated by commas. Unset, every app sign-in is refused.
+# APP_REDIRECT_URIS = ""
 
 [[env.staging.durable_objects.bindings]]
 name = "ORGANIZATIONS"

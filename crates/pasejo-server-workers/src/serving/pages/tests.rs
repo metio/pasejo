@@ -4,9 +4,11 @@
 #![allow(clippy::unwrap_used)]
 
 use ed25519_dalek::SigningKey;
-use pasejo_protocol::api::{ErrorCode, TokenResponse};
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::api::{ErrorCode, TokenRequest, TokenResponse, purpose};
+use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
+use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
 use pasejo_server_core::api::Reply;
+use pasejo_server_core::api::logins;
 use pasejo_server_core::auth::token_account;
 use pasejo_server_core::flows::{FLOW_LIFETIME, key_fingerprint};
 use pasejo_server_core::pages::CONSOLE_CSP;
@@ -176,21 +178,89 @@ impl Setup {
         ))
     }
 
+    /// Signs in on the passkey page `page` and answers what the account
+    /// object issued.
+    fn sign_in_on(&mut self, page: &str, now: Millis) -> SignedIn {
+        let flow = page
+            .split("data-flow=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned();
+        let body = self.answer(&flow, now);
+        let SignInCall { account, call } = sign_in_call(self.hosted(), &body, now).unwrap();
+        assert_eq!(account, self.user);
+        let reply = self.verify_at_account(&call, now);
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    /// A token request with a claim the device signs over `value`.
+    fn token_request(&self, purpose: &str, value: &str, verifier: Option<&str>) -> Vec<u8> {
+        let claim = Envelope::seal(
+            Context::Token,
+            &TokenClaim {
+                purpose: purpose.to_owned(),
+                value: value.to_owned(),
+                signing_key: Fixed(self.device.verifying_key().to_bytes()),
+                time: NOW,
+            },
+            Id::random(),
+            &self.device,
+        )
+        .unwrap();
+        serde_json::to_vec(&TokenRequest {
+            claim,
+            jwt: None,
+            verifier: verifier.map(ToOwned::to_owned),
+        })
+        .unwrap()
+    }
+
+    /// Starts a session at the account for a redeemed login, as the front
+    /// does after the exchange.
+    fn session(&self, redeemed: &Reply, claim: &TokenClaim) -> TokenResponse {
+        assert_eq!(redeemed.status, 200, "{:?}", redeemed.code);
+        let Redeemed { user } = serde_json::from_slice(&redeemed.body).unwrap();
+        assert_eq!(user, self.user);
+        let reply = ready(
+            self.account.serve(
+                SESSION_PATH,
+                &serde_json::to_vec(&PersonSession {
+                    user,
+                    signing_key: claim.signing_key,
+                })
+                .unwrap(),
+                NOW,
+            ),
+        );
+        assert_eq!(reply.status, 200);
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    fn account_call(&self, path: &str, body: &impl Serialize, now: Millis) -> Reply {
+        ready(
+            self.account
+                .serve(path, &serde_json::to_vec(body).unwrap(), now),
+        )
+    }
+
     /// Signs in through the page and answers the decision step.
     fn decision_step(&mut self) -> Value {
         let flow = self.flow();
         let body = self.answer(&flow, NOW);
-        let SignInCall {
-            account,
-            call,
-            flow,
-        } = sign_in_call(self.hosted(), &body, NOW).unwrap();
+        let SignInCall { account, call } = sign_in_call(self.hosted(), &body, NOW).unwrap();
         assert_eq!(account, self.user);
+        let Continuation::Device { user_code } = call.then.clone() else {
+            panic!("not a device flow");
+        };
         let reply = self.verify_at_account(&call, NOW);
         assert_eq!(reply.status, 200);
         let signed_in: SignedIn = serde_json::from_slice(&reply.body).unwrap();
         assert_eq!(signed_in.name, "Ada");
-        let user_code = flow_user_code(self.hosted(), &flow, NOW).unwrap();
+        assert_eq!(signed_in.login, None);
         let pending: Pending = serde_json::from_slice(&self.pending().body).unwrap();
         serde_json::to_value(decision(self.hosted(), signed_in, user_code, pending, NOW)).unwrap()
     }
@@ -394,7 +464,8 @@ fn sealed_tokens_open_only_for_their_purpose() {
     let mut setup = Setup::new();
     let approval = approval_of(&setup.decision_step());
     let flow = setup.flow();
-    assert!(flow_user_code(setup.hosted(), &approval, NOW).is_err());
+    let as_flow = serde_json::to_vec(&json!({ "flow": approval })).unwrap();
+    assert!(sign_in_options(setup.hosted(), &as_flow, NOW).is_err());
     let as_approval = format!("approval={flow}&decision=approve");
     assert!(decided(setup.hosted(), as_approval.as_bytes(), NOW).is_err());
     let foreign = rules::seal(
@@ -432,4 +503,133 @@ fn unknown_codes_have_no_pending_grant() {
 fn the_assets_carry_the_console_policy() {
     let script = include_str!("../../../dev/assets.sh");
     assert!(script.contains(&format!("Content-Security-Policy: {CONSOLE_CSP}\n")));
+}
+
+const REDIRECT: &str = "pasejo://signed-in";
+
+/// The query an app's `/auth/app/start` carries, and the verifier it keeps.
+fn app_query(redirect: &str) -> (String, String) {
+    let verifier = b64(&random::<32>());
+    let challenge = b64(&sha256(verifier.as_bytes()));
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("challenge", &challenge)
+        .append_pair("redirect_uri", redirect)
+        .append_pair("state", "s1")
+        .finish();
+    (query, verifier)
+}
+
+#[test]
+fn an_app_signs_in_with_its_code_and_verifier() {
+    let mut setup = Setup::new();
+    let (query, verifier) = app_query(REDIRECT);
+    let page = app_page(setup.hosted(), Some(&query), &[REDIRECT.to_owned()], NOW).unwrap();
+    let issued = setup.sign_in_on(&page, NOW).login.unwrap();
+    assert_eq!(issued.cookie, None);
+    let code = issued
+        .location
+        .strip_prefix(&format!("{REDIRECT}?code="))
+        .unwrap()
+        .strip_suffix("&state=s1")
+        .unwrap()
+        .to_owned();
+    assert_eq!(token_account(&code), Some(setup.user));
+
+    let body = setup.token_request(purpose::APP, &code, Some(&verifier));
+    let exchange = app_exchange(&body, NOW).unwrap();
+    assert_eq!(exchange.account, setup.user);
+    let redeemed = setup.account_call(APP_EXCHANGE_PATH, &exchange.call, NOW + 1);
+    let session = setup.session(&redeemed, &exchange.claim);
+    assert_eq!(token_account(&session.token), Some(setup.user));
+    let again = setup.account_call(APP_EXCHANGE_PATH, &exchange.call, NOW + 2);
+    assert_eq!(again.status, 401);
+    assert_eq!(
+        setup.actions(),
+        [action::CREATE, action::SIGN_IN, action::SESSION]
+    );
+}
+
+#[test]
+fn app_codes_need_the_matching_verifier_and_expire() {
+    let mut setup = Setup::new();
+    let (query, _) = app_query(REDIRECT);
+    let page = app_page(setup.hosted(), Some(&query), &[REDIRECT.to_owned()], NOW).unwrap();
+    let location = setup.sign_in_on(&page, NOW).login.unwrap().location;
+    let code = location
+        .split("code=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let malformed = setup.token_request(purpose::APP, code, Some("short"));
+    let malformed = app_exchange(&malformed, NOW).unwrap();
+    assert_eq!(
+        setup
+            .account_call(APP_EXCHANGE_PATH, &malformed.call, NOW)
+            .code,
+        Some(ErrorCode::BadRequest)
+    );
+    let wrong = setup.token_request(purpose::APP, code, Some(&b64(&random::<32>())));
+    let wrong = app_exchange(&wrong, NOW).unwrap();
+    assert_eq!(
+        setup
+            .account_call(APP_EXCHANGE_PATH, &wrong.call, NOW)
+            .status,
+        401
+    );
+    // The mismatch spent the code.
+    assert_eq!(
+        setup
+            .account_call(APP_EXCHANGE_PATH, &wrong.call, NOW)
+            .status,
+        401
+    );
+    let device = setup.token_request(purpose::DEVICE, code, None);
+    assert!(app_exchange(&device, NOW).is_err());
+    let foreign = setup.token_request(purpose::APP, "no-account", None);
+    assert_eq!(
+        app_exchange(&foreign, NOW).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+}
+
+#[test]
+fn app_sign_ins_accept_only_listed_redirects() {
+    let setup = Setup::new();
+    let (query, _) = app_query("https://evil.test/callback");
+    let refused = app_page(setup.hosted(), Some(&query), &[REDIRECT.to_owned()], NOW);
+    assert_eq!(refused.unwrap_err().code, ErrorCode::BadRequest);
+    assert!(app_page(setup.hosted(), None, &[REDIRECT.to_owned()], NOW).is_err());
+}
+
+#[test]
+fn the_console_signs_in_with_its_cookie() {
+    let mut setup = Setup::new();
+    let page = flow_page(setup.hosted(), Continuation::Web, NOW);
+    let issued = setup.sign_in_on(&page, NOW).login.unwrap();
+    assert_eq!(issued.location, "/console/");
+    let cookie = issued.cookie.unwrap();
+    let header = format!("other=1; {}", logins::WEB_COOKIE);
+    let header = format!("{header}={cookie}");
+    let body = setup.token_request(purpose::WEB, "console", None);
+    assert_eq!(
+        web_exchange(&body, None, NOW).unwrap_err().code,
+        ErrorCode::Unauthorized
+    );
+    let exchange = web_exchange(&body, Some(&header), NOW).unwrap();
+    assert_eq!(exchange.account, setup.user);
+    let redeemed = setup.account_call(WEB_EXCHANGE_PATH, &exchange.call, NOW + 1);
+    let session = setup.session(&redeemed, &exchange.claim);
+    assert_eq!(token_account(&session.token), Some(setup.user));
+    let again = setup.account_call(WEB_EXCHANGE_PATH, &exchange.call, NOW + 2);
+    assert_eq!(again.status, 401);
+    let late = flow_page(setup.hosted(), Continuation::Web, NOW);
+    let cookie = setup.sign_in_on(&late, NOW).login.unwrap().cookie.unwrap();
+    let expired = setup.account_call(
+        WEB_EXCHANGE_PATH,
+        &WebExchange { cookie },
+        NOW + FLOW_LIFETIME,
+    );
+    assert_eq!(expired.status, 401);
 }
