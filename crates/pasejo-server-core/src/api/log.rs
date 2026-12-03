@@ -21,64 +21,39 @@ use crate::orgs::require_fresh;
 use crate::policy::operator;
 use crate::storage::{LogStorage, MemberStorage};
 
-/// An entry stored by [`store_entry`]: the log it made, and where it
-/// landed.
+/// Where [`store_entry`] stored an entry.
 struct Stored {
-    after: OrgLog,
     seq: u64,
     head: Hash,
 }
 
-/// Replays `envelope` against the current log, checks what replay does not
-/// and stores it, holding the backend's append guard throughout.
-async fn store_entry<B: Backend>(backend: &B, org: Id, envelope: &Envelope) -> ApiResult<Stored> {
-    let _guard = backend.lock_appends(org).await;
-    let before = backend.log(org).await?;
-    let mut after = (*before).clone();
-    let entry = after.append(envelope.clone())?;
-    admit(&entry, &before, &operator(backend.operator()))?;
-    if !backend
-        .storage()
-        .append_log(org, entry.seq, envelope, entry.time)
-        .await?
-    {
-        return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
-    }
-    Ok(Stored {
-        after,
-        seq: entry.seq,
-        head: envelope.hash(),
-    })
-}
-
-/// What the backend does beyond storing an accepted entry: drops what the
-/// entry settled, creates the store it names, ends the sessions of what it
-/// revoked, and tells the accounts it concerns.
-async fn after_append<B: Backend>(
-    backend: &B,
+/// What an accepted entry asks of the accounts it concerns, session
+/// revocations first: the sessions of the devices it revoked or of the
+/// member it removed, and the standing of the people whose membership it
+/// changed. `log` is the log the entry made. The enrollments an entry
+/// settles do not change the answer: a `device.add` names a member, who
+/// belongs to the organization whatever they enrolled.
+async fn effects_of<S: MemberStorage>(
+    storage: &S,
     org: Id,
     entry: &Entry,
     log: &OrgLog,
-) -> ApiResult<()> {
-    let storage = backend.storage();
+) -> ApiResult<Vec<Effect>> {
+    let mut effects = Vec::new();
     match &entry.body {
         Body::DeviceAdd { device } => {
-            storage.delete_enrollment(org, device.id).await?;
             let change = membership_of(storage, log, org, device.user).await?;
-            backend.carry_out(Effect::Membership(change)).await?;
+            effects.push(Effect::Membership(change));
         }
         Body::DeviceRevoke { device } => {
             if let Some(revoked) = log.state().devices.get(device) {
-                backend
-                    .carry_out(Effect::RevokeSessions {
-                        user: revoked.record.user,
-                        signing_keys: vec![revoked.record.signing_key],
-                    })
-                    .await?;
+                effects.push(Effect::RevokeSessions {
+                    user: revoked.record.user,
+                    signing_keys: vec![revoked.record.signing_key],
+                });
             }
         }
         Body::MemberRole { user, role } => {
-            storage.delete_join_request(org, *user).await?;
             if role.role().is_none() {
                 let signing_keys = log
                     .state()
@@ -87,19 +62,50 @@ async fn after_append<B: Backend>(
                     .filter(|device| device.record.user == *user)
                     .map(|device| device.record.signing_key)
                     .collect();
-                backend
-                    .carry_out(Effect::RevokeSessions {
-                        user: *user,
-                        signing_keys,
-                    })
-                    .await?;
+                effects.push(Effect::RevokeSessions {
+                    user: *user,
+                    signing_keys,
+                });
             }
             let change = membership_of(storage, log, org, *user).await?;
-            backend.carry_out(Effect::Membership(change)).await?;
+            effects.push(Effect::Membership(change));
         }
-        Body::StoreCreate { store } => {
-            storage.create_store(org, *store, entry.time).await?;
-        }
+        _ => {}
+    }
+    Ok(effects)
+}
+
+/// Replays `envelope` against the current log, checks what replay does not
+/// and stores it with the effects it asks for, holding the backend's append
+/// guard throughout.
+async fn store_entry<B: Backend>(backend: &B, org: Id, envelope: &Envelope) -> ApiResult<Stored> {
+    let _guard = backend.lock_appends(org).await;
+    let before = backend.log(org).await?;
+    let mut after = (*before).clone();
+    let entry = after.append(envelope.clone())?;
+    admit(&entry, &before, &operator(backend.operator()))?;
+    let effects = effects_of(backend.storage(), org, &entry, &after).await?;
+    if !backend
+        .commit_entry(org, entry.seq, envelope, entry.time, effects)
+        .await?
+    {
+        return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
+    }
+    Ok(Stored {
+        seq: entry.seq,
+        head: envelope.hash(),
+    })
+}
+
+/// What the organization's storage drops or creates once an entry is
+/// accepted: the enrollment or join request the entry settled, and the
+/// store it names.
+async fn after_append<B: Backend>(backend: &B, org: Id, entry: &Entry) -> ApiResult<()> {
+    let storage = backend.storage();
+    match &entry.body {
+        Body::DeviceAdd { device } => storage.delete_enrollment(org, device.id).await?,
+        Body::MemberRole { user, .. } => storage.delete_join_request(org, *user).await?,
+        Body::StoreCreate { store } => storage.create_store(org, *store, entry.time).await?,
         _ => {}
     }
     Ok(())
@@ -207,7 +213,7 @@ async fn append_entry<B: Backend>(
     }
     backend.record(&authed.ctx, event).await?;
     let stored = result?;
-    after_append(backend, org, &entry, &stored.after).await?;
+    after_append(backend, org, &entry).await?;
     Ok(Appended {
         seq: stored.seq,
         head: stored.head,

@@ -39,8 +39,9 @@
 //! `POST /v1/orgs` founds an organization at the object its genesis names
 //! and then lists it in the directory. What an organization's log changes
 //! ask of accounts, their organizations and their sessions, the object
-//! sends to the account objects after it answered. Routes the shared
-//! handlers do not serve yet answer `unavailable`.
+//! stores with the change and delivers to the account objects after it
+//! answered, and again from its alarm until they accept it. Routes the
+//! shared handlers do not serve yet answer `unavailable`.
 
 mod abuse;
 mod analytics;
@@ -48,6 +49,7 @@ mod snapshots;
 mod sql;
 mod webhook;
 
+use std::cell::Cell;
 use std::net::IpAddr;
 
 use js_sys::{Function, Reflect, Uint8Array};
@@ -84,6 +86,7 @@ use self::analytics::Analytics;
 use self::sql::{D1, ObjectSql};
 use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
+use crate::organization::outbox::AccountTransport;
 use crate::routing::{self, Route};
 use crate::serving::pages::{
     self as sign_in_pages, APP_EXCHANGE_PATH, Continuation, DEVICE_DECISION_PATH, Decided,
@@ -92,11 +95,11 @@ use crate::serving::pages::{
     decision, device_page, flow_page, sign_in_call, verify_request,
 };
 use crate::serving::{
-    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, Effects, FOUND_PATH, Forwarded,
+    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, FOUND_PATH, Forwarded,
     ForwardedRequest, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache,
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, account_call,
-    client_address, founded_org, hosted_server_info, may_found, require_body_size, require_listed,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
+    founded_org, hosted_server_info, may_found, require_body_size, require_listed,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -233,6 +236,30 @@ async fn arm(storage: &Storage, next: Option<Millis>, now: Millis) -> Result<()>
         }
         None => storage.delete_alarm().await,
     }
+}
+
+/// The earlier of two optional times.
+fn earliest(first: Option<Millis>, second: Option<Millis>) -> Option<Millis> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.min(second)),
+        (first, second) => first.or(second),
+    }
+}
+
+/// Moves the object's alarm forward to `due` when it is set later or not
+/// at all.
+async fn arm_by(storage: &Storage, due: Option<Millis>, now: Millis) -> Result<()> {
+    let Some(due) = due else {
+        return Ok(());
+    };
+    let alarm = storage
+        .get_alarm()
+        .await?
+        .and_then(|time| Millis::try_from(time).ok());
+    if alarm.is_none_or(|alarm| alarm > due) {
+        arm(storage, Some(due), now).await?;
+    }
+    Ok(())
 }
 
 /// Re-arms the object's alarm when [`watch`] says it stopped. Answers
@@ -1125,43 +1152,75 @@ pub struct Organization {
     logs: LogCache,
     operator: OperatorTable,
     anchors: Anchors,
+    /// Whether a delivery of account calls is running.
+    delivering: Cell<bool>,
+}
+
+/// The account objects, reached through their namespace.
+struct AccountStubs<'a>(&'a Env);
+
+impl AccountTransport for AccountStubs<'_> {
+    async fn deliver(&self, account: Id, path: &str, body: &[u8]) -> anyhow::Result<bool> {
+        let answer = async {
+            let headers = Headers::new();
+            headers.set("content-type", "application/json")?;
+            account_stub(self.0, account)?
+                .fetch_with_request(object_request(
+                    &format!("{INTERNAL_ORIGIN}{path}"),
+                    Method::Post,
+                    headers,
+                    Some(body),
+                )?)
+                .await
+        }
+        .await
+        .map_err(|error| anyhow::anyhow!("cannot reach account {account} for {path}: {error}"))?;
+        if answer.status_code() >= 300 {
+            console_error!(
+                "account {account} answered {path} with {}",
+                answer.status_code()
+            );
+        }
+        Ok(answer.status_code() < 300)
+    }
 }
 
 impl Organization {
-    /// Carries out what a request asked of account objects. A call that
-    /// fails is logged: the request's own change is stored already, and
-    /// its answer goes out regardless.
-    async fn carry_out(&self, effects: &Effects) {
-        for effect in effects.take() {
-            let (account, path, body) = match account_call(&effect) {
-                Ok(call) => call,
-                Err(error) => {
-                    console_error!("cannot encode an account call: {error:#}");
-                    continue;
-                }
-            };
-            let sent = async {
-                let headers = Headers::new();
-                headers.set("content-type", "application/json")?;
-                account_stub(&self.env, account)?
-                    .fetch_with_request(object_request(
-                        &format!("{INTERNAL_ORIGIN}{path}"),
-                        Method::Post,
-                        headers,
-                        Some(&body),
-                    )?)
-                    .await
-            }
-            .await;
-            match sent {
-                Ok(answer) if answer.status_code() < 300 => {}
-                Ok(answer) => console_error!(
-                    "account {account} answered {path} with {}",
-                    answer.status_code()
-                ),
-                Err(error) => console_error!("cannot reach account {account} for {path}: {error}"),
-            }
+    /// Delivers the stored account calls that are due, unless a delivery
+    /// of this object is running already: that one goes on until no call
+    /// it can deliver is left. Failures are logged; the calls wait for the
+    /// alarm.
+    async fn deliver_effects(&self, now: Millis) {
+        if self.delivering.replace(true) {
+            return;
         }
+        let delivered = self
+            .storage
+            .deliver_effects(&AccountStubs(&self.env), now)
+            .await;
+        self.delivering.set(false);
+        match delivered {
+            Ok(delivered) if delivered.failed > 0 => console_error!(
+                "{} account calls failed and wait for a retry",
+                delivered.failed
+            ),
+            Ok(_) => {}
+            Err(error) => console_error!("cannot deliver account calls: {error:#}"),
+        }
+    }
+
+    /// When the alarm should deliver the object's next stored account
+    /// call, or `None` when none waits or the database cannot tell. A call
+    /// due already is left a second, for the delivery that holds it back
+    /// while it runs.
+    fn effects_due(&self, now: Millis) -> Option<Millis> {
+        self.storage
+            .effects_due()
+            .unwrap_or_else(|error| {
+                console_error!("cannot read the account calls: {error:#}");
+                None
+            })
+            .map(|due| due.max(now.saturating_add(1_000)))
     }
 }
 
@@ -1176,21 +1235,24 @@ impl DurableObject for Organization {
             logs: LogCache::default(),
             operator: OperatorTable::new(),
             anchors: Anchors::bundled(),
+            delivering: Cell::new(false),
         }
     }
 
     async fn fetch(&self, mut request: Request) -> Result<Response> {
         let now = now();
         let keys = server_keys(&self.env);
-        let wanted = self
-            .storage
-            .wanted_alarm_with(
-                &settings(&self.env),
-                keys.is_some(),
-                snapshots::configured(&self.env).then(|| snapshots::time_of_day(&self.env)),
-                now,
-            )
-            .map_err(failed)?;
+        let wanted = earliest(
+            self.storage
+                .wanted_alarm_with(
+                    &settings(&self.env),
+                    keys.is_some(),
+                    snapshots::configured(&self.env).then(|| snapshots::time_of_day(&self.env)),
+                    now,
+                )
+                .map_err(failed)?,
+            self.effects_due(now),
+        );
         let rearmed = keep_armed(&self.state.storage(), wanted, now).await?;
         if request.path() == routing::WATCHDOG_PATH {
             return watched(rearmed);
@@ -1224,7 +1286,6 @@ impl DurableObject for Organization {
         let url = request.url()?;
         let method = request.method().to_string();
         let body = request.bytes().await?;
-        let effects = Effects::default();
         let reply = self
             .storage
             .serve(
@@ -1233,7 +1294,6 @@ impl DurableObject for Organization {
                     keys: &keys,
                     operator: &self.operator,
                     anchors: &self.anchors,
-                    effects: &effects,
                     now,
                 },
                 ForwardedRequest {
@@ -1245,7 +1305,8 @@ impl DurableObject for Organization {
                 },
             )
             .await;
-        self.carry_out(&effects).await;
+        self.deliver_effects(now).await;
+        arm_by(&self.state.storage(), self.effects_due(now), now).await?;
         respond(reply)
     }
 
@@ -1279,7 +1340,13 @@ impl DurableObject for Organization {
             .await
             .map_err(failed)?;
         report(&self.env, "organization", &ran);
-        arm(&self.state.storage(), next, now).await?;
+        self.deliver_effects(now).await;
+        arm(
+            &self.state.storage(),
+            earliest(next, self.effects_due(now)),
+            now,
+        )
+        .await?;
         Response::empty()
     }
 }

@@ -14,7 +14,7 @@ use crate::admission::admit_genesis;
 use crate::audit::Event;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::operator;
-use crate::storage::{LogStorage, MemberStorage, NewOrg, ScimStorage};
+use crate::storage::{MemberStorage, NewOrg, ScimStorage};
 
 /// `POST /v1/orgs` for an account the operator lets found organizations:
 /// stores the genesis the session's user signed with the session's device,
@@ -48,15 +48,24 @@ pub async fn found<B: Backend>(backend: &B, authed: &Authed) -> ApiResult<OrgSum
     admit_genesis(&entry, &operator(backend.operator()))?;
     let log = OrgLog::genesis(request.genesis.clone())?;
     let state = log.state();
+    let membership = Effect::Membership(MembershipChange {
+        user,
+        org: state.org,
+        name: state.name.clone(),
+        member: true,
+        present: true,
+    });
     let created = backend
-        .storage()
-        .create_org(NewOrg {
-            org: state.org,
-            name: &state.name,
-            created: backend.now(),
-            genesis: &request.genesis,
-            time: state.last_time,
-        })
+        .commit_genesis(
+            NewOrg {
+                org: state.org,
+                name: &state.name,
+                created: backend.now(),
+                genesis: &request.genesis,
+                time: state.last_time,
+            },
+            vec![membership],
+        )
         .await?;
     if !created {
         return Err(ApiError::new(
@@ -67,15 +76,6 @@ pub async fn found<B: Backend>(backend: &B, authed: &Authed) -> ApiResult<OrgSum
     authed.ctx.set_device(Some(device.id));
     backend
         .record(&authed.ctx, Event::ok("org.create").org(state.org))
-        .await?;
-    backend
-        .carry_out(Effect::Membership(MembershipChange {
-            user,
-            org: state.org,
-            name: state.name.clone(),
-            member: true,
-            present: true,
-        }))
         .await?;
     Ok(OrgSummary {
         id: state.org,

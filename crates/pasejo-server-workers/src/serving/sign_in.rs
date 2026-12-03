@@ -36,7 +36,7 @@ use super::pages::{
     GRANT_PENDING_PATH, Issued, PASSKEY_SIGN_IN_PATH, PasskeySignIn, Pending, PendingQuery,
     SignedIn, WEB_EXCHANGE_PATH, WebExchange,
 };
-use super::{AUTHENTICATE_PATH, Check, Effects, LogCache, ObjectBackend, unavailable};
+use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
@@ -553,7 +553,6 @@ impl<C: Connection> OrganizationDatabase<C> {
         query: &NetworkQuery,
         now: Millis,
     ) -> ApiResult<NetworkVerdict> {
-        let effects = Effects::default();
         let backend = ObjectBackend {
             db: self,
             logs,
@@ -561,7 +560,6 @@ impl<C: Connection> OrganizationDatabase<C> {
             now,
             keys: None,
             anchors,
-            effects: &effects,
         };
         let log = backend.log(query.org).await?;
         Ok(NetworkVerdict {

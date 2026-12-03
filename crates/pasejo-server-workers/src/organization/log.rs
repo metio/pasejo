@@ -16,6 +16,51 @@ fn envelope_text(envelope: &Envelope) -> anyhow::Result<String> {
     Ok(serde_json::to_string(envelope)?)
 }
 
+impl<C: Connection> OrganizationDatabase<C> {
+    /// Stores an entry at `seq`, unless another entry holds it: answers
+    /// whether it stored the entry.
+    pub(super) fn insert_entry(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+    ) -> StorageResult<bool> {
+        Ok(self.db.exists(
+            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING seq",
+            params![
+                org,
+                seq,
+                envelope_text(envelope)?,
+                envelope.hash().0.to_vec(),
+                time
+            ],
+        )?)
+    }
+
+    /// Creates the organization and stores its genesis, unless the
+    /// organization exists: answers whether it created it. Runs inside the
+    /// caller's transaction.
+    pub(super) fn insert_org(&self, org: &NewOrg<'_>) -> StorageResult<bool> {
+        let created = self.db.exists(
+            "INSERT INTO orgs (id, name, created) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id",
+            params![org.org, org.name, org.created],
+        )?;
+        if created {
+            self.db.run(
+                "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, 0, $2, $3, $4)",
+                params![
+                    org.org,
+                    envelope_text(org.genesis)?,
+                    org.genesis.hash().0.to_vec(),
+                    org.time
+                ],
+            )?;
+        }
+        Ok(created)
+    }
+}
+
 impl<C: Connection> LogStorage for OrganizationDatabase<C> {
     async fn log_last_seq(&self, org: Id) -> StorageResult<Option<u64>> {
         Ok(self
@@ -49,37 +94,11 @@ impl<C: Connection> LogStorage for OrganizationDatabase<C> {
         envelope: &Envelope,
         time: Millis,
     ) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING seq",
-            params![
-                org,
-                seq,
-                envelope_text(envelope)?,
-                envelope.hash().0.to_vec(),
-                time
-            ],
-        )?)
+        self.insert_entry(org, seq, envelope, time)
     }
 
     async fn create_org(&self, org: NewOrg<'_>) -> StorageResult<bool> {
-        self.db.transaction(|| {
-            let created = self.db.exists(
-                "INSERT INTO orgs (id, name, created) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id",
-                params![org.org, org.name, org.created],
-            )?;
-            if created {
-                self.db.run(
-                    "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, 0, $2, $3, $4)",
-                    params![
-                        org.org,
-                        envelope_text(org.genesis)?,
-                        org.genesis.hash().0.to_vec(),
-                        org.time
-                    ],
-                )?;
-            }
-            Ok(created)
-        })
+        self.db.transaction(|| self.insert_org(&org))
     }
 
     async fn proposals(&self, org: Id) -> StorageResult<Vec<Proposal>> {

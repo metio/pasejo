@@ -14,6 +14,20 @@ use crate::db::{self, Db, to_i64};
 
 const EMERGENCY_UNTIL: &str = "emergency_until";
 
+impl Db {
+    /// The organizations `user` asked to join and is not yet decided on.
+    pub async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>> {
+        let rows = sqlx::query(self.sql("SELECT org FROM enrollments WHERE user_id = $1"))
+            .bind(user.to_string())
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| db::id(row, "org"))
+            .collect::<anyhow::Result<_>>()?)
+    }
+}
+
 impl Directory for Db {
     async fn orgs(&self) -> StorageResult<Vec<OrgSummary>> {
         let rows = sqlx::query("SELECT id, name FROM orgs ORDER BY created")
@@ -38,17 +52,6 @@ impl Directory for Db {
                 .await?
                 .is_some(),
         )
-    }
-
-    async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>> {
-        let rows = sqlx::query(self.sql("SELECT org FROM enrollments WHERE user_id = $1"))
-            .bind(user.to_string())
-            .fetch_all(self.pool())
-            .await?;
-        Ok(rows
-            .iter()
-            .map(|row| db::id(row, "org"))
-            .collect::<anyhow::Result<_>>()?)
     }
 
     async fn emergency_until(&self) -> StorageResult<Option<Millis>> {

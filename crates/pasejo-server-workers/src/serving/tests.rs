@@ -142,7 +142,6 @@ pub(super) struct Object {
     keys: ServerKeys,
     operator: OperatorTable,
     anchors: Anchors,
-    pub(super) effects: Effects,
 }
 
 impl Object {
@@ -153,7 +152,6 @@ impl Object {
             keys: keys(),
             operator: OperatorTable::new(),
             anchors: Anchors::bundled(),
-            effects: Effects::default(),
         }
     }
 
@@ -175,7 +173,6 @@ impl Object {
                 keys: &self.keys,
                 operator: &self.operator,
                 anchors: &self.anchors,
-                effects: &self.effects,
                 now: NOW,
             },
             ForwardedRequest {
