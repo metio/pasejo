@@ -374,7 +374,8 @@ impl Harness {
         Self {
             state,
             url: format!("http://{address}"),
-            http: reqwest::Client::builder()
+            http: pasejo_server::tls::http_client()
+                .unwrap()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),

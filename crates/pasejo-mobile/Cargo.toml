@@ -42,7 +42,7 @@ serde_json = { version = "1.0.150" }
 sha2 = { version = "0.10.9" }
 thiserror = { version = "2.0.17" }
 uniffi = { version = "0.32.2" }
-ureq = { version = "3.3.0" }
+ureq = { version = "3.3.0", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 url = { version = "2.5.4" }
 x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 zeroize = { version = "1.8.2" }

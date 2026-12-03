@@ -129,22 +129,13 @@ impl Client {
         timeout: Duration,
         roots: &[Vec<u8>],
     ) -> Self {
-        let mut config = ureq::Agent::config_builder()
+        let agent = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
-            .max_redirects(0);
-        if !roots.is_empty() {
-            let roots = roots
-                .iter()
-                .map(|der| ureq::tls::Certificate::from_der(der).to_owned())
-                .collect();
-            config = config.tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::Specific(Arc::new(roots)))
-                    .build(),
-            );
-        }
-        let agent = config.build().into();
+            .max_redirects(0)
+            .tls_config(crate::tls::config(roots))
+            .build()
+            .into();
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
             agent,
