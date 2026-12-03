@@ -505,4 +505,5 @@ error-systemd-credential-ambiguous = Die Freigabeliste nennt das Credential '{ $
 error-systemd-credential-remote-store = Der Store '{ $store }' liegt auf einem Server; systemd-Credentials werden nur aus Datei-Stores ausgeliefert.
 error-systemd-credential-identity-passphrase-protected = Für ein systemd-Credential kann niemand die Passphrase einer verschlüsselten Identität eingeben. Verwende für diesen Store eine unverschlüsselte oder Plugin-gestützte Identität.
 error-systemd-credential-write-failed = Konnte das Credential '{ $credential }' nicht an { $unit } senden.
+error-systemd-credential-empty-secret = Das Geheimnis für das Credential '{ $credential }' von { $unit } ist leer, und eine Unit kann ein leeres Credential nicht von einem fehlenden unterscheiden.
 systemd-credential-released = Credential '{ $credential }' an { $unit } gesendet.

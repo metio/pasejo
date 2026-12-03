@@ -6,10 +6,10 @@
 //! The order of the checks is the order of trust: the address says which
 //! unit and credential are asked for, the kernel says which unit the peer
 //! really runs in, and only a match of the two reaches the allowlist and
-//! the store. Every refusal writes nothing to the peer, which systemd stores as
-//! an empty credential, and returns an error the service manager logs.
+//! the store. Every refusal sends more than systemd accepts as a
+//! credential ([`reply`](crate::systemd_credentials::reply)), so the unit
+//! fails to start, and returns an error the service manager logs.
 
-use std::io::Write;
 use std::net::Shutdown;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::UnixStream;
@@ -26,37 +26,70 @@ use crate::secrets;
 use crate::systemd_credentials::address::{self, AddressError, Request};
 use crate::systemd_credentials::allowlist::{self, Refusal};
 use crate::systemd_credentials::cgroup;
-use crate::systemd_credentials::peer::PeerReader;
+use crate::systemd_credentials::peer::{Peer, PeerReader};
+use crate::systemd_credentials::reply::{self, Reply};
 
 /// How long a request waits for a store another pasejo process holds. A
 /// unit start waits on the answer, so the wait is short.
 const STORE_LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// Why a request whose address parsed is refused before any store is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// The peer runs as another user than this server.
+    OtherUser,
+    /// The peer's cgroup is no unit of this user's service manager.
+    NotAUnit,
+    /// The peer runs in another unit than its address names.
+    UnitMismatch,
+    /// The allowlist does not answer the unit and credential.
+    Allowlist(Refusal),
+}
+
+/// The allowlist entry answering `request` from `peer`, judged from what
+/// the address and the kernel said. `uid` is the user this server runs as.
+pub fn decide<'a>(
+    request: &Request,
+    peer: &Peer,
+    uid: u32,
+    entries: &'a [SystemdCredential],
+) -> Result<&'a SystemdCredential, Denial> {
+    if peer.uid != uid {
+        return Err(Denial::OtherUser);
+    }
+    let unit = cgroup::unit_of(&peer.cgroup, uid).map_err(|_| Denial::NotAUnit)?;
+    if unit != request.unit {
+        return Err(Denial::UnitMismatch);
+    }
+    allowlist::find(entries, request).map_err(Denial::Allowlist)
+}
+
 /// Verifies the peer of `stream`, then writes the allowlisted secret to it
-/// and closes the stream for writing. `uid` is the user this server runs
-/// as; a peer of another user is refused before anything else is read.
+/// and closes the stream for writing. Any refusal writes the refusal
+/// instead and shuts the stream down. `uid` is the user this server runs
+/// as.
 pub fn answer(
     stream: &UnixStream,
     configuration: &Configuration,
     peers: &impl PeerReader,
     uid: u32,
 ) -> Result<()> {
-    let request = verified_request(stream, peers, uid)?;
-    let entry = match allowlist::find(&configuration.systemd_credentials, &request) {
-        Ok(entry) => entry,
-        Err(Refusal::NotAllowed) => bail!(i18n::error_systemd_credential_not_allowed(
-            &request.unit,
-            &request.credential
-        )),
-        Err(Refusal::Ambiguous) => bail!(i18n::error_systemd_credential_ambiguous(
-            &request.unit,
-            &request.credential
-        )),
+    let (request, secret) = match release(stream, configuration, peers, uid) {
+        Ok(released) => released,
+        Err(error) => {
+            let _ = refuse(stream);
+            return Err(error);
+        }
     };
-    let secret = read_secret(configuration, entry)?;
+    let Reply::Secret(bytes) = reply::reply(Some(secret.as_bytes())) else {
+        let _ = refuse(stream);
+        bail!(i18n::error_systemd_credential_empty_secret(
+            &request.unit,
+            &request.credential
+        ))
+    };
     let mut writer = stream;
-    writer
-        .write_all(secret.as_bytes())
+    reply::send(&mut writer, Reply::Secret(bytes))
         .and_then(|()| writer.shutdown(Shutdown::Write))
         .with_context(|| {
             i18n::error_systemd_credential_write_failed(&request.unit, &request.credential)
@@ -65,9 +98,33 @@ pub fn answer(
     Ok(())
 }
 
-/// The request of the peer, once its address parses and the kernel places
-/// the peer in the unit the address names.
-fn verified_request(stream: &UnixStream, peers: &impl PeerReader, uid: u32) -> Result<Request> {
+/// Sends the refusal and shuts the stream down. The result says whether
+/// the refusal could be written; a peer that closed its end after reading
+/// part of it counts as refused.
+pub fn refuse(stream: &UnixStream) -> std::io::Result<()> {
+    let mut writer = stream;
+    let sent = reply::send(&mut writer, Reply::Refusal);
+    let _ = stream.shutdown(Shutdown::Both);
+    sent
+}
+
+/// The verified request and its secret.
+fn release(
+    stream: &UnixStream,
+    configuration: &Configuration,
+    peers: &impl PeerReader,
+    uid: u32,
+) -> Result<(Request, Zeroizing<String>)> {
+    let (request, peer) = read_request(stream, peers)?;
+    let entry = decide(&request, &peer, uid, &configuration.systemd_credentials)
+        .map_err(|denial| anyhow::anyhow!(denial_message(denial, &request, &peer, uid)))?;
+    let secret = read_secret(configuration, entry)?;
+    Ok((request, secret))
+}
+
+/// The request the peer's address names, and what the kernel says about
+/// the peer.
+fn read_request(stream: &UnixStream, peers: &impl PeerReader) -> Result<(Request, Peer)> {
     let address = stream
         .peer_addr()
         .context(i18n::error_systemd_credential_not_a_socket())?;
@@ -84,25 +141,26 @@ fn verified_request(stream: &UnixStream, peers: &impl PeerReader, uid: u32) -> R
     let peer = peers
         .read(stream)
         .context(i18n::error_systemd_credential_peer_unverifiable())?;
-    if peer.uid != uid {
-        bail!(i18n::error_systemd_credential_peer_user(
-            &peer.uid.to_string(),
-            &uid.to_string()
-        ));
+    Ok((request, peer))
+}
+
+fn denial_message(denial: Denial, request: &Request, peer: &Peer, uid: u32) -> String {
+    let cgroup = || peer.cgroup.trim_end().escape_debug().to_string();
+    match denial {
+        Denial::OtherUser => {
+            i18n::error_systemd_credential_peer_user(&peer.uid.to_string(), &uid.to_string())
+        }
+        Denial::NotAUnit => i18n::error_systemd_credential_cgroup_not_a_unit(&cgroup()),
+        Denial::UnitMismatch => {
+            i18n::error_systemd_credential_cgroup_mismatch(&request.unit, &cgroup())
+        }
+        Denial::Allowlist(Refusal::NotAllowed) => {
+            i18n::error_systemd_credential_not_allowed(&request.unit, &request.credential)
+        }
+        Denial::Allowlist(Refusal::Ambiguous) => {
+            i18n::error_systemd_credential_ambiguous(&request.unit, &request.credential)
+        }
     }
-    let cgroup_display = || peer.cgroup.trim_end().escape_debug().to_string();
-    let unit = cgroup::unit_of(&peer.cgroup, uid).map_err(|_| {
-        anyhow::anyhow!(i18n::error_systemd_credential_cgroup_not_a_unit(
-            &cgroup_display()
-        ))
-    })?;
-    if unit != request.unit {
-        bail!(i18n::error_systemd_credential_cgroup_mismatch(
-            &request.unit,
-            &cgroup_display()
-        ));
-    }
-    Ok(request)
 }
 
 /// Decrypts the entry's store and returns the whole secret. Only file
@@ -241,22 +299,46 @@ mod tests {
 
         /// Connects a client bound to the abstract `address` (or to none),
         /// answers on the server side and returns the result together with
-        /// everything the client read.
+        /// everything the client read. The client reads while the server
+        /// answers, as systemd does, since a refusal is larger than the
+        /// socket's buffer.
         fn request(
             &self,
             address: Option<&[u8]>,
             peers: &impl PeerReader,
         ) -> (Result<()>, Vec<u8>) {
+            self.request_reading(address, peers, None)
+        }
+
+        /// Like `request`, with a client that reads at most `limit` bytes
+        /// and then closes its end, as systemd does once a credential
+        /// exceeds its size limit.
+        fn request_reading(
+            &self,
+            address: Option<&[u8]>,
+            peers: &impl PeerReader,
+            limit: Option<u64>,
+        ) -> (Result<()>, Vec<u8>) {
             let path = self.temp.path().join("listener");
             let _ = std::fs::remove_file(&path);
             let listener = UnixListener::bind(&path).unwrap();
-            let mut client = connect(address, &path);
+            let client = connect(address, &path);
+            let reader = std::thread::spawn(move || {
+                let mut received = Vec::new();
+                match limit {
+                    Some(limit) => {
+                        (&client).take(limit).read_to_end(&mut received).unwrap();
+                    }
+                    None => {
+                        (&client).read_to_end(&mut received).unwrap();
+                    }
+                }
+                received
+            });
             let (server, _) = listener.accept().unwrap();
             let result = answer(&server, &self.configuration, peers, UID);
             drop(server);
-            let mut received = Vec::new();
-            client.read_to_end(&mut received).unwrap();
-            (result, received)
+            (result, reader.join().unwrap())
         }
     }
 
@@ -302,6 +384,13 @@ mod tests {
         format!("{random:x}/unit/{unit}/{credential}").into_bytes()
     }
 
+    /// Whether the client received the refusal: more bytes than systemd
+    /// accepts for a credential, none of them part of a secret.
+    fn assert_refused(received: &[u8]) {
+        assert_eq!(received.len(), reply::REFUSAL_LEN);
+        assert!(received.iter().all(|byte| *byte == reply::REFUSAL_BYTE));
+    }
+
     fn message(result: Result<()>) -> String {
         format!("{:#}", result.unwrap_err())
     }
@@ -319,45 +408,45 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_unit_receives_nothing() {
+    fn an_unknown_unit_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let (result, received) = fixture.request(
             Some(&address("other.service", "tik-metio-key")),
             &Fixed::in_unit("other.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("not in the allowlist"));
     }
 
     #[test]
-    fn a_credential_off_the_allowlist_receives_nothing() {
+    fn a_credential_off_the_allowlist_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let (result, received) = fixture.request(
             Some(&address("tik-backend.service", "tik-default-key")),
             &Fixed::in_unit("tik-backend.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("not in the allowlist"));
     }
 
     #[test]
-    fn a_peer_outside_the_claimed_unit_receives_nothing() {
+    fn a_peer_outside_the_claimed_unit_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let (result, received) = fixture.request(
             Some(&address("tik-backend.service", "tik-metio-key")),
             &Fixed::in_unit("evil.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         let message = message(result);
         assert!(message.contains("tik-backend.service"), "{message}");
         assert!(message.contains("evil.service"), "{message}");
     }
 
     #[test]
-    fn a_peer_in_no_unit_receives_nothing() {
+    fn a_peer_in_no_unit_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let peers = Fixed(Ok(Peer {
@@ -368,12 +457,12 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &peers,
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("session-2.scope"));
     }
 
     #[test]
-    fn a_peer_of_another_user_receives_nothing() {
+    fn a_peer_of_another_user_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let peers = Fixed(Ok(Peer {
@@ -384,12 +473,12 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &peers,
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("1001"));
     }
 
     #[test]
-    fn a_peer_the_kernel_cannot_name_receives_nothing() {
+    fn a_peer_the_kernel_cannot_name_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let peers = Fixed(Err(io::Error::from_raw_os_error(libc::ENOPROTOOPT)));
@@ -397,32 +486,32 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &peers,
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("Could not verify"));
     }
 
     #[test]
-    fn a_malformed_address_receives_nothing() {
+    fn a_malformed_address_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let name = address("tik-backend.service", "tik-metio-key/extra");
         let (result, received) =
             fixture.request(Some(&name), &Fixed::in_unit("tik-backend.service"));
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("tik-metio-key/extra"));
     }
 
     #[test]
-    fn an_unbound_peer_receives_nothing() {
+    fn an_unbound_peer_is_refused() {
         i18n::init_for_tests();
         let fixture = Fixture::new();
         let (result, received) = fixture.request(None, &Fixed::in_unit("tik-backend.service"));
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("abstract address"));
     }
 
     #[test]
-    fn a_secret_missing_from_the_store_sends_nothing() {
+    fn a_secret_missing_from_the_store_is_refused() {
         i18n::init_for_tests();
         let mut fixture = Fixture::new();
         fixture.configuration.systemd_credentials[0].secret = String::from("tik/gone");
@@ -430,12 +519,12 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &Fixed::in_unit("tik-backend.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("tik/gone"));
     }
 
     #[test]
-    fn a_store_the_identities_cannot_decrypt_sends_nothing() {
+    fn a_store_the_identities_cannot_decrypt_is_refused() {
         i18n::init_for_tests();
         let mut fixture = Fixture::new();
         let other = fixture.temp.path().join("other-identity.txt");
@@ -454,12 +543,12 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &Fixed::in_unit("tik-backend.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(result.is_err());
     }
 
     #[test]
-    fn an_unknown_store_sends_nothing() {
+    fn an_unknown_store_is_refused() {
         i18n::init_for_tests();
         let mut fixture = Fixture::new();
         fixture.configuration.systemd_credentials[0].store = String::from("work");
@@ -467,7 +556,288 @@ mod tests {
             Some(&address("tik-backend.service", "tik-metio-key")),
             &Fixed::in_unit("tik-backend.service"),
         );
-        assert_eq!(received, b"");
+        assert_refused(&received);
         assert!(message(result).contains("'work'"));
+    }
+
+    #[test]
+    fn an_empty_secret_is_refused() {
+        i18n::init_for_tests();
+        let fixture = Fixture::new();
+        let mut store = crate::models::configuration::decrypt_store_bytes(
+            &secrets::read_encrypted(fixture.configuration.stores[0].path()).unwrap(),
+            &fixture
+                .configuration
+                .read_identity_files_without_terminal(
+                    fixture
+                        .configuration
+                        .all_identity_files(&fixture.configuration.stores[0]),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        store
+            .secrets
+            .insert(String::from("tik/metio/claude"), String::new());
+        encrypt_store_to_path(&store, fixture.configuration.stores[0].path()).unwrap();
+        let (result, received) = fixture.request(
+            Some(&address("tik-backend.service", "tik-metio-key")),
+            &Fixed::in_unit("tik-backend.service"),
+        );
+        assert_refused(&received);
+        assert!(message(result).contains("is empty"));
+    }
+
+    #[test]
+    fn an_ambiguous_allowlist_is_refused() {
+        i18n::init_for_tests();
+        let mut fixture = Fixture::new();
+        let duplicate = fixture.configuration.systemd_credentials[0].clone();
+        fixture.configuration.systemd_credentials.push(duplicate);
+        let (result, received) = fixture.request(
+            Some(&address("tik-backend.service", "tik-metio-key")),
+            &Fixed::in_unit("tik-backend.service"),
+        );
+        assert_refused(&received);
+        assert!(message(result).contains("more than once"));
+    }
+
+    #[test]
+    fn a_remote_store_is_refused() {
+        i18n::init_for_tests();
+        let mut fixture = Fixture::new();
+        fixture.configuration.stores[0].remote =
+            Some(crate::models::configuration::RemoteLocation {
+                server: String::from("https://pasejo.example"),
+                org: String::from("org"),
+                store: String::from("store"),
+            });
+        let (result, received) = fixture.request(
+            Some(&address("tik-backend.service", "tik-metio-key")),
+            &Fixed::in_unit("tik-backend.service"),
+        );
+        assert_refused(&received);
+        assert!(message(result).contains("personal"));
+    }
+
+    #[test]
+    fn a_non_utf8_address_is_refused() {
+        i18n::init_for_tests();
+        let fixture = Fixture::new();
+        let mut name = address("tik-backend.service", "tik-metio-key");
+        name.push(0xff);
+        let (result, received) =
+            fixture.request(Some(&name), &Fixed::in_unit("tik-backend.service"));
+        assert_refused(&received);
+        assert!(message(result).contains("\\xff"));
+    }
+
+    #[test]
+    fn a_refusal_to_a_peer_that_stops_reading_keeps_its_reason() {
+        i18n::init_for_tests();
+        let fixture = Fixture::new();
+        let limit = 1024 * 1024 + 1;
+        let (result, received) = fixture.request_reading(
+            Some(&address("other.service", "tik-metio-key")),
+            &Fixed::in_unit("other.service"),
+            Some(limit),
+        );
+        assert_eq!(received.len(), usize::try_from(limit).unwrap());
+        assert!(received.iter().all(|byte| *byte == reply::REFUSAL_BYTE));
+        assert!(message(result).contains("not in the allowlist"));
+    }
+
+    #[test]
+    fn an_allowlisted_secret_is_sent_without_refusal_bytes() {
+        i18n::init_for_tests();
+        let fixture = Fixture::new();
+        let (result, received) = fixture.request(
+            Some(&address("tik-backend.service", "tik-metio-key")),
+            &Fixed::in_unit("tik-backend.service"),
+        );
+        result.unwrap();
+        assert!(!received.contains(&reply::REFUSAL_BYTE));
+        assert!(received.len() < reply::REFUSAL_LEN);
+    }
+
+    mod decide {
+        use super::super::*;
+        use super::{UID, cgroup_of};
+
+        fn entries() -> Vec<SystemdCredential> {
+            vec![SystemdCredential {
+                unit: String::from("tik-backend.service"),
+                credential: String::from("tik-metio-key"),
+                store: String::from("personal"),
+                secret: String::from("tik/metio/claude"),
+            }]
+        }
+
+        fn request(unit: &str, credential: &str) -> Request {
+            Request {
+                unit: unit.to_owned(),
+                credential: credential.to_owned(),
+            }
+        }
+
+        fn peer_in(unit: &str) -> Peer {
+            Peer {
+                uid: UID,
+                cgroup: cgroup_of(unit),
+            }
+        }
+
+        #[test]
+        fn a_matching_peer_gets_its_entry() {
+            let entries = entries();
+            let entry = decide(
+                &request("tik-backend.service", "tik-metio-key"),
+                &peer_in("tik-backend.service"),
+                UID,
+                &entries,
+            )
+            .unwrap();
+            assert_eq!(entry.secret, "tik/metio/claude");
+        }
+
+        #[test]
+        fn another_user_is_denied_before_the_cgroup_is_judged() {
+            let peer = Peer {
+                uid: UID + 1,
+                cgroup: String::new(),
+            };
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer,
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::OtherUser)
+            );
+        }
+
+        #[test]
+        fn root_peer_of_a_user_server_is_denied() {
+            let peer = Peer {
+                uid: 0,
+                cgroup: String::from("0::/system.slice/tik-backend.service\n"),
+            };
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer,
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::OtherUser)
+            );
+        }
+
+        #[test]
+        fn a_cgroup_outside_any_unit_is_denied() {
+            let peer = Peer {
+                uid: UID,
+                cgroup: String::from("0::/user.slice/user-1000.slice/session-2.scope\n"),
+            };
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer,
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::NotAUnit)
+            );
+        }
+
+        #[test]
+        fn an_empty_cgroup_is_denied() {
+            let peer = Peer {
+                uid: UID,
+                cgroup: String::new(),
+            };
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer,
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::NotAUnit)
+            );
+        }
+
+        #[test]
+        fn a_peer_in_another_unit_is_denied_even_when_that_unit_is_allowlisted() {
+            let mut entries = entries();
+            entries.push(SystemdCredential {
+                unit: String::from("other.service"),
+                credential: String::from("tik-metio-key"),
+                store: String::from("personal"),
+                secret: String::from("other"),
+            });
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer_in("other.service"),
+                    UID,
+                    &entries
+                ),
+                Err(Denial::UnitMismatch)
+            );
+        }
+
+        #[test]
+        fn an_unknown_unit_is_denied() {
+            assert_eq!(
+                decide(
+                    &request("unknown.service", "tik-metio-key"),
+                    &peer_in("unknown.service"),
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::Allowlist(Refusal::NotAllowed))
+            );
+        }
+
+        #[test]
+        fn an_unknown_credential_is_denied() {
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "unknown"),
+                    &peer_in("tik-backend.service"),
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::Allowlist(Refusal::NotAllowed))
+            );
+        }
+
+        #[test]
+        fn a_unit_name_differing_in_case_is_denied() {
+            assert_eq!(
+                decide(
+                    &request("Tik-Backend.service", "tik-metio-key"),
+                    &peer_in("Tik-Backend.service"),
+                    UID,
+                    &entries()
+                ),
+                Err(Denial::Allowlist(Refusal::NotAllowed))
+            );
+        }
+
+        #[test]
+        fn an_empty_allowlist_denies_everything() {
+            assert_eq!(
+                decide(
+                    &request("tik-backend.service", "tik-metio-key"),
+                    &peer_in("tik-backend.service"),
+                    UID,
+                    &[]
+                ),
+                Err(Denial::Allowlist(Refusal::NotAllowed))
+            );
+        }
     }
 }

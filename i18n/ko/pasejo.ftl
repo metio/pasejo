@@ -505,4 +505,5 @@ error-systemd-credential-ambiguous = 허용 목록에 { $unit }의 자격 증명
 error-systemd-credential-remote-store = 저장소 '{ $store }'은(는) 서버에 있습니다. systemd 자격 증명은 파일 저장소에서만 제공됩니다.
 error-systemd-credential-identity-passphrase-protected = systemd 자격 증명을 위해 암호화된 신원의 암호 문구를 입력할 사람이 없습니다. 이 저장소에는 암호화되지 않았거나 플러그인 기반인 신원을 사용하세요.
 error-systemd-credential-write-failed = 자격 증명 '{ $credential }'을(를) { $unit }에 보낼 수 없습니다.
+error-systemd-credential-empty-secret = { $unit }의 자격 증명 '{ $credential }'에 대한 비밀이 비어 있으며, 유닛은 빈 자격 증명과 없는 자격 증명을 구별할 수 없습니다.
 systemd-credential-released = 자격 증명 '{ $credential }'을(를) { $unit }에 보냈습니다.
