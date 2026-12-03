@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = La liste d'autorisation nomme l'identifiant
 error-systemd-credential-remote-store = Le magasin '{ $store }' se trouve sur un serveur ; les identifiants systemd ne sont servis qu'à partir de magasins de fichiers.
 error-systemd-credential-identity-passphrase-protected = Personne ne peut saisir la phrase secrète d'une identité chiffrée pour un identifiant systemd. Utilisez une identité non chiffrée ou fournie par un plugin pour ce magasin.
 error-systemd-credential-write-failed = Impossible d'envoyer l'identifiant '{ $credential }' à { $unit }.
+error-systemd-credential-empty-secret = Le secret de l'identifiant '{ $credential }' de { $unit } est vide, et une unité ne peut pas distinguer un identifiant vide d'un identifiant manquant.
 systemd-credential-released = Identifiant '{ $credential }' envoyé à { $unit }.

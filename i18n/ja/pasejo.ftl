@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = 許可リストに { $unit } の認証情�
 error-systemd-credential-remote-store = ストア '{ $store }' はサーバー上にあります。systemd の認証情報はファイルストアからのみ提供されます。
 error-systemd-credential-identity-passphrase-protected = systemd の認証情報のために暗号化されたアイデンティティのパスフレーズを入力できる人はいません。このストアには暗号化されていないアイデンティティかプラグインのアイデンティティを使用してください。
 error-systemd-credential-write-failed = 認証情報 '{ $credential }' を { $unit } に送信できませんでした。
+error-systemd-credential-empty-secret = { $unit } の認証情報 '{ $credential }' のシークレットが空です。ユニットは空の認証情報と存在しない認証情報を区別できません。
 systemd-credential-released = 認証情報 '{ $credential }' を { $unit } に送信しました。

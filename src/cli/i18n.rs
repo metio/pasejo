@@ -2129,6 +2129,12 @@ mod systemd_credential {
         unit,
         credential
     );
+    fl_string!(
+        error_systemd_credential_empty_secret,
+        "error-systemd-credential-empty-secret",
+        unit,
+        credential
+    );
     fl_log!(
         info,
         systemd_credential_released,

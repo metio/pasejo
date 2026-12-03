@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = La lista de permitidos nombra la credencial
 error-systemd-credential-remote-store = El almacén '{ $store }' reside en un servidor; las credenciales de systemd solo se sirven desde almacenes de archivo.
 error-systemd-credential-identity-passphrase-protected = Nadie puede escribir la frase de contraseña de una identidad cifrada para una credencial de systemd. Usa una identidad sin cifrar o respaldada por un plugin para este almacén.
 error-systemd-credential-write-failed = No se pudo enviar la credencial '{ $credential }' a { $unit }.
+error-systemd-credential-empty-secret = El secreto de la credencial '{ $credential }' de { $unit } está vacío, y una unidad no puede distinguir una credencial vacía de una que falta.
 systemd-credential-released = Credencial '{ $credential }' enviada a { $unit }.

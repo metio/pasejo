@@ -16,11 +16,11 @@ pub fn dispatch(
 /// Answers the connection socket activation passes on standard input
 /// (`Accept=yes`, `StandardInput=socket`). Standard output and standard
 /// error must lead elsewhere, or a log line would reach the unit as part of
-/// its credential; a connection shared with either is shut down unanswered.
+/// its credential; a connection shared with either receives the refusal
+/// before anything is logged, so the unit fails to start.
 #[cfg(target_os = "linux")]
 fn serve(configuration: &Configuration) -> anyhow::Result<()> {
     use std::io;
-    use std::net::Shutdown;
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
 
@@ -28,7 +28,7 @@ fn serve(configuration: &Configuration) -> anyhow::Result<()> {
 
     use crate::cli::i18n;
     use crate::systemd_credentials::peer::Kernel;
-    use crate::systemd_credentials::serve::answer;
+    use crate::systemd_credentials::serve::{answer, refuse};
 
     let stdin = io::stdin()
         .as_fd()
@@ -39,16 +39,12 @@ fn serve(configuration: &Configuration) -> anyhow::Result<()> {
         .peer_addr()
         .context(i18n::error_systemd_credential_not_a_socket())?;
     if same_file(&stream, io::stdout().as_fd()) || same_file(&stream, io::stderr().as_fd()) {
-        let _ = stream.shutdown(Shutdown::Both);
+        let _ = refuse(&stream);
         anyhow::bail!(i18n::error_systemd_credential_output_is_connection());
     }
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    let result = answer(&stream, configuration, &Kernel, uid);
-    if result.is_err() {
-        let _ = stream.shutdown(Shutdown::Both);
-    }
-    result
+    answer(&stream, configuration, &Kernel, uid)
 }
 
 /// Whether `fd` refers to the same open file as `stream`. A descriptor

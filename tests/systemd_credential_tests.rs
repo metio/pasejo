@@ -33,11 +33,16 @@ fn enabled() -> bool {
 /// A store holding `service/key`, and an allowlist granting it to `unit`
 /// as the credential `key`.
 fn scaffold(unit: &str) -> common::StoreScaffold {
+    scaffold_with(unit, SECRET)
+}
+
+/// Like `scaffold`, with `value` as the secret.
+fn scaffold_with(unit: &str, value: &str) -> common::StoreScaffold {
     let scaffold = common::StoreScaffold::new()
         .store("test")
         .identity()
         .recipient()
-        .secret("service/key", SECRET);
+        .secret("service/key", value);
     let mut config = std::fs::read_to_string(&scaffold.config).unwrap();
     writeln!(
         config,
@@ -108,10 +113,11 @@ fn an_allowlisted_unit_loads_its_secret() {
     assert_eq!(String::from_utf8_lossy(&service.stdout).trim_end(), SECRET);
 }
 
-/// systemd stores a connection closed without data as an empty
-/// credential and starts the unit anyway, so the unit sees an empty file.
+/// A refusal sends more than systemd reads for a credential, so the
+/// service manager fails the unit at its credentials step (exit status 243)
+/// and the unit's command never runs.
 #[test]
-fn a_unit_off_the_allowlist_receives_an_empty_credential() {
+fn a_unit_off_the_allowlist_fails_to_start() {
     if !enabled() {
         return;
     }
@@ -121,6 +127,22 @@ fn a_unit_off_the_allowlist_receives_an_empty_credential() {
     assert!(!pasejo.status.success());
     let stderr = String::from_utf8_lossy(&pasejo.stderr);
     assert!(stderr.contains("not in the allowlist"), "{stderr}");
-    assert!(service.status.success(), "{service:?}");
+    assert_eq!(service.status.code(), Some(243), "{service:?}");
     assert!(service.stdout.is_empty(), "{service:?}");
+}
+
+/// An allowlisted secret that is empty is refused too, because the unit
+/// would otherwise start with an empty credential.
+#[test]
+fn a_unit_whose_secret_is_empty_fails_to_start() {
+    if !enabled() {
+        return;
+    }
+    let unit = unit_name("empty");
+    let scaffold = scaffold_with(&unit, "");
+    let (service, pasejo) = load_credential(&scaffold, &unit);
+    assert!(!pasejo.status.success());
+    let stderr = String::from_utf8_lossy(&pasejo.stderr);
+    assert!(stderr.contains("is empty"), "{stderr}");
+    assert_eq!(service.status.code(), Some(243), "{service:?}");
 }

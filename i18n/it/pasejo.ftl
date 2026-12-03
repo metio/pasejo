@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = L'elenco consentito nomina la credenziale '
 error-systemd-credential-remote-store = L'archivio '{ $store }' si trova su un server; le credenziali systemd vengono servite solo da archivi su file.
 error-systemd-credential-identity-passphrase-protected = Nessuno può digitare la passphrase di un'identità cifrata per una credenziale systemd. Usa un'identità non cifrata o basata su plugin per questo archivio.
 error-systemd-credential-write-failed = Impossibile inviare la credenziale '{ $credential }' a { $unit }.
+error-systemd-credential-empty-secret = Il segreto della credenziale '{ $credential }' di { $unit } è vuoto, e un'unità non può distinguere una credenziale vuota da una mancante.
 systemd-credential-released = Credenziale '{ $credential }' inviata a { $unit }.

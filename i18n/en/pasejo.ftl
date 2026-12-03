@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = The allowlist names the credential '{ $cred
 error-systemd-credential-remote-store = The store '{ $store }' lives on a server; systemd credentials are served from file stores only.
 error-systemd-credential-identity-passphrase-protected = Nobody can type the passphrase of an encrypted identity for a systemd credential. Use an unencrypted or plugin-backed identity for this store.
 error-systemd-credential-write-failed = Could not send the credential '{ $credential }' to { $unit }.
+error-systemd-credential-empty-secret = The secret for the credential '{ $credential }' of { $unit } is empty, and a unit cannot tell an empty credential from a missing one.
 systemd-credential-released = Sent the credential '{ $credential }' to { $unit }.

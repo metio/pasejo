@@ -516,4 +516,5 @@ error-systemd-credential-ambiguous = 允许列表多次列出了 { $unit } 的�
 error-systemd-credential-remote-store = 存储 '{ $store }' 位于服务器上；systemd 凭据只从文件存储提供。
 error-systemd-credential-identity-passphrase-protected = 没有人能为 systemd 凭据输入加密身份的口令。请为此存储使用未加密或基于插件的身份。
 error-systemd-credential-write-failed = 无法将凭据 '{ $credential }' 发送给 { $unit }。
+error-systemd-credential-empty-secret = { $unit } 的凭据 '{ $credential }' 的密钥为空，单元无法区分空凭据和缺失的凭据。
 systemd-credential-released = 已将凭据 '{ $credential }' 发送给 { $unit }。
