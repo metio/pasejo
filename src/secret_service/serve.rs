@@ -63,6 +63,9 @@ pub fn run(
                 (Some(pid), None) => pid.to_string(),
                 _ => i18n::secret_service_owner_unknown(),
             };
+            if replace {
+                anyhow::bail!(i18n::error_secret_service_replace_refused(&owner))
+            }
             anyhow::bail!(i18n::error_secret_service_name_taken(&owner))
         }
         Err(ServeError::NameLost) => anyhow::bail!(i18n::error_secret_service_name_lost()),

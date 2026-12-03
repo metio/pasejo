@@ -555,6 +555,7 @@ error-secret-service-duplicate-collection = El almacén '{ $store }' está enume
 error-secret-service-remote-store = El almacén '{ $store }' está en un servidor. El Secret Service solo exporta archivos de almacén.
 error-secret-service-unsupported-platform = El Secret Service solo está disponible en Linux.
 error-secret-service-name-taken = Otro proceso posee org.freedesktop.secrets: { $owner }. Deténgalo, o inicie con --replace para quedarse con el nombre.
+error-secret-service-replace-refused = Otro proceso posee org.freedesktop.secrets y no permite que otro se quede con él: { $owner }. Detenga ese proceso y luego inicie de nuevo el Secret Service.
 secret-service-owner-unknown = un proceso desconocido
 error-secret-service-name-lost = Otro proceso se quedó con org.freedesktop.secrets, así que el Secret Service se detuvo.
 error-secret-service-bus = No se pudo servir en el bus de sesión de D-Bus.

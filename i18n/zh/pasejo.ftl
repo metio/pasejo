@@ -555,6 +555,7 @@ error-secret-service-duplicate-collection = 存储 '{ $store }' 在 [[secret_ser
 error-secret-service-remote-store = 存储 '{ $store }' 位于服务器上。Secret Service 只导出存储文件。
 error-secret-service-unsupported-platform = Secret Service 仅在 Linux 上可用。
 error-secret-service-name-taken = 另一个进程拥有 org.freedesktop.secrets：{ $owner }。请停止它，或使用 --replace 启动以接管该名称。
+error-secret-service-replace-refused = 另一个进程拥有 org.freedesktop.secrets，且不允许接管：{ $owner }。请停止该进程，然后重新启动 Secret Service。
 secret-service-owner-unknown = 未知进程
 error-secret-service-name-lost = 另一个进程接管了 org.freedesktop.secrets，因此 Secret Service 已停止。
 error-secret-service-bus = 无法在 D-Bus 会话总线上提供服务。

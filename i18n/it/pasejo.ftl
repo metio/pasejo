@@ -555,6 +555,7 @@ error-secret-service-duplicate-collection = L'archivio '{ $store }' è elencato 
 error-secret-service-remote-store = L'archivio '{ $store }' si trova su un server. Il Secret Service esporta solo file di archivio.
 error-secret-service-unsupported-platform = Il Secret Service è disponibile solo su Linux.
 error-secret-service-name-taken = Un altro processo possiede org.freedesktop.secrets: { $owner }. Arrestarlo, oppure avviare con --replace per prendere il nome.
+error-secret-service-replace-refused = Un altro processo possiede org.freedesktop.secrets e non consente di prenderlo: { $owner }. Arrestare quel processo, quindi avviare di nuovo il Secret Service.
 secret-service-owner-unknown = un processo sconosciuto
 error-secret-service-name-lost = Un altro processo ha preso org.freedesktop.secrets, quindi il Secret Service si è arrestato.
 error-secret-service-bus = Impossibile servire sul bus di sessione D-Bus.

@@ -156,6 +156,14 @@ fn cli_tests_secret_service() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn cli_tests_linux() {
+    for lang in ["en", "de", "es", "fr", "it", "ja", "ko", "zh"] {
+        test_cases(lang).case(format!("tests/cmd-linux/{lang}/*.md"));
+    }
+}
+
+#[test]
 #[cfg(not(windows))]
 fn cli_tests_secret() {
     english_test_cases().case("tests/cmd/secret/*/*.md");
