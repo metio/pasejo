@@ -8,24 +8,30 @@
 //! directly. Every call answers a [`Reply`], so the front passes a refusal
 //! through as the object wrote it.
 
-use pasejo_protocol::api::TokenResponse;
+use std::net::IpAddr;
+
+use pasejo_protocol::api::{Me, OrgSummary, TokenResponse};
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::api::Backend;
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants::{self, GrantStorage};
 use pasejo_server_core::auth::{
     PERSON_LIFETIME, SessionGrant, SessionKind, account_token, start_session,
 };
 use pasejo_server_core::error::{ApiError, ApiResult};
+use pasejo_server_core::passkeys::{AccountEventDraft, action};
+use pasejo_server_core::policy::{OperatorTable, require_network};
 use pasejo_server_core::storage::AccountStorage;
+use pasejo_server_core::storage::passkeys::PasskeyStorage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::{AUTHENTICATE_PATH, Check, unavailable};
-use crate::AccountDatabase;
+use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
 use crate::sql::Connection;
+use crate::{AccountDatabase, OrganizationDatabase, params};
 
 /// Opens a device grant at its grant object.
 pub const GRANT_OPEN_PATH: &str = "/_pasejo/grant/open";
@@ -37,6 +43,14 @@ pub const GRANT_DECIDE_PATH: &str = "/_pasejo/grant/decide";
 pub const SESSION_PATH: &str = "/_pasejo/session";
 /// Ends the session a [`Check`] proves, at its account object.
 pub const LOGOUT_PATH: &str = "/_pasejo/logout";
+/// Answers `GET /v1/me` for the session a [`Check`] proves.
+pub const ME_PATH: &str = "/_pasejo/me";
+/// Records or removes an organization of the account.
+pub const MEMBERSHIP_PATH: &str = "/_pasejo/membership";
+/// Lists the organizations of the account.
+pub const MEMBERSHIPS_PATH: &str = "/_pasejo/memberships";
+/// Asks an organization object whether it admits a sign-in.
+pub const SIGN_IN_NETWORK_PATH: &str = "/_pasejo/sign-in-network";
 
 /// A device grant to open under `user_code`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +84,32 @@ pub struct PersonSession {
     pub signing_key: Fixed<32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ml_dsa_key: Option<Bytes>,
+}
+
+/// An organization of the account: one it is a member of, or one it is
+/// enrolling in. `present: false` removes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Membership {
+    pub org: Id,
+    pub name: String,
+    pub member: bool,
+    pub present: bool,
+}
+
+/// A question to an organization object: whether `user` is a member and
+/// whether the organization admits a sign-in from `ip`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkQuery {
+    pub org: Id,
+    pub user: Id,
+    pub ip: IpAddr,
+}
+
+/// The answer to a [`NetworkQuery`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkVerdict {
+    pub member: bool,
+    pub admitted: bool,
 }
 
 /// The answer to a redeemed grant: the user who approved it.
@@ -152,6 +192,18 @@ impl<C: Connection> AccountDatabase<C> {
                 Ok(request) => Reply::from_result(self.start_person_session(&request, now).await),
                 Err(error) => Reply::error(error),
             },
+            ME_PATH => match parse::<Check>(body) {
+                Ok(check) => Reply::from_result(self.me(&check, now).await),
+                Err(error) => Reply::error(error),
+            },
+            MEMBERSHIP_PATH => match parse::<Membership>(body) {
+                Ok(membership) => match self.set_membership(&membership, now) {
+                    Ok(()) => no_content(),
+                    Err(error) => Reply::error(error),
+                },
+                Err(error) => Reply::error(error),
+            },
+            MEMBERSHIPS_PATH => Reply::from_result(self.memberships()),
             LOGOUT_PATH => match parse::<Check>(body) {
                 Ok(check) => match self.logout(&check, now).await {
                     Ok(()) => no_content(),
@@ -195,6 +247,15 @@ impl<C: Connection> AccountDatabase<C> {
             ends_by: None,
         };
         let expires = start_session(self, &token, grant, now).await?;
+        self.append_account_event(
+            request.user,
+            &AccountEventDraft {
+                time: now,
+                action: action::SESSION,
+                credential: None,
+            },
+        )
+        .await?;
         Ok(TokenResponse {
             token,
             expires,
@@ -210,6 +271,122 @@ impl<C: Connection> AccountDatabase<C> {
     pub async fn logout(&self, check: &Check, now: Millis) -> ApiResult<()> {
         let authenticated = self.authenticate(check, now).await?;
         self.revoke_session(&authenticated.token_hash.0).await?;
+        if let Some(user) = authenticated.user {
+            self.append_account_event(
+                user,
+                &AccountEventDraft {
+                    time: now,
+                    action: action::LOGOUT,
+                    credential: None,
+                },
+            )
+            .await?;
+        }
         Ok(())
+    }
+
+    /// Records or removes an organization of the account, as its
+    /// organization object reports a change of membership or enrollment.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `internal` when the database does.
+    pub fn set_membership(&self, membership: &Membership, now: Millis) -> ApiResult<()> {
+        if membership.present {
+            self.db.run(
+                "INSERT INTO memberships (org, name, member, since) VALUES ($1, $2, $3, $4) ON CONFLICT (org) DO UPDATE SET name = excluded.name, member = excluded.member",
+                params![membership.org, membership.name.as_str(), membership.member, now],
+            )?;
+        } else {
+            self.db.run(
+                "DELETE FROM memberships WHERE org = $1",
+                params![membership.org],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The organizations of the account, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `internal` when the database does.
+    pub fn memberships(&self) -> ApiResult<Vec<Membership>> {
+        self.db
+            .query(
+                "SELECT org, name, member FROM memberships ORDER BY since, org",
+                &[],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(Membership {
+                    org: row.id("org")?,
+                    name: row.text("name")?,
+                    member: row.flag("member")?,
+                    present: true,
+                })
+            })
+            .collect::<anyhow::Result<_>>()
+            .map_err(ApiError::from)
+    }
+
+    /// `GET /v1/me` for the session `check` proves: the user and every
+    /// organization they belong to or are enrolling in.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`AccountDatabase::authenticate`] does, and with
+    /// `forbidden` for a session without a user.
+    pub async fn me(&self, check: &Check, now: Millis) -> ApiResult<Me> {
+        let authenticated = self.authenticate(check, now).await?;
+        let user = authenticated
+            .user
+            .ok_or_else(|| ApiError::forbidden("this session has no user"))?;
+        let record = authenticated
+            .record
+            .ok_or_else(|| ApiError::unauthorized("unknown user"))?;
+        Ok(Me {
+            user,
+            name: record.name,
+            email: record.email,
+            machine: record.machine,
+            orgs: self
+                .memberships()?
+                .into_iter()
+                .map(|membership| OrgSummary {
+                    id: membership.org,
+                    name: membership.name,
+                })
+                .collect(),
+            org_creation: None,
+        })
+    }
+}
+
+impl<C: Connection> OrganizationDatabase<C> {
+    /// Answers whether the organization holds `query.user` as a member and
+    /// admits a sign-in from `query.ip` under its `allowed_networks`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unknown_org` when the object holds no organization.
+    pub async fn sign_in_network(
+        &self,
+        logs: &LogCache,
+        operator: &OperatorTable,
+        query: &NetworkQuery,
+        now: Millis,
+    ) -> ApiResult<NetworkVerdict> {
+        let backend = ObjectBackend {
+            db: self,
+            logs,
+            operator,
+            now,
+        };
+        let log = backend.log(query.org).await?;
+        Ok(NetworkVerdict {
+            member: log.state().members.contains_key(&query.user),
+            admitted: require_network(operator, &log, query.ip).is_ok(),
+        })
     }
 }

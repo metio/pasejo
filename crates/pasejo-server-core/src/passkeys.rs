@@ -611,6 +611,10 @@ pub mod action {
     pub const RECOVER: &str = "account.recover";
     pub const PASSKEY_ADD: &str = "account.passkey.add";
     pub const RECOVERY_CODES: &str = "account.recovery-codes";
+    /// A session started for the account, such as through a device grant.
+    pub const SESSION: &str = "account.session";
+    /// A session the account ended.
+    pub const LOGOUT: &str = "account.logout";
 }
 
 /// An event before the chain gives it its place.

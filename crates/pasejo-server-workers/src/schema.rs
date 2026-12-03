@@ -123,6 +123,12 @@ pub const ACCOUNT: &[Version] = &[
         ],
     ),
     (2, &[MAINTENANCE]),
+    (
+        3,
+        &[
+            "CREATE TABLE memberships (org TEXT PRIMARY KEY, name TEXT NOT NULL, member INTEGER NOT NULL, since INTEGER NOT NULL)",
+        ],
+    ),
     // The ML-DSA-65 half of the key of a session claimed by a hybrid device.
     (10, &["ALTER TABLE sessions ADD COLUMN ml_dsa_key BLOB"]),
 ];
