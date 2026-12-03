@@ -56,4 +56,8 @@ error: invalid value 'USER=database' for '--env-field <VARIABLE=SECRET=FIELD>': 
 
 For more information, try '--help'.
 
+$ pasejo provider register --scheme Pasejo --print
+? 1
+Error: 'Pasejo' no es un esquema de proveedor de secretspec válido: debe empezar por una letra minúscula y contener solo letras minúsculas, dígitos y '-'.
+
 ```

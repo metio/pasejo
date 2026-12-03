@@ -1281,6 +1281,49 @@ pub fn browser_install_manifest_written(browser: &str, path: &Path) {
     );
 }
 
+// secretspec provider
+fl_string!(error_provider_requires_pipe, "error-provider-requires-pipe");
+fl_string!(
+    error_provider_session_failed,
+    "error-provider-session-failed"
+);
+fl_string!(
+    error_provider_register_invalid_scheme,
+    "error-provider-register-invalid-scheme",
+    scheme
+);
+fl_string!(
+    error_provider_register_no_directory,
+    "error-provider-register-no-directory"
+);
+
+pub fn error_provider_register_write_failed(path: &Path) -> String {
+    let path = path_string(path);
+    fl!(
+        LANGUAGE_LOADER,
+        "error-provider-register-write-failed",
+        path = path.as_str()
+    )
+}
+
+pub fn provider_registered(scheme: &str, path: &Path) {
+    let path = path_string(path);
+    info!(
+        "{}",
+        fl!(
+            LANGUAGE_LOADER,
+            "provider-registered",
+            scheme = scheme,
+            path = path.as_str()
+        )
+    );
+}
+
+fl_string!(
+    error_identity_passphrase_needs_terminal,
+    "error-identity-passphrase-needs-terminal"
+);
+
 // Remote stores
 fl_string!(error_invalid_date, "error-invalid-date", value);
 fl_string!(error_remote_actions_failed, "error-remote-actions-failed");

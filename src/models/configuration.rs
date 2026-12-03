@@ -418,10 +418,6 @@ impl Configuration {
         files
     }
 
-    pub fn decrypt_store(&self, registration: &StoreRegistration) -> Result<PasswordStore> {
-        self.decrypt_store_from_path(registration, registration.path())
-    }
-
     pub fn decrypt_store_from_path(
         &self,
         registration: &StoreRegistration,
@@ -454,6 +450,20 @@ impl Configuration {
             self.ignore_missing_identities
                 .unwrap_or(DEFAULT_IGNORE_MISSING_IDENTITIES),
         )
+    }
+
+    /// The identity files of `registration` a process without a terminal
+    /// can use: all but the passphrase-protected ones, since nothing could
+    /// ask for their passphrase. The flag says whether any were left out.
+    pub fn identity_files_without_passphrase(
+        &self,
+        registration: &StoreRegistration,
+    ) -> (Vec<PathBuf>, bool) {
+        let (protected, usable): (Vec<_>, Vec<_>) = self
+            .all_identity_files(registration)
+            .into_iter()
+            .partition(|file| identities::is_passphrase_protected(file));
+        (usable, !protected.is_empty())
     }
 
     /// Reads the given identity files like [`Self::read_identity_files`],

@@ -182,35 +182,12 @@ pub fn connect_with(
     })
 }
 
-/// Opens the remote store of `registration`, fetching what `fetch` names.
+/// Opens the remote store of `registration` with identities the caller
+/// has read, fetching what `fetch` names.
 ///
 /// # Errors
 ///
 /// Fails like [`connect`], or when an object does not verify.
-pub fn open(
-    configuration: &Configuration,
-    registration: &StoreRegistration,
-    location: &RemoteLocation,
-    fetch: &Fetch,
-    action: Option<Action>,
-) -> Result<(Opened, PasswordStore)> {
-    let identities = configuration.read_identities(registration)?;
-    open_with(
-        configuration,
-        registration,
-        location,
-        identities,
-        fetch,
-        ClientKind::Cli,
-        action,
-    )
-}
-
-/// [`open`] with identities the caller has read.
-///
-/// # Errors
-///
-/// Fails like [`open`].
 pub fn open_with(
     configuration: &Configuration,
     registration: &StoreRegistration,

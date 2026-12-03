@@ -12,6 +12,7 @@ pub mod import;
 pub mod one_time_passwords;
 pub mod org;
 pub mod policies;
+pub mod provider;
 pub mod recipients;
 pub mod recovery;
 pub mod remote_stores;

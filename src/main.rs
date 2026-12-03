@@ -14,6 +14,7 @@ mod one_time_passwords;
 mod recipients;
 mod remote;
 mod secrets;
+mod secretspec;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser};
@@ -73,6 +74,7 @@ fn main() -> Result<()> {
         Commands::Otp { command } => {
             commands::one_time_passwords::dispatch(command, &cli, configuration)
         }
+        Commands::Provider(args) => commands::provider::dispatch(args, configuration),
         Commands::Recipient { command } => {
             commands::recipients::dispatch(command, configuration, cli.offline)
         }

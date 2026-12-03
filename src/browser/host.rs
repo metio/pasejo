@@ -18,7 +18,6 @@ use crate::browser::release_log::{Release, ReleaseLog};
 use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::hooks::executor::HookExecutor;
-use crate::identities;
 use crate::models::cli::HostArgs;
 use crate::models::configuration::{Configuration, StoreRegistration, decrypt_store_bytes};
 use crate::models::password_store::PasswordStore;
@@ -330,11 +329,8 @@ fn host_identities(
     configuration: &Configuration,
     registration: &StoreRegistration,
 ) -> std::result::Result<HostIdentities, (ErrorKind, anyhow::Error)> {
-    let (protected, usable): (Vec<_>, Vec<_>) = configuration
-        .all_identity_files(registration)
-        .into_iter()
-        .partition(|file| identities::is_passphrase_protected(file));
-    if usable.is_empty() && !protected.is_empty() {
+    let (usable, protected) = configuration.identity_files_without_passphrase(registration);
+    if usable.is_empty() && protected {
         return Err((
             ErrorKind::IdentityLocked,
             anyhow::anyhow!(i18n::error_browser_identity_passphrase_protected()),
@@ -343,7 +339,7 @@ fn host_identities(
     let identities = configuration
         .read_identity_files_without_terminal(usable)
         .map_err(|err| (ErrorKind::IdentityLocked, err))?;
-    Ok((identities, !protected.is_empty()))
+    Ok((identities, protected))
 }
 
 /// A remote store fails on the identity side when no identity unwraps this

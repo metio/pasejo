@@ -133,6 +133,12 @@ fn cli_tests_otp() {
 
 #[test]
 #[cfg(not(windows))]
+fn cli_tests_provider() {
+    english_test_cases().case("tests/cmd/provider/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
 fn cli_tests_recipient() {
     english_test_cases().case("tests/cmd/recipient/*/*.md");
 }
