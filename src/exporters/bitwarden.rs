@@ -915,7 +915,7 @@ mod tests {
         )]);
         let uri_keys = vec![String::from("url")];
 
-        let payload = build_individual(&store, &[], &uri_keys);
+        let payload = build_individual(&store, &options(&[], &uri_keys));
 
         let uri_values: Vec<&str> = payload.items[0]
             .login
