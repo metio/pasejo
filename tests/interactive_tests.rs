@@ -163,6 +163,7 @@ mod interactive_tests {
         Command::cargo_bin(cargo_package_name)?
             .arg("recipient")
             .arg("add")
+            .arg("--allow-classic")
             .arg("--public-key")
             .arg(public_key)
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))

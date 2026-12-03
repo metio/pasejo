@@ -96,7 +96,13 @@ fn recipient_add_on_a_new_store_waits_for_the_store_lock() {
 
     let mut child = spawn(
         &scaffold,
-        &["recipient", "add", "--public-key", SECOND_PUBLIC_KEY],
+        &[
+            "recipient",
+            "add",
+            "--allow-classic",
+            "--public-key",
+            SECOND_PUBLIC_KEY,
+        ],
     );
     let exited_under_lock = has_exited_within(&mut child, Duration::from_millis(500));
     drop(lock);

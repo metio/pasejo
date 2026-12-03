@@ -1576,6 +1576,12 @@ pub struct RecipientAddArgs {
     /// move a store to post-quantum recipients
     #[arg(long)]
     pub replace: bool,
+
+    /// Accept classic recipients (age X25519, SSH, age1yubikey1, age1tag1)
+    /// for a store that has none yet, although whoever breaks their keys
+    /// with a quantum computer could decrypt the store
+    #[arg(long)]
+    pub allow_classic: bool,
 }
 
 #[derive(Args)]

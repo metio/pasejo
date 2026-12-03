@@ -339,6 +339,13 @@ fl_log!(debug, execute_pull_hooks, "execute-pull-hooks", store_name);
 fl_log!(debug, execute_push_hooks, "execute-push-hooks", store_name);
 fl_log!(warn, hook_run_nothing_selected, "hook-run-nothing-selected");
 fl_log!(warn, export_plaintext_warning, "export-plaintext-warning");
+fl_log!(
+    warn,
+    store_has_classic_recipients,
+    "store-has-classic-recipients",
+    store_name,
+    recipient
+);
 fl_log!(warn, export_hotp_omitted, "export-hotp-omitted", names);
 fl_log!(
     warn,
@@ -903,6 +910,11 @@ fl_string!(
     "error-recipients-mix-post-quantum-and-classic",
     post_quantum,
     classic
+);
+fl_string!(
+    error_classic_recipient_needs_allow_classic,
+    "error-classic-recipient-needs-allow-classic",
+    recipient
 );
 fl_string!(
     error_replacement_locks_identities_out,

@@ -8,7 +8,7 @@ default suite off the live internet and off any maintainer's account.
 $ pasejo store add --path store --name something
 Store 'something' added at '[CWD]/store'
 
-$ pasejo recipient add --gitlab sebastian/hoss
+$ pasejo recipient add --allow-classic --gitlab sebastian/hoss
 ? 1
 Error: Invalid username 'sebastian/hoss': must start with an ASCII letter or digit and contain only ASCII letters, digits, '-', '_' and '.'
 

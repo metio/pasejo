@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import google-csv no-username.csv
@@ -37,6 +37,7 @@ Caused by:
 
 $ pasejo secret generate example.com
 [..]
+Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztxm0…qssxx8qd' verschlüsselt: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Stellen Sie den Speicher mit 'pasejo recipient add --replace ...' auf Post-Quanten-Empfänger um.
 
 $ pasejo import google-csv passwords.csv
 ? 1
@@ -45,5 +46,6 @@ Error: Diese Geheimnisse existieren bereits: example.com. Verwenden Sie --force,
 $ pasejo import google-csv --skip-existing passwords.csv
 Diese Geheimnisse existieren bereits und wurden beibehalten: example.com
 Importierte Geheimnisse: 1
+Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztxm0…qssxx8qd' verschlüsselt: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Stellen Sie den Speicher mit 'pasejo recipient add --replace ...' auf Post-Quanten-Empfänger um.
 
 ```

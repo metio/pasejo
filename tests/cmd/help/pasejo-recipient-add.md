@@ -13,6 +13,7 @@ Options:
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
       --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
+      --allow-classic            Accept classic recipients (age X25519, SSH, age1yubikey1, age1tag1) for a store that has none yet, although whoever breaks their keys with a quantum computer could decrypt the store
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help
@@ -34,6 +35,7 @@ Options:
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
       --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
+      --allow-classic            Accept classic recipients (age X25519, SSH, age1yubikey1, age1tag1) for a store that has none yet, although whoever breaks their keys with a quantum computer could decrypt the store
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help
@@ -41,7 +43,7 @@ Options:
 ```
 
 ```
-$ pasejo recipient add -h
+$ pasejo recipient add --allow-classic -h
 Adds a recipient
 
 Usage: pasejo recipient add [OPTIONS] <--public-key <PUBLIC_KEY>|--file <FILE>|--codeberg <CODEBERG>|--github <GITHUB>|--gitlab <GITLAB>>
@@ -55,6 +57,7 @@ Options:
       --gitlab <GITLAB>          The GitLab username to add as recipient
   -n, --name <NAME>              The name of the new recipient
       --replace                  Replace every recipient of the store with the new ones, for example to move a store to post-quantum recipients
+      --allow-classic            Accept classic recipients (age X25519, SSH, age1yubikey1, age1tag1) for a store that has none yet, although whoever breaks their keys with a quantum computer could decrypt the store
   -v, --verbose...               Increase logging verbosity
   -q, --quiet...                 Decrease logging verbosity
   -h, --help                     Print help

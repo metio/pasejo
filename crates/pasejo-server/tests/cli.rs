@@ -951,7 +951,13 @@ async fn a_file_store_migrates_to_the_server() {
         "--path",
         file.to_str().unwrap(),
     ]);
-    alice.ok(&["recipient", "add", "--public-key", &alice.recipient()]);
+    alice.ok(&[
+        "recipient",
+        "add",
+        "--allow-classic",
+        "--public-key",
+        &alice.recipient(),
+    ]);
     alice.add_secret("mail", "pw\nusername: alice\n");
     alice.ok(&["otp", "add", "mail-otp", "--secret", "JBSWY3DPEHPK3PXP"]);
     alice.login(&harness, "alice").await;
@@ -1823,6 +1829,7 @@ async fn organization_policies_refuse_copies_and_exports_of_remote_stores_only()
     alice.ok(&[
         "recipient",
         "add",
+        "--allow-classic",
         "--store",
         "personal",
         "--public-key",
@@ -2018,6 +2025,7 @@ async fn export_controls_refuse_printing_values_and_file_stores() {
     alice.ok(&[
         "recipient",
         "add",
+        "--allow-classic",
         "--store",
         "personal",
         "--public-key",

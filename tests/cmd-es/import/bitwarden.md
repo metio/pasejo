@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import bitwarden encrypted.json
@@ -37,6 +37,7 @@ Error: Estos secretos tienen una contraseña de un solo uso que no es una URL ot
 
 $ pasejo import bitwarden vault.json
 Secretos importados: 2
+El almacén 'something' está cifrado para el destinatario clásico 'age1fdalwkzzv0vztxm0…qssxx8qd': quien rompa su clave con un ordenador cuántico podría descifrar el almacén. Cambie el almacén a destinatarios poscuánticos con 'pasejo recipient add --replace ...'.
 Advertencia: estos elementos no son inicios de sesión y se han omitido: Wi-Fi
 Advertencia: estos inicios de sesión no tienen contraseña y se han omitido: Passkey only
 

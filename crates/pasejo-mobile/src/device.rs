@@ -40,9 +40,7 @@ use crate::authenticator::{self, covers};
 use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
-use crate::keys::{
-    AgreementIdentity, DeviceSigner, KeyAgreement, Shared, SignerAdapter, recipient,
-};
+use crate::keys::{DecryptionIdentity, DeviceSigner, Shared, SignerAdapter};
 use crate::offline::{self, Record};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
@@ -1037,10 +1035,9 @@ impl Inner {
 #[uniffi::export]
 impl Device {
     /// A new device for the server at `server_url`, with a fresh device
-    /// identifier. `recipient_key` is the X25519 public key of the device's
-    /// age identity. TLS trusts exactly the DER certificates in
-    /// `trust_anchors`, the ones the phone trusts, or the bundled
-    /// certificate authorities when it is empty.
+    /// identifier, whose store keys are wrapped to `identity`. TLS trusts
+    /// exactly the DER certificates in `trust_anchors`, the ones the phone
+    /// trusts, or the bundled certificate authorities when it is empty.
     ///
     /// # Errors
     ///
@@ -1051,7 +1048,7 @@ impl Device {
         server_url: String,
         label: String,
         signer: Arc<dyn DeviceSigner>,
-        recipient_key: Vec<u8>,
+        identity: Arc<DecryptionIdentity>,
         trust_anchors: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>, MobileError> {
         let server = check_server_url(&server_url)?;
@@ -1063,7 +1060,7 @@ impl Device {
             device: Id::random(),
             label,
             signing_key: b64(&signer.verifying_key()),
-            recipient: recipient(recipient_key)?,
+            recipient: identity.recipient(),
             checkpoint_key: None,
             org: None,
             genesis: None,
@@ -1640,8 +1637,7 @@ impl Device {
     ///
     /// Fails when `identity` refuses, when keys or indexes do not verify,
     /// and when the server refuses.
-    pub fn unlock(&self, identity: Arc<dyn KeyAgreement>) -> Result<Vec<StoreView>, MobileError> {
-        let identity = Arc::new(AgreementIdentity::new(identity)?);
+    pub fn unlock(&self, identity: Arc<DecryptionIdentity>) -> Result<Vec<StoreView>, MobileError> {
         let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Shared(Arc::clone(&identity)))];
         let mut inner = self.lock_inner();
         inner.offline = None;
@@ -2166,15 +2162,19 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::keys::{generate_secret, software_agreement, software_signer};
+    use crate::keys::{generate_secret, software_signer};
+    use crate::xwing::software_xwing;
+
+    fn identity() -> Arc<DecryptionIdentity> {
+        DecryptionIdentity::post_quantum(software_xwing(generate_secret()).unwrap()).unwrap()
+    }
 
     fn device(url: &str) -> Result<Arc<Device>, MobileError> {
-        let agreement = software_agreement(generate_secret()).unwrap();
         Device::create(
             url.into(),
             "phone".into(),
             software_signer(generate_secret()).unwrap(),
-            agreement.public_key(),
+            identity(),
             vec![],
         )
     }
@@ -2219,12 +2219,11 @@ mod tests {
     #[test]
     fn the_state_round_trips_with_the_same_signer() {
         let seed = generate_secret();
-        let agreement = software_agreement(generate_secret()).unwrap();
         let created = Device::create(
             "https://pasejo.example.com".into(),
             "phone".into(),
             software_signer(seed.clone()).unwrap(),
-            agreement.public_key(),
+            identity(),
             vec![],
         )
         .unwrap();
@@ -2269,7 +2268,7 @@ mod tests {
             "https://pasejo.example.com".into(),
             "phone".into(),
             software_signer(seed.clone()).unwrap(),
-            software_agreement(generate_secret()).unwrap().public_key(),
+            identity(),
             vec![],
         )
         .unwrap();

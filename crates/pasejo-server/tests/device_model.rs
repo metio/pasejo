@@ -200,7 +200,7 @@ impl Replay {
             network.url.clone(),
             "phone".into(),
             Arc::clone(&phone.signer),
-            phone.agreement.public_key(),
+            Arc::clone(&phone.identity),
             vec![],
         )
         .unwrap();
@@ -332,7 +332,7 @@ impl Replay {
             }
             "refresh" => self.outcome(at, &sync(|| device.refresh()), expected),
             "unlock" => {
-                let result = sync(|| device.unlock(Arc::clone(&self.phone.agreement)));
+                let result = sync(|| device.unlock(Arc::clone(&self.phone.identity)));
                 if expected == "offline" {
                     self.outcome(at, &result, "ok");
                     assert!(device.offline(), "{}, state {at}: not offline", self.trace);

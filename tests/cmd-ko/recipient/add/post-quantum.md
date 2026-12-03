@@ -5,7 +5,15 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 '[CWD]/some-identity' 파일을 사용하는 신원이 추가되었습니다
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --quiet
+$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+? 1
+Error: 수신자 'age1fdalwkzzv0vztxm0…qssxx8qd'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 양자 내성 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 저장소를 허용하세요.
+
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd --quiet
+
+$ pasejo secret generate some-secret
+'some-secret'에 비밀을 생성했습니다
+저장소 'something'은(는) 기존 방식의 수신자 'age1fdalwkzzv0vztxm0…qssxx8qd'에게 암호화되어 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo recipient add --replace ...'로 저장소를 양자 내성 수신자로 옮기세요.
 
 $ pasejo recipient add --file pq.pub
 ? 1

@@ -63,7 +63,7 @@ pub struct Store {
 
 /// The copy opened for one unlock period.
 pub struct Opened {
-    key: age::x25519::Identity,
+    key: age::pq::Identity,
     pub stores: BTreeMap<Id, Store>,
 }
 
@@ -76,9 +76,8 @@ impl Opened {
     /// Fails when any record does not open.
     pub fn open(identity: &dyn age::Identity, records: &[Record]) -> Result<Self, MobileError> {
         // The key lives in memory for one unlock period and never leaves the
-        // process, so nothing sealed to it can be collected for later.
-        #[allow(deprecated)]
-        let key = age::x25519::Identity::generate();
+        // process.
+        let key = age::pq::Identity::generate();
         let recipient = key.to_public().to_string();
         let mut stores: BTreeMap<Id, Store> = BTreeMap::new();
         for record in records {
@@ -115,6 +114,19 @@ impl Opened {
     }
 }
 
+/// The device's own recipient, which the offline copy is sealed to: its
+/// post-quantum `age1pq1…` key or, on a device enrolled before, its X25519
+/// key, both held by the platform key store.
+fn device_recipient(recipient: &str) -> Result<Box<dyn age::Recipient>, MobileError> {
+    if let Ok(recipient) = recipient.parse::<age::pq::Recipient>() {
+        return Ok(Box::new(recipient));
+    }
+    #[allow(deprecated)] // devices enrolled with an X25519 key keep it
+    age::x25519::Recipient::from_str(recipient)
+        .map(|recipient| Box::new(recipient) as Box<dyn age::Recipient>)
+        .map_err(|error| MobileError::key(error.to_string()))
+}
+
 /// Seals `plain` to the age `recipient`.
 ///
 /// # Errors
@@ -127,17 +139,12 @@ pub fn seal(
     version: u64,
     plain: &Plain,
 ) -> Result<Record, MobileError> {
-    // The offline copy is sealed to the device's own X25519 key, which the
-    // platform key store holds.
-    #[allow(deprecated)]
-    let recipient = age::x25519::Recipient::from_str(recipient)
-        .map_err(|error| MobileError::key(error.to_string()))?;
+    let recipient = device_recipient(recipient)?;
     let json = Zeroizing::new(
         serde_json::to_vec(plain).map_err(|_| MobileError::invalid(InvalidReason::Unsupported))?,
     );
-    let encryptor =
-        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-            .map_err(|error| MobileError::key(error.to_string()))?;
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(recipient.as_ref()))
+        .map_err(|error| MobileError::key(error.to_string()))?;
     let mut sealed = Vec::new();
     let mut writer = encryptor
         .wrap_output(&mut sealed)
@@ -207,6 +214,20 @@ mod tests {
                 secret: value.into(),
             },
         }
+    }
+
+    #[test]
+    fn a_record_sealed_to_a_post_quantum_device_opens_with_its_identity() {
+        let identity = age::pq::Identity::generate();
+        let record = seal(
+            &identity.to_public().to_string(),
+            Id::random(),
+            Id::random(),
+            1,
+            &secret("mail", "hunter2"),
+        )
+        .unwrap();
+        assert_eq!(open(&identity, &record).unwrap().name, "mail");
     }
 
     #[test]

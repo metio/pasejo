@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: 0BSD
 
 pub mod format;
+pub mod protection;
 pub mod public_key;
 pub mod read;
 

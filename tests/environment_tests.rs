@@ -41,7 +41,14 @@ fn add_other_store(scaffold: &StoreScaffold) {
         .assert()
         .success();
     pasejo(&scaffold.config)
-        .args(["recipient", "add", "--store", "other", "--public-key"])
+        .args([
+            "recipient",
+            "add",
+            "--allow-classic",
+            "--store",
+            "other",
+            "--public-key",
+        ])
         .arg(TEST_PUBLIC_KEY)
         .assert()
         .success();

@@ -5,7 +5,7 @@ $ pasejo store add --path store --name something
 $ pasejo identity add --file some-identity --store something
 [..]
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 [..]
 
 $ pasejo import bitwarden encrypted.json
@@ -37,6 +37,7 @@ Error: Questi segreti hanno una password monouso che non è un URL otpauth valid
 
 $ pasejo import bitwarden vault.json
 Segreti importati: 2
+L'archivio 'something' è cifrato per il destinatario classico 'age1fdalwkzzv0vztxm0…qssxx8qd': chi ne rompe la chiave con un computer quantistico potrebbe decifrare l'archivio. Passare l'archivio a destinatari post-quantistici con 'pasejo recipient add --replace ...'.
 Avviso: questi elementi non sono credenziali di accesso e sono stati esclusi: Wi-Fi
 Avviso: queste credenziali di accesso non hanno una password e sono state escluse: Passkey only
 

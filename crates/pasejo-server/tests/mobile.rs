@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 use common::Harness;
 use common::passkeys::{Algorithm, Authenticator};
-use common::phones::{Laptop, Phone, REDIRECT, approve, laptop, phone, sign_in, sync};
+use common::phones::{
+    Laptop, Phone, REDIRECT, approve, classic_phone, laptop, phone, sign_in, split_identity,
+    stranger, sync,
+};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
@@ -149,7 +152,7 @@ async fn a_phone_signs_in_enrolls_and_reads_its_stores() {
         }
     );
 
-    let stores = sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let stores = sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(stores.len(), 1);
     assert_eq!(stores[0].id, w.store.to_string());
     assert_eq!(stores[0].label, "Work");
@@ -186,7 +189,7 @@ async fn a_phone_signs_in_enrolls_and_reads_its_stores() {
 async fn autofill_queries_without_reading_values_and_fills_one_match() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let reads = audited(&w, "object.read");
 
     let result = sync(|| phone.query(web("example.com"), None)).unwrap();
@@ -236,7 +239,7 @@ async fn autofill_queries_without_reading_values_and_fills_one_match() {
 async fn apps_fill_only_with_their_pinned_certificate() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let result = sync(|| phone.query(app("com.example.mail", CERT), None)).unwrap();
     let names: Vec<&str> = result.matches.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["mail"]);
@@ -280,7 +283,7 @@ async fn the_state_restores_the_signed_in_device() {
     assert!(restored.signed_in());
     assert_eq!(restored.organization(), Some(w.org.to_string()));
     assert!(sync(|| restored.refresh()).unwrap().active);
-    sync(|| restored.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| restored.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(
         sync(|| restored.reveal(w.store.to_string(), "example".into())).unwrap(),
         "hunter2\nurl: https://example.com\nuser: alice"
@@ -291,7 +294,7 @@ async fn the_state_restores_the_signed_in_device() {
 async fn signing_out_ends_the_session_on_the_server() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let state = phone.state();
     sync(|| phone.sign_out()).unwrap();
     assert!(!phone.signed_in());
@@ -328,7 +331,7 @@ async fn unlocking_opens_every_stores_keys_before_fetching_indexes() {
     sync(|| phone.device.join(org.to_string(), genesis)).unwrap();
     approve(&alice, &mut log, &phone);
 
-    let stores = sync(|| phone.device.unlock(Arc::clone(&phone.agreement))).unwrap();
+    let stores = sync(|| phone.device.unlock(Arc::clone(&phone.identity))).unwrap();
     assert_eq!(stores.len(), 3);
     let device = phone.device.device_id();
     let reads: Vec<String> = sync(|| alice.client.audit_events(org, 0))
@@ -358,7 +361,7 @@ async fn unlocking_opens_every_stores_keys_before_fetching_indexes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_identity_cannot_unlock() {
     let w = world().await;
-    let stranger = software_agreement(generate_secret()).unwrap();
+    let stranger = stranger();
     let error = sync(|| w.phone.device.unlock(stranger)).unwrap_err();
     assert!(matches!(error, MobileError::Verification { .. }), "{error}");
     assert!(!w.phone.device.unlocked());
@@ -381,7 +384,10 @@ impl KeyAgreement for Refusing {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_store_that_refuses_reports_why() {
     let w = world().await;
-    let refusing = Arc::new(Refusing(w.phone.agreement.public_key()));
+    let refusing = split_identity(
+        Arc::new(Refusing(w.phone.agreement.public_key())),
+        w.phone.mlkem_seed.clone(),
+    );
     let error = sync(|| w.phone.device.unlock(refusing)).unwrap_err();
     assert_eq!(
         error,
@@ -415,7 +421,7 @@ async fn a_pending_device_cannot_unlock() {
     assert!(again.pending);
     assert!(!sync(|| phone.device.refresh()).unwrap().active);
     assert!(matches!(
-        sync(|| phone.device.unlock(Arc::clone(&phone.agreement))),
+        sync(|| phone.device.unlock(Arc::clone(&phone.identity))),
         Err(MobileError::Invalid {
             reason: InvalidReason::NotApproved
         })
@@ -534,7 +540,7 @@ async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
     let enrollment = sync(|| phone.device.join(org.to_string(), genesis)).unwrap();
     assert!(enrollment.pending && !enrollment.active);
     approve(&alice, &mut log, &phone);
-    sync(|| phone.device.unlock(Arc::clone(&phone.agreement))).unwrap();
+    sync(|| phone.device.unlock(Arc::clone(&phone.identity))).unwrap();
     let store = phone.device.stores()[0].id.clone();
     let value = sync(|| phone.device.reveal(store, "example".into())).unwrap();
     assert!(value.starts_with("hunter2"));
@@ -588,7 +594,7 @@ async fn passkey_laptop(harness: &Harness, authenticator: &mut Authenticator) ->
 async fn a_rolled_back_index_is_refused_after_unlocking() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let sql = w
         .harness
         .state
@@ -603,7 +609,7 @@ async fn a_rolled_back_index_is_refused_after_unlocking() {
     assert!(matches!(error, MobileError::Verification { .. }), "{error}");
     // The pin survives in the state, so a restored device refuses it too.
     let restored = Device::restore(phone.state(), Arc::clone(&w.phone.signer), vec![]).unwrap();
-    let error = sync(|| restored.unlock(Arc::clone(&w.phone.agreement))).unwrap_err();
+    let error = sync(|| restored.unlock(Arc::clone(&w.phone.identity))).unwrap_err();
     assert!(matches!(error, MobileError::Verification { .. }), "{error}");
 }
 
@@ -611,7 +617,7 @@ async fn a_rolled_back_index_is_refused_after_unlocking() {
 async fn a_replaced_lookup_object_is_refused() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let sql = w
         .harness
         .state
@@ -631,7 +637,7 @@ async fn a_replaced_lookup_object_is_refused() {
 async fn a_swapped_object_is_refused() {
     let w = world().await;
     let phone = &w.phone.device;
-    let stores = sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let stores = sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(stores.len(), 1);
     let ids: Vec<(String,)> = sqlx::query_as(
         w.harness
@@ -681,7 +687,7 @@ async fn a_swapped_object_is_refused() {
 async fn a_revoked_device_loses_its_stores() {
     let mut w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let id: Id = phone.device_id().parse().unwrap();
     sync(|| {
         w.alice
@@ -756,7 +762,7 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
     set_offline_reads(&mut w, true);
     let phone = &w.phone.device;
     let store = w.store.to_string();
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(store.clone(), "example".into())).unwrap();
     sync(|| phone.totp(store.clone(), "example".into())).unwrap();
     sync(|| phone.reveal(store.clone(), "login".into())).unwrap();
@@ -764,7 +770,7 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
     assert!(!phone.state().contains("hunter2"));
 
     let away = without_network(phone, &w.phone.signer);
-    let stores = sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let stores = sync(|| away.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert!(away.offline());
     assert_eq!(stores.len(), 1);
     assert_eq!(stores[0].label, "Work");
@@ -789,7 +795,7 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
     assert_eq!(audited(&w, "object.read.offline"), 0);
 
     let back = with_server(&away, &w.phone.signer, &w.harness.url);
-    sync(|| back.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| back.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert!(!back.offline());
     assert_eq!(journal_len(&back), 0);
     assert_eq!(audited(&w, "object.read.offline"), 3);
@@ -799,12 +805,12 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
 async fn nothing_is_kept_while_offline_reads_are_not_allowed() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     assert_eq!(records(phone), 0);
     let away = without_network(phone, &w.phone.signer);
     assert!(matches!(
-        sync(|| away.unlock(Arc::clone(&w.phone.agreement))),
+        sync(|| away.unlock(Arc::clone(&w.phone.identity))),
         Err(MobileError::Network { .. })
     ));
     assert!(!away.unlocked());
@@ -815,14 +821,14 @@ async fn the_copy_is_deleted_once_the_log_disallows_offline_reads() {
     let mut w = world().await;
     set_offline_reads(&mut w, true);
     let phone = Arc::clone(&w.phone.device);
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     assert_eq!(records(&phone), 1);
     set_offline_reads(&mut w, false);
     sync(|| phone.refresh()).unwrap();
     assert_eq!(records(&phone), 0);
     let away = without_network(&phone, &w.phone.signer);
-    assert!(sync(|| away.unlock(Arc::clone(&w.phone.agreement))).is_err());
+    assert!(sync(|| away.unlock(Arc::clone(&w.phone.identity))).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -830,10 +836,10 @@ async fn another_identity_cannot_open_the_copy() {
     let mut w = world().await;
     set_offline_reads(&mut w, true);
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     let away = without_network(phone, &w.phone.signer);
-    let stranger = software_agreement(generate_secret()).unwrap();
+    let stranger = stranger();
     assert!(sync(|| away.unlock(stranger)).is_err());
     assert!(!away.unlocked());
 }
@@ -843,10 +849,10 @@ async fn signing_out_reports_and_deletes_the_copy() {
     let mut w = world().await;
     set_offline_reads(&mut w, true);
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     let away = without_network(phone, &w.phone.signer);
-    sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| away.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| away.reveal(w.store.to_string(), "example".into())).unwrap();
     let back = with_server(&away, &w.phone.signer, &w.harness.url);
     sync(|| back.sign_out()).unwrap();
@@ -867,7 +873,7 @@ impl DomainVerifier for Statements {
 async fn an_app_matches_hosts_whose_statement_file_names_it() {
     let w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let request = app("com.example.webmail", &"00".repeat(32));
 
     let unverified = sync(|| phone.query(request.clone(), None)).unwrap();
@@ -971,7 +977,7 @@ async fn the_phone_enforces_the_organization_and_device_layers() {
     set_policy(&mut w, "clipboard_allowed", serde_json::json!(false));
     set_policy(&mut w, "clipboard_clear_seconds", serde_json::json!(20));
     let phone = Arc::clone(&w.phone.device);
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let view = phone.policy();
     assert!(!view.clipboard_allowed);
     assert_eq!(view.clipboard_clear_seconds, Some(20));
@@ -1037,7 +1043,7 @@ async fn the_stores_lock_once_the_unlock_period_ends() {
     phone.use_clock(Arc::new(move || {
         ticks.load(std::sync::atomic::Ordering::SeqCst)
     }));
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(phone.policy().unlock_max_seconds, Some(60));
     now.fetch_add(59_000, std::sync::atomic::Ordering::SeqCst);
     assert!(phone.unlocked());
@@ -1060,7 +1066,7 @@ async fn a_device_layer_without_offline_reads_keeps_no_copy() {
         key: "offline_reads".into(),
         value: PolicyValue::Flag { value: false },
     }]);
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     assert_eq!(records(&phone), 0);
     assert!(!sync(|| phone.refresh()).unwrap().offline_reads);
@@ -1070,7 +1076,7 @@ async fn a_device_layer_without_offline_reads_keeps_no_copy() {
 async fn an_outdated_phone_is_told_which_release_the_organization_requires() {
     let mut w = world().await;
     let phone = Arc::clone(&w.phone.device);
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     set_policy(&mut w, "min_client_version", serde_json::json!("9999.1.1"));
     sync(|| phone.refresh()).unwrap();
     assert!(phone.policy().outdated);
@@ -1085,7 +1091,7 @@ async fn an_outdated_phone_is_told_which_release_the_organization_requires() {
         )
     );
     phone.lock();
-    let refused = denied(sync(|| phone.unlock(Arc::clone(&w.phone.agreement))));
+    let refused = denied(sync(|| phone.unlock(Arc::clone(&w.phone.identity))));
     assert_eq!(refused.key, "min_client_version");
 }
 
@@ -1182,7 +1188,7 @@ async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
     .unwrap();
     let genesis = log.genesis_hash().to_string();
 
-    let attested = phone(&harness);
+    let attested = classic_phone(&harness);
     sync(|| attested.device.connect(None)).unwrap();
     sign_in(&harness, &attested, "alice").await;
     let refused = denied(sync(|| {
@@ -1235,7 +1241,7 @@ async fn set_up_again(w: &World) -> Phone {
         w.harness.url.clone(),
         "phone".into(),
         Arc::clone(&w.phone.signer),
-        w.phone.agreement.public_key(),
+        Arc::clone(&w.phone.identity),
         vec![],
     )
     .unwrap();
@@ -1243,6 +1249,8 @@ async fn set_up_again(w: &World) -> Phone {
         device,
         signer: Arc::clone(&w.phone.signer),
         agreement: Arc::clone(&w.phone.agreement),
+        mlkem_seed: w.phone.mlkem_seed.clone(),
+        identity: Arc::clone(&w.phone.identity),
     };
     sync(|| phone.device.connect(None)).unwrap();
     sign_in(&w.harness, &phone, "alice").await;
@@ -1258,7 +1266,7 @@ async fn a_phone_set_up_again_with_its_keys_resumes_its_device() {
     let enrollment = sync(|| again.device.join(w.org.to_string(), genesis)).unwrap();
     assert!(enrollment.active && !enrollment.pending);
     assert_eq!(again.device.device_id(), w.phone.device.device_id());
-    sync(|| again.device.unlock(Arc::clone(&again.agreement))).unwrap();
+    sync(|| again.device.unlock(Arc::clone(&again.identity))).unwrap();
     let secret = sync(|| again.device.reveal(w.store.to_string(), "example".into())).unwrap();
     assert!(secret.starts_with("hunter2"), "{secret}");
 }
@@ -1348,7 +1356,7 @@ async fn a_phone_writes_renames_and_removes_secrets_another_device_reads() {
     let w = world().await;
     let phone = &w.phone.device;
     let store = w.store.to_string();
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let before = sync(|| {
         let ring = w
             .alice
@@ -1439,7 +1447,7 @@ async fn a_write_is_refused_when_another_device_changed_its_entry_and_retried_ot
     let w = world().await;
     let phone = &w.phone.device;
     let store = w.store.to_string();
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
 
     // Alice changes "example" after the phone fetched the index, so the
     // phone's edit of it would overwrite hers.
@@ -1539,7 +1547,7 @@ async fn a_reader_cannot_write_and_a_writer_can() {
     let mut w = world().await;
     let reader = bobs_phone(&mut w, StoreRoleChange::Reader).await;
     let store = w.store.to_string();
-    sync(|| reader.device.unlock(Arc::clone(&reader.agreement))).unwrap();
+    sync(|| reader.device.unlock(Arc::clone(&reader.identity))).unwrap();
     assert!(
         sync(|| reader.device.reveal(store.clone(), "example".into()))
             .unwrap()
@@ -1598,7 +1606,7 @@ async fn a_reader_cannot_write_and_a_writer_can() {
 async fn a_revoked_device_cannot_write() {
     let mut w = world().await;
     let phone = &w.phone.device;
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let id: Id = phone.device_id().parse().unwrap();
     sync(|| {
         w.alice
@@ -1620,7 +1628,7 @@ async fn a_secret_saved_from_autofill_is_found_again_by_query() {
     let w = world().await;
     let phone = &w.phone.device;
     let store = w.store.to_string();
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let chat = app("com.example.chat", CERT);
     assert!(
         sync(|| phone.query(chat.clone(), None))
@@ -1668,7 +1676,7 @@ async fn writes_keep_the_offline_copy_current_and_need_the_server() {
     set_offline_reads(&mut w, true);
     let phone = &w.phone.device;
     let store = w.store.to_string();
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     sync(|| phone.reveal(store.clone(), "example".into())).unwrap();
     sync(|| phone.reveal(store.clone(), "login".into())).unwrap();
     sync(|| phone.reveal(store.clone(), "mail".into())).unwrap();
@@ -1691,7 +1699,7 @@ async fn writes_keep_the_offline_copy_current_and_need_the_server() {
     assert!(!phone.state().contains("hunter3"));
 
     let away = without_network(phone, &w.phone.signer);
-    let stores = sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let stores = sync(|| away.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(stores[0].secrets, ["bank", "example"]);
     assert!(
         sync(|| away.reveal(store.clone(), "example".into()))
@@ -1708,7 +1716,7 @@ async fn writes_keep_the_offline_copy_current_and_need_the_server() {
 
     // The reads of written values are reported like any other.
     let back = with_server(&away, &w.phone.signer, &w.harness.url);
-    sync(|| back.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| back.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(journal_len(&back), 0);
     assert_eq!(audited(&w, "object.read.offline"), 2);
 }
@@ -1739,12 +1747,12 @@ async fn stores_say_whether_a_write_is_accepted() {
     let mut w = world().await;
     set_offline_reads(&mut w, true);
     let phone = Arc::clone(&w.phone.device);
-    let views = sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let views = sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert!(views[0].writable);
     assert_eq!(writable_agrees(&phone, "writer"), [("Work".into(), true)]);
 
     let reader = bobs_phone(&mut w, StoreRoleChange::Reader).await;
-    let views = sync(|| reader.device.unlock(Arc::clone(&reader.agreement))).unwrap();
+    let views = sync(|| reader.device.unlock(Arc::clone(&reader.identity))).unwrap();
     assert!(!views[0].writable);
     assert_eq!(
         writable_agrees(&reader.device, "reader"),
@@ -1787,7 +1795,7 @@ async fn stores_say_whether_a_write_is_accepted() {
     // The offline copy takes no writes.
     sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
     let away = without_network(&phone, &w.phone.signer);
-    let views = sync(|| away.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    let views = sync(|| away.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert!(away.offline());
     assert!(!views[0].writable);
     assert_eq!(writable_agrees(&away, "offline"), [("Work".into(), false)]);

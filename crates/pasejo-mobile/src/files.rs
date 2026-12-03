@@ -19,7 +19,8 @@ use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
-    ParsedRecipient, RecipientError, encryption_recipients, mixed_protection, parse_recipient,
+    ParsedRecipient, Protection, RecipientError, encryption_recipients, mixed_protection,
+    parse_recipient, protection,
 };
 use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore};
 use zeroize::Zeroizing;
@@ -30,7 +31,7 @@ use crate::fill::{
     self, DomainVerifier, FillCredential, FillRequest, HotpFill, QueryResult, Source,
 };
 use crate::google::{self, CsvExport, CsvImportOutcome, CsvImportPreview};
-use crate::keys::{AgreementIdentity, KeyAgreement, Shared, recipient};
+use crate::keys::{DecryptionIdentity, Shared};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 
 /// An entry both the file and this device changed differently since the
@@ -90,7 +91,7 @@ impl OpenFile {
             label: self.label.clone(),
             secrets: self.store.secrets.keys().cloned().collect(),
             otp: self.store.otp.keys().cloned().collect(),
-            writable: unwritable(&self.store).is_none(),
+            writable: unwritable(&self.store, &self.device).is_none(),
         }
     }
 
@@ -100,7 +101,7 @@ impl OpenFile {
     /// edits go through [`Self::edit`] alone, since removing the
     /// unsupported recipient is what makes the store writable again.
     fn edit_entries(&mut self) -> Result<&mut PasswordStore, MobileError> {
-        if unwritable(&self.store).is_some() {
+        if unwritable(&self.store, &self.device).is_some() {
             return Err(FileRefusal::ReadOnly.into());
         }
         self.edit()
@@ -308,9 +309,8 @@ fn file<'a>(
     files.get_mut(id).ok_or(MobileError::NotFound)
 }
 
-fn decrypt(bytes: &[u8], identity: Arc<dyn KeyAgreement>) -> Result<PasswordStore, MobileError> {
-    let identity = Arc::new(AgreementIdentity::new(identity)?);
-    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Shared(Arc::clone(&identity)))];
+fn decrypt(bytes: &[u8], identity: &Arc<DecryptionIdentity>) -> Result<PasswordStore, MobileError> {
+    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Shared(Arc::clone(identity)))];
     pasejo_store::decrypt_store(bytes, &identities).map_err(|error| {
         identity.take_failure().unwrap_or_else(|| match error {
             pasejo_store::Error::Decrypt(age::DecryptError::NoMatchingKeys) => {
@@ -399,15 +399,24 @@ fn object_in(store: &PasswordStore, kind: Kind, name: &str) -> Option<ObjectPlai
     }
 }
 
-/// The first recipient of `store` this device cannot encrypt to.
-fn unwritable(store: &PasswordStore) -> Option<String> {
+/// The first recipient of `store` this device, whose own recipient is
+/// `device`, cannot encrypt to.
+fn unwritable(store: &PasswordStore, device: &str) -> Option<String> {
     match encryption_recipients(&store.recipients) {
         Ok(_) => None,
         Err(RecipientError::Unsupported(unsupported)) => Some(unsupported.public_key),
         Err(RecipientError::Invalid { public_key }) => Some(public_key),
-        // This device's own key is classic, so a post-quantum recipient is
-        // the one it cannot encrypt to alongside it.
-        Err(RecipientError::MixedProtection { post_quantum, .. }) => Some(post_quantum),
+        // age refuses to combine post-quantum and classic keys, so the
+        // recipient of the other kind than the device's own is the one it
+        // cannot encrypt to alongside it.
+        Err(RecipientError::MixedProtection {
+            post_quantum,
+            classic,
+        }) => Some(if protection(device) == Some(Protection::PostQuantum) {
+            classic
+        } else {
+            post_quantum
+        }),
     }
 }
 
@@ -440,7 +449,7 @@ impl FileStores {
     pub(crate) fn entries_writable(&self, id: &str) -> Result<(), MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, id)?;
-        if unwritable(&opened.store).is_some() {
+        if unwritable(&opened.store, &opened.device).is_some() {
             return Err(FileRefusal::ReadOnly.into());
         }
         if opened.pending.is_some() {
@@ -572,11 +581,11 @@ impl FileStores {
         id: String,
         label: String,
         bytes: Vec<u8>,
-        identity: Arc<dyn KeyAgreement>,
+        identity: Arc<DecryptionIdentity>,
     ) -> Result<StoreView, MobileError> {
         self.require_allowed()?;
-        let device = recipient(identity.public_key())?;
-        let store = decrypt(&bytes, identity)?;
+        let device = identity.recipient();
+        let store = decrypt(&bytes, &identity)?;
         Ok(self.keep(id, label, bytes, store, device))
     }
 
@@ -587,16 +596,16 @@ impl FileStores {
     ///
     /// # Errors
     ///
-    /// Fails when the device's public key is not an X25519 key.
+    /// Fails when the device's recipient does not parse.
     pub fn create(
         &self,
         id: String,
         label: String,
         device_name: String,
-        identity: Arc<dyn KeyAgreement>,
+        identity: Arc<DecryptionIdentity>,
     ) -> Result<Vec<u8>, MobileError> {
         self.require_allowed()?;
-        let device = recipient(identity.public_key())?;
+        let device = identity.recipient();
         let mut store = PasswordStore::default();
         store.recipients.push(pasejo_store::Recipient {
             name: device_name,
@@ -753,7 +762,8 @@ impl FileStores {
     /// Fails while locked and for an unknown store.
     pub fn unwritable(&self, id: String) -> Result<Option<String>, MobileError> {
         let mut files = self.lock_files();
-        Ok(unwritable(&file(&mut files, &id)?.store))
+        let opened = file(&mut files, &id)?;
+        Ok(unwritable(&opened.store, &opened.device))
     }
 
     /// Whether store `id` holds edits that are not written.
@@ -796,11 +806,11 @@ impl FileStores {
         label: String,
         base: Vec<u8>,
         written: Vec<u8>,
-        identity: Arc<dyn KeyAgreement>,
+        identity: Arc<DecryptionIdentity>,
     ) -> Result<StoreView, MobileError> {
-        let device = recipient(identity.public_key())?;
-        let base_store = decrypt(&base, Arc::clone(&identity))?;
-        let store = decrypt(&written, identity)?;
+        let device = identity.recipient();
+        let base_store = decrypt(&base, &identity)?;
+        let store = decrypt(&written, &identity)?;
         let opened = OpenFile {
             label,
             base_bytes: base,
@@ -829,12 +839,12 @@ impl FileStores {
         &self,
         id: String,
         current: Vec<u8>,
-        identity: Arc<dyn KeyAgreement>,
+        identity: Arc<DecryptionIdentity>,
     ) -> Result<StoreView, MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         if !opened.edited && opened.pending.is_none() && opened.base_bytes != current {
-            let store = decrypt(&current, identity)?;
+            let store = decrypt(&current, &identity)?;
             opened.base_bytes = current;
             opened.base = store.clone();
             opened.store = store;
@@ -1004,7 +1014,7 @@ impl FileStores {
         &self,
         id: String,
         current: Vec<u8>,
-        identity: Option<Arc<dyn KeyAgreement>>,
+        identity: Option<Arc<DecryptionIdentity>>,
     ) -> Result<SaveOutcome, MobileError> {
         self.require_allowed()?;
         let mut files = self.lock_files();
@@ -1019,7 +1029,7 @@ impl FileStores {
             let Some(identity) = identity else {
                 return Ok(SaveOutcome::NeedsIdentity);
             };
-            let theirs = decrypt(&current, identity)?;
+            let theirs = decrypt(&current, &identity)?;
             match merge_stores(&opened.base, &opened.store, &theirs) {
                 Ok(merged) => {
                     // A held code belongs to the counter below the edits'.
@@ -1253,15 +1263,26 @@ mod tests {
     use super::*;
     use crate::fill::FillRequest;
     use crate::keys::{generate_secret, software_agreement};
+    use crate::xwing::software_xwing;
 
     struct Phone {
-        key: Arc<dyn KeyAgreement>,
+        key: Arc<DecryptionIdentity>,
         recipient: String,
     }
 
+    /// A phone enrolled before post-quantum keys, with a classic X25519
+    /// identity.
     fn phone() -> Phone {
-        let key = software_agreement(generate_secret()).unwrap();
-        let recipient = recipient(key.public_key()).unwrap();
+        let key =
+            DecryptionIdentity::classic(software_agreement(generate_secret()).unwrap()).unwrap();
+        let recipient = key.recipient();
+        Phone { key, recipient }
+    }
+
+    fn post_quantum_phone() -> Phone {
+        let key =
+            DecryptionIdentity::post_quantum(software_xwing(generate_secret()).unwrap()).unwrap();
+        let recipient = key.recipient();
         Phone { key, recipient }
     }
 
@@ -1291,7 +1312,7 @@ mod tests {
     }
 
     fn decrypted(phone: &Phone, bytes: &[u8]) -> PasswordStore {
-        decrypt(bytes, Arc::clone(&phone.key)).unwrap()
+        decrypt(bytes, &phone.key).unwrap()
     }
 
     fn opened(phone: &Phone, store: &PasswordStore) -> (Arc<FileStores>, Vec<u8>) {
@@ -1327,6 +1348,34 @@ mod tests {
             files.reveal("f".into(), "bank".into()),
             Err(MobileError::NotFound)
         );
+    }
+
+    #[test]
+    fn a_post_quantum_phone_creates_a_post_quantum_store() {
+        let phone = post_quantum_phone();
+        let files = FileStores::new();
+        let bytes = files
+            .create(
+                "f".into(),
+                "personal".into(),
+                "phone".into(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        assert_eq!(
+            decrypted(&phone, &bytes).recipients[0].public_key,
+            phone.recipient
+        );
+        let other = age::pq::Identity::generate().to_public().to_string();
+        files
+            .add_recipient("f".into(), "laptop".into(), other)
+            .unwrap();
+        let (_, classic) = laptop();
+        assert_eq!(
+            files.add_recipient("f".into(), "old laptop".into(), classic),
+            Err(FileRefusal::RecipientUnsupported.into())
+        );
+        assert_eq!(files.unwritable("f".into()).unwrap(), None);
     }
 
     #[test]

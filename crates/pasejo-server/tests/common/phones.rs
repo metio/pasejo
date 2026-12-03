@@ -15,7 +15,8 @@ use pasejo_client::session::Poll;
 use pasejo_client::transport::Clock;
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_mobile::{
-    Device, DeviceSigner, KeyAgreement, generate_secret, software_agreement, software_signer,
+    DecryptionIdentity, Device, DeviceSigner, KeyAgreement, generate_mlkem_seed, generate_secret,
+    software_agreement, software_signer, split_xwing,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::device::DeviceKind;
@@ -85,20 +86,60 @@ pub async fn laptop(harness: &Harness, subject: &str) -> Laptop {
     Laptop { client, identity }
 }
 
+/// A phone whose age identity is a split X-Wing key, as the Android app
+/// keeps it: the X25519 half behind `agreement` (the key store), the
+/// ML-KEM-768 half from `mlkem_seed` (sealed by the app).
 pub struct Phone {
     pub device: Arc<Device>,
     pub signer: Arc<dyn DeviceSigner>,
     pub agreement: Arc<dyn KeyAgreement>,
+    pub mlkem_seed: Vec<u8>,
+    pub identity: Arc<DecryptionIdentity>,
+}
+
+/// The identity of an X25519 key store half and an ML-KEM-768 seed.
+pub fn split_identity(
+    agreement: Arc<dyn KeyAgreement>,
+    mlkem_seed: Vec<u8>,
+) -> Arc<DecryptionIdentity> {
+    DecryptionIdentity::post_quantum(split_xwing(agreement, mlkem_seed).unwrap()).unwrap()
+}
+
+/// An identity of nobody's device.
+pub fn stranger() -> Arc<DecryptionIdentity> {
+    split_identity(
+        software_agreement(generate_secret()).unwrap(),
+        generate_mlkem_seed(),
+    )
 }
 
 pub fn phone(harness: &Harness) -> Phone {
-    let signer = software_signer(generate_secret()).unwrap();
     let agreement = software_agreement(generate_secret()).unwrap();
+    let mlkem_seed = generate_mlkem_seed();
+    let identity = split_identity(Arc::clone(&agreement), mlkem_seed.clone());
+    phone_with(harness, agreement, mlkem_seed, identity)
+}
+
+/// A phone enrolled with a classic X25519 identity, as phones were before
+/// post-quantum keys; key attestation covers only such recipients.
+pub fn classic_phone(harness: &Harness) -> Phone {
+    let agreement = software_agreement(generate_secret()).unwrap();
+    let identity = DecryptionIdentity::classic(Arc::clone(&agreement)).unwrap();
+    phone_with(harness, agreement, Vec::new(), identity)
+}
+
+fn phone_with(
+    harness: &Harness,
+    agreement: Arc<dyn KeyAgreement>,
+    mlkem_seed: Vec<u8>,
+    identity: Arc<DecryptionIdentity>,
+) -> Phone {
+    let signer = software_signer(generate_secret()).unwrap();
     let device = Device::create(
         harness.url.clone(),
         "phone".into(),
         Arc::clone(&signer),
-        agreement.public_key(),
+        Arc::clone(&identity),
         vec![],
     )
     .unwrap();
@@ -106,6 +147,8 @@ pub fn phone(harness: &Harness) -> Phone {
         device,
         signer,
         agreement,
+        mlkem_seed,
+        identity,
     }
 }
 

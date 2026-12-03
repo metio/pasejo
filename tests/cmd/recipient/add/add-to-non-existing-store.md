@@ -2,7 +2,7 @@
 $ pasejo store add --path store --name something
 Store 'something' added at '[CWD]/store'
 
-$ pasejo recipient add --file public-key --store non-existing
+$ pasejo recipient add --allow-classic --file public-key --store non-existing
 ? 2
 error: invalid value 'non-existing' for '--store <STORE>': Store with name 'non-existing' does not exist in configuration
 

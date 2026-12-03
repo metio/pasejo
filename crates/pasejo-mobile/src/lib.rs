@@ -5,8 +5,9 @@
 //!
 //! Every check the CLI makes on what a server returns runs here as the same
 //! code, through `pasejo-client`. The apps hold the device keys in their
-//! platform's key store and implement [`DeviceSigner`] and [`KeyAgreement`]
-//! over them; they keep the [`Device`] state encrypted at rest and contain no
+//! platform's key store and implement [`DeviceSigner`] and
+//! [`KeyEncapsulation`] (or [`KeyAgreement`] for its X25519 half) over them;
+//! they keep the [`Device`] state encrypted at rest and contain no
 //! protocol logic.
 
 mod attestation;
@@ -23,6 +24,7 @@ mod offline;
 mod otp;
 mod policy;
 mod transfer;
+mod xwing;
 
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
@@ -43,8 +45,8 @@ pub use google::{
     CsvExport, CsvImportOutcome, CsvImportPreview, LeftOutEntry, LeftOutReason, RenamedEntry,
 };
 pub use keys::{
-    AgreementIdentity, DeviceSigner, KeyAgreement, SignerAdapter, generate_secret, recipient,
-    software_agreement, software_signer,
+    AgreementIdentity, DecryptionIdentity, DeviceSigner, KeyAgreement, SignerAdapter,
+    generate_secret, recipient, software_agreement, software_signer,
 };
 pub use links::{verify_app_domain, verify_statements_at};
 pub use otp::TotpCode;
@@ -54,6 +56,9 @@ pub use policy::{
 pub use transfer::{
     PendingMove, StoreReader, StoreRef, TransferEntry, TransferMode, TransferOutcome,
     TransferReaders, TransferRequest,
+};
+pub use xwing::{
+    KeyEncapsulation, XWingIdentity, generate_mlkem_seed, pq_recipient, software_xwing, split_xwing,
 };
 
 uniffi::setup_scaffolding!();

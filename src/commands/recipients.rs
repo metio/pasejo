@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use pasejo_store::recipient::mixed_protection;
 
 use crate::cli::atomic_write;
 use crate::cli::i18n;
@@ -18,7 +19,7 @@ use crate::models::configuration::{
 };
 use crate::models::password_store::Recipient;
 use crate::recipients;
-use crate::recipients::public_key;
+use crate::recipients::{protection, public_key};
 
 pub fn dispatch(
     command: &RecipientCommands,
@@ -44,6 +45,7 @@ pub fn dispatch(
                 &public_key::get(&args.keys, download_timeout)?,
                 args.name.as_ref(),
                 args.replace,
+                args.allow_classic,
                 offline,
             )
         }
@@ -73,12 +75,19 @@ pub fn dispatch(
 /// post-quantum keys. The store is written only when one of the configured
 /// identities opens the new file, so a replacement cannot lock its user
 /// out.
+///
+/// A store without classic recipients takes a classic one only with
+/// `allow_classic`, because whoever breaks a classic key with a quantum
+/// computer could decrypt the store. Mixing classic recipients into a
+/// post-quantum store stays refused regardless, since age refuses to
+/// encrypt to both.
 fn add(
     configuration: &Configuration,
     store_name: Option<&String>,
     public_keys: &[(String, String)],
     name: Option<&String>,
     replace: bool,
+    allow_classic: bool,
     offline: bool,
 ) -> Result<()> {
     let OpenStore {
@@ -88,6 +97,7 @@ fn add(
         mut store,
         ..
     } = open_or_create_store(configuration, store_name, offline)?;
+    let was_classic = protection::first_classic(&store.recipients).is_some();
 
     for public_key in public_keys {
         if let Some(recipient) = store
@@ -121,6 +131,16 @@ fn add(
         vec![]
     };
 
+    if let Some(classic) = protection::first_classic(&store.recipients)
+        && !allow_classic
+        && !was_classic
+        && mixed_protection(store.recipients.iter().map(|r| r.public_key.as_str())).is_none()
+    {
+        anyhow::bail!(i18n::error_classic_recipient_needs_allow_classic(
+            &protection::label(classic)
+        ));
+    }
+
     if replace {
         let encrypted =
             encrypt_store_to_bytes(&store).context(i18n::error_cannot_encrypt_store())?;
@@ -140,6 +160,9 @@ fn add(
     }
     for public_key in public_keys {
         i18n::recipient_added(&public_key.0);
+    }
+    if !allow_classic {
+        protection::warn_if_classic(&registration.name, &store.recipients);
     }
 
     if configuration.identities.is_empty() && registration.identities.is_empty() {

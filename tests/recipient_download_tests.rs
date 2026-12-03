@@ -143,7 +143,7 @@ fn add_recipient(
     base: &str,
 ) -> assert_cmd::assert::Assert {
     pasejo(config)
-        .args(["recipient", "add", flag, "tester"])
+        .args(["recipient", "add", "--allow-classic", flag, "tester"])
         .env(host_env, base)
         .assert()
 }
@@ -309,7 +309,13 @@ fn recipient_add_404_message_is_localized() {
 
     // Override the helper's pinned `en` locale to drive the German bundle.
     pasejo(&config)
-        .args(["recipient", "add", "--codeberg", "tester"])
+        .args([
+            "recipient",
+            "add",
+            "--allow-classic",
+            "--codeberg",
+            "tester",
+        ])
         .env("CODEBERG_HOST", &base)
         .env("LANG", "de")
         .env("LC_ALL", "de")
@@ -329,7 +335,7 @@ fn recipient_add_unsupported_key_warning_is_localized() {
     let (_temp, config) = setup_store();
 
     pasejo(&config)
-        .args(["recipient", "add", "--github", "tester"])
+        .args(["recipient", "add", "--allow-classic", "--github", "tester"])
         .env("GITHUB_HOST", &base)
         .env("LANG", "de")
         .env("LC_ALL", "de")

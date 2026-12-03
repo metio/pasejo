@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pasejo_mobile::{
-    FileRefusal, FileStores, KeyAgreement, MobileError, SaveOutcome, generate_secret, recipient,
-    software_agreement,
+    DecryptionIdentity, FileRefusal, FileStores, MobileError, SaveOutcome, generate_secret,
+    software_xwing,
 };
 use pasejo_store::recipient::encryption_recipients;
 use pasejo_store::{
@@ -93,23 +93,26 @@ const fn refused(refusal: FileRefusal) -> Result<(), MobileError> {
 struct Replay {
     trace: String,
     files: Arc<FileStores>,
-    phone: Arc<dyn KeyAgreement>,
+    phone: Arc<DecryptionIdentity>,
     recipients: Vec<Recipient>,
     /// Every store is encrypted to this identity too, so the replay can read
     /// the bytes the core writes.
-    reader: age::x25519::Identity,
+    reader: age::pq::Identity,
     /// The bytes of every file version, by the model's `ver`.
     bytes: HashMap<i64, Vec<u8>>,
 }
 
 impl Replay {
     fn new(trace: String) -> Self {
-        let phone = software_agreement(generate_secret()).expect("a software key");
-        let reader = age::x25519::Identity::generate();
+        let phone = DecryptionIdentity::post_quantum(
+            software_xwing(generate_secret()).expect("a software key"),
+        )
+        .expect("an X-Wing key");
+        let reader = age::pq::Identity::generate();
         let recipients = vec![
             Recipient {
                 name: "phone".into(),
-                public_key: recipient(phone.public_key()).expect("the phone's recipient"),
+                public_key: phone.recipient(),
             },
             Recipient {
                 name: "replay".into(),

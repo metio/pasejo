@@ -26,7 +26,11 @@ impl age::Callbacks for Silent {
     }
 }
 
-/// Parses a post-quantum, X25519, SSH or plugin recipient.
+/// Parses a post-quantum, tagged, X25519, SSH or plugin recipient.
+///
+/// Tagged recipients (`age1tagpq1…`, `age1tag1…`) belong to hardware
+/// plugins such as age-plugin-yubikey 0.6, which name no `age-plugin-tag`
+/// binary to encrypt with, so they are encrypted to natively.
 ///
 /// # Errors
 ///
@@ -34,6 +38,12 @@ impl age::Callbacks for Silent {
 #[allow(deprecated)] // Classic device recipients stay supported.
 pub fn parse(text: &str) -> Result<Box<dyn age::Recipient>> {
     if let Ok(recipient) = text.parse::<age::pq::Recipient>() {
+        return Ok(Box::new(recipient));
+    }
+    if let Ok(recipient) = text.parse::<age::tagpq::Recipient>() {
+        return Ok(Box::new(recipient));
+    }
+    if let Ok(recipient) = text.parse::<age::tag::Recipient>() {
         return Ok(Box::new(recipient));
     }
     if let Ok(recipient) = text.parse::<age::x25519::Recipient>() {
@@ -66,6 +76,14 @@ mod tests {
     fn post_quantum_recipients_parse_without_a_plugin() {
         let identity = age::pq::Identity::generate();
         assert!(parse(&identity.to_public().to_string()).is_ok());
+    }
+
+    #[test]
+    fn tagged_recipients_parse_without_a_plugin() {
+        // The C2SP age specification's example recipient.
+        assert!(
+            parse("age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e").is_ok()
+        );
     }
 
     #[test]
