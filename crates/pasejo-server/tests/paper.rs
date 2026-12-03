@@ -225,7 +225,7 @@ async fn a_paper_device_approves_a_new_device_after_the_others_are_lost() {
 #[tokio::test]
 async fn a_paper_device_signs_in_on_a_passkey_only_server() {
     let harness = Harness::start_with(passkeys::options()).await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let alice = Member::new(harness.passkey_client(&mut authenticator, "Alice").await);
     let org = harness.org(&alice, Settings::default()).await;
     let paper = add_paper(&alice, org).await;

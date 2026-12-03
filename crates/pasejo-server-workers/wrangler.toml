@@ -11,7 +11,12 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-11-01"
 
 [build]
-command = "worker-build --release"
+command = "sh dev/assets.sh && worker-build --release"
+
+# The console's static files under /console/, laid out by dev/assets.sh:
+# the stylesheet and module of the sign-in pages the Worker renders.
+[assets]
+directory = "build/assets"
 
 [[durable_objects.bindings]]
 name = "ORGANIZATIONS"
@@ -60,10 +65,17 @@ crons = ["23 * * * *"]
 name = "pasejo-staging"
 routes = [{ pattern = "staging.pasejo.org", custom_domain = true }]
 
+[env.staging.assets]
+directory = "build/assets"
+
 [env.staging.vars]
 CHECKPOINT_INTERVAL_SECONDS = "3600"
 AUDIT_RETENTION_DAYS = "30"
 TURNSTILE_HOSTNAME = "staging.pasejo.org"
+# The relying party of passkeys and the origins of the pages that run
+# their ceremonies, separated by commas.
+PASSKEY_RP_ID = "staging.pasejo.org"
+PASSKEY_ORIGINS = "https://staging.pasejo.org"
 
 [[env.staging.durable_objects.bindings]]
 name = "ORGANIZATIONS"

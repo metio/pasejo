@@ -122,6 +122,12 @@ impl RelyingParty {
         Ok(self)
     }
 
+    /// The origins whose pages may run the relying party's ceremonies.
+    #[must_use]
+    pub fn origins(&self) -> &[String] {
+        &self.origins
+    }
+
     #[must_use]
     pub fn id(&self) -> &str {
         match &self.id {
@@ -420,6 +426,70 @@ pub fn finish_assertion(
     }
 }
 
+/// The JSON the passkey page's module exchanges with the server.
+pub mod page {
+    use serde::Serialize;
+    use serde_json::Value;
+
+    /// Options for `navigator.credentials` and the sealed ceremony that
+    /// verifies their answer.
+    #[derive(Debug, Serialize)]
+    pub struct Options {
+        pub options: Value,
+        pub token: String,
+    }
+
+    /// Where a page continues after a ceremony.
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum Step {
+        /// Shows the device grant's decision.
+        Approve {
+            name: String,
+            label: String,
+            fingerprint: String,
+            approval: String,
+        },
+        /// Navigates to `location`.
+        Redirect { location: String },
+        /// Shows the account: its name, passkeys and unspent recovery codes.
+        Account(AccountView),
+        /// Registers a new passkey before anything else, after a recovery
+        /// code signed the account in.
+        NewPasskey(Box<OptionsView>),
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    pub struct OptionsView {
+        pub options: Value,
+        pub token: String,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    pub struct AccountView {
+        pub name: String,
+        pub passkeys: Vec<PasskeyView>,
+        pub recovery_codes_left: u64,
+    }
+
+    #[derive(Debug, Serialize, PartialEq, Eq)]
+    pub struct PasskeyView {
+        pub label: String,
+        pub created: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_used: Option<u64>,
+    }
+
+    /// The answer to a finished ceremony.
+    #[derive(Debug, Serialize)]
+    pub struct Finished {
+        /// The recovery codes, shown once, after a sign-up or a replacement.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub recovery_codes: Option<Vec<String>>,
+        pub next: Step,
+    }
+}
+
 /// What a sealed token is for. Each purpose keys its MAC differently, so a
 /// token of one purpose never opens as another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +498,11 @@ pub enum Purpose {
     Ceremony,
     /// The account grant a finished ceremony leaves in a cookie.
     Account,
+    /// A browser sign-in the hosted service carries in the page instead of
+    /// a stored flow.
+    Flow,
+    /// A device grant's approval, which the decision page posts back.
+    Approval,
 }
 
 impl Purpose {
@@ -435,6 +510,8 @@ impl Purpose {
         match self {
             Self::Ceremony => b"pasejo-server passkey ceremony v1",
             Self::Account => b"pasejo-server passkey account v1",
+            Self::Flow => b"pasejo-server sign-in flow v1",
+            Self::Approval => b"pasejo-server device approval v1",
         }
     }
 }
@@ -624,6 +701,10 @@ pub mod action {
     pub const SESSION: &str = "account.session";
     /// A session the account ended.
     pub const LOGOUT: &str = "account.logout";
+    /// A device grant the account approved.
+    pub const DEVICE_APPROVE: &str = "account.device.approve";
+    /// A device grant the account denied.
+    pub const DEVICE_DENY: &str = "account.device.deny";
 }
 
 /// An event before the chain gives it its place.

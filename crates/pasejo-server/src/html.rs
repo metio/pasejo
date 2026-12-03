@@ -1,98 +1,62 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Server-rendered pages of the sign-in flows.
+//! Server-rendered pages of the sign-in flows. The markup is the core's,
+//! which the Worker renders too.
 
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use pasejo_server_core::pages::{self, CONSOLE_CSP, HTML, PAGE_HEADERS};
+pub use pasejo_server_core::pages::{PAGE_CSP, escape};
 
-use crate::console::CONSOLE_CSP;
-
-pub const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-
-/// Escapes text for HTML element content and attribute values.
-#[must_use]
-pub fn escape(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(character),
-        }
-    }
-    escaped
-}
-
-/// A complete page. `body` must already be escaped.
+/// A page titled `title` around `body`, which must already be markup.
 #[must_use]
 pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
-    let html = format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{}</title><link rel=\"stylesheet\" href=\"/console/style.css\"></head><body><main class=\"auth\"><h1>{}</h1>{}</main></body></html>",
-        escape(title),
-        escape(title),
-        body
-    );
-    secure((status, html).into_response(), PAGE_CSP)
+    secure((status, pages::page(title, body)).into_response(), PAGE_CSP)
 }
 
-/// Sets the headers every server-rendered page carries, with the content
-/// security policy `csp`.
 fn secure(mut response: Response, csp: &'static str) -> Response {
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(HTML));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(csp),
     );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        "cross-origin-opener-policy",
-        HeaderValue::from_static("same-origin"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for (name, value) in PAGE_HEADERS {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
     response
 }
 
-/// The page of the passkey ceremonies.
-///
-/// It is an empty `main` carrying `attributes`, which the same-origin module
-/// `passkey-main.js` reads and renders into, localized. It runs under the
-/// console's policy, which allows that module and requests to this origin and
-/// nothing else.
+/// The page that runs the passkey module, configured by its `data-`
+/// `attributes`.
 #[must_use]
 pub fn module_page(attributes: &[(&str, String)]) -> Response {
-    let mut data = String::new();
-    for (name, value) in attributes {
-        data.push(' ');
-        data.push_str(name);
-        data.push_str("=\"");
-        data.push_str(&escape(value));
-        data.push('"');
-    }
-    let html = format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>pasejo</title><link rel=\"stylesheet\" href=\"/console/style.css\"><script type=\"module\" src=\"/console/js/passkey-main.js\"></script></head><body><main class=\"auth\" id=\"passkey\"{data}></main></body></html>"
-    );
-    secure((StatusCode::OK, html).into_response(), CONSOLE_CSP)
+    secure(
+        (StatusCode::OK, pages::module_page(attributes)).into_response(),
+        CONSOLE_CSP,
+    )
+}
+
+/// The page that asks for the code a device shows.
+#[must_use]
+pub fn user_code_form() -> Response {
+    secure(
+        (StatusCode::OK, pages::user_code_form()).into_response(),
+        PAGE_CSP,
+    )
 }
 
 /// A short page with one paragraph.
 #[must_use]
 pub fn message(status: StatusCode, title: &str, text: &str) -> Response {
-    page(status, title, &format!("<p>{}</p>", escape(text)))
+    secure(
+        (status, pages::message(title, text)).into_response(),
+        PAGE_CSP,
+    )
 }
 
 #[cfg(test)]

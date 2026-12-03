@@ -25,8 +25,12 @@
 //! session token names, checks that the directory lists the organization
 //! and forwards the request with the resolved actor to the organization's
 //! object. Device sign-in runs at the front over one grant object per user
-//! code and the approving person's account object. Routes the shared
-//! handlers do not serve yet answer `unavailable`.
+//! code and the approving person's account object: the person opens
+//! `/auth/verify`, signs in with a passkey their account object verifies,
+//! and decides the grant (see [`crate::serving::pages`]). The pages' module
+//! and stylesheet are the console's static files, which wrangler serves
+//! from the assets directory before a request reaches the Worker. Routes
+//! the shared handlers do not serve yet answer `unavailable`.
 
 mod abuse;
 mod analytics;
@@ -50,6 +54,8 @@ use pasejo_server_core::error::ApiError;
 use pasejo_server_core::flows::user_code;
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
+use pasejo_server_core::pages;
+use pasejo_server_core::passkeys::RelyingParty;
 use pasejo_server_core::policy::{OperatorTable, require_sign_in_network};
 use serde::Serialize;
 use wasm_bindgen::{JsCast, JsValue};
@@ -64,12 +70,17 @@ use self::sql::{D1, ObjectSql};
 use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::routing::{self, Route};
+use crate::serving::pages::{
+    self as sign_in_pages, DEVICE_DECISION_PATH, Decided, DeviceDecision, GRANT_PENDING_PATH,
+    Hosted, PASSKEY_SIGN_IN_PATH, Pending, PendingQuery, SignInCall, SignedIn, VerifyRequest,
+    decided, decision, device_page, flow_user_code, sign_in_call, verify_request,
+};
 use crate::serving::{
-    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Forwarded, ForwardedRequest,
-    GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ME_PATH, MEMBERSHIPS_PATH,
-    Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant, PersonSession, Redeem,
-    Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address, hosted_server_info,
-    require_body_size, require_listed,
+    ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, Forwarded, ForwardedRequest,
+    GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ME_PATH,
+    MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
+    hosted_server_info, require_body_size, require_listed,
 };
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
 
@@ -81,6 +92,13 @@ const CHECKPOINT_INTERVAL: &str = "CHECKPOINT_INTERVAL_SECONDS";
 
 /// The variable naming how many days audit events are kept.
 const RETENTION_DAYS: &str = "AUDIT_RETENTION_DAYS";
+
+/// The variable naming the relying party passkeys are scoped to.
+const PASSKEY_RP_ID: &str = "PASSKEY_RP_ID";
+
+/// The variable naming the origins whose pages may run passkey ceremonies,
+/// separated by commas.
+const PASSKEY_ORIGINS: &str = "PASSKEY_ORIGINS";
 
 /// The host of the watchdog's requests to objects; a stub's `fetch` needs
 /// an absolute URL, and the object reads only its path.
@@ -101,6 +119,30 @@ fn respond(reply: Reply) -> Result<Response> {
         .with_status(reply.status)
         .with_headers(headers)
         .body(ResponseBody::Body(reply.body)))
+}
+
+/// A rendered page under `csp`, with the headers the self-hosted server
+/// adds to its pages.
+fn html(status: u16, body: String, csp: &str) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("content-type", pages::HTML)?;
+    headers.set("content-security-policy", csp)?;
+    for (name, value) in pages::PAGE_HEADERS {
+        headers.set(name, value)?;
+    }
+    headers.set(
+        "strict-transport-security",
+        "max-age=63072000; includeSubDomains",
+    )?;
+    Ok(ResponseBuilder::new()
+        .with_status(status)
+        .with_headers(headers)
+        .body(ResponseBody::Body(body.into_bytes())))
+}
+
+/// A page with one paragraph.
+fn message(status: u16, title: &str, text: &str) -> Result<Response> {
+    html(status, pages::message(title, text), pages::PAGE_CSP)
 }
 
 fn unavailable() -> Result<Response> {
@@ -250,6 +292,10 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/v1/auth/token") => token(request, env).await,
         (Method::Post, "/v1/auth/logout") => logout(request, env).await,
         (Method::Get, "/v1/me") => me(request, env).await,
+        (Method::Get, "/auth/verify") => verify(request, env).await,
+        (Method::Post, "/auth/verify/approve") => approve(request, env).await,
+        (Method::Post, "/auth/passkey/sign-in/options") => sign_in_options(request, env).await,
+        (Method::Post, "/auth/passkey/sign-in") => sign_in(request, env).await,
         _ => unavailable(),
     }
 }
@@ -465,6 +511,218 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
         ml_dsa_key: claim.ml_dsa_key,
     };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
+}
+
+/// The keys and relying party of the sign-in pages, or `None` when the
+/// master key or the relying party is not configured.
+fn sign_in_config(env: &Env) -> Option<(ServerKeys, RelyingParty)> {
+    let keys = server_keys(env)?;
+    let rp_id = env.var(PASSKEY_RP_ID).ok()?.to_string();
+    let origins = env
+        .var(PASSKEY_ORIGINS)
+        .ok()?
+        .to_string()
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    match RelyingParty::new(&rp_id, origins) {
+        Ok(party) => Some((keys, party)),
+        Err(error) => {
+            console_error!("passkeys disabled: {error:#}");
+            None
+        }
+    }
+}
+
+/// The pending device grant under `user_code`, as its grant object
+/// answers it.
+async fn pending(env: &Env, user_code: &str) -> Result<std::result::Result<Pending, Response>> {
+    let query = PendingQuery {
+        user_code: user_code.to_owned(),
+    };
+    let mut answer = call(&grant_stub(env, user_code)?, GRANT_PENDING_PATH, &query).await?;
+    if answer.status_code() == 200 {
+        Ok(Ok(answer.json().await?))
+    } else {
+        Ok(Err(answer))
+    }
+}
+
+/// `GET /auth/verify`: asks for the code a device shows, then signs in
+/// with a passkey to decide its grant.
+async fn verify(request: Request, env: &Env) -> Result<Response> {
+    let code = match verify_request(request.url()?.query()) {
+        VerifyRequest::Form => {
+            return html(200, pages::user_code_form(), pages::PAGE_CSP);
+        }
+        VerifyRequest::Code(code) => code,
+    };
+    if admit_sign_in(env, client_ip(&request)).await.is_err() {
+        return message(429, "Too many attempts", "Wait a minute and try again.");
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return message(503, "Sign-in unavailable", "passkeys are not enabled");
+    };
+    match pending(env, &code).await? {
+        Ok(_) => {
+            let hosted = Hosted {
+                key: &keys.passkeys,
+                party: &party,
+            };
+            html(200, device_page(hosted, &code, now()), pages::CONSOLE_CSP)
+        }
+        Err(answer) if answer.status_code() == 404 => message(
+            404,
+            "Unknown code",
+            "This code is unknown or expired. Start the sign-in on the device again.",
+        ),
+        Err(_) => message(500, "Error", "The server could not look up the code."),
+    }
+}
+
+/// `POST /auth/passkey/sign-in/options`
+async fn sign_in_options(mut request: Request, env: &Env) -> Result<Response> {
+    if let Err(error) = admit_sign_in(env, client_ip(&request)).await {
+        return respond(Reply::error(error));
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return respond(Reply::error(ApiError::new(
+            ErrorCode::Unavailable,
+            "passkeys are not enabled",
+        )));
+    };
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let hosted = Hosted {
+        key: &keys.passkeys,
+        party: &party,
+    };
+    respond(Reply::from_result(sign_in_pages::sign_in_options(
+        hosted,
+        &body,
+        now(),
+    )))
+}
+
+/// `POST /auth/passkey/sign-in`: verifies the passkey at its account
+/// object and answers the decision step of the device grant the sign-in
+/// continues.
+async fn sign_in(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    if let Err(error) = admit_sign_in(env, ip).await {
+        return respond(Reply::error(error));
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return respond(Reply::error(ApiError::new(
+            ErrorCode::Unavailable,
+            "passkeys are not enabled",
+        )));
+    };
+    let hosted = Hosted {
+        key: &keys.passkeys,
+        party: &party,
+    };
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let SignInCall {
+        account,
+        call: verification,
+        flow,
+    } = match sign_in_call(hosted, &body, now()) {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let mut answer = call(
+        &account_stub(env, account)?,
+        PASSKEY_SIGN_IN_PATH,
+        &verification,
+    )
+    .await?;
+    if answer.status_code() != 200 {
+        Analytics::from_env(env).record(
+            None,
+            Metric::Refusal {
+                code: ErrorCode::Unauthorized,
+            },
+        );
+        return Ok(answer);
+    }
+    let signed_in: SignedIn = answer.json().await?;
+    let user_code = match flow_user_code(hosted, &flow, now()) {
+        Ok(user_code) => user_code,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let grant = match pending(env, &user_code).await? {
+        Ok(grant) => grant,
+        Err(answer) => return Ok(answer),
+    };
+    respond(Reply::json(
+        200,
+        &decision(hosted, signed_in, user_code, grant, now()),
+    ))
+}
+
+/// `POST /auth/verify/approve`: the decision the signed-in person took,
+/// taken by the grant object and recorded in their account's chain.
+async fn approve(mut request: Request, env: &Env) -> Result<Response> {
+    if admit_sign_in(env, client_ip(&request)).await.is_err() {
+        return message(429, "Too many attempts", "Wait a minute and try again.");
+    }
+    let Some((keys, party)) = sign_in_config(env) else {
+        return message(503, "Sign-in unavailable", "passkeys are not enabled");
+    };
+    let hosted = Hosted {
+        key: &keys.passkeys,
+        party: &party,
+    };
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return message(400, "Approval failed", &error.message),
+    };
+    let Decided {
+        user,
+        user_code,
+        approved,
+    } = match decided(hosted, &body, now()) {
+        Ok(decided) => decided,
+        Err(error) => return message(400, "Approval failed", &error.message),
+    };
+    let decide = Decide {
+        user_code: user_code.clone(),
+        user,
+        approved,
+    };
+    let answer = call(&grant_stub(env, &user_code)?, GRANT_DECIDE_PATH, &decide).await?;
+    if answer.status_code() != 204 {
+        return message(400, "Approval failed", "the device code expired");
+    }
+    let recorded = call(
+        &account_stub(env, user)?,
+        DEVICE_DECISION_PATH,
+        &DeviceDecision { user, approved },
+    )
+    .await?;
+    if recorded.status_code() != 204 {
+        console_error!(
+            "a device decision is missing from the account chain: {}",
+            recorded.status_code()
+        );
+    }
+    if approved {
+        message(
+            200,
+            "Device approved",
+            "Return to the device; it signs in within a few seconds.",
+        )
+    } else {
+        message(200, "Device denied", "The device was not signed in.")
+    }
 }
 
 /// The check the front sends for a signed request with `body`, and the

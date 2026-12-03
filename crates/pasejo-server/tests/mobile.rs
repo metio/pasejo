@@ -516,7 +516,7 @@ async fn a_redirect_of_another_sign_in_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
     let harness = Harness::start_with(common::passkeys::options()).await;
-    let mut authenticator = Authenticator::new(&harness, Algorithm::Es256);
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
     let alice = passkey_laptop(&harness, &mut authenticator).await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();

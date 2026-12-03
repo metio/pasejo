@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#![allow(clippy::unwrap_used)]
+
+use ed25519_dalek::SigningKey;
+use pasejo_protocol::api::{ErrorCode, TokenResponse};
+use pasejo_protocol::encoding::Fixed;
+use pasejo_server_core::api::Reply;
+use pasejo_server_core::auth::token_account;
+use pasejo_server_core::flows::{FLOW_LIFETIME, key_fingerprint};
+use pasejo_server_core::pages::CONSOLE_CSP;
+use pasejo_server_core::passkeys::{
+    self as rules, AccountEventDraft, Purpose, RelyingParty, action, verify_chain,
+};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::storage::{AccountStorage, NewUser};
+use pasejo_server_core::testing::{Algorithm, Authenticator};
+use pasejo_server_core::users::PASSKEY;
+use rand_core::OsRng;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::AccountDatabase;
+use crate::grant::{GrantDatabase, device_code};
+use crate::memory::{Memory, ready};
+use crate::serving::{
+    Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, OpenGrant, PersonSession,
+    Redeem, Redeemed, SESSION_PATH,
+};
+
+const NOW: Millis = 1_800_000_000_000;
+const ORIGIN: &str = "https://app.pasejo.test";
+const KEY: [u8; 32] = [5; 32];
+const USER_CODE: &str = "BCDF-GHJK";
+
+fn party() -> RelyingParty {
+    RelyingParty::new("app.pasejo.test", vec![ORIGIN.to_owned()]).unwrap()
+}
+
+/// A person with an account object holding one passkey, the
+/// authenticator holding it, and a device waiting for a grant.
+struct Setup {
+    party: RelyingParty,
+    user: Id,
+    authenticator: Authenticator,
+    account: AccountDatabase<Memory>,
+    grant: GrantDatabase<Memory>,
+    device: SigningKey,
+    device_code: String,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let party = party();
+        let user = Id::random();
+        let mut authenticator = Authenticator::new(ORIGIN, Algorithm::Es256);
+        let started = rules::start_registration(&party, user, "Ada", &[], NOW).unwrap();
+        let response = authenticator.create(&started.options);
+        let (credential, _) = rules::finish_registration(
+            &party,
+            &started.state,
+            &serde_json::to_vec(&response).unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let account = AccountDatabase::open(Memory::new()).unwrap();
+        let subject = user.to_string();
+        ready(account.create_account(NewAccount {
+            user: NewUser {
+                id: user,
+                issuer: PASSKEY,
+                subject: &subject,
+                email: "",
+                name: "Ada",
+                machine: false,
+                created: NOW,
+            },
+            passkey: NewPasskey {
+                id: &credential.id,
+                user,
+                static_state: &credential.static_state,
+                dynamic_state: &credential.dynamic_state,
+                transports: credential.transports,
+                label: "phone",
+                created: NOW,
+            },
+            recovery_codes: &[],
+            event: &AccountEventDraft {
+                time: NOW,
+                action: action::CREATE,
+                credential: None,
+            },
+        }))
+        .unwrap();
+        let grant = GrantDatabase::open(Memory::new()).unwrap();
+        let device = SigningKey::generate(&mut OsRng);
+        let device_code = device_code(USER_CODE);
+        let opened = grant_call(
+            &grant,
+            GRANT_OPEN_PATH,
+            &OpenGrant {
+                user_code: USER_CODE.to_owned(),
+                device_code: device_code.clone(),
+                signing_key: Fixed(device.verifying_key().to_bytes()),
+                label: "laptop".into(),
+            },
+            NOW,
+        );
+        assert_eq!(opened.status, 204);
+        Self {
+            party,
+            user,
+            authenticator,
+            account,
+            grant,
+            device,
+            device_code,
+        }
+    }
+
+    const fn hosted(&self) -> Hosted<'_> {
+        Hosted {
+            key: &KEY,
+            party: &self.party,
+        }
+    }
+
+    /// The flow the passkey page of `/auth/verify?user_code=…` carries.
+    fn flow(&self) -> String {
+        let VerifyRequest::Code(code) = verify_request(Some("user_code=bcdf+ghjk")) else {
+            panic!("no code");
+        };
+        assert_eq!(code, USER_CODE);
+        assert_eq!(self.pending().status, 200);
+        let page = device_page(self.hosted(), &code, NOW);
+        assert!(page.contains("data-mode=\"sign-in\" data-sign-up=\"false\""));
+        page.split("data-flow=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn pending(&self) -> Reply {
+        grant_call(
+            &self.grant,
+            GRANT_PENDING_PATH,
+            &PendingQuery {
+                user_code: USER_CODE.to_owned(),
+            },
+            NOW,
+        )
+    }
+
+    /// The assertion the authenticator answers to the options of `flow`,
+    /// and the ceremony token they came with.
+    fn answer(&mut self, flow: &str, now: Millis) -> Vec<u8> {
+        let options = sign_in_options(
+            self.hosted(),
+            &serde_json::to_vec(&json!({ "flow": flow })).unwrap(),
+            now,
+        )
+        .unwrap();
+        let credential = self.authenticator.get(&options.options);
+        serde_json::to_vec(&json!({ "token": options.token, "credential": credential })).unwrap()
+    }
+
+    fn verify_at_account(&self, call: &PasskeySignIn, now: Millis) -> Reply {
+        ready(self.account.serve(
+            PASSKEY_SIGN_IN_PATH,
+            &serde_json::to_vec(call).unwrap(),
+            now,
+        ))
+    }
+
+    /// Signs in through the page and answers the decision step.
+    fn decision_step(&mut self) -> Value {
+        let flow = self.flow();
+        let body = self.answer(&flow, NOW);
+        let SignInCall {
+            account,
+            call,
+            flow,
+        } = sign_in_call(self.hosted(), &body, NOW).unwrap();
+        assert_eq!(account, self.user);
+        let reply = self.verify_at_account(&call, NOW);
+        assert_eq!(reply.status, 200);
+        let signed_in: SignedIn = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(signed_in.name, "Ada");
+        let user_code = flow_user_code(self.hosted(), &flow, NOW).unwrap();
+        let pending: Pending = serde_json::from_slice(&self.pending().body).unwrap();
+        serde_json::to_value(decision(self.hosted(), signed_in, user_code, pending, NOW)).unwrap()
+    }
+
+    /// Posts the decision page's form and passes the decision on as the
+    /// front does; answers the grant object's reply.
+    fn decide(&self, approval: &str, choice: &str, now: Millis) -> Reply {
+        let form = format!("approval={approval}&decision={choice}");
+        let decided = decided(self.hosted(), form.as_bytes(), now).unwrap();
+        let reply = grant_call(
+            &self.grant,
+            GRANT_DECIDE_PATH,
+            &Decide {
+                user_code: decided.user_code.clone(),
+                user: decided.user,
+                approved: decided.approved,
+            },
+            now,
+        );
+        if reply.status == 204 {
+            let recorded = ready(
+                self.account.serve(
+                    DEVICE_DECISION_PATH,
+                    &serde_json::to_vec(&DeviceDecision {
+                        user: decided.user,
+                        approved: decided.approved,
+                    })
+                    .unwrap(),
+                    now,
+                ),
+            );
+            assert_eq!(recorded.status, 204);
+        }
+        reply
+    }
+
+    fn redeem(&self, now: Millis) -> Reply {
+        grant_call(
+            &self.grant,
+            GRANT_REDEEM_PATH,
+            &Redeem {
+                device_code: self.device_code.clone(),
+                signing_key: Fixed(self.device.verifying_key().to_bytes()),
+            },
+            now,
+        )
+    }
+
+    fn actions(&self) -> Vec<String> {
+        let events = ready(self.account.account_events(self.user)).unwrap();
+        assert!(verify_chain(self.user, &events));
+        events.into_iter().map(|event| event.action).collect()
+    }
+}
+
+fn grant_call(
+    grant: &GrantDatabase<Memory>,
+    path: &str,
+    body: &impl Serialize,
+    now: Millis,
+) -> Reply {
+    ready(grant.serve(path, &serde_json::to_vec(body).unwrap(), now))
+}
+
+fn approval_of(step: &Value) -> String {
+    step["next"]["approve"]["approval"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_device_signs_in_after_its_person_approves_it_with_a_passkey() {
+    let mut setup = Setup::new();
+    let step = setup.decision_step();
+    assert_eq!(step["next"]["approve"]["name"], "Ada");
+    assert_eq!(step["next"]["approve"]["label"], "laptop");
+    assert_eq!(
+        step["next"]["approve"]["fingerprint"],
+        key_fingerprint(&setup.device.verifying_key().to_bytes())
+    );
+    assert_eq!(
+        setup.redeem(NOW).code,
+        Some(ErrorCode::AuthorizationPending)
+    );
+
+    let approval = approval_of(&step);
+    assert_eq!(setup.decide(&approval, "approve", NOW + 1).status, 204);
+    let redeemed = setup.redeem(NOW + 10_000);
+    assert_eq!(redeemed.status, 200);
+    let Redeemed { user } = serde_json::from_slice(&redeemed.body).unwrap();
+    assert_eq!(user, setup.user);
+    let reply = ready(
+        setup.account.serve(
+            SESSION_PATH,
+            &serde_json::to_vec(&PersonSession {
+                user,
+                signing_key: Fixed(setup.device.verifying_key().to_bytes()),
+                ml_dsa_key: None,
+            })
+            .unwrap(),
+            NOW + 10_000,
+        ),
+    );
+    assert_eq!(reply.status, 200);
+    let session: TokenResponse = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(token_account(&session.token), Some(setup.user));
+    assert_eq!(
+        setup.actions(),
+        [
+            action::CREATE,
+            action::SIGN_IN,
+            action::DEVICE_APPROVE,
+            action::SESSION
+        ]
+    );
+}
+
+#[test]
+fn an_approval_decides_once() {
+    let mut setup = Setup::new();
+    let approval = approval_of(&setup.decision_step());
+    assert_eq!(setup.decide(&approval, "approve", NOW + 1).status, 204);
+    assert_eq!(setup.decide(&approval, "deny", NOW + 2).status, 404);
+    assert_eq!(
+        setup.actions(),
+        [action::CREATE, action::SIGN_IN, action::DEVICE_APPROVE]
+    );
+}
+
+#[test]
+fn a_denied_device_gets_no_session_and_the_denial_is_in_the_chain() {
+    let mut setup = Setup::new();
+    let approval = approval_of(&setup.decision_step());
+    assert_eq!(setup.decide(&approval, "deny", NOW + 1).status, 204);
+    assert_eq!(
+        setup.redeem(NOW + 10_000).code,
+        Some(ErrorCode::AccessDenied)
+    );
+    assert_eq!(
+        setup.actions(),
+        [action::CREATE, action::SIGN_IN, action::DEVICE_DENY]
+    );
+}
+
+#[test]
+fn an_assertion_verifies_once() {
+    let mut setup = Setup::new();
+    let flow = setup.flow();
+    let body = setup.answer(&flow, NOW);
+    let call = sign_in_call(setup.hosted(), &body, NOW).unwrap().call;
+    assert_eq!(setup.verify_at_account(&call, NOW).status, 200);
+    let replayed = setup.verify_at_account(&call, NOW + 1);
+    assert_eq!(replayed.status, 401);
+    assert_eq!(setup.actions(), [action::CREATE, action::SIGN_IN]);
+}
+
+#[test]
+fn assertions_from_another_origin_are_refused_at_the_account() {
+    let mut setup = Setup::new();
+    setup.authenticator.origin = "https://evil.test".into();
+    let flow = setup.flow();
+    let body = setup.answer(&flow, NOW);
+    let call = sign_in_call(setup.hosted(), &body, NOW).unwrap().call;
+    let reply = setup.verify_at_account(&call, NOW);
+    assert_eq!(reply.status, 401);
+    assert_eq!(setup.actions(), [action::CREATE]);
+}
+
+#[test]
+fn a_suspended_account_cannot_sign_in() {
+    let mut setup = Setup::new();
+    assert!(ready(setup.account.set_user_active(setup.user, false)).unwrap());
+    let flow = setup.flow();
+    let body = setup.answer(&flow, NOW);
+    let call = sign_in_call(setup.hosted(), &body, NOW).unwrap().call;
+    assert_eq!(setup.verify_at_account(&call, NOW).status, 403);
+}
+
+#[test]
+fn sign_ins_need_a_live_flow() {
+    let mut setup = Setup::new();
+    let missing = sign_in_options(setup.hosted(), b"{}", NOW).unwrap_err();
+    assert_eq!(missing.code, ErrorCode::BadRequest);
+    let flow = setup.flow();
+    let expired = sign_in_options(
+        setup.hosted(),
+        &serde_json::to_vec(&json!({ "flow": flow })).unwrap(),
+        NOW + FLOW_LIFETIME,
+    )
+    .unwrap_err();
+    assert_eq!(expired.code, ErrorCode::BadRequest);
+    // A ceremony started just before the flow expires cannot finish after.
+    let body = setup.answer(&flow, NOW + FLOW_LIFETIME - 1);
+    let late = sign_in_call(setup.hosted(), &body, NOW + FLOW_LIFETIME).unwrap_err();
+    assert_eq!(late.code, ErrorCode::BadRequest);
+}
+
+#[test]
+fn sealed_tokens_open_only_for_their_purpose() {
+    let mut setup = Setup::new();
+    let approval = approval_of(&setup.decision_step());
+    let flow = setup.flow();
+    assert!(flow_user_code(setup.hosted(), &approval, NOW).is_err());
+    let as_approval = format!("approval={flow}&decision=approve");
+    assert!(decided(setup.hosted(), as_approval.as_bytes(), NOW).is_err());
+    let foreign = rules::seal(
+        &[6; 32],
+        Purpose::Approval,
+        &Approval {
+            user: setup.user,
+            user_code: USER_CODE.to_owned(),
+            expires: NOW + FLOW_LIFETIME,
+        },
+    );
+    let forged = format!("approval={foreign}&decision=approve");
+    assert!(decided(setup.hosted(), forged.as_bytes(), NOW).is_err());
+    let late = format!("approval={approval}&decision=approve");
+    assert!(decided(setup.hosted(), late.as_bytes(), NOW + FLOW_LIFETIME).is_err());
+}
+
+#[test]
+fn unknown_codes_have_no_pending_grant() {
+    let setup = Setup::new();
+    let reply = grant_call(
+        &setup.grant,
+        GRANT_PENDING_PATH,
+        &PendingQuery {
+            user_code: "XXXX-XXXX".into(),
+        },
+        NOW,
+    );
+    assert_eq!(reply.status, 404);
+    assert_eq!(verify_request(None), VerifyRequest::Form);
+    assert_eq!(verify_request(Some("other=1")), VerifyRequest::Form);
+}
+
+#[test]
+fn the_assets_carry_the_console_policy() {
+    let script = include_str!("../../../dev/assets.sh");
+    assert!(script.contains(&format!("Content-Security-Policy: {CONSOLE_CSP}\n")));
+}

@@ -11,23 +11,28 @@
 use std::net::IpAddr;
 
 use pasejo_protocol::api::{Me, OrgSummary, TokenResponse};
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
 use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::Backend;
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants::{self, GrantStorage};
+use pasejo_server_core::api::passkeys::verify_sign_in;
 use pasejo_server_core::auth::{
     PERSON_LIFETIME, SessionGrant, SessionKind, account_token, start_session,
 };
 use pasejo_server_core::error::{ApiError, ApiResult};
-use pasejo_server_core::passkeys::{AccountEventDraft, action};
+use pasejo_server_core::passkeys::{AccountEventDraft, Assertion, RelyingParty, action};
 use pasejo_server_core::policy::{OperatorTable, require_network};
 use pasejo_server_core::storage::AccountStorage;
 use pasejo_server_core::storage::passkeys::PasskeyStorage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::pages::{
+    DEVICE_DECISION_PATH, DeviceDecision, GRANT_PENDING_PATH, PASSKEY_SIGN_IN_PATH, PasskeySignIn,
+    Pending, PendingQuery, SignedIn,
+};
 use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
 use crate::sql::Connection;
@@ -144,6 +149,7 @@ impl<C: Connection> GrantDatabase<C> {
                 Ok(()) => no_content(),
                 Err(error) => Reply::error(error),
             },
+            GRANT_PENDING_PATH => Reply::from_result(self.pending_call(body, now).await),
             _ => unavailable(),
         }
     }
@@ -165,6 +171,18 @@ impl<C: Connection> GrantDatabase<C> {
         let request: Redeem = parse(body)?;
         let user = grants::redeem(self, &request.device_code, &request.signing_key.0, now).await?;
         Ok(Redeemed { user })
+    }
+
+    async fn pending_call(&self, body: &[u8], now: Millis) -> ApiResult<Pending> {
+        let query: PendingQuery = parse(body)?;
+        let grant = self
+            .pending_grant(&query.user_code, now)
+            .await?
+            .ok_or_else(|| ApiError::not_found("no pending sign-in has this code"))?;
+        Ok(Pending {
+            label: grant.label,
+            signing_key: Fixed(grant.signing_key),
+        })
     }
 
     async fn decide_call(&self, body: &[u8], now: Millis) -> ApiResult<()> {
@@ -204,6 +222,17 @@ impl<C: Connection> AccountDatabase<C> {
                 Err(error) => Reply::error(error),
             },
             MEMBERSHIPS_PATH => Reply::from_result(self.memberships()),
+            PASSKEY_SIGN_IN_PATH => match parse::<PasskeySignIn>(body) {
+                Ok(call) => Reply::from_result(self.passkey_sign_in(&call, now).await),
+                Err(error) => Reply::error(error),
+            },
+            DEVICE_DECISION_PATH => match parse::<DeviceDecision>(body) {
+                Ok(decision) => match self.record_decision(decision, now).await {
+                    Ok(()) => no_content(),
+                    Err(error) => Reply::error(error),
+                },
+                Err(error) => Reply::error(error),
+            },
             LOGOUT_PATH => match parse::<Check>(body) {
                 Ok(check) => match self.logout(&check, now).await {
                     Ok(()) => no_content(),
@@ -261,6 +290,72 @@ impl<C: Connection> AccountDatabase<C> {
             expires,
             user: Some(request.user),
         })
+    }
+
+    /// Verifies a passkey sign-in against the passkey this object holds,
+    /// for an active account, and records it in the account's chain.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unauthorized` for an unknown passkey or an answer that
+    /// does not verify, and `forbidden` for a suspended account.
+    pub async fn passkey_sign_in(&self, call: &PasskeySignIn, now: Millis) -> ApiResult<SignedIn> {
+        // The front built the same relying party before it called.
+        let party = RelyingParty::new(&call.rp_id, call.origins.clone())
+            .map_err(|_| ApiError::internal())?;
+        let state = unb64(&call.state).map_err(|_| ApiError::bad_request("malformed ceremony"))?;
+        let credential = serde_json::to_vec(&call.credential)?;
+        let assertion = Assertion::parse(&credential)?;
+        let user = verify_sign_in(self, &party, &state, &assertion, now).await?;
+        let record = self
+            .user_record(user)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| ApiError::unauthorized("unknown user"))?;
+        if !record.active {
+            return Err(ApiError::forbidden("this account is suspended"));
+        }
+        self.append_account_event(
+            user,
+            &AccountEventDraft {
+                time: now,
+                action: action::SIGN_IN,
+                credential: Some(b64(&assertion.credential_id())),
+            },
+        )
+        .await?;
+        Ok(SignedIn {
+            user,
+            name: record.name,
+        })
+    }
+
+    /// Records the decision the account took on a device grant.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unauthorized` when the object does not hold the user.
+    pub async fn record_decision(&self, decision: DeviceDecision, now: Millis) -> ApiResult<()> {
+        if self
+            .user_record(decision.user)
+            .map_err(ApiError::from)?
+            .is_none()
+        {
+            return Err(ApiError::unauthorized("unknown user"));
+        }
+        self.append_account_event(
+            decision.user,
+            &AccountEventDraft {
+                time: now,
+                action: if decision.approved {
+                    action::DEVICE_APPROVE
+                } else {
+                    action::DEVICE_DENY
+                },
+                credential: None,
+            },
+        )
+        .await?;
+        Ok(())
     }
 
     /// Ends the session `check` proves.

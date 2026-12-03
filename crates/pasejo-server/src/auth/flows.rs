@@ -33,7 +33,7 @@ use super::{
 };
 use crate::audit::{self, Event};
 use crate::error::{ApiError, ApiResult};
-use crate::html::{escape, message, page};
+use crate::html::{escape, message, page, user_code_form};
 use crate::state::{AppState, RequestCtx};
 use crate::users;
 
@@ -195,11 +195,7 @@ pub async fn verify(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(code) = query.get("user_code").map(|code| normalize_user_code(code)) else {
-        return page(
-            StatusCode::OK,
-            "Sign in a device",
-            "<form method=\"get\" action=\"/auth/verify\"><label>Code shown on the device <input name=\"user_code\" autocomplete=\"off\" autofocus required></label> <button type=\"submit\">Continue</button></form>",
-        );
+        return user_code_form();
     };
     if limit(&state, &ctx, "verify").is_err() {
         return message(

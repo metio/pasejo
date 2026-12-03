@@ -13,6 +13,7 @@
 mod access;
 pub mod grants;
 pub mod orgs;
+pub mod passkeys;
 mod refusal;
 mod reply;
 mod server;
