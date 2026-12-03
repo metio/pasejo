@@ -21,7 +21,7 @@ base64 = { version = "0.22.1" }
 clap = { version = "4.6.1", features = ["derive", "env"] }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 hmac = { version = "0.12.1" }
-jsonwebtoken = { version = "9.3.1" }
+jsonwebtoken = { version = "10.4.0", default-features = false, features = ["aws_lc_rs"] }
 pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
 pasejo-server-core = { path = "../pasejo-server-core", features = ["sqlx"] }
 reqwest = { version = "0.12.23", default-features = false, features = ["json", "rustls-tls"] }
