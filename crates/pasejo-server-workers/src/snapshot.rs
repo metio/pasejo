@@ -12,16 +12,19 @@
 //! server's key and SCIM tokens are hashes. Users' names and email
 //! addresses and the audit metadata are in the clear inside the object, so
 //! the snapshot is sealed before it leaves: AES-256-GCM under a key derived
-//! per organization from the server's master key, with the organization
-//! and the day as associated data, so a snapshot opens only as the
-//! snapshot of the organization and day its key in the bucket names.
+//! per organization from the Worker's `SNAPSHOT_KEY` secret, with the
+//! organization and the day as associated data, so a snapshot opens only
+//! as the snapshot of the organization and day its key in the bucket names.
+//! The snapshot key is its own secret, so the master key can rotate without
+//! orphaning the backups.
 //!
-//! The organization alarm writes one snapshot per day under
+//! The organization alarm writes one snapshot per day, at a fixed time of
+//! day (`SNAPSHOT_TIME`, 02:00 UTC unless set), under
 //! `orgs/<org>/<YYYY-MM-DD>` and deletes that organization's snapshots
-//! older than [`RETENTION_DAYS`]. A restore replaces every snapshot table
-//! of the object in one transaction and records `org.restore` in the
-//! organization's audit chain, checkpointed at once, so members learn of
-//! the restore from the chain they already verify.
+//! older than [`RETENTION_DAYS`]. A snapshot is built in memory. A restore
+//! replaces every snapshot table of the object in one transaction and records
+//! `org.restore` in the organization's audit chain, checkpointed at once, so
+//! members learn of the restore from the chain they already verify.
 
 use pasejo_protocol::crypto::{self, Key};
 use pasejo_protocol::encoding::{b64, unb64};
@@ -32,9 +35,21 @@ use pasejo_server_core::maintenance::DAY;
 use pasejo_server_core::storage::{AuditStorage, StorageError};
 use pasejo_server_core::time::rfc3339;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-use crate::OrganizationDatabase;
-use crate::sql::{Connection, Value};
+use crate::sql::{AsyncConnection, Connection, Value};
+use crate::{DirectoryDatabase, OrganizationDatabase};
+
+/// The secret holding the snapshot key, base64url of 32 bytes.
+pub const KEY: &str = "SNAPSHOT_KEY";
+
+/// The variable naming the time of day, `HH:MM` in UTC, snapshots are
+/// written at.
+pub const TIME: &str = "SNAPSHOT_TIME";
+
+/// The time of day snapshots are written at unless [`TIME`] is set:
+/// 02:00 UTC, in milliseconds after midnight.
+pub const DEFAULT_TIME_OF_DAY: Millis = 2 * 60 * 60 * 1_000;
 
 /// The format named inside every snapshot.
 pub const FORMAT: &str = "pasejo-org-snapshot/v1";
@@ -133,12 +148,69 @@ pub struct Snapshot {
     pub tables: Vec<Table>,
 }
 
-/// What a restore wrote.
+/// What a restore wrote, with the organization's name and creation time
+/// as the restored object holds them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Restored {
     pub org: Id,
+    pub name: String,
+    pub created: Millis,
     pub taken: Millis,
     pub rows: u64,
+}
+
+/// Where the organization alarm writes its nightly snapshot.
+#[derive(Debug, Clone, Copy)]
+pub struct Snapshots<'a, B> {
+    pub bucket: &'a B,
+    /// The snapshot key, from [`KEY`].
+    pub key: &'a Key,
+    /// When in the day, in milliseconds after midnight UTC.
+    pub time_of_day: Millis,
+}
+
+/// The snapshot key written as base64url text of 32 bytes, with
+/// surrounding whitespace.
+///
+/// # Errors
+///
+/// Fails when the text does not hold 32 bytes.
+pub fn parse_key(text: &str) -> anyhow::Result<Key> {
+    let bytes = Zeroizing::new(
+        unb64(text.trim()).map_err(|_| anyhow::anyhow!("the snapshot key is not base64url"))?,
+    );
+    let key = <[u8; 32]>::try_from(bytes.as_slice())
+        .map_err(|_| anyhow::anyhow!("the snapshot key must hold 32 bytes"))?;
+    Ok(Key(key))
+}
+
+/// A time of day written `HH:MM` (UTC), in milliseconds after midnight.
+///
+/// # Errors
+///
+/// Fails for anything but two-digit hours below 24 and minutes below 60.
+pub fn parse_time_of_day(text: &str) -> anyhow::Result<Millis> {
+    let text = text.trim();
+    let parsed = text
+        .split_once(':')
+        .filter(|(hours, minutes)| hours.len() == 2 && minutes.len() == 2)
+        .and_then(|(hours, minutes)| {
+            Some((hours.parse::<u64>().ok()?, minutes.parse::<u64>().ok()?))
+        })
+        .filter(|(hours, minutes)| *hours < 24 && *minutes < 60);
+    let Some((hours, minutes)) = parsed else {
+        anyhow::bail!("the snapshot time must be HH:MM in UTC, not {text:?}");
+    };
+    Ok((hours * 60 + minutes) * 60 * 1_000)
+}
+
+/// The first time after `now` that falls on `time_of_day` (milliseconds
+/// after midnight UTC).
+#[must_use]
+pub const fn next_at(now: Millis, time_of_day: Millis) -> Millis {
+    let midnight = now - now % DAY;
+    let today = midnight + time_of_day % DAY;
+    if today > now { today } else { today + DAY }
 }
 
 /// The day of `millis` in UTC, as `YYYY-MM-DD`.
@@ -185,7 +257,7 @@ fn associated_data(org: Id, day: &str) -> Vec<u8> {
 ///
 /// Fails when the snapshot cannot be encoded.
 pub fn seal(snapshots: &Key, snapshot: &Snapshot, day: &str) -> anyhow::Result<Vec<u8>> {
-    let plaintext = zeroize::Zeroizing::new(serde_json::to_vec(snapshot)?);
+    let plaintext = Zeroizing::new(serde_json::to_vec(snapshot)?);
     Ok(crypto::seal(
         &org_key(snapshots, snapshot.org),
         &plaintext,
@@ -345,8 +417,14 @@ impl<C: Connection> OrganizationDatabase<C> {
                 Ok::<_, StorageError>(rows)
             })
             .map_err(|error| anyhow::anyhow!(error))?;
+        let listing = self
+            .db
+            .one("SELECT name, created FROM orgs", &[])
+            .map_err(|_| anyhow::anyhow!("the snapshot holds no organization"))?;
         Ok(Restored {
             org: snapshot.org,
+            name: listing.text("name")?,
+            created: listing.uint("created")?,
             taken: snapshot.taken,
             rows,
         })
@@ -436,25 +514,23 @@ pub async fn delete_snapshots<B: Bucket>(bucket: &B, org: Id) -> anyhow::Result<
     Ok(keys.len())
 }
 
-/// Writes the object's snapshot of today and deletes its snapshots older
-/// than [`RETENTION_DAYS`]. Answers the key written, or `None` while the
-/// object holds no organization.
+/// Writes the object's snapshot of today, sealed under the snapshot key
+/// `key`, and deletes its snapshots older than [`RETENTION_DAYS`]. Answers
+/// the key written, or `None` while the object holds no organization.
 ///
 /// A second run on the same day replaces that day's snapshot.
 pub async fn write_snapshot<C: Connection, B: Bucket>(
     db: &OrganizationDatabase<C>,
     bucket: &B,
-    keys: &ServerKeys,
+    key: &Key,
     now: Millis,
 ) -> anyhow::Result<Option<String>> {
     let Some(snapshot) = db.take_snapshot(now)? else {
         return Ok(None);
     };
     let today = day(now);
-    let key = object_key(snapshot.org, &today);
-    bucket
-        .put(&key, seal(&keys.snapshots, &snapshot, &today)?)
-        .await?;
+    let written = object_key(snapshot.org, &today);
+    bucket.put(&written, seal(key, &snapshot, &today)?).await?;
     let oldest = day(now.saturating_sub(RETENTION_DAYS * DAY));
     let expired: Vec<String> = snapshot_days(bucket, snapshot.org)
         .await?
@@ -465,33 +541,37 @@ pub async fn write_snapshot<C: Connection, B: Bucket>(
     if !expired.is_empty() {
         bucket.delete(&expired).await?;
     }
-    Ok(Some(key))
+    Ok(Some(written))
 }
 
 /// Restores `org`'s object from its snapshot of `day` and records the
-/// restore in the organization's chain. Answers what was restored and the
-/// sequence number of the `org.restore` event.
+/// restore in the organization's chain.
+///
+/// The snapshot opens with the snapshot key `key`; the checkpoint key of
+/// `keys` signs the checkpoint of the `org.restore` event. Answers what was
+/// restored and the event's sequence number.
 pub async fn restore_from_bucket<C: Connection, B: Bucket>(
     db: &OrganizationDatabase<C>,
     bucket: &B,
+    key: &Key,
     keys: &ServerKeys,
     org: Id,
     day: &str,
     now: Millis,
 ) -> anyhow::Result<(Restored, u64)> {
     anyhow::ensure!(is_day(day), "not a day: {day:?}");
-    let key = object_key(org, day);
-    let Some(sealed) = bucket.get(&key).await? else {
-        anyhow::bail!("no snapshot {key}");
+    let name = object_key(org, day);
+    let Some(sealed) = bucket.get(&name).await? else {
+        anyhow::bail!("no snapshot {name}");
     };
-    let snapshot = open(&keys.snapshots, org, day, &sealed)?;
+    let snapshot = open(key, org, day, &sealed)?;
     let restored = db.restore_snapshot(&snapshot)?;
     let seq = db
         .record_restore(
             keys,
             org,
             format!(
-                "snapshot {key}, taken {}, {} rows",
+                "snapshot {name}, taken {}, {} rows",
                 rfc3339(snapshot.taken),
                 restored.rows
             ),
@@ -514,6 +594,37 @@ pub fn check_point_in_time(time: Millis, now: Millis) -> anyhow::Result<()> {
         "the point in time lies more than {POINT_IN_TIME_DAYS} days back"
     );
     Ok(())
+}
+
+/// Lists a restored organization in the directory, so the front forwards
+/// its requests again; a restore into an empty object has no listing yet.
+/// Listing a listed organization changes nothing.
+pub async fn list_restored<C: AsyncConnection>(
+    directory: &DirectoryDatabase<C>,
+    restored: &Restored,
+) -> anyhow::Result<()> {
+    directory
+        .put_org(restored.org, &restored.name, restored.created)
+        .await?;
+    Ok(())
+}
+
+/// Whether `text` may be a bookmark of a Durable Object's history: printable
+/// ASCII without quotes or backslashes, at most 1024 characters.
+#[must_use]
+pub fn is_bookmark(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 1_024
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\' | b'\''))
+}
+
+/// The detail of the `org.restore` event of a recovery to a bookmark, such
+/// as the undo bookmark of an earlier recovery.
+#[must_use]
+pub fn bookmark_detail(bookmark: &str, undo: &str) -> String {
+    format!("bookmark {bookmark}, undo bookmark {undo}")
 }
 
 /// The detail of the `org.restore` event of a point-in-time recovery.

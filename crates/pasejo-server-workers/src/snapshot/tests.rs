@@ -30,6 +30,10 @@ fn keys() -> ServerKeys {
     ServerKeys::derive(&[9; 32])
 }
 
+fn snapshot_key() -> Key {
+    Key([7; 32])
+}
+
 /// A bucket in memory.
 #[derive(Default)]
 struct MemoryBucket(RefCell<BTreeMap<String, Vec<u8>>>);
@@ -196,7 +200,7 @@ fn an_object_without_an_organization_has_no_snapshot() {
     assert_eq!(db.take_snapshot(T0).unwrap(), None);
     let bucket = MemoryBucket::default();
     assert_eq!(
-        ready(write_snapshot(&db, &bucket, &keys(), T0)).unwrap(),
+        ready(write_snapshot(&db, &bucket, &snapshot_key(), T0)).unwrap(),
         None
     );
     assert!(bucket.0.borrow().is_empty());
@@ -310,31 +314,23 @@ fn a_restore_refuses_snapshots_that_do_not_fit_and_writes_nothing() {
 }
 
 #[test]
-fn sealed_snapshots_open_only_for_their_organization_day_and_master_key() {
+fn sealed_snapshots_open_only_for_their_organization_day_and_snapshot_key() {
     let key = SigningKey::generate(&mut OsRng);
     let (db, org, _) = founded(&key);
     let snapshot = db.take_snapshot(T0).unwrap().unwrap();
     let today = day(T0);
-    let sealed = seal(&keys().snapshots, &snapshot, &today).unwrap();
+    let sealed = seal(&snapshot_key(), &snapshot, &today).unwrap();
     assert_eq!(
-        open(&keys().snapshots, org, &today, &sealed).unwrap(),
+        open(&snapshot_key(), org, &today, &sealed).unwrap(),
         snapshot
     );
-    assert!(open(&keys().snapshots, org, &day(T0 - DAY), &sealed).is_err());
-    assert!(open(&keys().snapshots, Id::random(), &today, &sealed).is_err());
-    assert!(
-        open(
-            &ServerKeys::derive(&[8; 32]).snapshots,
-            org,
-            &today,
-            &sealed
-        )
-        .is_err()
-    );
+    assert!(open(&snapshot_key(), org, &day(T0 - DAY), &sealed).is_err());
+    assert!(open(&snapshot_key(), Id::random(), &today, &sealed).is_err());
+    assert!(open(&Key([8; 32]), org, &today, &sealed).is_err());
     let mut changed = sealed.clone();
     let last = changed.len() - 1;
     changed[last] ^= 1;
-    assert!(open(&keys().snapshots, org, &today, &changed).is_err());
+    assert!(open(&snapshot_key(), org, &today, &changed).is_err());
     // The bucket sees ciphertext only: no user's email or webhook URL.
     let text = String::from_utf8_lossy(&sealed);
     assert!(!text.contains("hooks.example.com"));
@@ -348,7 +344,7 @@ fn nightly_snapshots_are_kept_for_thirty_days() {
     let bucket = MemoryBucket::default();
     for night in 0..40 {
         let now = T0 + night * DAY;
-        let written = ready(write_snapshot(&db, &bucket, &keys(), now))
+        let written = ready(write_snapshot(&db, &bucket, &snapshot_key(), now))
             .unwrap()
             .unwrap();
         assert_eq!(written, object_key(org, &day(now)));
@@ -360,13 +356,13 @@ fn nightly_snapshots_are_kept_for_thirty_days() {
     assert_eq!(days.last().unwrap(), &day(last));
 
     // A second run on one day replaces that day's snapshot.
-    ready(write_snapshot(&db, &bucket, &keys(), last + MINUTE)).unwrap();
+    ready(write_snapshot(&db, &bucket, &snapshot_key(), last + MINUTE)).unwrap();
     assert_eq!(ready(snapshot_days(&bucket, org)).unwrap(), days);
 
     // Another organization's snapshots are left alone, and deleting an
     // organization's snapshots deletes all of them.
     let (other, other_org, _) = founded(&key);
-    ready(write_snapshot(&other, &bucket, &keys(), last)).unwrap();
+    ready(write_snapshot(&other, &bucket, &snapshot_key(), last)).unwrap();
     assert_eq!(ready(delete_snapshots(&bucket, org)).unwrap(), days.len());
     assert!(ready(snapshot_days(&bucket, org)).unwrap().is_empty());
     assert_eq!(
@@ -380,12 +376,13 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
     let key = SigningKey::generate(&mut OsRng);
     let (db, org, store) = founded(&key);
     let bucket = MemoryBucket::default();
-    ready(write_snapshot(&db, &bucket, &keys(), T0)).unwrap();
+    ready(write_snapshot(&db, &bucket, &snapshot_key(), T0)).unwrap();
     commit(&db, store, 1, T0 + DAY);
 
     let (restored, seq) = ready(restore_from_bucket(
         &db,
         &bucket,
+        &snapshot_key(),
         &keys(),
         org,
         &day(T0),
@@ -393,6 +390,7 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
     ))
     .unwrap();
     assert_eq!(restored.taken, T0);
+    assert_eq!(restored.name, "Acme");
     assert_eq!(seq, 2);
     assert_eq!(
         ready(db.store_head(org, store)).unwrap().unwrap().version,
@@ -414,11 +412,12 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
             .is_ok()
     );
 
-    // Unknown days and another server's key restore nothing.
+    // Unknown days and another snapshot key restore nothing.
     assert!(
         ready(restore_from_bucket(
             &db,
             &bucket,
+            &snapshot_key(),
             &keys(),
             org,
             &day(T0 - DAY),
@@ -426,12 +425,24 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
         ))
         .is_err()
     );
-    assert!(ready(restore_from_bucket(&db, &bucket, &keys(), org, "../x", T0)).is_err());
     assert!(
         ready(restore_from_bucket(
             &db,
             &bucket,
-            &ServerKeys::derive(&[8; 32]),
+            &snapshot_key(),
+            &keys(),
+            org,
+            "../x",
+            T0
+        ))
+        .is_err()
+    );
+    assert!(
+        ready(restore_from_bucket(
+            &db,
+            &bucket,
+            &Key([8; 32]),
+            &keys(),
             org,
             &day(T0),
             T0
@@ -441,36 +452,119 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
 }
 
 #[test]
-fn the_alarm_writes_a_snapshot_a_day_when_it_has_a_bucket_and_keys() {
+fn the_alarm_writes_a_snapshot_a_day_at_the_snapshot_time() {
     let key = SigningKey::generate(&mut OsRng);
     let (db, org, _) = founded(&key);
     let bucket = MemoryBucket::default();
     let settings = Settings::default();
+    let key = snapshot_key();
+    let snapshots = || {
+        Some(Snapshots {
+            bucket: &bucket,
+            key: &key,
+            time_of_day: DEFAULT_TIME_OF_DAY,
+        })
+    };
+    // T0 is 08:00 UTC, so the next 02:00 UTC is 18 hours later.
+    let two_am = T0 + 18 * 60 * MINUTE;
+    assert_eq!(next_at(T0, DEFAULT_TIME_OF_DAY), two_am);
 
+    // The alarm that first finds the bucket and the key waits for 02:00;
+    // only the other tasks, new to this schedule too, are due at once.
     let (report, _) =
-        ready(db.alarm_with(&settings, Some(&keys()), &Unused, Some(&bucket), T0)).unwrap();
+        ready(db.alarm_with(&settings, Some(&keys()), &Unused, snapshots(), T0)).unwrap();
+    assert!(report.ran.iter().all(|(task, _)| *task != Task::Snapshot));
+    assert_eq!(
+        db.schedule().unwrap().slot(Task::Snapshot).unwrap().next,
+        two_am
+    );
+    assert!(ready(snapshot_days(&bucket, org)).unwrap().is_empty());
+    assert_eq!(
+        db.wanted_alarm_with(&settings, true, Some(DEFAULT_TIME_OF_DAY), T0)
+            .unwrap(),
+        Some(T0 + MINUTE)
+    );
+
+    // At 02:00 it writes the snapshot, and the next is due at 02:00 the
+    // day after, even when the alarm fires late.
+    let late = two_am + 7 * MINUTE;
+    let (report, _) =
+        ready(db.alarm_with(&settings, Some(&keys()), &Unused, snapshots(), late)).unwrap();
     assert!(
         report
             .ran
             .iter()
             .any(|(task, result)| *task == Task::Snapshot && result.is_ok())
     );
-    assert_eq!(ready(snapshot_days(&bucket, org)).unwrap(), vec![day(T0)]);
+    assert_eq!(ready(snapshot_days(&bucket, org)).unwrap(), vec![day(late)]);
     assert_eq!(
         db.schedule().unwrap().slot(Task::Snapshot).unwrap().next,
-        T0 + DAY
-    );
-    assert_eq!(
-        db.wanted_alarm_with(&settings, true, true, T0).unwrap(),
-        Some(T0 + MINUTE)
+        two_am + DAY
     );
 
-    // Without keys, or without a bucket, no snapshot task is scheduled.
-    ready(db.alarm_with(&settings, None, &Unused, Some(&bucket), T0 + DAY)).unwrap();
+    // Snapshots need neither the master key nor anything but the bucket
+    // and the snapshot key; without those no snapshot task is scheduled.
+    ready(db.alarm_with(&settings, None, &Unused, snapshots(), two_am + DAY)).unwrap();
+    assert_eq!(
+        ready(snapshot_days(&bucket, org)).unwrap(),
+        vec![day(late), day(two_am + DAY)]
+    );
+    ready(db.alarm(&settings, Some(&keys()), &Unused, two_am + 2 * DAY)).unwrap();
     assert_eq!(db.schedule().unwrap().slot(Task::Snapshot), None);
-    ready(db.alarm(&settings, Some(&keys()), &Unused, T0 + DAY)).unwrap();
-    assert_eq!(db.schedule().unwrap().slot(Task::Snapshot), None);
-    assert_eq!(ready(snapshot_days(&bucket, org)).unwrap(), vec![day(T0)]);
+    assert_eq!(ready(snapshot_days(&bucket, org)).unwrap().len(), 2);
+}
+
+#[test]
+fn snapshot_keys_and_times_parse_strictly() {
+    assert_eq!(
+        parse_key(&format!(" {} ", b64(&[7; 32]))).unwrap(),
+        Key([7; 32])
+    );
+    assert!(parse_key(&b64(&[7; 31])).is_err());
+    assert!(parse_key("not base64url!").is_err());
+    assert_eq!(parse_time_of_day("02:00").unwrap(), DEFAULT_TIME_OF_DAY);
+    assert_eq!(parse_time_of_day("23:59").unwrap(), (23 * 60 + 59) * MINUTE);
+    for wrong in ["24:00", "2:00", "02:60", "0200", "02:00:00", ""] {
+        assert!(parse_time_of_day(wrong).is_err(), "{wrong}");
+    }
+    let midnight = T0 - T0 % DAY;
+    assert_eq!(next_at(midnight, 0), midnight + DAY);
+    assert_eq!(next_at(midnight - 1, 0), midnight);
+}
+
+#[test]
+fn a_restore_into_an_empty_object_lists_the_organization_in_the_directory() {
+    let key = SigningKey::generate(&mut OsRng);
+    let (db, org, _) = founded(&key);
+    let bucket = MemoryBucket::default();
+    ready(write_snapshot(&db, &bucket, &snapshot_key(), T0)).unwrap();
+
+    let empty = OrganizationDatabase::open(Memory::new()).unwrap();
+    let (restored, _) = ready(restore_from_bucket(
+        &empty,
+        &bucket,
+        &snapshot_key(),
+        &keys(),
+        org,
+        &day(T0),
+        T0 + MINUTE,
+    ))
+    .unwrap();
+    let directory = crate::directory::tests::open();
+    assert!(ready(directory.orgs_after(None, 10)).unwrap().is_empty());
+    ready(list_restored(&directory, &restored)).unwrap();
+    ready(list_restored(&directory, &restored)).unwrap();
+    assert_eq!(ready(directory.orgs_after(None, 10)).unwrap(), vec![org]);
+}
+
+#[test]
+fn bookmarks_are_plain_text() {
+    assert!(is_bookmark("0000007b-0000-0000-0000-00000000002a"));
+    assert!(!is_bookmark(""));
+    assert!(!is_bookmark("a\"b"));
+    assert!(!is_bookmark("a b"));
+    assert!(!is_bookmark(&"a".repeat(1_025)));
+    assert!(bookmark_detail("b1", "b0").contains("undo bookmark b0"));
 }
 
 #[test]

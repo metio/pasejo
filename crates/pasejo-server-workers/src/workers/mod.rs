@@ -19,10 +19,11 @@
 //! posted to it from its object's alarm, signed as the self-hosted server
 //! signs them.
 //!
-//! With a snapshot bucket bound, the organization alarm also writes the
-//! organization's nightly snapshot to R2, and the operator's routes under
-//! `/_operator/orgs/{org}/…` restore an object from a snapshot or from a
-//! point in time (see [`snapshots`]).
+//! With a snapshot bucket bound and the `SNAPSHOT_KEY` secret set, the
+//! organization alarm also writes the organization's nightly snapshot to
+//! R2, and the operator's routes under `/_operator/orgs/{org}/…`, behind
+//! Cloudflare Access, restore an object from a snapshot or from a point in
+//! time (see [`snapshots`]).
 //!
 //! API requests run the handlers the self-hosted server runs (see
 //! [`crate::serving`]): the front answers `GET /v1/server` and `/healthz`
@@ -92,6 +93,7 @@ use crate::serving::{
     PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
     hosted_server_info, require_body_size, require_listed,
 };
+use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
 
 /// The secret holding the server's master key, base64url of 32 bytes.
@@ -1058,7 +1060,7 @@ impl DurableObject for Organization {
             .wanted_alarm_with(
                 &settings(&self.env),
                 keys.is_some(),
-                snapshots::R2::from_env(&self.env).is_some(),
+                snapshots::configured(&self.env).then(|| snapshots::time_of_day(&self.env)),
                 now,
             )
             .map_err(failed)?;
@@ -1121,17 +1123,26 @@ impl DurableObject for Organization {
         let keys = server_keys(&self.env);
         if keys.is_none() {
             console_error!(
-                "organization alarm: no {MASTER_KEY}, no checkpoints, webhooks or snapshots written"
+                "organization alarm: no {MASTER_KEY}, no checkpoints or webhooks written"
             );
         }
         let bucket = snapshots::R2::from_env(&self.env);
+        let key = snapshots::snapshot_key(&self.env);
+        let written = match (&bucket, &key) {
+            (Some(bucket), Some(key)) => Some(Snapshots {
+                bucket,
+                key,
+                time_of_day: snapshots::time_of_day(&self.env),
+            }),
+            _ => None,
+        };
         let (ran, next) = self
             .storage
             .alarm_with(
                 &settings(&self.env),
                 keys.as_ref(),
                 &webhook::Fetcher,
-                bucket.as_ref(),
+                written,
                 now,
             )
             .await
