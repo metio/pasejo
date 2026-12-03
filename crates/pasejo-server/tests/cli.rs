@@ -23,6 +23,8 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret;
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
+use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_server_core::export::{self, OrgArchive};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -2678,4 +2680,91 @@ async fn hotp_codes_advance_while_lapsed_up_to_the_daily_allowance() {
         "{}",
         german.all()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admin_exports_the_organization_and_another_server_imports_it() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("root", "toor\n");
+    alice.add_secret("db", "hunter2\nurl: https://db.example.com\n");
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+
+    // Members are refused, in their own language, and nothing is written.
+    let refused_file = bob.path().join("acme.json");
+    let refused = sync(|| {
+        Run::from(
+            &bob.command(&["org", "export", "--output", refused_file.to_str().unwrap()])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!refused.success, "{}", refused.all());
+    assert!(
+        refused.all().contains("Nur ein Admin der Organisation"),
+        "{}",
+        refused.all()
+    );
+    assert!(!refused_file.exists());
+
+    let file = alice.path().join("acme.json");
+    let path = file.to_str().unwrap();
+    let run = alice.ok(&["org", "export", "--output", path]);
+    let source_key = harness
+        .state
+        .keys
+        .checkpoint
+        .ed25519
+        .verifying_key()
+        .to_bytes();
+    assert_eq!(run.stdout, format!("{}\n", b64(&source_key)));
+    assert!(
+        run.stderr
+            .contains(&format!("Exported the organization acme to {path}")),
+        "{}",
+        run.stderr
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let exists = alice.fails(&["org", "export", "--output", path]);
+    assert!(exists.contains("Pass --force to replace it"), "{exists}");
+    alice.ok(&["org", "export", "--output", path, "--force"]);
+    let bytes = std::fs::read(&file).unwrap();
+
+    // The printed key is exactly what the import takes.
+    let target = Harness::start_with(Options {
+        master_key: Some([7; 32]),
+        idp: Some(std::sync::Arc::clone(&harness.idp)),
+        ..Options::default()
+    })
+    .await;
+    let printed: [u8; 32] = unb64(run.stdout.trim()).unwrap().try_into().unwrap();
+    let imported = pasejo_server::import::import(&target.state, &bytes, &printed)
+        .await
+        .unwrap();
+    assert_eq!(imported.org.to_string(), org);
+    assert_eq!(imported.stores, 1);
+
+    // The organization's log, stores and objects arrived as exported.
+    let signed: Value = serde_json::from_slice(&bytes).unwrap();
+    let archived: OrgArchive = serde_json::from_value(signed["archive"].clone()).unwrap();
+    let target_key = target.state.keys.checkpoint.public();
+    let moved = export::export(
+        &target.state.db,
+        imported.org,
+        &target_key,
+        target.state.now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.log, archived.log);
+    assert_eq!(moved.stores, archived.stores);
+    assert_eq!(moved.stores[0].id.to_string(), alice.store_id("team"));
+    assert!(!moved.stores[0].objects.is_empty());
 }

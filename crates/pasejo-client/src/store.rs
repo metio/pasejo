@@ -1046,6 +1046,17 @@ impl Client {
     pub fn export_org(&self, org: Id, limit: u64) -> Result<Vec<u8>> {
         self.get_bytes(&format!("/v1/orgs/{org}/export"), limit)
     }
+
+    /// [`Client::export_org`] read as it arrives, so the archive can go
+    /// straight to a file. The reader fails once more than `limit` bytes
+    /// arrive.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins.
+    pub fn export_org_reader(&self, org: Id, limit: u64) -> Result<impl std::io::Read + use<>> {
+        self.get_reader(&format!("/v1/orgs/{org}/export"), limit)
+    }
 }
 
 /// The identifier the log uses for the organization's recovery recipient.

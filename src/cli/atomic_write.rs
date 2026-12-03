@@ -30,6 +30,29 @@ pub fn write(path: &Path, contents: &[u8]) -> Result<()> {
 /// [`write`] with the Unix file mode the replaced file ends up with; the mode
 /// is ignored on other platforms.
 pub fn write_with_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
+    write_with(path, mode, |file, tmp_display| {
+        file.write_all(contents)
+            .with_context(|| i18n::error_failed_to_write_file(tmp_display))
+    })
+}
+
+/// [`write`] with the contents produced by `write_into`, which writes them
+/// into the temporary file it receives along with that file's displayable
+/// path. The file is open for reading too, so `write_into` can check what it
+/// wrote. The destination is replaced only when `write_into` succeeds, so
+/// contents streamed from elsewhere never leave a partial file behind.
+pub fn write_streamed(
+    path: &Path,
+    write_into: impl FnOnce(&mut fs::File, &str) -> Result<()>,
+) -> Result<()> {
+    write_with(path, 0o600, write_into)
+}
+
+fn write_with(
+    path: &Path,
+    mode: u32,
+    write_into: impl FnOnce(&mut fs::File, &str) -> Result<()>,
+) -> Result<()> {
     let resolved = resolve_symlinks(path);
     let path = resolved.as_path();
     let path_display = path.display().to_string();
@@ -47,8 +70,7 @@ pub fn write_with_mode(path: &Path, contents: &[u8], mode: u32) -> Result<()> {
     let tmp_display = tmp.display().to_string();
     let result = (|| -> Result<()> {
         let mut file = open_temp(&tmp, mode)?;
-        file.write_all(contents)
-            .with_context(|| i18n::error_failed_to_write_file(&tmp_display))?;
+        write_into(&mut file, &tmp_display)?;
         file.sync_all()
             .with_context(|| i18n::error_failed_to_fsync_file(&tmp_display))?;
         drop(file);
@@ -111,6 +133,7 @@ fn open_temp(tmp: &Path, mode: u32) -> Result<fs::File> {
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .mode(mode)
@@ -122,6 +145,7 @@ fn open_temp(tmp: &Path, mode: u32) -> Result<fs::File> {
 fn open_temp(tmp: &Path, _mode: u32) -> Result<fs::File> {
     use std::fs::OpenOptions;
     OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(tmp)
@@ -149,6 +173,37 @@ mod tests {
         fs::write(&path, b"old").unwrap();
         write(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn write_streamed_can_read_back_what_it_wrote() {
+        use std::io::{Read, Seek, SeekFrom};
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("data.bin");
+        write_streamed(&path, |file, _| {
+            file.write_all(b"streamed")?;
+            file.seek(SeekFrom::Start(0))?;
+            let mut back = String::new();
+            file.read_to_string(&mut back)?;
+            assert_eq!(back, "streamed");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"streamed");
+    }
+
+    #[test]
+    fn write_streamed_keeps_the_old_file_when_writing_fails() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("data.bin");
+        fs::write(&path, b"old").unwrap();
+        let result = write_streamed(&path, |file, _| {
+            file.write_all(b"partial")?;
+            anyhow::bail!("broken off")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[test]

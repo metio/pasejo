@@ -2128,6 +2128,30 @@ fl_string!(
     "error-remote-paper-other-user",
     device
 );
+fl_string!(
+    error_org_export_output_exists,
+    "error-org-export-output-exists",
+    path
+);
+fl_string!(
+    error_org_export_admin_only,
+    "error-org-export-admin-only",
+    org
+);
+fl_string!(
+    error_org_export_download_failed,
+    "error-org-export-download-failed"
+);
+fl_string!(
+    error_org_export_not_an_archive,
+    "error-org-export-not-an-archive"
+);
+fl_string!(
+    error_org_export_key_mismatch,
+    "error-org-export-key-mismatch",
+    url
+);
+fl_log!(info, org_exported, "org-exported", org, path);
 
 // Remote administration
 fl_string!(

@@ -455,6 +455,12 @@ remote-device-keys-changed = Las claves de almacén de este dispositivo en la or
 remote-recovery-recipient-label = el destinatario de recuperación
 error-remote-purge-classic-devices = El almacén '{ $store_name }' aún envuelve sus claves para destinatarios clásicos: { $devices }. Esos dispositivos cambian sus claves con 'pasejo server keys', o la organización exige envolturas poscuánticas con 'pasejo org settings --pq-wrappings true', antes de poder purgar el almacén.
 error-remote-classic-recipient = La organización exige envolturas poscuánticas: usa un destinatario poscuántico (age1pq1..., age1tagpq1...).
+error-org-export-output-exists = { $path } ya existe. Pase --force para reemplazarlo.
+error-org-export-admin-only = Solo un administrador de la organización { $org } puede exportarla.
+error-org-export-download-failed = No se pudo leer el archivo desde el servidor.
+error-org-export-not-an-archive = El servidor respondió algo que no es un archivo de organización de pasejo.
+error-org-export-key-mismatch = El archivo indica una clave de servidor distinta de la fijada para { $url }.
+org-exported = Organización { $org } exportada a { $path }. 'pasejo-server import' necesita la clave de origen que se muestra abajo.
 
 ## Remote administration
 error-remote-emergency-unregistered = El inicio de sesión de emergencia necesita un dispositivo ya registrado en { $url }.

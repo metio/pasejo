@@ -291,6 +291,26 @@ impl Client {
         signer: Option<&dyn Signer>,
         limit: u64,
     ) -> Result<(u16, Vec<u8>)> {
+        let mut response = self.request(method, path, body, signer)?;
+        let status = response.status().as_u16();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|error| Error::Transport(error.to_string()))?;
+        Ok((status, bytes))
+    }
+
+    /// Sends a request with a proof by `signer`, if any, and returns the
+    /// response with its body unread.
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        signer: Option<&dyn Signer>,
+    ) -> Result<ureq::http::Response<ureq::Body>> {
         let url = format!("{}{path}", self.base);
         let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
         if let Some(signer) = signer {
@@ -335,15 +355,7 @@ impl Client {
                 request.send(body.unwrap_or_default())
             }
         };
-        let mut response = response.map_err(|error| Error::Transport(error.to_string()))?;
-        let status = response.status().as_u16();
-        let bytes = response
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|error| Error::Transport(error.to_string()))?;
-        Ok((status, bytes))
+        response.map_err(|error| Error::Transport(error.to_string()))
     }
 
     fn decode<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Result<T> {
@@ -380,6 +392,29 @@ impl Client {
         if (200..300).contains(&status) {
             Ok(bytes)
         } else {
+            Err(api_error(status, &bytes))
+        }
+    }
+
+    /// An authenticated `GET` whose answer is read as it arrives, up to
+    /// `limit` bytes. Reading past `limit`, or a connection that breaks,
+    /// fails the reader with an I/O error.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses.
+    pub fn get_reader(&self, path: &str, limit: u64) -> Result<impl std::io::Read + use<>> {
+        let response = self.request("GET", path, None, Some(&*self.device.signer))?;
+        let status = response.status().as_u16();
+        let mut body = response.into_body();
+        if (200..300).contains(&status) {
+            Ok(body.into_with_config().limit(limit).reader())
+        } else {
+            let bytes = body
+                .with_config()
+                .limit(ANSWER_LIMIT)
+                .read_to_vec()
+                .map_err(|error| Error::Transport(error.to_string()))?;
             Err(api_error(status, &bytes))
         }
     }

@@ -79,4 +79,8 @@ error: invalid value 'not-a-url' for '<URL>': 'not-a-url' ist keine http- oder h
 
 For more information, try '--help'.
 
+$ pasejo org export --output config.toml
+? 1
+Error: config.toml existiert. Übergeben Sie --force, um die Datei zu ersetzen.
+
 ```

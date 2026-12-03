@@ -455,6 +455,12 @@ remote-device-keys-changed = Le chiavi di archivio di questo dispositivo nell'or
 remote-recovery-recipient-label = il destinatario di recupero
 error-remote-purge-classic-devices = L'archivio '{ $store_name }' avvolge ancora le sue chiavi per destinatari classici: { $devices }. Quei dispositivi cambiano le loro chiavi con 'pasejo server keys', oppure l'organizzazione richiede involucri post-quantistici con 'pasejo org settings --pq-wrappings true', prima che l'archivio possa essere ripulito.
 error-remote-classic-recipient = L'organizzazione richiede involucri post-quantistici: usa un destinatario post-quantistico (age1pq1..., age1tagpq1...).
+error-org-export-output-exists = { $path } esiste già. Passa --force per sostituirlo.
+error-org-export-admin-only = Solo un amministratore dell'organizzazione { $org } può esportarla.
+error-org-export-download-failed = Lettura dell'archivio dal server non riuscita.
+error-org-export-not-an-archive = Il server ha risposto qualcosa che non è un archivio di organizzazione pasejo.
+error-org-export-key-mismatch = L'archivio indica una chiave del server diversa da quella fissata per { $url }.
+org-exported = Organizzazione { $org } esportata in { $path }. 'pasejo-server import' richiede la chiave di origine stampata sotto.
 
 ## Remote administration
 error-remote-emergency-unregistered = L'accesso di emergenza richiede un dispositivo già registrato presso { $url }.

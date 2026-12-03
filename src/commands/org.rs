@@ -36,6 +36,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Cosign(args) => cosign(configuration, args),
         OrgCommands::Create(args) => create(configuration, args),
         OrgCommands::Devices(args) => devices(configuration, args.org.as_deref()),
+        OrgCommands::Export(args) => crate::commands::org_export::export(configuration, args),
         OrgCommands::Join(args) => join(configuration, args),
         OrgCommands::Policy { command } => {
             crate::commands::policies::dispatch(command, configuration)

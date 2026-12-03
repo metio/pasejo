@@ -10,6 +10,7 @@ Commands:
   cosign          Co-sign a change proposed by another admin
   create          Create an organization with this device as its founding device
   devices         List the organization's devices and pending enrollments
+  export          Write the organization's signed archive for `pasejo-server import`
   invitation      Manage the invitations people join the organization through
   join            Join an organization, or check whether this device was approved
   policy          Show and change the organization's policies
@@ -48,6 +49,7 @@ Commands:
   cosign          Co-sign a change proposed by another admin
   create          Create an organization with this device as its founding device
   devices         List the organization's devices and pending enrollments
+  export          Write the organization's signed archive for `pasejo-server import`
   invitation      Manage the invitations people join the organization through
   join            Join an organization, or check whether this device was approved
   policy          Show and change the organization's policies
@@ -86,6 +88,7 @@ Commands:
   cosign          Co-sign a change proposed by another admin
   create          Create an organization with this device as its founding device
   devices         List the organization's devices and pending enrollments
+  export          Write the organization's signed archive for `pasejo-server import`
   invitation      Manage the invitations people join the organization through
   join            Join an organization, or check whether this device was approved
   policy          Show and change the organization's policies

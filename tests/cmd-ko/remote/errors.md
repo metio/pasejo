@@ -79,4 +79,8 @@ error: invalid value 'not-a-url' for '<URL>': 'not-a-url'은(는) http 또는 ht
 
 For more information, try '--help'.
 
+$ pasejo org export --output config.toml
+? 1
+Error: config.toml이(가) 이미 있습니다. 바꾸려면 --force를 지정하세요.
+
 ```
