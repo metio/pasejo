@@ -1,21 +1,67 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use pasejo_protocol::api::ClientKind;
 use pasejo_protocol::policy::Action;
 
 use crate::cli::i18n;
 use crate::hooks::executor::HookExecutor;
 use crate::models::configuration::{
-    Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, encrypt_store,
+    Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, decrypt_store_with,
+    encrypt_store,
 };
 use crate::models::password_store::PasswordStore;
 use crate::remote::funnel::{self, Fetch, Opened};
+
+/// How a store flow reads identities that need the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompts {
+    /// age's own reader: passphrases and plugin requests on the terminal.
+    Terminal,
+    /// For a process whose stdin and stdout carry a protocol: identities
+    /// protected by a passphrase are left out, and plugins ask for a PIN or
+    /// a confirmation through pinentry alone.
+    PinentryOnly,
+}
+
+/// Every identity of the store is protected by a passphrase, and a flow
+/// reading with [`Prompts::PinentryOnly`] cannot ask for it.
+#[derive(Debug)]
+pub struct PassphraseRequired;
+
+impl fmt::Display for PassphraseRequired {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&i18n::error_identity_passphrase_needs_terminal())
+    }
+}
+
+impl std::error::Error for PassphraseRequired {}
+
+/// The identities that may decrypt the store of `registration`, read as
+/// `prompts` allows.
+pub fn read_identities(
+    configuration: &Configuration,
+    registration: &StoreRegistration,
+    prompts: Prompts,
+) -> Result<Vec<Box<dyn age::Identity>>> {
+    match prompts {
+        Prompts::Terminal => configuration.read_identities(registration),
+        Prompts::PinentryOnly => {
+            let (usable, protected) = configuration.identity_files_without_passphrase(registration);
+            if usable.is_empty() && protected {
+                return Err(PassphraseRequired.into());
+            }
+            configuration.read_identity_files_without_terminal(usable)
+        }
+    }
+}
 
 /// Selects the store for an operation, distinguishing "the requested or
 /// default store name matches no registration" from "you have no stores
@@ -187,6 +233,7 @@ pub fn open_store<'a>(
         false,
         &Fetch::Everything,
         None,
+        Prompts::Terminal,
     )
 }
 
@@ -200,7 +247,15 @@ pub fn open_store_fetching<'a>(
     fetch: &Fetch,
     action: Option<Action>,
 ) -> Result<OpenStore<'a>> {
-    open(configuration, store_name, offline, false, fetch, action)
+    open(
+        configuration,
+        store_name,
+        offline,
+        false,
+        fetch,
+        action,
+        Prompts::Terminal,
+    )
 }
 
 /// [`open_store`] for the bootstrap path: when the store file does not exist
@@ -219,6 +274,7 @@ pub fn open_or_create_store<'a>(
         true,
         &Fetch::Everything,
         None,
+        Prompts::Terminal,
     )
 }
 
@@ -240,6 +296,7 @@ fn open<'a>(
     create: bool,
     fetch: &Fetch,
     action: Option<Action>,
+    prompts: Prompts,
 ) -> Result<OpenStore<'a>> {
     let registration = require_store(configuration, store_name)?;
     if let Some(location) = &registration.remote {
@@ -247,7 +304,16 @@ fn open<'a>(
             require_file_store(registration)?;
         }
         let lock = acquire_store_lock(registration.path())?;
-        let (opened, store) = funnel::open(configuration, registration, location, fetch, action)?;
+        let identities = read_identities(configuration, registration, prompts)?;
+        let (opened, store) = funnel::open_with(
+            configuration,
+            registration,
+            location,
+            identities,
+            fetch,
+            ClientKind::Cli,
+            action,
+        )?;
         return Ok(OpenStore {
             registration,
             hooks: None,
@@ -263,7 +329,10 @@ fn open<'a>(
         PasswordStore::default()
     } else {
         hooks.execute_pull_commands()?;
-        configuration.decrypt_store(registration)?
+        decrypt_store_with(
+            registration.path(),
+            &read_identities(configuration, registration, prompts)?,
+        )?
     };
     Ok(OpenStore {
         registration,
@@ -363,6 +432,59 @@ where
     F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
     P: FnOnce(&T, Option<&Opened>) -> Result<()>,
 {
+    run(
+        configuration,
+        store_name,
+        offline,
+        fetch,
+        action,
+        Prompts::Terminal,
+        f,
+        then,
+    )
+}
+
+/// [`with_store_for`] reading identities as `prompts` allows, for flows
+/// that cannot use the terminal.
+pub fn with_store_prompting<F, T>(
+    configuration: &Configuration,
+    store_name: Option<&String>,
+    offline: bool,
+    fetch: &Fetch,
+    action: Action,
+    prompts: Prompts,
+    f: F,
+) -> Result<T>
+where
+    F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
+{
+    run(
+        configuration,
+        store_name,
+        offline,
+        fetch,
+        Some(action),
+        prompts,
+        f,
+        |_, _| Ok(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run<F, P, T>(
+    configuration: &Configuration,
+    store_name: Option<&String>,
+    offline: bool,
+    fetch: &Fetch,
+    action: Option<Action>,
+    prompts: Prompts,
+    f: F,
+    then: P,
+) -> Result<T>
+where
+    F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
+    P: FnOnce(&T, Option<&Opened>) -> Result<()>,
+{
     // The lock acquired by `open` is held across pull → decrypt → mutate →
     // persist so concurrent invocations cannot both read the same store
     // state, both mutate, and have the later writer's encrypt clobber the
@@ -377,7 +499,15 @@ where
         lock,
         mut store,
         mut remote,
-    } = open(configuration, store_name, offline, false, fetch, action)?;
+    } = open(
+        configuration,
+        store_name,
+        offline,
+        false,
+        fetch,
+        action,
+        prompts,
+    )?;
     let (value, mutation) = f(registration, &mut store)?;
     if matches!(mutation, StoreMutation::Modified) {
         persist(registration, &mut remote, &store)?;

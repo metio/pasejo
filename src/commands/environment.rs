@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::cli::i18n;
 use crate::cli::redact::{MIN_REDACTED_LEN, Redactor};
-use crate::commands::store_op::{StoreMutation, require_store, with_store_for};
+use crate::commands::store_op::{Prompts, StoreMutation, require_store, with_store_prompting};
 use crate::models::cli::ExecArgs;
 use crate::models::configuration::Configuration;
 use crate::models::environment::{SecretReference, collect_assignments, parse_references};
@@ -26,6 +26,18 @@ use crate::secrets::selection::Selection;
 /// Values keyed by the caller's names (variable names for `exec`). Each
 /// value is wiped when the map drops.
 pub type ResolvedValues = BTreeMap<String, Zeroizing<String>>;
+
+/// Values keyed by the caller's names, `None` where the secret, line or
+/// field does not exist.
+pub type LookedUpValues = BTreeMap<String, Option<Zeroizing<String>>>;
+
+/// The part of a reference that does not exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    Secret,
+    Line,
+    Field,
+}
 
 /// Resolves every reference, decrypting each store once and running its
 /// pull hooks as any read does. References without a store use
@@ -38,6 +50,67 @@ pub fn resolve(
     default_store: Option<&String>,
     offline: bool,
 ) -> Result<ResolvedValues> {
+    let mut values = ResolvedValues::new();
+    lookup_each(
+        configuration,
+        references,
+        default_store,
+        offline,
+        Prompts::Terminal,
+        |variable, reference, value| {
+            let value = value.map_err(|missing| {
+                missing_error(reference, missing).context(i18n::error_value_unresolved(variable))
+            })?;
+            values.insert(variable.clone(), value);
+            Ok(())
+        },
+    )?;
+    Ok(values)
+}
+
+/// Looks up every reference like [`resolve`], with identities read as
+/// `prompts` allows, and reports a missing secret, line or field as `None`
+/// instead of failing. Every other failure still fails the whole lookup.
+pub fn look_up(
+    configuration: &Configuration,
+    references: &BTreeMap<String, SecretReference>,
+    default_store: Option<&String>,
+    offline: bool,
+    prompts: Prompts,
+) -> Result<LookedUpValues> {
+    let mut values = LookedUpValues::new();
+    lookup_each(
+        configuration,
+        references,
+        default_store,
+        offline,
+        prompts,
+        |variable, _, value| {
+            values.insert(variable.clone(), value.ok());
+            Ok(())
+        },
+    )?;
+    Ok(values)
+}
+
+/// Opens each store the references name once, in name order, and hands
+/// every reference's value or the part that is missing to `found`. An error
+/// from `found` stops before the next store is opened.
+fn lookup_each<F>(
+    configuration: &Configuration,
+    references: &BTreeMap<String, SecretReference>,
+    default_store: Option<&String>,
+    offline: bool,
+    prompts: Prompts,
+    mut found: F,
+) -> Result<()>
+where
+    F: FnMut(
+        &String,
+        &SecretReference,
+        std::result::Result<Zeroizing<String>, Missing>,
+    ) -> Result<()>,
+{
     let mut by_store: BTreeMap<String, Vec<(&String, &SecretReference)>> = BTreeMap::new();
     for (variable, reference) in references {
         let store_name = reference.store.as_ref().or(default_store);
@@ -49,55 +122,65 @@ pub fn resolve(
             .push((variable, reference));
     }
 
-    let mut values = ResolvedValues::new();
     for (store_name, entries) in &by_store {
         let fetch = Fetch::secrets(
             entries
                 .iter()
                 .map(|(_, reference)| reference.secret.as_str()),
         );
-        let resolved = with_store_for(
+        let looked_up = with_store_prompting(
             configuration,
             Some(store_name),
             offline,
             &fetch,
             Action::Reveal,
+            prompts,
             |_, store| {
-                let resolved = entries
+                let looked_up = entries
                     .iter()
-                    .map(|(variable, reference)| {
-                        lookup(store, reference)
-                            .with_context(|| i18n::error_value_unresolved(variable))
-                            .map(|value| ((*variable).clone(), value))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Ok((resolved, StoreMutation::Unchanged))
+                    .map(|(variable, reference)| (*variable, *reference, select(store, reference)))
+                    .collect::<Vec<_>>();
+                Ok((looked_up, StoreMutation::Unchanged))
             },
         )?;
-        values.extend(resolved);
+        for (variable, reference, value) in looked_up {
+            found(variable, reference, value)?;
+        }
     }
-    Ok(values)
+    Ok(())
 }
 
-/// A missing line or field is an error here, unlike in `secret show`: an
-/// empty variable would pass for a real value in the command that reads it.
-fn lookup(store: &PasswordStore, reference: &SecretReference) -> Result<Zeroizing<String>> {
-    let Some(secret) = store.secrets.get(&reference.secret) else {
-        anyhow::bail!(i18n::error_no_secret_found(&reference.secret))
-    };
+/// The value `reference` selects, or the part of it that is missing.
+fn select(
+    store: &PasswordStore,
+    reference: &SecretReference,
+) -> std::result::Result<Zeroizing<String>, Missing> {
+    let secret = store
+        .secrets
+        .get(&reference.secret)
+        .ok_or(Missing::Secret)?;
     match (reference.selection.extract(secret), &reference.selection) {
         (Some(value), _) => Ok(value),
-        (None, Selection::Field(key)) => {
-            anyhow::bail!(i18n::error_no_field_found(&reference.secret, key))
-        }
-        (None, Selection::Line(line)) => {
-            anyhow::bail!(i18n::error_no_line_found(
-                &reference.secret,
-                &line.to_string()
-            ))
-        }
+        (None, Selection::Field(_)) => Err(Missing::Field),
+        (None, Selection::Line(_)) => Err(Missing::Line),
         // Selecting all of a secret, or its remainder, always yields text.
         (None, Selection::All | Selection::SkipFirst(_)) => Ok(Zeroizing::new(String::new())),
+    }
+}
+
+/// A missing line or field is an error for [`resolve`], unlike in `secret
+/// show`: an empty variable would pass for a real value in the command that
+/// reads it.
+fn missing_error(reference: &SecretReference, missing: Missing) -> anyhow::Error {
+    match (missing, &reference.selection) {
+        (Missing::Field, Selection::Field(key)) => {
+            anyhow::anyhow!(i18n::error_no_field_found(&reference.secret, key))
+        }
+        (Missing::Line, Selection::Line(line)) => anyhow::anyhow!(i18n::error_no_line_found(
+            &reference.secret,
+            &line.to_string()
+        )),
+        _ => anyhow::anyhow!(i18n::error_no_secret_found(&reference.secret)),
     }
 }
 
@@ -251,16 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn lookup_reads_the_selected_value() {
+    fn select_reads_the_selected_value() {
         let store = store_with(&[("db", "hunter2\nusername: alice")]);
         assert_eq!(
-            lookup(&store, &reference("db", Selection::Line(1)))
+            select(&store, &reference("db", Selection::Line(1)))
                 .unwrap()
                 .as_str(),
             "hunter2"
         );
         assert_eq!(
-            lookup(
+            select(
                 &store,
                 &reference("db", Selection::Field(String::from("username")))
             )
@@ -271,17 +354,39 @@ mod tests {
     }
 
     #[test]
-    fn lookup_refuses_a_missing_secret_line_or_field() {
-        crate::cli::i18n::init_for_tests();
+    fn select_names_the_missing_secret_line_or_field() {
         let store = store_with(&[("db", "hunter2")]);
-        assert!(lookup(&store, &reference("other", Selection::Line(1))).is_err());
-        assert!(lookup(&store, &reference("db", Selection::Line(2))).is_err());
-        assert!(
-            lookup(
-                &store,
-                &reference("db", Selection::Field(String::from("user")))
-            )
-            .is_err()
+        let missing = |reference| select(&store, &reference).err();
+        assert_eq!(
+            missing(reference("other", Selection::Line(1))),
+            Some(Missing::Secret)
+        );
+        assert_eq!(
+            missing(reference("db", Selection::Line(2))),
+            Some(Missing::Line)
+        );
+        assert_eq!(
+            missing(reference("db", Selection::Field(String::from("user")))),
+            Some(Missing::Field)
+        );
+    }
+
+    #[test]
+    fn resolve_words_each_missing_part() {
+        crate::cli::i18n::init_for_tests();
+        let field = reference("db", Selection::Field(String::from("user")));
+        assert_eq!(
+            missing_error(&field, Missing::Field).to_string(),
+            crate::cli::i18n::error_no_field_found("db", "user")
+        );
+        let line = reference("db", Selection::Line(2));
+        assert_eq!(
+            missing_error(&line, Missing::Line).to_string(),
+            crate::cli::i18n::error_no_line_found("db", "2")
+        );
+        assert_eq!(
+            missing_error(&line, Missing::Secret).to_string(),
+            crate::cli::i18n::error_no_secret_found("db")
         );
     }
 }

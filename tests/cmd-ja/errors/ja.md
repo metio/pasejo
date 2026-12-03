@@ -56,4 +56,8 @@ error: invalid value 'USER=database' for '--env-field <VARIABLE=SECRET=FIELD>': 
 
 For more information, try '--help'.
 
+$ pasejo provider register --scheme Pasejo --print
+? 1
+Error: 'Pasejo' は有効な secretspec プロバイダースキームではありません。小文字の英字で始まり、小文字の英字、数字、'-' のみを含む必要があります。
+
 ```

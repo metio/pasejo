@@ -92,6 +92,9 @@ pub enum Commands {
         command: OtpCommands,
     },
 
+    /// Serve secrets to secretspec as its provider (secretspec starts this)
+    Provider(ProviderArgs),
+
     /// Manage recipients
     Recipient {
         #[command(subcommand)]
@@ -640,6 +643,34 @@ impl ConfigurationOption {
             | Self::PushIntervalSeconds => OptionValueKind::Integer,
         }
     }
+}
+
+/// secretspec starts its providers as `<executable> provider`, so this
+/// command serves its Secret Provider Protocol on stdin and stdout when it
+/// runs without a subcommand.
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct ProviderArgs {
+    #[command(subcommand)]
+    pub command: Option<ProviderCommands>,
+}
+
+#[derive(Subcommand)]
+pub enum ProviderCommands {
+    /// Register pasejo with secretspec as a provider
+    Register(ProviderRegisterArgs),
+}
+
+#[derive(Args)]
+pub struct ProviderRegisterArgs {
+    /// The scheme of the provider URIs that select pasejo, such as
+    /// `pasejo://work`
+    #[arg(long, default_value = crate::secretspec::registration::DEFAULT_SCHEME)]
+    pub scheme: String,
+
+    /// Print the registration instead of writing it
+    #[arg(long)]
+    pub print: bool,
 }
 
 #[derive(Subcommand)]

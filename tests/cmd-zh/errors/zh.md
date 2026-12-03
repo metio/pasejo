@@ -56,4 +56,8 @@ error: invalid value 'USER=database' for '--env-field <VARIABLE=SECRET=FIELD>': 
 
 For more information, try '--help'.
 
+$ pasejo provider register --scheme Pasejo --print
+? 1
+Error: 'Pasejo' 不是有效的 secretspec 提供程序方案：必须以小写字母开头，并且只能包含小写字母、数字和 '-'。
+
 ```
