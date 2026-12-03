@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: The pasejo Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# The Worker, its two Durable Object classes and the D1 directory, for
+# The Worker, its three Durable Object classes and the D1 directory, for
 # `wrangler dev` on one machine. Deploying needs a Cloudflare account, the
 # directory's database_id, a route on the service's domain and the
 # server's secrets, none of which this file holds.
@@ -21,9 +21,19 @@ class_name = "Organization"
 name = "ACCOUNTS"
 class_name = "Account"
 
+# One object per device grant, named by its user code; its alarm deletes
+# it once the grant expired.
+[[durable_objects.bindings]]
+name = "GRANTS"
+class_name = "Grant"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Organization", "Account"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Grant"]
 
 [[d1_databases]]
 binding = "DIRECTORY"
@@ -62,6 +72,10 @@ class_name = "Organization"
 [[env.staging.durable_objects.bindings]]
 name = "ACCOUNTS"
 class_name = "Account"
+
+[[env.staging.durable_objects.bindings]]
+name = "GRANTS"
+class_name = "Grant"
 
 [[env.staging.d1_databases]]
 binding = "DIRECTORY"

@@ -6,13 +6,13 @@
 use std::str::FromStr;
 
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::{Bytes, Fixed, b64, random};
+use pasejo_protocol::encoding::{Bytes, Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, TokenClaim, verify_signature};
 use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::{ApiError, ApiResult};
-use crate::storage::AccountStorage;
+use crate::storage::{AccountStorage, NewSession};
 
 pub const PERSON_LIFETIME: Millis = 12 * 3_600_000;
 pub const BREAK_GLASS_LIFETIME: Millis = 15 * 60_000;
@@ -160,6 +160,44 @@ pub async fn load_session<S: AccountStorage>(
         .await?
         .ok_or_else(|| ApiError::unauthorized("unknown session"))?
         .check(now)
+}
+
+/// What a new session needs besides its token.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionGrant<'a> {
+    pub user: Option<Id>,
+    pub keys: &'a PublicKeys,
+    pub kind: SessionKind,
+    pub lifetime: Millis,
+    /// A time the session must end by, whatever its lifetime.
+    pub ends_by: Option<Millis>,
+}
+
+/// Stores a session for `token`, minted by the caller in its backend's
+/// format, and answers when it expires.
+///
+/// # Errors
+///
+/// Fails with `internal` when the storage fails.
+pub async fn start_session<S: AccountStorage>(
+    storage: &S,
+    token: &str,
+    grant: SessionGrant<'_>,
+    now: Millis,
+) -> ApiResult<Millis> {
+    let expires = session_end(now, grant.lifetime, grant.ends_by);
+    storage
+        .insert_session(NewSession {
+            token_hash: &sha256(token.as_bytes()),
+            user: grant.user,
+            signing_key: &grant.keys.ed25519,
+            ml_dsa_key: grant.keys.ml_dsa.as_ref().map(|key| key.0.as_slice()),
+            kind: grant.kind,
+            created: now,
+            expires,
+        })
+        .await?;
+    Ok(expires)
 }
 
 /// Checks the request proof of `received` against `session`'s key and

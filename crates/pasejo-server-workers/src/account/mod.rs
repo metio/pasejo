@@ -14,12 +14,13 @@ use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::auth::{SessionKind, SessionRecord};
-use pasejo_server_core::flows::{DeviceGrant, GrantStatus};
+use pasejo_server_core::flows::DeviceGrant;
 use pasejo_server_core::storage::{
     AccountStorage, AppLogin, AppReturn, ApprovalFlow, ExpiryCutoffs, NewDeviceGrant, NewSession,
     NewUser, PendingGrant, SignInFlow, StorageError, StorageResult, WebLogin,
 };
 
+use crate::grant::Grants;
 use crate::params;
 use crate::schema;
 use crate::sql::{Connection, Database, Row, Value};
@@ -242,55 +243,23 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
     }
 
     async fn user_code_taken(&self, user_code: &str) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "SELECT 1 AS taken FROM device_grants WHERE user_code = $1",
-            params![user_code],
-        )?)
+        Grants(&self.db).user_code_taken(user_code).await
     }
 
     async fn insert_device_grant(&self, grant: NewDeviceGrant<'_>) -> StorageResult<()> {
-        Ok(self.db.run(
-            "INSERT INTO device_grants (code_hash, user_code, signing_key, label, created, expires, user_id, status, last_poll) VALUES ($1, $2, $3, $4, $5, $6, NULL, 'pending', 0)",
-            params![
-                grant.code_hash,
-                grant.user_code,
-                grant.signing_key.to_vec(),
-                grant.label,
-                grant.created,
-                grant.expires
-            ],
-        )?)
+        Grants(&self.db).insert_device_grant(grant).await
     }
 
     async fn device_grant(&self, code_hash: &[u8]) -> StorageResult<Option<DeviceGrant>> {
-        let Some(row) = self.db.optional(
-            "SELECT signing_key, expires, user_id, status, last_poll FROM device_grants WHERE code_hash = $1",
-            params![code_hash],
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(DeviceGrant {
-            signing_key: row.bytes32("signing_key")?,
-            expires: row.uint("expires")?,
-            user: row.optional_id("user_id")?,
-            status: GrantStatus::parse(&row.text("status")?),
-            last_poll: row.uint("last_poll")?,
-        }))
+        Grants(&self.db).device_grant(code_hash).await
     }
 
     async fn record_grant_poll(&self, code_hash: &[u8], time: Millis) -> StorageResult<()> {
-        Ok(self.db.run(
-            "UPDATE device_grants SET last_poll = $1 WHERE code_hash = $2",
-            params![time, code_hash],
-        )?)
+        Grants(&self.db).record_grant_poll(code_hash, time).await
     }
 
     async fn consume_device_grant(&self, code_hash: &[u8]) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "UPDATE device_grants SET status = 'consumed' WHERE code_hash = $1 AND status = 'approved' RETURNING code_hash",
-            params![code_hash],
-        )?)
+        Grants(&self.db).consume_device_grant(code_hash).await
     }
 
     async fn pending_grant(
@@ -298,19 +267,7 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         user_code: &str,
         now: Millis,
     ) -> StorageResult<Option<PendingGrant>> {
-        Ok(self
-            .db
-            .optional(
-                "SELECT label, signing_key FROM device_grants WHERE user_code = $1 AND status = 'pending' AND expires > $2",
-                params![user_code, now],
-            )?
-            .map(|row| -> anyhow::Result<_> {
-                Ok(PendingGrant {
-                    label: row.text("label")?,
-                    signing_key: row.bytes32("signing_key")?,
-                })
-            })
-            .transpose()?)
+        Grants(&self.db).pending_grant(user_code, now).await
     }
 
     async fn decide_device_grant(
@@ -320,15 +277,9 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         approved: bool,
         now: Millis,
     ) -> StorageResult<bool> {
-        let status = if approved {
-            GrantStatus::Approved
-        } else {
-            GrantStatus::Denied
-        };
-        Ok(self.db.exists(
-            "UPDATE device_grants SET status = $1, user_id = $2 WHERE user_code = $3 AND status = 'pending' AND expires > $4 RETURNING code_hash",
-            params![status.label(), user, user_code, now],
-        )?)
+        Grants(&self.db)
+            .decide_device_grant(user_code, user, approved, now)
+            .await
     }
 
     async fn insert_flow(&self, flow: &SignInFlow) -> StorageResult<()> {

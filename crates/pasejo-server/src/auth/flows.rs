@@ -15,19 +15,16 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, SessionKeys, TokenRequest,
-    TokenResponse, purpose,
+    DeviceAuthorization, ErrorCode, SessionKeys, TokenRequest, TokenResponse, purpose,
 };
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::envelope::PublicKeys;
+use pasejo_server_core::api::grants;
 pub use pasejo_server_core::flows::key_fingerprint;
 use pasejo_server_core::flows::{
-    FLOW_LIFETIME, GRANT_LIFETIME, POLL_INTERVAL, Poll, normalize_user_code, pkce_challenge, poll,
-    unreserved, used, user_code, valid_verifier,
+    FLOW_LIFETIME, normalize_user_code, pkce_challenge, unreserved, user_code, valid_verifier,
 };
-use pasejo_server_core::storage::{
-    AccountStorage, AppReturn, Directory, NewDeviceGrant, PendingGrant, SignInFlow,
-};
+use pasejo_server_core::storage::{AccountStorage, AppReturn, Directory, PendingGrant, SignInFlow};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -76,13 +73,7 @@ pub async fn device(
     body: Bytes,
 ) -> ApiResult<Json<DeviceAuthorization>> {
     limit(&state, &ctx, "auth")?;
-    let request: DeviceAuthorizationRequest = parse(&body)?;
-    ed25519_dalek::VerifyingKey::from_bytes(&request.signing_key.0)
-        .map_err(|_| ApiError::bad_request("invalid signing key"))?;
-    let label = request.label.trim();
-    if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("invalid label"));
-    }
+    let (signing_key, label) = grants::device_request(&body)?;
     if state.oidc.is_none() && state.passkeys.is_none() {
         return Err(ApiError::new(
             ErrorCode::Unavailable,
@@ -93,36 +84,18 @@ pub async fn device(
     let now = state.now();
     let code = loop {
         let code = user_code();
-        if !state.db.user_code_taken(&code).await? {
-            break code;
+        match grants::open_grant(&state.db, &code, &device_code, &signing_key, &label, now).await {
+            Ok(()) => break code,
+            Err(error) if error.code == ErrorCode::Conflict => {}
+            Err(error) => return Err(error),
         }
     };
-    state
-        .db
-        .insert_device_grant(NewDeviceGrant {
-            code_hash: &sha256(device_code.as_bytes()),
-            user_code: &code,
-            signing_key: &request.signing_key.0,
-            label,
-            created: now,
-            expires: now + GRANT_LIFETIME,
-        })
-        .await?;
-    audit::record(
-        &state,
-        Some(&ctx),
-        Event::ok("auth.device").detail(label.to_owned()),
-    )
-    .await?;
-    let verification_uri = state.config.url("/auth/verify");
-    Ok(Json(DeviceAuthorization {
+    audit::record(&state, Some(&ctx), Event::ok("auth.device").detail(label)).await?;
+    Ok(Json(grants::authorization(
         device_code,
-        verification_uri_complete: format!("{verification_uri}?user_code={code}"),
-        verification_uri,
-        user_code: code,
-        expires_in: GRANT_LIFETIME / 1_000,
-        interval: POLL_INTERVAL / 1_000,
-    }))
+        code,
+        state.config.url("/auth/verify"),
+    )))
 }
 
 /// `POST /v1/auth/token`
@@ -134,45 +107,29 @@ pub async fn token(
     let request: TokenRequest = parse(&body)?;
     let now = state.now();
     let claim = check_claim(&request.claim, purpose::DEVICE, now)?;
-    let hash = sha256(claim.value.as_bytes());
-    let grant = state
-        .db
-        .device_grant(&hash)
-        .await?
-        .ok_or_else(|| ApiError::new(ErrorCode::ExpiredToken, "unknown device code"))?;
-    match poll(&grant, &claim.signing_key.0, now)? {
-        Poll::Pending { slow_down } => {
-            state.db.record_grant_poll(&hash, now).await?;
-            Err(Poll::pending_error(slow_down))
-        }
-        Poll::Approved(user) => {
-            if !state.db.consume_device_grant(&hash).await? {
-                return Err(used());
-            }
-            crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
-            let (token, expires) = create_session(
-                &state,
-                Some(user),
-                &claim.keys(),
-                SessionKind::Person,
-                PERSON_LIFETIME,
-                None,
-            )
-            .await?;
-            ctx.set_user(Some(user), SessionKind::Person.label());
-            audit::record(
-                &state,
-                Some(&ctx),
-                Event::ok("auth.session").detail("device grant"),
-            )
-            .await?;
-            Ok(Json(TokenResponse {
-                token,
-                expires,
-                user: Some(user),
-            }))
-        }
-    }
+    let user = grants::redeem(&state.db, &claim.value, &claim.signing_key.0, now).await?;
+    crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
+    let (token, expires) = create_session(
+        &state,
+        Some(user),
+        &claim.keys(),
+        SessionKind::Person,
+        PERSON_LIFETIME,
+        None,
+    )
+    .await?;
+    ctx.set_user(Some(user), SessionKind::Person.label());
+    audit::record(
+        &state,
+        Some(&ctx),
+        Event::ok("auth.session").detail("device grant"),
+    )
+    .await?;
+    Ok(Json(TokenResponse {
+        token,
+        expires,
+        user: Some(user),
+    }))
 }
 
 /// Starts a browser sign-in at the identity provider and redirects there.

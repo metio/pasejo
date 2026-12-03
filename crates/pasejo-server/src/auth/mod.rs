@@ -25,8 +25,8 @@ pub use pasejo_server_core::auth::{
     BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
     SessionKind, check_claim,
 };
-use pasejo_server_core::auth::{load_session, session_end, verify_proof};
-use pasejo_server_core::storage::{AccountStorage, NewSession, ScimStorage};
+use pasejo_server_core::auth::{SessionGrant, load_session, start_session, verify_proof};
+use pasejo_server_core::storage::{AccountStorage, ScimStorage};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
@@ -46,20 +46,14 @@ pub async fn create_session(
     ends_by: Option<Millis>,
 ) -> ApiResult<(String, Millis)> {
     let token = b64(&random::<32>());
-    let now = state.now();
-    let expires = session_end(now, lifetime, ends_by);
-    state
-        .db
-        .insert_session(NewSession {
-            token_hash: &sha256(token.as_bytes()),
-            user,
-            signing_key: &keys.ed25519,
-            ml_dsa_key: keys.ml_dsa.as_ref().map(|key| key.0.as_slice()),
-            kind,
-            created: now,
-            expires,
-        })
-        .await?;
+    let grant = SessionGrant {
+        user,
+        keys,
+        kind,
+        lifetime,
+        ends_by,
+    };
+    let expires = start_session(&state.db, &token, grant, state.now()).await?;
     Ok((token, expires))
 }
 

@@ -11,6 +11,7 @@
 //! storage futures are.
 
 mod access;
+pub mod grants;
 pub mod orgs;
 mod refusal;
 mod reply;
