@@ -50,7 +50,7 @@ use pasejo_server_core::error::ApiError;
 use pasejo_server_core::flows::user_code;
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
-use pasejo_server_core::policy::OperatorTable;
+use pasejo_server_core::policy::{OperatorTable, require_sign_in_network};
 use serde::Serialize;
 use wasm_bindgen::{JsCast, JsValue};
 use worker::{
@@ -66,9 +66,10 @@ use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::routing::{self, Route};
 use crate::serving::{
     ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Forwarded, ForwardedRequest,
-    GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ObjectContext, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, client_address, hosted_server_info,
-    require_listed,
+    GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache, ME_PATH, MEMBERSHIPS_PATH,
+    Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant, PersonSession, Redeem,
+    Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address, hosted_server_info,
+    require_body_size, require_listed,
 };
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
 
@@ -248,6 +249,7 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/v1/auth/device") => device(request, env).await,
         (Method::Post, "/v1/auth/token") => token(request, env).await,
         (Method::Post, "/v1/auth/logout") => logout(request, env).await,
+        (Method::Get, "/v1/me") => me(request, env).await,
         _ => unavailable(),
     }
 }
@@ -312,6 +314,71 @@ fn account_stub(env: &Env, account: Id) -> Result<Stub> {
         .get_stub()
 }
 
+/// The request's body, or the refusal of one above the path's limit. A
+/// declared length is checked before reading, the read length after.
+async fn read_body(request: &mut Request) -> Result<std::result::Result<Vec<u8>, ApiError>> {
+    let path = request.path();
+    let declared = request
+        .headers()
+        .get("content-length")?
+        .and_then(|length| length.parse::<usize>().ok())
+        .unwrap_or(0);
+    if let Err(error) = require_body_size(&path, declared) {
+        return Ok(Err(error));
+    }
+    let body = request.bytes().await?;
+    Ok(require_body_size(&path, body.len()).map(|()| body))
+}
+
+/// `GET /v1/me`: the user and organizations of the session's account.
+async fn me(request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    let (account, check) = match check_of(&request, &[])? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let answer = call(&account_stub(env, account)?, ME_PATH, &check).await?;
+    if answer.status_code() == 200 {
+        Ok(answer)
+    } else {
+        refused_by_account(env, ip, answer).await
+    }
+}
+
+/// Refuses a sign-in of `user` from `ip` that none of their organizations
+/// admits, asking each organization object they are a member of.
+async fn sign_in_network(
+    env: &Env,
+    user: Id,
+    ip: IpAddr,
+) -> Result<std::result::Result<(), ApiError>> {
+    let mut answer = call(&account_stub(env, user)?, MEMBERSHIPS_PATH, &()).await?;
+    if answer.status_code() != 200 {
+        return Ok(Err(ApiError::internal()));
+    }
+    let memberships: Vec<Membership> = answer.json().await?;
+    let mut admitted = Vec::new();
+    for membership in memberships.iter().filter(|membership| membership.member) {
+        let query = NetworkQuery {
+            org: membership.org,
+            user,
+            ip,
+        };
+        let stub = organizations(env)?
+            .id_from_name(&membership.org.to_string())?
+            .get_stub()?;
+        let mut answer = call(&stub, SIGN_IN_NETWORK_PATH, &query).await?;
+        if answer.status_code() != 200 {
+            continue;
+        }
+        let verdict: NetworkVerdict = answer.json().await?;
+        if verdict.member {
+            admitted.push(verdict.admitted);
+        }
+    }
+    Ok(require_sign_in_network(admitted, ip))
+}
+
 /// The number of user codes drawn before a device authorization gives up;
 /// a code collides only with a live grant.
 const USER_CODE_DRAWS: usize = 4;
@@ -322,7 +389,10 @@ async fn device(mut request: Request, env: &Env) -> Result<Response> {
     if let Err(error) = admit_sign_in(env, ip).await {
         return respond(Reply::error(error));
     }
-    let body = request.bytes().await?;
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
     let (signing_key, label) = match grants::device_request(&body) {
         Ok(request) => request,
         Err(error) => return respond(Reply::error(error)),
@@ -359,7 +429,11 @@ async fn device(mut request: Request, env: &Env) -> Result<Response> {
 /// `POST /v1/auth/token`: redeems the grant the device code names and
 /// starts a session at the account of the person who approved it.
 async fn token(mut request: Request, env: &Env) -> Result<Response> {
-    let body = request.bytes().await?;
+    let ip = client_ip(&request);
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
     let claim = match serde_json::from_slice::<TokenRequest>(&body)
         .map_err(ApiError::from)
         .and_then(|request| check_claim(&request.claim, purpose::DEVICE, now()))
@@ -382,6 +456,9 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
         return Ok(answer);
     }
     let Redeemed { user } = answer.json().await?;
+    if let Err(error) = sign_in_network(env, user, ip).await? {
+        return respond(Reply::error(error));
+    }
     let session = PersonSession {
         user,
         signing_key: claim.signing_key,
@@ -441,7 +518,10 @@ const fn refusal_message(code: ErrorCode) -> &'static str {
 /// `POST /v1/auth/logout`: ends the session the request proves.
 async fn logout(mut request: Request, env: &Env) -> Result<Response> {
     let ip = client_ip(&request);
-    let body = request.bytes().await?;
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
     let (account, check) = match check_of(&request, &body)? {
         Ok(found) => found,
         Err(error) => return refuse(env, ip, error).await,
@@ -458,7 +538,10 @@ async fn logout(mut request: Request, env: &Env) -> Result<Response> {
 /// names and forwards it to the organization's object with the actor.
 async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
     let ip = client_ip(&request);
-    let body = request.bytes().await?;
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
     let (account, check) = match check_of(&request, &body)? {
         Ok(found) => found,
         Err(error) => return refuse(env, ip, error).await,
@@ -566,6 +649,16 @@ impl DurableObject for Organization {
         let rearmed = keep_armed(&self.state.storage(), wanted, now).await?;
         if request.path() == routing::WATCHDOG_PATH {
             return watched(rearmed);
+        }
+        if request.path() == SIGN_IN_NETWORK_PATH {
+            let Ok(query) = request.json::<NetworkQuery>().await else {
+                return respond(Reply::error(ApiError::bad_request("malformed query")));
+            };
+            return respond(Reply::from_result(
+                self.storage
+                    .sign_in_network(&self.logs, &self.operator, &query, now)
+                    .await,
+            ));
         }
         // Refusals are sealed into the organization's chain, which needs
         // the keys; and only the front sends requests with an actor.

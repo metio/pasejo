@@ -113,6 +113,37 @@ pub fn require_network(table: &OperatorTable, log: &OrgLog, address: IpAddr) -> 
     }
 }
 
+/// Admits a sign-in from `address` unless every organization of the person
+/// refuses it.
+///
+/// `admitted` holds, per organization the person is a member of, whether
+/// [`require_network`] admits the address; a person in no organization is
+/// admitted. Each later request is checked against its own organization.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `allowed_networks`.
+pub fn require_sign_in_network(
+    admitted: impl IntoIterator<Item = bool>,
+    address: IpAddr,
+) -> ApiResult<()> {
+    let mut member_of_any = false;
+    for admits in admitted {
+        if admits {
+            return Ok(());
+        }
+        member_of_any = true;
+    }
+    if member_of_any {
+        Err(ApiError::policy(
+            "allowed_networks",
+            format!("no organization of this user allows sign-ins from {address}"),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Refuses a client whose `User-Agent` declares a release below the
 /// effective `min_client_version`.
 ///
@@ -157,5 +188,14 @@ mod tests {
         assert!(networks(&json!([])).is_none());
         assert!(networks(&json!(["nonsense"])).is_none());
         assert!(networks(&json!(vec!["10.0.0.0/8"; 65])).is_none());
+    }
+
+    #[test]
+    fn sign_ins_pass_when_any_organization_admits_the_address() {
+        let address = "192.0.2.1".parse().unwrap();
+        assert!(require_sign_in_network([], address).is_ok());
+        assert!(require_sign_in_network([false, true], address).is_ok());
+        let error = require_sign_in_network([false, false], address).unwrap_err();
+        assert_eq!(error.code, pasejo_protocol::api::ErrorCode::Policy);
     }
 }

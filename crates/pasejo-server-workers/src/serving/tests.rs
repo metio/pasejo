@@ -11,6 +11,7 @@ use pasejo_protocol::log::{Settings, genesis};
 use pasejo_protocol::request::prove;
 use pasejo_server_core::auth::{account_token, token_account};
 use pasejo_server_core::flows::GRANT_LIFETIME;
+use pasejo_server_core::storage::passkeys::PasskeyStorage;
 use pasejo_server_core::storage::{AccountStorage, LogStorage, MemberStorage, NewOrg, NewSession};
 use rand_core::OsRng;
 
@@ -641,4 +642,117 @@ fn objects_refuse_internal_calls_they_do_not_serve() {
     assert_eq!(reply.code, Some(ErrorCode::Unavailable));
     let malformed = ready(person.account.serve(SESSION_PATH, b"{", NOW));
     assert_eq!(malformed.code, Some(ErrorCode::BadRequest));
+}
+
+#[test]
+fn the_account_lists_its_organizations_for_me() {
+    let person = Person::new();
+    let (first, second) = (Id::random(), Id::random());
+    let set = |org, name: &str, member, present, now| {
+        let membership = Membership {
+            org,
+            name: name.into(),
+            member,
+            present,
+        };
+        let reply = ready(person.account.serve(
+            MEMBERSHIP_PATH,
+            &serde_json::to_vec(&membership).unwrap(),
+            now,
+        ));
+        assert_eq!(reply.status, 204);
+    };
+    set(first, "Acme", false, true, NOW);
+    set(second, "Globex", true, true, NOW + 1);
+    set(first, "Acme Corp", true, true, NOW + 2);
+    let check = person.check("GET", "/v1/me", b"");
+    let reply = ready(
+        person
+            .account
+            .serve(ME_PATH, &serde_json::to_vec(&check).unwrap(), NOW),
+    );
+    assert_eq!(reply.status, 200);
+    let me: pasejo_protocol::api::Me = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(me.user, person.user);
+    assert_eq!(me.name, "Ada");
+    let names: Vec<_> = me.orgs.iter().map(|org| org.name.as_str()).collect();
+    assert_eq!(names, ["Acme Corp", "Globex"]);
+
+    set(first, "", false, false, NOW + 3);
+    let listed = person.account.memberships().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].org, second);
+    assert!(listed[0].member);
+}
+
+#[test]
+fn sessions_and_logouts_are_recorded_in_the_account_chain() {
+    let person = Person::new();
+    let request = PersonSession {
+        user: person.user,
+        signing_key: Fixed(person.key.verifying_key().to_bytes()),
+        ml_dsa_key: None,
+    };
+    ready(person.account.start_person_session(&request, NOW)).unwrap();
+    ready(
+        person
+            .account
+            .logout(&person.check("POST", "/v1/auth/logout", b""), NOW),
+    )
+    .unwrap();
+    let events = ready(PasskeyStorage::account_events(&person.account, person.user)).unwrap();
+    let actions: Vec<_> = events.iter().map(|event| event.action.as_str()).collect();
+    assert_eq!(actions, ["account.session", "account.logout"]);
+    assert!(pasejo_server_core::passkeys::verify_chain(
+        person.user,
+        &events
+    ));
+}
+
+#[test]
+fn organizations_answer_whether_they_admit_a_sign_in() {
+    let founder = Person::new();
+    let (db, org) = founded(&founder);
+    let mut object = Object::new(db);
+    object
+        .operator
+        .insert("allowed_networks".into(), serde_json::json!(["10.0.0.0/8"]));
+    let ask = |user, ip: &str| {
+        ready(object.db.sign_in_network(
+            &object.logs,
+            &object.operator,
+            &NetworkQuery {
+                org,
+                user,
+                ip: ip.parse().unwrap(),
+            },
+            NOW,
+        ))
+        .unwrap()
+    };
+    assert_eq!(
+        ask(founder.user, "10.1.2.3"),
+        NetworkVerdict {
+            member: true,
+            admitted: true
+        }
+    );
+    assert_eq!(
+        ask(founder.user, "192.0.2.7"),
+        NetworkVerdict {
+            member: true,
+            admitted: false
+        }
+    );
+    assert!(!ask(Id::random(), "10.1.2.3").member);
+}
+
+#[test]
+fn bodies_are_limited_like_the_self_hosted_server() {
+    assert_eq!(body_limit("/v1/orgs/x/log"), BODY_LIMIT);
+    assert_eq!(body_limit("/v1/orgs/x/stores/y/commits"), COMMIT_BODY_LIMIT);
+    assert!(require_body_size("/v1/auth/device", BODY_LIMIT).is_ok());
+    let error = require_body_size("/v1/auth/device", BODY_LIMIT + 1).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TooLarge);
+    assert!(require_body_size("/v1/orgs/x/stores/y/commits", BODY_LIMIT + 1).is_ok());
 }

@@ -38,8 +38,9 @@ use pasejo_server_core::storage::{AuditStorage, Directory, LogStorage, NewUser, 
 use serde::{Deserialize, Serialize};
 
 pub use self::sign_in::{
-    Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH,
+    Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, ME_PATH,
+    MEMBERSHIP_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, OpenGrant,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH,
 };
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
@@ -182,6 +183,42 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         emergency_until: None,
         operator: &OperatorTable::new(),
     })
+}
+
+/// The largest request body the front accepts, as the self-hosted
+/// server's default `[limits] body_bytes`.
+pub const BODY_LIMIT: usize = 1 << 20;
+
+/// The largest commit body the front accepts: below the 32 MiB cap on what
+/// a stub's call to an object may carry, which the forwarded commit has to
+/// fit.
+pub const COMMIT_BODY_LIMIT: usize = 16 << 20;
+
+/// The body limit of a request to `path`.
+#[must_use]
+pub fn body_limit(path: &str) -> usize {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if matches!(
+        segments.as_slice(),
+        ["v1", "orgs", _, "stores", _, "commits"]
+    ) {
+        COMMIT_BODY_LIMIT
+    } else {
+        BODY_LIMIT
+    }
+}
+
+/// Refuses a body of `length` bytes above the limit of `path`.
+///
+/// # Errors
+///
+/// Fails with `too_large`.
+pub fn require_body_size(path: &str, length: usize) -> ApiResult<()> {
+    if length > body_limit(path) {
+        Err(ApiError::new(ErrorCode::TooLarge, "request body too large"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Refuses an organization the directory does not list, so a request for

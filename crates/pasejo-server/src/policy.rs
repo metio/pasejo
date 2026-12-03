@@ -171,25 +171,14 @@ pub async fn require_sign_in_network(
     user: pasejo_protocol::Id,
     address: std::net::IpAddr,
 ) -> ApiResult<()> {
-    let mut member_of_any = false;
+    let mut admitted = Vec::new();
     for org in state.db.orgs().await? {
         let log = state.logs.get(&state.db, org.id).await?;
-        if !log.state().members.contains_key(&user) {
-            continue;
-        }
-        member_of_any = true;
-        if require_network(&state.config, &log, address).is_ok() {
-            return Ok(());
+        if log.state().members.contains_key(&user) {
+            admitted.push(require_network(&state.config, &log, address).is_ok());
         }
     }
-    if member_of_any {
-        Err(ApiError::policy(
-            "allowed_networks",
-            format!("no organization of this user allows sign-ins from {address}"),
-        ))
-    } else {
-        Ok(())
-    }
+    pasejo_server_core::policy::require_sign_in_network(admitted, address)
 }
 
 /// Refuses an `org.policy` entry whose `allowed_networks` leaves out
