@@ -37,6 +37,11 @@ regexTarget = "line"
 regexes = ['''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
 
 [[allowlists]]
+description = "Base32 of \"I <3 open source\", the one-time password secret of the test fixtures; it protects no real data"
+regexTarget = "line"
+regexes = ['''JEQDYMZAN5YGK3RAONXXK4TDMU''']
+
+[[allowlists]]
 description = "Console test vectors, generated from fixed seeds by crates/pasejo-protocol/tests/vectors.rs; their base64 payloads protect no real data"
 paths = ['''^crates/pasejo-protocol/vectors/console\.json$''']
 
