@@ -385,7 +385,7 @@ impl OrgStorage for Db {
         Ok(stored)
     }
 
-    async fn store_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>> {
+    async fn all_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>> {
         let rows = sqlx::query(self.sql("SELECT epoch, device, full_keys, ciphertext FROM wrappings WHERE store = $1 ORDER BY epoch, device"))
             .bind(store.to_string())
             .fetch_all(self.pool())

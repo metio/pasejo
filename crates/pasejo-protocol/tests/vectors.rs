@@ -2975,7 +2975,7 @@ fn replay(scenario: &Value) -> OrgLog {
 
 fn verify_scenarios(scenarios: &Value) {
     let scenarios = scenarios.as_array().unwrap();
-    assert_eq!(scenarios.len(), 10);
+    assert_eq!(scenarios.len(), 11);
     for scenario in scenarios {
         let log = replay(scenario);
         assert_eq!(

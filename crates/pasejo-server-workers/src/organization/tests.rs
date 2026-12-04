@@ -290,6 +290,40 @@ fn wrappings_are_replaced_only_when_asked() {
 }
 
 #[test]
+fn a_purge_deletes_the_named_wrappings_and_the_objects_of_its_epochs() {
+    let (db, _, store) = founded();
+    let (kept, purged) = (Id::random(), Id::random());
+    for epoch in [1, 2] {
+        let uploads: Vec<_> = [kept, purged]
+            .into_iter()
+            .map(|device| WrappingUpload {
+                device,
+                full: true,
+                ciphertext: Bytes(vec![1]),
+            })
+            .collect();
+        ready(db.put_wrappings(store, epoch, Id::random(), false, &uploads)).unwrap();
+    }
+    let id = Id::random();
+    let next = commit(1, vec![object(id, 1)]);
+    assert_eq!(
+        ready(db.commit(plan(store, 0, &next, 1))).unwrap(),
+        CommitOutcome::Written
+    );
+    assert_eq!(ready(db.all_wrappings(store)).unwrap().len(), 4);
+    assert_eq!(
+        ready(db.purge_wrappings(store, &[(1, purged), (2, purged), (3, purged)], &[1])).unwrap(),
+        (2, 1)
+    );
+    let left = ready(db.all_wrappings(store)).unwrap();
+    assert_eq!(
+        left.iter().map(|w| (w.epoch, w.device)).collect::<Vec<_>>(),
+        vec![(1, kept), (2, kept)]
+    );
+    assert!(ready(db.latest_objects(store)).unwrap().is_empty());
+}
+
+#[test]
 fn chain_links_read_back_in_epoch_order() {
     let (db, _, store) = founded();
     for epoch in [3, 2] {
