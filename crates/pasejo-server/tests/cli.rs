@@ -2494,12 +2494,21 @@ async fn entries_copy_and_move_between_file_and_remote_stores() {
         )),
         "{back}"
     );
-    assert_eq!(
-        alice
-            .ok(&["otp", "show", "--store", "personal", "code"])
-            .stdout,
-        alice.ok(&["otp", "show", "--store", "team", "code"]).stdout
-    );
+    // Two reads can straddle the end of a 30-second period, but not two
+    // periods in a row, so a second pair of reads settles it.
+    let codes = || {
+        (
+            alice
+                .ok(&["otp", "show", "--store", "personal", "code"])
+                .stdout,
+            alice.ok(&["otp", "show", "--store", "team", "code"]).stdout,
+        )
+    };
+    let (copied, original) = codes();
+    if copied != original {
+        let (copied, original) = codes();
+        assert_eq!(copied, original);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
