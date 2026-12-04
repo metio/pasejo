@@ -21,10 +21,10 @@ use std::collections::BTreeMap;
 use pasejo_protocol::Millis;
 use pasejo_protocol::encoding::unb64;
 use rsa::pkcs1v15::{Signature, VerifyingKey};
+use rsa::sha2::Sha256;
 use rsa::signature::Verifier;
-use rsa::{BigUint, RsaPublicKey};
+use rsa::{BoxedUint, PublicKey};
 use serde::Deserialize;
-use sha2::Sha256;
 
 /// The header Access puts its JWT in.
 pub const JWT_HEADER: &str = "Cf-Access-Jwt-Assertion";
@@ -110,7 +110,7 @@ struct Jwk {
 /// A fetched key set: the RSA keys by key id, and when they were fetched.
 #[derive(Debug, Clone)]
 pub struct Keys {
-    keys: BTreeMap<String, RsaPublicKey>,
+    keys: BTreeMap<String, PublicKey>,
     fetched: Millis,
 }
 
@@ -134,9 +134,10 @@ impl Keys {
             let (Ok(n), Ok(e)) = (unb64(&n), unb64(&e)) else {
                 continue;
             };
-            if let Ok(key) =
-                RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
-            {
+            if let Ok(key) = PublicKey::new(
+                BoxedUint::from_be_slice_vartime(&n),
+                BoxedUint::from_be_slice_vartime(&e),
+            ) {
                 keys.insert(kid, key);
             }
         }
@@ -260,8 +261,8 @@ mod tests {
     use std::sync::OnceLock;
 
     use pasejo_protocol::encoding::b64;
-    use rand_core::OsRng;
-    use rsa::RsaPrivateKey;
+    use rand::rngs::SysRng;
+    use rsa::PrivateKey;
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{SignatureEncoding, Signer};
     use rsa::traits::PublicKeyParts;
@@ -271,9 +272,9 @@ mod tests {
 
     const NOW: Millis = 1_800_000_000_000;
 
-    fn private_key() -> &'static RsaPrivateKey {
-        static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
-        KEY.get_or_init(|| RsaPrivateKey::new(&mut OsRng, 1024).unwrap())
+    fn private_key() -> &'static PrivateKey {
+        static KEY: OnceLock<PrivateKey> = OnceLock::new();
+        KEY.get_or_init(|| PrivateKey::new(&mut SysRng, 1024).unwrap())
     }
 
     fn config() -> AccessConfig {
@@ -286,7 +287,7 @@ mod tests {
             "keys": [
                 {"kid": "ec", "kty": "EC", "alg": "ES256", "crv": "P-256", "x": "AA", "y": "AA"},
                 {"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig",
-                 "n": b64(&public.n().to_bytes_be()), "e": b64(&public.e().to_bytes_be())}
+                 "n": b64(&public.n_bytes()), "e": b64(&public.e_bytes())}
             ],
             "public_cert": {"kid": kid, "cert": "unused"}
         }))
