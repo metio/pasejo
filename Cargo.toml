@@ -107,7 +107,7 @@ rexpect = { version = "0.7.1" }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 async-io = { version = "2.6.0" }
 futures-lite = { version = "2.6.1" }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "6.0.0", default-features = false, features = ["async-io"] }
 
 # Landlock is a Linux-only Linux Security Module (kernel 5.13+). It is used
 # in the QR-code import path to fork a child process that restricts itself
