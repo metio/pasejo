@@ -88,10 +88,13 @@ pub const TABLES: &[&str] = &[
     "daily_allowances",
 ];
 
-/// The tables of the organization object a snapshot leaves out: the
-/// object's migrations and its alarm schedule belong to the object, not to
-/// the organization, and a restored object keeps its own.
-pub const OMITTED: &[&str] = &["schema_migrations", "maintenance"];
+/// The tables of the organization object a snapshot leaves out.
+///
+/// The object's migrations, its alarm schedule and its outbox of calls to
+/// account objects belong to the object, not to the organization, and a
+/// restored object keeps its own. A restored outbox would deliver calls
+/// the object already made again.
+pub const OMITTED: &[&str] = &["schema_migrations", "maintenance", "account_effects"];
 
 /// The audit action of a restore.
 pub const RESTORE_ACTION: &str = "org.restore";
