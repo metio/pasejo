@@ -42,6 +42,7 @@ use std::net::IpAddr;
 use js_sys::{Function, Reflect, Uint8Array};
 use pasejo_protocol::api::{ErrorBody, ErrorCode, TokenRequest, purpose};
 use pasejo_protocol::encoding::{Fixed, sha256};
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, token_from_header};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::abuse::{Attempt, Gate, Guarded};
@@ -744,7 +745,7 @@ async fn session_for(
     ip: IpAddr,
     account: Id,
     mut redeemed: Response,
-    signing_key: Fixed<32>,
+    keys: PublicKeys,
 ) -> Result<Response> {
     if redeemed.status_code() != 200 {
         return Ok(redeemed);
@@ -756,7 +757,11 @@ async fn session_for(
     if let Err(error) = sign_in_network(env, user, ip).await? {
         return respond(Reply::error(error));
     }
-    let session = PersonSession { user, signing_key };
+    let session = PersonSession {
+        user,
+        signing_key: keys.ed25519,
+        ml_dsa_key: keys.ml_dsa,
+    };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
 
@@ -780,7 +785,7 @@ async fn app_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, APP_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.signing_key).await
+    session_for(env, ip, account, redeemed, claim.keys()).await
 }
 
 /// `POST /v1/auth/web`: exchanges the console's sign-in cookie, with a
@@ -804,7 +809,7 @@ async fn web_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, WEB_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.signing_key).await
+    session_for(env, ip, account, redeemed, claim.keys()).await
 }
 
 /// `POST /auth/verify/approve`: the decision the signed-in person took,

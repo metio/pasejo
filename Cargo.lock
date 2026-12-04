@@ -4512,7 +4512,7 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "js-sys",
- "p256",
+ "p256 0.13.2",
  "pasejo-protocol",
  "rand_core 0.6.4",
  "serde",
