@@ -4,5 +4,45 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>metio/renovate-config"
-  ]
+  ],
+  "packageRules": [
+    {
+      // The next RustCrypto generation (rand_core 0.10, digest 0.11, the 0.14
+      // curves, x509-cert 0.3), dalek 3 and getrandom 0.4 only resolve
+      // together, and uniffi has to move in step with the Kotlin bindings of
+      // pasejo-android. Grouped with unrelated crates, they keep the whole
+      // "rust crates" PR from resolving, so they wait for approval on the
+      // dependency dashboard and move as one planned change.
+      "description": "Hold the RustCrypto, dalek, getrandom and uniffi generation updates behind dashboard approval.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": [
+        "aes",
+        "aes-gcm",
+        "argon2",
+        "cbc",
+        "chacha20poly1305",
+        "digest",
+        "ed25519-dalek",
+        "getrandom",
+        "getrandom_03",
+        "hkdf",
+        "hmac",
+        "p256",
+        "p384",
+        "rand_core",
+        "sha1",
+        "sha2",
+        "uniffi",
+        "x25519-dalek",
+        "x509-cert"
+      ],
+      "matchUpdateTypes": ["major", "minor"],
+      "groupName": "rustcrypto generation",
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "vulnerabilityAlerts": {
+    // A security update never waits for dashboard approval.
+    "dependencyDashboardApproval": false
+  }
 }
