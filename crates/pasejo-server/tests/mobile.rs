@@ -27,7 +27,7 @@ use pasejo_mobile::{
     PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
     PolicyValue, SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome,
     TransferRefusal, TransferRequest, WriteRefusal, autofill_secret, generate_secret,
-    hybrid_signer, software_agreement,
+    hybrid_signer,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;

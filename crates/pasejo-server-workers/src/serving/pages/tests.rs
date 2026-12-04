@@ -205,6 +205,7 @@ impl Setup {
                 purpose: purpose.to_owned(),
                 value: value.to_owned(),
                 signing_key: Fixed(self.device.verifying_key().to_bytes()),
+                ml_dsa_key: None,
                 time: NOW,
             },
             Id::random(),
@@ -231,6 +232,7 @@ impl Setup {
                 &serde_json::to_vec(&PersonSession {
                     user,
                     signing_key: claim.signing_key,
+                    ml_dsa_key: claim.ml_dsa_key.clone(),
                 })
                 .unwrap(),
                 NOW,

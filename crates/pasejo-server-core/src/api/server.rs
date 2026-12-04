@@ -3,9 +3,9 @@
 
 //! `GET /v1/server`.
 
-use pasejo_protocol::checkpoint::KeyEndorsement;
 use pasejo_protocol::Millis;
 use pasejo_protocol::api::ServerInfo;
+use pasejo_protocol::checkpoint::KeyEndorsement;
 use pasejo_protocol::encoding::Fixed;
 
 use crate::policy::{OperatorTable, operator_settings};
