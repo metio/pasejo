@@ -77,6 +77,8 @@ pub const TABLES: &[&str] = &[
     "audit_events",
     "audit_heads",
     "checkpoints",
+    "audit_trees",
+    "audit_tree_leaves",
     "sink_positions",
     "reviews",
     "scim_tokens",
