@@ -19,7 +19,7 @@ default = ["age"]
 # Wrapping epoch keys to age recipients. Off for consumers that only verify.
 age = ["dep:age"]
 # Issuing attestation chains under a test authority, for tests of consumers.
-testing = ["x509-cert/builder", "x509-cert/hazmat", "p256/pem"]
+testing = ["x509-cert/builder", "x509-cert/hazmat", "p256/pem", "sha2/oid"]
 
 [dependencies]
 aes-gcm = { version = "0.10.3" }
@@ -32,7 +32,7 @@ hpke = { version = "0.15.2", default-features = false, features = ["aes", "alloc
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "std"] }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
-rsa = { version = "0.10.0", default-features = false, features = ["std", "sha2"] }
+rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
 sha2 = { version = "0.10.9" }
