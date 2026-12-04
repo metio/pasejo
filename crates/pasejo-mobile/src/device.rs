@@ -1767,7 +1767,71 @@ impl Device {
     /// Fails when `identity` refuses, when keys or indexes do not verify,
     /// and when the server refuses.
     pub fn unlock(&self, identity: Arc<DecryptionIdentity>) -> Result<Vec<StoreView>, MobileError> {
-        let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Shared(Arc::clone(&identity)))];
+        self.unlock_with(identity, None)
+    }
+
+    /// [`Device::unlock`] while the device's keys move to `identity` through
+    /// [`Device::change_keys`]: stores whose keys are still wrapped to the
+    /// recipient `previous` holds open with `previous` until an admin's
+    /// client gives them a new epoch, and [`Device::keys_moved`] says when
+    /// none is left. The offline copy opens with `identity` alone, since
+    /// changing the keys cleared it.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Device::unlock`].
+    pub fn unlock_moving(
+        &self,
+        identity: Arc<DecryptionIdentity>,
+        previous: Arc<DecryptionIdentity>,
+    ) -> Result<Vec<StoreView>, MobileError> {
+        self.unlock_with(identity, Some(previous))
+    }
+
+    /// Whether no store this device is entitled to has its current epoch
+    /// from before the device's last [`Device::change_keys`], whose keys
+    /// went to the recipient it replaced, so that identity opens nothing
+    /// any more. Reads the membership log as the last request left it.
+    #[must_use]
+    pub fn keys_moved(&self) -> bool {
+        let inner = self.lock_inner();
+        let device = inner.state.device;
+        let Some(log) = inner
+            .log
+            .clone()
+            .or_else(|| OrgLog::replay(inner.state.log.clone()).ok())
+        else {
+            return true;
+        };
+        let now = (inner.clock)();
+        let state = log.state();
+        !state.stores.iter().any(|(id, store)| {
+            let entitled = state.entitled(*id, now);
+            (entitled.full.contains(&device) || entitled.names_only.contains(&device))
+                && store
+                    .epochs
+                    .last()
+                    .is_some_and(|epoch| state.rekeyed_after(device, epoch.seq))
+        })
+    }
+
+    fn unlock_with(
+        &self,
+        identity: Arc<DecryptionIdentity>,
+        previous: Option<Arc<DecryptionIdentity>>,
+    ) -> Result<Vec<StoreView>, MobileError> {
+        let mut identities: Vec<Box<dyn age::Identity>> =
+            vec![Box::new(Shared(Arc::clone(&identity)))];
+        if let Some(previous) = &previous {
+            identities.push(Box::new(Shared(Arc::clone(previous))));
+        }
+        let failure = || {
+            identity.take_failure().or_else(|| {
+                previous
+                    .as_ref()
+                    .and_then(|previous| previous.take_failure())
+            })
+        };
         let mut inner = self.lock_inner();
         inner.offline = None;
         let log = match inner.fetch_log().cloned() {
@@ -1810,7 +1874,7 @@ impl Device {
             match KeyRing::open(&log, *store, device, keys, &identities) {
                 Ok(ring) => rings.push((*store, ring)),
                 Err(pasejo_client::Error::Unavailable(_)) => {}
-                Err(error) => return Err(identity.take_failure().unwrap_or_else(|| error.into())),
+                Err(error) => return Err(failure().unwrap_or_else(|| error.into())),
             }
         }
         let mut opened = BTreeMap::new();

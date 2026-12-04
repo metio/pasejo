@@ -730,6 +730,78 @@ impl FileStores {
         Ok(())
     }
 
+    /// Replaces this device's own recipient with `identity`'s, keeping its
+    /// name, so the next save encrypts to the new recipient instead of the
+    /// old one and the device reads what it writes with `identity`. The app
+    /// moves its store files this way when the device's keys move to a new
+    /// identity. Until that save is written the file stays encrypted to the
+    /// old recipient, so a save that has to merge what another device wrote
+    /// meanwhile decrypts it with the identity the store was opened with.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked, for an unknown store, for a store that does not
+    /// list this device, for a recipient this device cannot encrypt to,
+    /// with [`FileRefusal::ClassicRecipients`] when the new recipient is
+    /// post-quantum and the store lists classic recipients besides this
+    /// device (age encrypts a file to one kind only), and while a save is
+    /// not written.
+    pub fn move_device(
+        &self,
+        id: String,
+        identity: Arc<DecryptionIdentity>,
+    ) -> Result<(), MobileError> {
+        let public_key = identity.recipient();
+        match parse_recipient(&public_key) {
+            Ok(ParsedRecipient::Supported(_)) => {}
+            _ => return Err(FileRefusal::RecipientUnsupported.into()),
+        }
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        if public_key == opened.device {
+            return Ok(());
+        }
+        let old = opened.device.clone();
+        if !opened
+            .store
+            .recipients
+            .iter()
+            .any(|entry| entry.public_key == old)
+        {
+            return Err(MobileError::NotFound);
+        }
+        if mixed_protection(
+            opened
+                .store
+                .recipients
+                .iter()
+                .map(|entry| entry.public_key.as_str())
+                .filter(|key| *key != old)
+                .chain(std::iter::once(public_key.as_str())),
+        )
+        .is_some()
+        {
+            return Err(FileRefusal::ClassicRecipients.into());
+        }
+        let store = opened.edit()?;
+        // A store that lists the new recipient already keeps that entry.
+        if store
+            .recipients
+            .iter()
+            .any(|entry| entry.public_key == public_key)
+        {
+            store.recipients.retain(|entry| entry.public_key != old);
+        } else if let Some(entry) = store
+            .recipients
+            .iter_mut()
+            .find(|entry| entry.public_key == old)
+        {
+            entry.public_key.clone_from(&public_key);
+        }
+        opened.device = public_key;
+        Ok(())
+    }
+
     /// Forgets every open store, with edits that were not saved.
     pub fn lock(&self) {
         self.lock_files().clear();
@@ -1746,6 +1818,117 @@ mod tests {
             );
         }
         assert!(!files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_moved_device_reads_the_next_save_with_its_new_identity_alone() {
+        let old = phone();
+        let new = post_quantum_phone();
+        let (files, bytes) = opened(&old, &store(&[&old.recipient], &[("mail", "hunter2")]));
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        let listed = files.recipients("f".into()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].public_key, new.recipient);
+        assert_eq!(listed[0].name, "someone");
+        assert!(listed[0].device);
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        assert_eq!(decrypted(&new, &next).secrets["mail"], "hunter2");
+        assert!(decrypt(&next, &old.key).is_err());
+        files.committed("f".into(), next.clone()).unwrap();
+        let reopened = FileStores::new();
+        reopened
+            .open("f".into(), "personal".into(), next, Arc::clone(&new.key))
+            .unwrap();
+        assert_eq!(
+            reopened.reveal("f".into(), "mail".into()).unwrap(),
+            "hunter2"
+        );
+    }
+
+    #[test]
+    fn a_move_merges_what_another_device_wrote_meanwhile() {
+        let old = phone();
+        let new = post_quantum_phone();
+        let (files, _) = opened(&old, &store(&[&old.recipient], &[("mail", "hunter2")]));
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        let theirs = encrypt(&store(
+            &[&old.recipient],
+            &[("mail", "hunter2"), ("bank", "1234")],
+        ));
+        let next = written(
+            files
+                .save("f".into(), theirs, Some(Arc::clone(&old.key)))
+                .unwrap(),
+        );
+        let merged = decrypted(&new, &next);
+        assert_eq!(merged.secrets["bank"], "1234");
+        assert_eq!(merged.recipients.len(), 1);
+        assert_eq!(merged.recipients[0].public_key, new.recipient);
+    }
+
+    #[test]
+    fn a_move_to_post_quantum_keys_is_refused_beside_classic_recipients() {
+        let old = phone();
+        let new = post_quantum_phone();
+        let (_, laptop) = laptop();
+        let (files, _) = opened(&old, &store(&[&old.recipient, &laptop], &[]));
+        assert_eq!(
+            files.move_device("f".into(), Arc::clone(&new.key)),
+            Err(FileRefusal::ClassicRecipients.into())
+        );
+        assert!(!files.edited("f".into()).unwrap());
+    }
+
+    #[test]
+    fn a_move_beside_post_quantum_recipients_keeps_them() {
+        let old = phone();
+        let new = post_quantum_phone();
+        let other = age::pq::Identity::generate().to_public().to_string();
+        let (files, bytes) = opened(&old, &store(&[&old.recipient], &[]));
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        files
+            .add_recipient("f".into(), "laptop".into(), other.clone())
+            .unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        let keys: Vec<_> = decrypted(&new, &next)
+            .recipients
+            .iter()
+            .map(|entry| entry.public_key.clone())
+            .collect();
+        assert_eq!(keys, vec![new.recipient, other]);
+    }
+
+    #[test]
+    fn a_move_to_a_listed_recipient_drops_the_old_entry_and_a_repeat_changes_nothing() {
+        let old = phone();
+        let new = phone();
+        let (files, bytes) = opened(&old, &store(&[&old.recipient, &new.recipient], &[]));
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        let next = written(files.save("f".into(), bytes, None).unwrap());
+        let keys: Vec<_> = decrypted(&new, &next)
+            .recipients
+            .iter()
+            .map(|entry| entry.public_key.clone())
+            .collect();
+        assert_eq!(keys, vec![new.recipient]);
+    }
+
+    #[test]
+    fn a_device_missing_from_its_store_cannot_move_and_a_locked_store_refuses() {
+        let old = phone();
+        let new = post_quantum_phone();
+        let files = FileStores::new();
+        assert_eq!(
+            files.move_device("f".into(), Arc::clone(&new.key)),
+            Err(MobileError::Locked)
+        );
+        let (files, _) = opened(&old, &store(&[&old.recipient], &[]));
+        files.lock_files().get_mut("f").unwrap().device = "age1nobody".into();
+        assert_eq!(
+            files.move_device("f".into(), Arc::clone(&new.key)),
+            Err(MobileError::NotFound)
+        );
     }
 
     fn account_passkey() -> Passkey {

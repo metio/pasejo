@@ -277,6 +277,9 @@ pub enum FileRefusal {
     RecipientListed,
     /// This device's own recipient stays in the store.
     DeviceRecipient,
+    /// The store lists classic recipients besides this device, which age
+    /// cannot combine with the post-quantum recipient the device moves to.
+    ClassicRecipients,
     /// The bytes reported as written are not the last save's.
     NotLastSave,
     /// The file decrypts but holds no store.
