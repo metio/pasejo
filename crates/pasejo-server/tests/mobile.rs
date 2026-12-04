@@ -2806,3 +2806,55 @@ async fn a_classic_phone_cannot_gain_a_hybrid_key_after_the_cutover() {
         Err(MobileError::Key { .. })
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
+    let harness = Harness::start().await;
+    let alice = laptop(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    for label in ["Work", "Home"] {
+        sync(|| alice.client.create_store(&mut log, label)).unwrap();
+    }
+    let phone = classic_phone(&harness);
+    sync(|| phone.device.connect(None)).unwrap();
+    sign_in(&harness, &phone, "alice").await;
+    let genesis = log.genesis_hash().to_string();
+    sync(|| phone.device.join(org.to_string(), genesis)).unwrap();
+    approve(&alice, &mut log, &phone);
+    assert!(phone.device.keys_moved());
+
+    let moved = stranger();
+    sync(|| phone.device.change_keys(Arc::clone(&moved))).unwrap();
+    assert!(!phone.device.keys_moved());
+    // Until the stores rotate, their keys are wrapped to the old recipient.
+    let alone = sync(|| phone.device.unlock(Arc::clone(&moved)));
+    assert!(alone.as_ref().map_or(true, Vec::is_empty), "{alone:?}");
+    let stores = sync(|| {
+        phone
+            .device
+            .unlock_moving(Arc::clone(&moved), Arc::clone(&phone.identity))
+    })
+    .unwrap();
+    assert_eq!(stores.len(), 2);
+
+    sync(|| {
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
+    })
+    .unwrap();
+    sync(|| phone.device.refresh()).unwrap();
+    assert!(phone.device.keys_moved());
+    let stores = sync(|| phone.device.unlock(Arc::clone(&moved))).unwrap();
+    assert_eq!(stores.len(), 2);
+    let stores = sync(|| {
+        phone
+            .device
+            .unlock_moving(Arc::clone(&moved), Arc::clone(&phone.identity))
+    })
+    .unwrap();
+    assert_eq!(stores.len(), 2);
+}
