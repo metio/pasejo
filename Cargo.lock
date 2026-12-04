@@ -4429,7 +4429,7 @@ dependencies = [
  "async-lock",
  "blocking",
  "cbc 0.1.2",
- "crypto-bigint 0.5.5",
+ "crypto-bigint 0.7.11",
  "futures-lite",
  "hex",
  "hkdf 0.12.4",

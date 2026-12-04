@@ -16,7 +16,7 @@ categories = ["cryptography", "os::linux-apis"]
 [dependencies]
 aes = { version = "0.8.4" }
 cbc = { version = "0.1.2", features = ["alloc"] }
-crypto-bigint = { version = "0.5.5", features = ["zeroize"] }
+crypto-bigint = { version = "0.7.0", features = ["zeroize"] }
 hex = { version = "0.4.3" }
 hkdf = { version = "0.12.4" }
 log = { version = "0.4.32" }
