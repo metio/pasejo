@@ -85,6 +85,7 @@ pub const TABLES: &[&str] = &[
     "scim_users",
     "scim_groups",
     "org_webhooks",
+    "daily_allowances",
 ];
 
 /// The tables of the organization object a snapshot leaves out: the

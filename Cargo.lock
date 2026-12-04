@@ -4537,7 +4537,7 @@ dependencies = [
  "pasejo-protocol",
  "pasejo-server-core",
  "rand_core 0.6.4",
- "rsa",
+ "rsa 0.9.10",
  "rusqlite",
  "serde",
  "serde_json",

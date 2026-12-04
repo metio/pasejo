@@ -90,6 +90,7 @@ fn founded(key: &SigningKey) -> (OrganizationDatabase<Memory>, Id, Id) {
             kind: DeviceKind::Age,
             recipient: "age1test".into(),
             signing_key: Fixed(key.verifying_key().to_bytes()),
+            ml_dsa_key: None,
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -147,6 +148,7 @@ fn commit(db: &OrganizationDatabase<Memory>, store: Id, expected: u64, now: Mill
             version: expected + 1,
             commit: &commit,
             now,
+            allowance: None,
         }))
         .unwrap(),
         CommitOutcome::Written
@@ -408,7 +410,7 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
             .last()
             .unwrap()
             .1
-            .verify_server(&keys().checkpoint.verifying_key().to_bytes())
+            .verify_server_keys(&keys().checkpoint.public())
             .is_ok()
     );
 
