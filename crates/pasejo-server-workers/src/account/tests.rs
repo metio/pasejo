@@ -76,6 +76,7 @@ fn session<'a>(
         token_hash,
         user,
         signing_key,
+        ml_dsa_key: None,
         kind,
         created: 1,
         expires: 100,
@@ -147,6 +148,12 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
     assert_eq!(record.expires, 100);
     assert_eq!(record.user_active, Some(true));
     assert!(!record.revoked);
+    assert_eq!(record.ml_dsa_key, None);
+    ready(db.set_session_ml_dsa_key(b"t1", &[5; 8])).unwrap();
+    assert_eq!(
+        ready(db.session(b"t1")).unwrap().unwrap().ml_dsa_key,
+        Some(Bytes(vec![5; 8]))
+    );
     assert_eq!(ready(db.session(b"t3")).unwrap().unwrap().user_active, None);
     assert!(ready(db.session(b"none")).unwrap().is_none());
 

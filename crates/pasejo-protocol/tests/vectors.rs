@@ -2890,6 +2890,7 @@ fn hybrid_vectors() -> Value {
     let server_ml_dsa = MlDsaKey::from_seed(&[0x52; 32]);
     let endorsement = KeyEndorsement::sign(&server_ml_dsa.public_key(), &server);
     let payload = serde_json::to_vec(&CheckpointPayload {
+        chain: None,
         org: None,
         seq: 1,
         hash: Hash([0x61; 32]),
@@ -2911,6 +2912,7 @@ fn hybrid_vectors() -> Value {
         cosignatures: vec![hybrid_signature(
             Context::Checkpoint,
             &serde_json::to_vec(&CheckpointPayload {
+                chain: None,
                 org: None,
                 seq: 1,
                 hash: Hash([0x61; 32]),

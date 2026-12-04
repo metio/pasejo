@@ -67,7 +67,7 @@ async fn refresh(harness: &Harness, member: &mut Member) {
     let (token, _) = create_session(
         &harness.state,
         Some(member.user()),
-        &member.record.signing_key,
+        &member.record.keys(),
         SessionKind::Person,
         PERSON_LIFETIME,
         None,

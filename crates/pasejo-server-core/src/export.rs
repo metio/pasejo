@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pasejo_protocol::api::{ChainLink, CheckpointEntry, Review};
 use pasejo_protocol::checkpoint::{AuditEvent, verify_chain};
 use pasejo_protocol::encoding::{Bytes, Fixed};
-use pasejo_protocol::envelope::{Context, Envelope, Signer, try_sign, verify};
+use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, Signer, try_sign, verify};
 use pasejo_protocol::log::{Entry, OrgLog};
 use pasejo_protocol::store::{IndexPayload, Pin, check_chain};
 use pasejo_protocol::{Hash, Id, Millis};
@@ -61,6 +61,11 @@ pub struct OrgArchive {
     /// The checkpoint key of the exporting server, which signs the
     /// archive and every checkpoint in it.
     pub server_key: Fixed<32>,
+    /// The ML-DSA-65 half of that key when it is hybrid; its checkpoints
+    /// then carry hybrid signatures. The archive's own signature by
+    /// `server_key` covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_ml_dsa_key: Option<Bytes>,
     /// The membership log from genesis.
     pub log: Vec<Envelope>,
     pub stores: Vec<StoreArchive>,
@@ -186,7 +191,7 @@ fn internal(error: impl std::fmt::Display) -> ApiError {
 pub async fn export<S>(
     storage: &S,
     org: Id,
-    server_key: [u8; 32],
+    server_key: &PublicKeys,
     now: Millis,
 ) -> ApiResult<OrgArchive>
 where
@@ -269,7 +274,8 @@ where
                 org,
                 name: log.state().name.clone(),
                 exported: now,
-                server_key: Fixed(server_key),
+                server_key: server_key.ed25519,
+                server_ml_dsa_key: server_key.ml_dsa.clone(),
                 log: entries,
                 stores,
                 users,
@@ -337,7 +343,11 @@ where
 /// Fails when the key cannot sign.
 pub fn seal<S: Signer + ?Sized>(archive: &OrgArchive, key: &S) -> ApiResult<Vec<u8>> {
     let bytes = serde_json::to_string(archive).map_err(internal)?;
-    let signature = try_sign(Context::Export, bytes.as_bytes(), key).map_err(internal)?;
+    // The archive names the Ed25519 half of the checkpoint key and carries
+    // a classic signature by that half.
+    let signature = key
+        .sign_message(&Context::Export.message(bytes.as_bytes()))
+        .map_err(internal)?;
     let raw = RawValue::from_string(bytes).map_err(internal)?;
     serde_json::to_vec(&SignedOut {
         format: FORMAT,
@@ -552,7 +562,10 @@ fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
 
 fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
     let org = archive.org;
-    let key = &archive.server_key.0;
+    let keys = PublicKeys {
+        ed25519: archive.server_key,
+        ml_dsa: archive.server_ml_dsa_key.clone(),
+    };
     let (Some(first), Some(last)) = (archive.audit.first(), archive.audit.last()) else {
         return Err(invalid("the audit chain is empty"));
     };
@@ -564,7 +577,7 @@ fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
         let fail = |what: &str| invalid(format!("checkpoint {}: {what}", entry.seq));
         let payload = entry
             .checkpoint
-            .verify_server(key)
+            .verify_server_keys(&keys)
             .map_err(|_| fail("not signed by the exporting server"))?;
         if payload.org != Some(org) || payload.seq != entry.seq || entry.seq > last.seq {
             return Err(fail("names another chain or position"));
@@ -583,7 +596,7 @@ fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
                 .ok_or_else(|| fail("co-signed by an unknown device"))?;
             entry
                 .checkpoint
-                .verify_cosignature(cosignature.device, &device.record.signing_key.0)
+                .verify_cosignature_keys(cosignature.device, &device.record.keys())
                 .map_err(|_| fail("a co-signature does not verify"))?;
         }
         if payloads.insert(entry.seq, payload).is_some() {
@@ -633,10 +646,12 @@ pub fn resign<S: Signer + ?Sized>(
             let payload = &entry.checkpoint.payload.0;
             let parsed: pasejo_protocol::checkpoint::CheckpointPayload =
                 serde_json::from_slice(payload)?;
+            let signature = try_sign(Context::Checkpoint, payload, key)?;
             Ok(ImportedCheckpoint {
                 seq: entry.seq,
                 payload: payload.clone(),
-                signature: try_sign(Context::Checkpoint, payload, key)?,
+                signature: signature.ed25519,
+                ml_dsa_signature: signature.ml_dsa,
                 cosignatures: entry.checkpoint.cosignatures.clone(),
                 time: parsed.time,
             })
@@ -687,6 +702,7 @@ mod tests {
             name: org.log.state().name.clone(),
             exported: TIME,
             server_key: Fixed(key.verifying_key().to_bytes()),
+            server_ml_dsa_key: None,
             log: org.log.entries().to_vec(),
             stores: Vec::new(),
             users: Vec::new(),
@@ -696,6 +712,7 @@ mod tests {
                 checkpoint: Checkpoint {
                     payload: Bytes(checkpoint.payload),
                     server_signature: Fixed(checkpoint.signature),
+                    server_ml_dsa: None,
                     cosignatures: Vec::new(),
                 },
             }],

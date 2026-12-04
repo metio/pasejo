@@ -12,7 +12,7 @@ use pasejo_protocol::api::{
     AuditAnchor, AuditPage, CheckpointEntry, Checkpoints, Cosign, TreeHeads,
 };
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
-use pasejo_protocol::encoding::{Fixed, Hash};
+use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::envelope::{Context, PublicKeys, Signature};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::tree::{TreeHead, TreeLeaf, TreePin, check_anchor, check_leaf};
@@ -156,8 +156,9 @@ impl Client {
 
     /// Checks the place of the chain at `routes` in the latest audit tree
     /// head against `pin` and the verified events, with tree heads verified
-    /// under the Ed25519 half `server_key` of the server's checkpoint key: `first_seq` and `last`
-    /// bound what was verified, `hashes` holds their hashes.
+    /// under the Ed25519 half `server_key` of the server's checkpoint key:
+    /// `first_seq` and `last` bound what was verified, `hashes` holds their
+    /// hashes.
     fn anchor(
         &self,
         routes: &ChainRoutes,
@@ -303,7 +304,8 @@ impl Client {
             if let Some((seq, hash)) = trusted {
                 hashes.insert(seq, hash);
             }
-            let (tree, leaf, pin) = self.anchor(routes, &server_key.ed25519.0, pin, last.0, last, &hashes)?;
+            let (tree, leaf, pin) =
+                self.anchor(routes, &server_key.ed25519.0, pin, last.0, last, &hashes)?;
             return Ok(Verified {
                 events: 0,
                 checkpoints: checkpoints.len(),

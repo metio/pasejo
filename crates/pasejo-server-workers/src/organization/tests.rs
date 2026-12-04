@@ -370,6 +370,7 @@ fn enrollments_carry_the_copy_of_their_user() {
         kind: pasejo_protocol::device::DeviceKind::Hpke,
         recipient: "r".into(),
         signing_key: pasejo_protocol::encoding::Fixed([7; 32]),
+        ml_dsa_key: Some(Bytes(vec![8; 16])),
         label: "phone".into(),
         protection: None,
         attestation: None,
@@ -451,6 +452,7 @@ mod audit {
             seq,
             payload: vec![u8::try_from(seq % 256).unwrap()],
             signature: [9; 64],
+            ml_dsa_signature: (seq % 2 == 0).then(|| vec![6; 4]),
             time,
         }
     }
@@ -508,6 +510,7 @@ mod audit {
         assert_eq!(checkpoints[0].0, 2);
         assert_eq!(checkpoints[0].1.payload, Bytes(vec![2]));
         assert_eq!(checkpoints[0].1.server_signature, Fixed([9; 64]));
+        assert_eq!(checkpoints[0].1.server_ml_dsa, Some(Bytes(vec![6; 4])));
         assert!(checkpoints[0].1.cosignatures.is_empty());
         assert!(ready(db.checkpoints(CHAIN, 2)).unwrap().is_empty());
         assert!(ready(db.chains_due(1_000)).unwrap().is_empty());
@@ -543,6 +546,7 @@ mod audit {
         let cosignature = Signature {
             device: Id::random(),
             signature: Fixed([4; 64]),
+            ml_dsa: None,
         };
         let refused = ready(db.update_cosignatures(CHAIN, 1, |_, cosignatures| {
             cosignatures.push(cosignature.clone());

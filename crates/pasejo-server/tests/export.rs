@@ -21,6 +21,7 @@ use pasejo_client::{Client, Clock, DeviceIdentity};
 use pasejo_protocol::api::{Action, ErrorCode};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
+use pasejo_protocol::envelope::PublicKeys;
 use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::store::ObjectPlain;
 use pasejo_protocol::{Hash, Id};
@@ -164,7 +165,7 @@ fn grant(admin: &Device, log: &mut OrgLog, store: Id, user: Id, role: StoreRoleC
         .unwrap();
     admin
         .client
-        .run_actions(log, &admin.identities(), &[0; 32])
+        .run_actions(log, &admin.identities(), &PublicKeys::classic([0; 32]))
         .unwrap();
 }
 
@@ -249,7 +250,7 @@ async fn source() -> Source {
     let outcomes = sync(|| {
         alice
             .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+            .run_actions(&mut log, &alice.identities(), &PublicKeys::classic([0; 32]))
     })
     .unwrap();
     assert!(
@@ -262,7 +263,7 @@ async fn source() -> Source {
     let bob_log = sync(|| bob.client.fetch_log(org, None, Some(genesis))).unwrap();
     let bob_ring = sync(|| bob.client.keys(&bob_log, shared, &bob.identities())).unwrap();
     let bob_view = sync(|| bob.client.index(&bob_log, &bob_ring, None)).unwrap();
-    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let key = harness.state.keys.checkpoint.public();
     while sync(|| alice.client.cosign_checkpoints(&log, &key)).unwrap() > 0 {}
     let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     assert!(verified.cosignatures > 0, "{verified:?}");
@@ -289,7 +290,17 @@ async fn target(source: &Harness) -> Harness {
 }
 
 fn key_of(harness: &Harness) -> [u8; 32] {
-    harness.state.keys.checkpoint.verifying_key().to_bytes()
+    harness
+        .state
+        .keys
+        .checkpoint
+        .ed25519
+        .verifying_key()
+        .to_bytes()
+}
+
+fn public_keys_of(harness: &Harness) -> PublicKeys {
+    harness.state.keys.checkpoint.public()
 }
 
 fn values(
@@ -416,23 +427,31 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     .unwrap();
     assert_eq!(rotation, before);
     let continued = sync(|| {
-        alice
-            .client
-            .verify_audit(org, &target_key, Some(&log), Some(source.trusted), None)
+        alice.client.verify_audit(
+            org,
+            &public_keys_of(&target),
+            Some(&log),
+            Some(source.trusted),
+            None,
+        )
     })
     .unwrap();
     assert!(continued.events > 0, "{continued:?}");
     let full = sync(|| {
         alice
             .client
-            .verify_audit(org, &target_key, Some(&log), None, None)
+            .verify_audit(org, &public_keys_of(&target), Some(&log), None, None)
     })
     .unwrap();
     assert!(full.cosignatures > 0 && full.checkpoints > 0, "{full:?}");
     assert!(
-        sync(|| alice
-            .client
-            .verify_audit(org, &source_key, Some(&log), None, None))
+        sync(|| alice.client.verify_audit(
+            org,
+            &public_keys_of(&source.harness),
+            Some(&log),
+            None,
+            None,
+        ))
         .is_err()
     );
     let events = sync(|| alice.client.audit_events(org, 0)).unwrap();

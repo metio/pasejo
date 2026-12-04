@@ -517,6 +517,7 @@ mod tests {
             kind: DeviceKind::Age,
             recipient: "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq".into(),
             signing_key: Fixed(key.verifying_key().to_bytes()),
+            ml_dsa_key: None,
             label: "laptop".into(),
             protection: None,
             attestation: None,

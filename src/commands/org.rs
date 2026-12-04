@@ -102,39 +102,14 @@ impl OrgContext {
         self.log.state().org
     }
 
-    /// The server's checkpoint key pinned at the first sign-in, with its
-    /// ML-DSA-65 half: the pinned one, or the one the server offers with an
-    /// endorsement by the pinned Ed25519 half.
+    /// The server's checkpoint keys, as [`server_keys`] reads them.
     ///
     /// # Errors
     ///
     /// Fails when the pinned key is malformed or the endorsement does not
     /// verify.
     pub fn server_key(&self) -> Result<PublicKeys> {
-        let server = &self.remote.server;
-        let ed25519: [u8; 32] = unb64(&server.checkpoint_key)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!(i18n::error_remote_invalid_id(&server.checkpoint_key))
-            })?;
-        let mut pinned = server.clone();
-        if pinned.checkpoint_ml_dsa_key.is_none() {
-            let info = self.remote.client.server_info().localized()?;
-            crate::commands::server::pin_checkpoint_ml_dsa_key(&mut pinned, &info, &server.url)?;
-        }
-        let ml_dsa = pinned
-            .checkpoint_ml_dsa_key
-            .map(|text| {
-                unb64(&text)
-                    .map(Bytes)
-                    .map_err(|_| anyhow::anyhow!(i18n::error_remote_invalid_id(&text)))
-            })
-            .transpose()?;
-        Ok(PublicKeys {
-            ed25519: Fixed(ed25519),
-            ml_dsa,
-        })
+        server_keys(&self.remote)
     }
 
     /// Appends `body`, or proposes it when it needs a second admin.
@@ -1085,6 +1060,39 @@ fn webhook(configuration: &Configuration, command: &OrgWebhookCommands) -> Resul
         }
     }
     Ok(())
+}
+
+/// The checkpoint key of `remote`'s server pinned at the first sign-in, with
+/// its ML-DSA-65 half: the pinned one, or the one the server offers with an
+/// endorsement by the pinned Ed25519 half.
+///
+/// # Errors
+///
+/// Fails when the pinned key is malformed or the endorsement does not
+/// verify.
+pub fn server_keys(remote: &Remote) -> Result<PublicKeys> {
+    let server = &remote.server;
+    let ed25519: [u8; 32] = unb64(&server.checkpoint_key)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_invalid_id(&server.checkpoint_key)))?;
+    let mut pinned = server.clone();
+    if pinned.checkpoint_ml_dsa_key.is_none() {
+        let info = remote.client.server_info().localized()?;
+        crate::commands::server::pin_checkpoint_ml_dsa_key(&mut pinned, &info, &server.url)?;
+    }
+    let ml_dsa = pinned
+        .checkpoint_ml_dsa_key
+        .map(|text| {
+            unb64(&text)
+                .map(Bytes)
+                .map_err(|_| anyhow::anyhow!(i18n::error_remote_invalid_id(&text)))
+        })
+        .transpose()?;
+    Ok(PublicKeys {
+        ed25519: Fixed(ed25519),
+        ml_dsa,
+    })
 }
 
 #[cfg(test)]

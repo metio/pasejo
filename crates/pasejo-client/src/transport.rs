@@ -427,8 +427,7 @@ impl Client {
     /// Fails when the server refuses.
     pub fn call_empty_with_classic_proof<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
         let classic = ClassicHalf(&*self.device.signer);
-        let (status, bytes) =
-            self.send_signed(
+        let (status, bytes) = self.send_signed(
             "POST",
             path,
             Some(Self::encode(body)?),

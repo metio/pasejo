@@ -78,6 +78,16 @@ pub const ORGANIZATION: &[Version] = &[
             "CREATE TABLE daily_allowances (org TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (org, day))",
         ],
     ),
+    // The ML-DSA-65 halves of hybrid keys and signatures: the key of an
+    // enrolling hybrid device and the server's half of a hybrid checkpoint
+    // signature.
+    (
+        10,
+        &[
+            "ALTER TABLE enrollments ADD COLUMN ml_dsa_key BLOB",
+            "ALTER TABLE checkpoints ADD COLUMN ml_dsa_signature BLOB",
+        ],
+    ),
 ];
 
 /// The account object: the person, their sessions and request nonces
@@ -104,6 +114,8 @@ pub const ACCOUNT: &[Version] = &[
         ],
     ),
     (2, &[MAINTENANCE]),
+    // The ML-DSA-65 half of the key of a session claimed by a hybrid device.
+    (10, &["ALTER TABLE sessions ADD COLUMN ml_dsa_key BLOB"]),
 ];
 
 /// Applies the versions of `schema` the database has not run yet, each in

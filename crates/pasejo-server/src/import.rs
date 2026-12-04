@@ -88,6 +88,6 @@ pub async fn import(
         genesis: log.genesis_hash(),
         stores: archive.stores.len(),
         events: archive.audit.len(),
-        checkpoint_key: state.keys.checkpoint.verifying_key().to_bytes(),
+        checkpoint_key: state.keys.checkpoint.ed25519.verifying_key().to_bytes(),
     })
 }

@@ -267,6 +267,9 @@ export async function treeHeads(api, since, until) {
  * it (null while the chain is younger than the tree).
  */
 export async function verifyAnchor(api, { route, chain, key, store, events }) {
+  // Tree heads carry a classic signature by the Ed25519 half of the
+  // server's checkpoint key.
+  const treeKey = key instanceof Uint8Array ? key : key.ed25519;
   const pinKey = `audit-tree:${chain}`;
   const pin = store ? ((await store.get(pinKey)) ?? null) : null;
   const anchor = await api.get(route);
@@ -274,7 +277,7 @@ export async function verifyAnchor(api, { route, chain, key, store, events }) {
   if (anchor.head && pin) {
     let until;
     try {
-      until = (await verifyTreeHead(anchor.head, key)).seq;
+      until = (await verifyTreeHead(anchor.head, treeKey)).seq;
     } catch {
       throw new ProtocolError("an audit tree head is not signed by the server");
     }
@@ -282,7 +285,7 @@ export async function verifyAnchor(api, { route, chain, key, store, events }) {
   } else if (anchor.head) {
     heads = [anchor.head];
   }
-  const checked = await checkAnchor(chain, key, pin, heads, anchor.proof ?? null);
+  const checked = await checkAnchor(chain, treeKey, pin, heads, anchor.proof ?? null);
   if (checked.leaf) {
     const zero = b64(new Uint8Array(32));
     const last = events.length === 0 ? [0, zero] : [events.at(-1).seq, events.at(-1).hash];

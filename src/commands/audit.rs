@@ -16,7 +16,7 @@ use pasejo_protocol::{Hash, Millis};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{atomic_write, i18n};
-use crate::commands::org::OrgContext;
+use crate::commands::org::{OrgContext, server_keys};
 use crate::commands::store_op::require_store;
 use crate::models::cli::{AuditAccountArgs, AuditCommands, AuditLogArgs};
 use crate::models::configuration::{Configuration, ServerRegistration};
@@ -165,13 +165,6 @@ fn report(verified: &Verified) {
     }
 }
 
-fn server_key(server: &ServerRegistration) -> Result<[u8; 32]> {
-    unb64(&server.checkpoint_key)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_invalid_id(&server.checkpoint_key)))
-}
-
 fn verify(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     let context = OrgContext::open(configuration, org)?;
     let key = context.server_key()?;
@@ -196,7 +189,7 @@ fn verify(configuration: &Configuration, org: Option<&str>) -> Result<()> {
 fn account(configuration: &Configuration, args: &AuditAccountArgs) -> Result<()> {
     let server = connect::server(configuration, args.server.as_deref())?;
     let remote = Remote::connect(server)?;
-    let key = server_key(server)?;
+    let key = server_keys(&remote)?;
     let me = remote.client.me().localized()?;
     let events = remote.client.account_audit_events(args.since).localized()?;
     for event in &events {
