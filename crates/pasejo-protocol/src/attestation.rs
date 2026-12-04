@@ -474,9 +474,13 @@ fn signed_by(certificate: &Certificate, issuer: &Certificate) -> bool {
         }
         (RSA_SHA256, RSA_ENCRYPTION, _) => {
             use rsa::pkcs1::DecodeRsaPublicKey as _;
-            rsa::RsaPublicKey::from_pkcs1_der(raw).is_ok_and(|key| {
-                key.verify(rsa::Pkcs1v15Sign::new::<Sha256>(), &digest, signature)
-                    .is_ok()
+            rsa::PublicKey::from_pkcs1_der(raw).is_ok_and(|key| {
+                key.verify(
+                    rsa::Pkcs1v15Sign::new::<rsa::sha2::Sha256>(),
+                    &digest,
+                    signature,
+                )
+                .is_ok()
             })
         }
         _ => false,

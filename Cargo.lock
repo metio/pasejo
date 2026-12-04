@@ -4414,7 +4414,7 @@ dependencies = [
  "p384 0.13.1",
  "pasejo-protocol",
  "rand_core 0.6.4",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
