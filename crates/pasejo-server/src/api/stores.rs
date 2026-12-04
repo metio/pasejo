@@ -55,7 +55,7 @@ async fn keys_of(state: &AppState, store: Id, device: Id) -> ApiResult<Keys> {
     Ok(Keys {
         wrappings: state.db.wrappings(store, device).await?,
         chain: state.db.chain(store).await?,
-        classic: rules::any_classic(&state.db.store_wrappings(store).await?),
+        classic: rules::any_classic(&state.db.all_wrappings(store).await?),
     })
 }
 
@@ -295,7 +295,7 @@ pub async fn purge(
     }
     let current = rules::current_epoch(&access.log, store)
         .ok_or_else(|| ApiError::new(ErrorCode::Conflict, "the store has no keys yet"))?;
-    let wrappings = state.db.store_wrappings(store).await?;
+    let wrappings = state.db.all_wrappings(store).await?;
     let latest = state.db.latest_objects(store).await?;
     let plan = rules::purge_plan(
         current,

@@ -168,7 +168,7 @@ pub trait OrgStorage {
     ) -> StorageResult<usize>;
 
     /// Every wrapping of `store`, of every epoch and device.
-    async fn store_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>>;
+    async fn all_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>>;
 
     /// Deletes the wrappings `wrappings` names by epoch and device, and every
     /// object version sealed under one of `epochs`, atomically. Answers how

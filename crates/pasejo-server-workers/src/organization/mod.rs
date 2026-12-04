@@ -369,6 +369,49 @@ impl<C: Connection> OrgStorage for OrganizationDatabase<C> {
         })
     }
 
+    async fn all_wrappings(&self, store: Id) -> StorageResult<Vec<Wrapping>> {
+        Ok(self
+            .db
+            .query(
+                "SELECT epoch, device, full_keys, ciphertext FROM wrappings WHERE store = $1 ORDER BY epoch, device",
+                params![store],
+            )?
+            .iter()
+            .map(|row| wrapping(row, row.id("device")?))
+            .collect::<anyhow::Result<_>>()?)
+    }
+
+    async fn purge_wrappings(
+        &self,
+        store: Id,
+        wrappings: &[(u64, Id)],
+        epochs: &[u64],
+    ) -> StorageResult<(u64, u64)> {
+        self.db.transaction(|| {
+            let mut deleted_wrappings = 0;
+            for (epoch, device) in wrappings {
+                deleted_wrappings += self
+                    .db
+                    .query(
+                        "DELETE FROM wrappings WHERE store = $1 AND epoch = $2 AND device = $3 RETURNING epoch",
+                        params![store, *epoch, *device],
+                    )?
+                    .len() as u64;
+            }
+            let mut deleted_objects = 0;
+            for epoch in epochs {
+                deleted_objects += self
+                    .db
+                    .query(
+                        "DELETE FROM objects WHERE store = $1 AND epoch = $2 RETURNING epoch",
+                        params![store, *epoch],
+                    )?
+                    .len() as u64;
+            }
+            Ok((deleted_wrappings, deleted_objects))
+        })
+    }
+
     async fn chain(&self, store: Id) -> StorageResult<Vec<ChainLink>> {
         Ok(self
             .db
