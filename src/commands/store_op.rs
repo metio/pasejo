@@ -319,6 +319,7 @@ fn open<'a>(
 /// pull hooks and decrypt for a file store, the remote funnel for a
 /// remote store. Operations on two stores take both locks first, in a
 /// fixed order, and then open each store with this.
+#[allow(clippy::too_many_arguments)]
 pub fn open_locked<'a>(
     configuration: &'a Configuration,
     registration: &'a StoreRegistration,
