@@ -13,8 +13,8 @@
 
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
-use crypto_bigint::modular::runtime_mod::{DynResidue, DynResidueParams};
-use crypto_bigint::{Encoding, U1024};
+use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
+use crypto_bigint::{Odd, U1024};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
@@ -27,7 +27,7 @@ pub const PLAIN: &str = "plain";
 pub const DH: &str = "dh-ietf1024-sha256-aes128-cbc-pkcs7";
 
 /// The Second Oakley Group prime of RFC 2409, section 6.2.
-const PRIME: U1024 = U1024::from_be_hex(concat!(
+const MODULUS: Odd<U1024> = Odd::<U1024>::from_be_hex(concat!(
     "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1",
     "29024E088A67CC74020BBEA63B139B22514A08798E3404DD",
     "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245",
@@ -35,6 +35,9 @@ const PRIME: U1024 = U1024::from_be_hex(concat!(
     "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381",
     "FFFFFFFFFFFFFFFF"
 ));
+
+/// The prime as a plain integer, for the range checks on public keys.
+const PRIME: U1024 = *MODULUS.as_ref();
 
 const KEY_LEN: usize = 16;
 const IV_LEN: usize = 16;
@@ -109,16 +112,18 @@ fn negotiate_dh(
 ) -> Result<Negotiated, SessionError> {
     let client = parse_public_key(client_public)?;
     let mut exponent = U1024::from_be_slice(private);
-    let params = DynResidueParams::new(&PRIME);
-    let public = DynResidue::new(&U1024::from_u8(2), params)
+    let params = FixedMontyParams::new(MODULUS);
+    let public = FixedMontyForm::new(&U1024::from_u8(2), &params)
         .pow(&exponent)
         .retrieve();
-    let mut shared = DynResidue::new(&client, params).pow(&exponent).retrieve();
+    let mut shared = FixedMontyForm::new(&client, &params)
+        .pow(&exponent)
+        .retrieve();
     exponent.zeroize();
     let mut shared_bytes = Zeroizing::new(shared.to_be_bytes());
     shared.zeroize();
     let mut key = Zeroizing::new([0_u8; KEY_LEN]);
-    Hkdf::<Sha256>::new(None, shared_bytes.as_ref())
+    Hkdf::<Sha256>::new(None, shared_bytes.as_slice())
         .expand(&[], key.as_mut())
         .map_err(|_| SessionError::InvalidPublicKey)?;
     shared_bytes.zeroize();
