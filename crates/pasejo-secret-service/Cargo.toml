@@ -32,4 +32,4 @@ async-io = { version = "2.6.0" }
 async-lock = { version = "3.5.0" }
 blocking = { version = "1.7.0" }
 futures-lite = { version = "2.6.1" }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "6.0.0", default-features = false, features = ["async-io"] }
