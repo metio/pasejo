@@ -2243,6 +2243,7 @@ async fn entries_copy_and_move_between_file_and_remote_stores() {
     alice.ok(&[
         "recipient",
         "add",
+        "--allow-classic",
         "--store",
         "personal",
         "--name",

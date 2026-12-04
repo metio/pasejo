@@ -159,6 +159,7 @@ impl World {
             .args([
                 "recipient",
                 "add",
+                "--allow-classic",
                 "--store",
                 name,
                 "--public-key",

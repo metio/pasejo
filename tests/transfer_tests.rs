@@ -47,7 +47,14 @@ impl World {
             .success();
         for name in ["first", "second"] {
             pasejo(&config)
-                .args(["recipient", "add", "--store", name, "--public-key"])
+                .args([
+                    "recipient",
+                    "add",
+                    "--allow-classic",
+                    "--store",
+                    name,
+                    "--public-key",
+                ])
                 .arg(TEST_PUBLIC_KEY)
                 .assert()
                 .success();

@@ -12,8 +12,8 @@ $ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6ged
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
 $ pasejo import google-csv passwords.csv
-Secrets imported: 4
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
+Secrets imported: 4
 
 $ pasejo export google-csv --out first.csv
 Warning: the export contains every secret in plaintext.
@@ -29,8 +29,8 @@ $ pasejo recipient add --allow-classic --store other --public-key age1fdalwkzzv0
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
 $ pasejo import google-csv --store other first.csv
-Secrets imported: 4
 The store 'other' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
+Secrets imported: 4
 
 $ pasejo export google-csv --store other --out second.csv
 Warning: the export contains every secret in plaintext.

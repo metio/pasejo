@@ -45,7 +45,7 @@ Error: Questi segreti esistono già: example.com. Usare --force per sovrascriver
 
 $ pasejo import google-csv --skip-existing passwords.csv
 Questi segreti esistono già e sono stati mantenuti: example.com
-Segreti importati: 1
 L'archivio 'something' è cifrato per il destinatario classico 'age1fdalwkzzv0vztxm0…qssxx8qd': chi ne rompe la chiave con un computer quantistico potrebbe decifrare l'archivio. Passare l'archivio a destinatari post-quantistici con 'pasejo recipient add --replace ...'.
+Segreti importati: 1
 
 ```

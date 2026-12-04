@@ -1261,7 +1261,7 @@ impl Device {
         store: String,
         name: String,
         current: Vec<u8>,
-        identity: Option<Arc<dyn KeyAgreement>>,
+        identity: Option<Arc<DecryptionIdentity>>,
     ) -> Result<PasskeySignUpStart, MobileError> {
         let origin = authenticator::app_origin(&client.origin)?;
         let mut inner = self.lock_inner();

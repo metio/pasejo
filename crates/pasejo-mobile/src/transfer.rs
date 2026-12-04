@@ -412,16 +412,19 @@ mod tests {
 
     use super::*;
     use crate::files::SaveOutcome;
-    use crate::keys::{KeyAgreement, generate_secret, recipient, software_agreement};
+    use crate::keys::{DecryptionIdentity, generate_secret, software_agreement};
 
     struct Phone {
-        key: Arc<dyn KeyAgreement>,
+        key: Arc<DecryptionIdentity>,
         recipient: String,
     }
 
+    /// A phone enrolled before post-quantum keys, with a classic X25519
+    /// identity.
     fn phone() -> Phone {
-        let key = software_agreement(generate_secret()).unwrap();
-        let recipient = recipient(key.public_key()).unwrap();
+        let key =
+            DecryptionIdentity::classic(software_agreement(generate_secret()).unwrap()).unwrap();
+        let recipient = key.recipient();
         Phone { key, recipient }
     }
 

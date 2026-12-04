@@ -45,7 +45,7 @@ Error: これらのシークレットは既に存在します: example.com。上
 
 $ pasejo import google-csv --skip-existing passwords.csv
 これらのシークレットは既に存在するため、保持しました: example.com
-インポートしたシークレット: 1
 ストア 'something' は従来型の受信者 'age1fdalwkzzv0vztxm0…qssxx8qd' 向けに暗号化されています。量子コンピュータでその鍵を破った者はストアを復号できる可能性があります。'pasejo recipient add --replace ...' でストアをポスト量子の受信者に移行してください。
+インポートしたシークレット: 1
 
 ```
