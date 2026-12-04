@@ -13,8 +13,8 @@ $ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6ged
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
 $ pasejo import apple-csv Passwords.csv
-Secrets imported: 2
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
+Secrets imported: 2
 
 $ pasejo secret list
 bank.example (bob)

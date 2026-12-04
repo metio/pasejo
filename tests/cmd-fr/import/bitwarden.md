@@ -36,8 +36,8 @@ $ pasejo import bitwarden bad-otp.json
 Error: Ces secrets ont un mot de passe à usage unique qui n'est pas une URL otpauth valide : game. Rien n'a été importé.
 
 $ pasejo import bitwarden vault.json
-Secrets importés : 2
 Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
+Secrets importés : 2
 Avertissement : ces éléments ne sont pas des identifiants et ont été ignorés : Wi-Fi
 Avertissement : ces identifiants n'ont pas de mot de passe et ont été ignorés : Passkey only
 

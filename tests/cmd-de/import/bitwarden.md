@@ -36,8 +36,8 @@ $ pasejo import bitwarden bad-otp.json
 Error: Diese Geheimnisse haben ein Einmalpasswort, das keine gültige otpauth-URL ist: game. Nichts wurde importiert.
 
 $ pasejo import bitwarden vault.json
-Importierte Geheimnisse: 2
 Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztxm0…qssxx8qd' verschlüsselt: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Stellen Sie den Speicher mit 'pasejo recipient add --replace ...' auf Post-Quanten-Empfänger um.
+Importierte Geheimnisse: 2
 Warnung: Diese Einträge sind keine Zugangsdaten und wurden ausgelassen: Wi-Fi
 Warnung: Diese Zugangsdaten haben kein Passwort und wurden ausgelassen: Passkey only
 

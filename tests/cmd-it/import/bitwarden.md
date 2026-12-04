@@ -36,8 +36,8 @@ $ pasejo import bitwarden bad-otp.json
 Error: Questi segreti hanno una password monouso che non è un URL otpauth valido: game. Non è stato importato nulla.
 
 $ pasejo import bitwarden vault.json
-Segreti importati: 2
 L'archivio 'something' è cifrato per il destinatario classico 'age1fdalwkzzv0vztxm0…qssxx8qd': chi ne rompe la chiave con un computer quantistico potrebbe decifrare l'archivio. Passare l'archivio a destinatari post-quantistici con 'pasejo recipient add --replace ...'.
+Segreti importati: 2
 Avviso: questi elementi non sono credenziali di accesso e sono stati esclusi: Wi-Fi
 Avviso: queste credenziali di accesso non hanno una password e sono state escluse: Passkey only
 

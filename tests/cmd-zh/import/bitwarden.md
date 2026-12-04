@@ -36,8 +36,8 @@ $ pasejo import bitwarden bad-otp.json
 Error: 这些密钥的一次性密码不是有效的 otpauth URL：game。未导入任何内容。
 
 $ pasejo import bitwarden vault.json
-已导入的密钥：2
 存储 'something' 是为传统接收者 'age1fdalwkzzv0vztxm0…qssxx8qd' 加密的：任何用量子计算机破解其密钥的人都可能解密该存储。请使用 'pasejo recipient add --replace ...' 将存储迁移到后量子接收者。
+已导入的密钥：2
 警告：这些条目不是登录信息，已被跳过：Wi-Fi
 警告：这些登录信息没有密码，已被跳过：Passkey only
 

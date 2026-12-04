@@ -25,8 +25,8 @@ example.com
 
 $ pasejo import google-csv --skip-existing passwords.csv
 These secrets already exist and were kept: example.com
-Secrets imported: 1
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
+Secrets imported: 1
 
 $ pasejo secret show example.org
 other
@@ -34,8 +34,8 @@ login: bob
 uri: https://example.org/
 
 $ pasejo import google-csv --force passwords.csv
-Secrets imported: 2
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
+Secrets imported: 2
 
 $ pasejo secret show example.com
 new-password

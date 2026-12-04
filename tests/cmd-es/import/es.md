@@ -45,7 +45,7 @@ Error: Estos secretos ya existen: example.com. Use --force para sobrescribirlos 
 
 $ pasejo import google-csv --skip-existing passwords.csv
 Estos secretos ya existen y se han conservado: example.com
-Secretos importados: 1
 El almacén 'something' está cifrado para el destinatario clásico 'age1fdalwkzzv0vztxm0…qssxx8qd': quien rompa su clave con un ordenador cuántico podría descifrar el almacén. Cambie el almacén a destinatarios poscuánticos con 'pasejo recipient add --replace ...'.
+Secretos importados: 1
 
 ```

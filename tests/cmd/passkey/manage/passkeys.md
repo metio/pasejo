@@ -11,13 +11,14 @@ Store 'something' added at '[CWD]/store'
 $ pasejo identity add --file some-identity --store something
 Identity using file '[CWD]/some-identity' added
 
-$ pasejo recipient add --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
+$ pasejo recipient add --allow-classic --public-key age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd
 Recipient for 'age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd' added
 
 $ pasejo passkey setting
 The store has no passkey setting and accepts passkeys while a single person reads it.
 
 $ pasejo import bitwarden vault.json
+The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 Secrets imported: 3
 Warning: these logins were imported without their passkeys, which are not single ES256 passkeys: Old
 
@@ -35,6 +36,7 @@ Error: Cannot get user confirmation from non-terminal input. Use --force to skip
 
 $ pasejo passkey remove Forge --force
 Removed the passkey 'Forge'. The relying party still accepts it until you delete it in your account there.
+The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo passkey remove Forge --force
 ? failed
@@ -44,12 +46,14 @@ $ pasejo passkey list
 work/Mail  mail.example.com  alice@example.com
 
 $ pasejo passkey setting refuse
+The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 The store refuses new passkeys.
 
 $ pasejo passkey setting
 The store refuses new passkeys.
 
 $ pasejo passkey setting default
+The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 The store has no passkey setting and accepts passkeys while a single person reads it.
 
 ```

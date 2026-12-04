@@ -150,7 +150,13 @@ impl World {
             .assert()
             .success();
         pasejo(&world.config)
-            .args(["recipient", "add", "--public-key", TEST_PUBLIC_KEY])
+            .args([
+                "recipient",
+                "add",
+                "--allow-classic",
+                "--public-key",
+                TEST_PUBLIC_KEY,
+            ])
             .assert()
             .success();
         pasejo(&world.config)

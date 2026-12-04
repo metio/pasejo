@@ -45,7 +45,7 @@ Error: Diese Geheimnisse existieren bereits: example.com. Verwenden Sie --force,
 
 $ pasejo import google-csv --skip-existing passwords.csv
 Diese Geheimnisse existieren bereits und wurden beibehalten: example.com
-Importierte Geheimnisse: 1
 Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztxm0…qssxx8qd' verschlüsselt: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Stellen Sie den Speicher mit 'pasejo recipient add --replace ...' auf Post-Quanten-Empfänger um.
+Importierte Geheimnisse: 1
 
 ```

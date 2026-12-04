@@ -25,7 +25,7 @@ use pasejo_mobile::{
     InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PasskeySignUp,
     PendingPasskeySignUp, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
     SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
-    TransferRequest, WriteRefusal, autofill_secret, generate_secret, software_agreement,
+    TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -1851,7 +1851,7 @@ fn passkeys_store(phone: &Phone) -> (Arc<FileStores>, Vec<u8>) {
             "passkeys".into(),
             "passkeys".into(),
             "phone".into(),
-            Arc::clone(&phone.agreement),
+            Arc::clone(&phone.identity),
         )
         .unwrap();
     (files, bytes)
@@ -1925,7 +1925,7 @@ fn restart(phone: &Phone, state: String, file: Vec<u8>) -> (Phone, Arc<FileStore
             "passkeys".into(),
             "passkeys".into(),
             file,
-            Arc::clone(&phone.agreement),
+            Arc::clone(&phone.identity),
         )
         .unwrap();
     (
@@ -1933,6 +1933,8 @@ fn restart(phone: &Phone, state: String, file: Vec<u8>) -> (Phone, Arc<FileStore
             device,
             signer: Arc::clone(&phone.signer),
             agreement: Arc::clone(&phone.agreement),
+            mlkem_seed: phone.mlkem_seed.clone(),
+            identity: Arc::clone(&phone.identity),
         },
         files,
     )
@@ -2385,7 +2387,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
     let mut w = world().await;
     let (ops_ring, _) = sync(|| w.alice.client.create_store(&mut w.log, "Ops")).unwrap();
     let phone = Arc::clone(&w.phone.device);
-    sync(|| phone.unlock(Arc::clone(&w.phone.agreement))).unwrap();
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let work = w.store.to_string();
     let ops = ops_ring.store.to_string();
     let files = FileStores::new();
@@ -2394,7 +2396,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
             "f".into(),
             "personal".into(),
             "phone".into(),
-            Arc::clone(&w.phone.agreement),
+            Arc::clone(&w.phone.identity),
         )
         .unwrap();
 
