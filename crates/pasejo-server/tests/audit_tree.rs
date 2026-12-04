@@ -160,7 +160,13 @@ async fn tree_heads_follow_the_interval_and_link_to_their_predecessor() {
     })
     .await;
     let alice = harness.member("alice").await;
-    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let key = harness
+        .state
+        .keys
+        .checkpoint
+        .ed25519
+        .verifying_key()
+        .to_bytes();
     assert!(audit::sign_tree_due(&harness.state).await.unwrap());
     // Too early, then nothing moved.
     alice.client.get("/v1/me").await;
@@ -220,10 +226,12 @@ async fn an_upgraded_server_keeps_its_operator_history_and_anchors_it() {
     db.migrate_until(4).await.unwrap();
     let keys = ServerKeys::derive(&common::MASTER_KEY);
     let user = pasejo_protocol::Id::random();
+    // The history is written without checkpoints: today's checkpoint rows
+    // carry columns the earlier server's schema lacks.
     let sealer = Sealer {
         now: 1_800_000_000_000,
         log_head: None,
-        checkpoint_every: 2,
+        checkpoint_every: u64::MAX,
         key: &keys.checkpoint,
     };
     for action in ["server.start", "auth.session", "auth.logout"] {
@@ -261,7 +269,7 @@ async fn an_upgraded_server_keeps_its_operator_history_and_anchors_it() {
         .head
         .clone()
         .unwrap()
-        .verify(&state.keys.checkpoint.verifying_key().to_bytes())
+        .verify(&state.keys.checkpoint.ed25519.verifying_key().to_bytes())
         .unwrap();
     assert_eq!(payload.seq, 1);
     let proof = anchor.proof.unwrap();

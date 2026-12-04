@@ -37,8 +37,8 @@ pub async fn export(
         return Err(ApiError::forbidden("only admins export the organization"));
     }
     audit::record(&state, Some(&authed.ctx), Event::ok("org.export").org(org)).await?;
-    let key = state.keys.checkpoint.verifying_key().to_bytes();
-    let archive = export::export(&state.db, org, key, state.now()).await?;
+    let archive =
+        export::export(&state.db, org, &state.keys.checkpoint.public(), state.now()).await?;
     let bytes = export::seal(&archive, &state.keys.checkpoint)?;
     Ok((
         [

@@ -122,7 +122,7 @@ pub async fn sign_in(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.signing_key,
+        &claim.keys(),
         SessionKind::Paper,
         PAPER_LIFETIME,
         None,

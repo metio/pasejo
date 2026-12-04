@@ -405,6 +405,7 @@ mod tests {
 
     fn hybrid_checkpoint(key: &crate::envelope::HybridKey, seq: u64) -> Checkpoint {
         let bytes = serde_json::to_vec(&CheckpointPayload {
+            chain: None,
             org: None,
             seq,
             hash: Hash::of(b"h"),
@@ -423,6 +424,7 @@ mod tests {
 
     fn classic_checkpoint(key: &SigningKey, seq: u64) -> Checkpoint {
         let bytes = serde_json::to_vec(&CheckpointPayload {
+            chain: None,
             org: None,
             seq,
             hash: Hash::of(b"h"),

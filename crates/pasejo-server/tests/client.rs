@@ -579,9 +579,11 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
     })
     .unwrap();
     sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &[0; 32])
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+        )
     })
     .unwrap();
     let mut second = Changes::default();
@@ -1127,7 +1129,7 @@ async fn the_audit_tree_anchors_organization_and_account_chains() {
     let alice = signed_in(&harness, "alice").await;
     let org = Id::random();
     let log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let key = harness.state.keys.checkpoint.public();
 
     // Before the first tree head, chains verify without an anchor.
     let first = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
@@ -1178,7 +1180,7 @@ async fn the_audit_tree_detects_rolled_back_dropped_and_forged_chains() {
     let alice = signed_in(&harness, "alice").await;
     let org = Id::random();
     let log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let key = harness.state.keys.checkpoint.verifying_key().to_bytes();
+    let key = harness.state.keys.checkpoint.public();
     // Reading the chain records an event in it, so it has more than one.
     sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     next_tree(&harness).await;

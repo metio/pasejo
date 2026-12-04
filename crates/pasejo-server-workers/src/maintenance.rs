@@ -12,7 +12,7 @@
 //! them with a clock and a transport of their own; the Worker passes
 //! `Date.now()`, the keys derived from its secret and `fetch`.
 
-use ed25519_dalek::SigningKey;
+use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::{Hash, Id, Millis};
 use pasejo_server_core::audit::{
     Sealer, chain_org, checkpoint_chain, prune_chains, retention_cutoff,
@@ -179,10 +179,10 @@ impl<C: Connection> OrganizationDatabase<C> {
         Ok(delivered)
     }
 
-    async fn checkpoint_due(
+    async fn checkpoint_due<S: Signer + ?Sized>(
         &self,
         settings: &Settings,
-        key: &SigningKey,
+        key: &S,
         now: Millis,
     ) -> anyhow::Result<Outcome> {
         let cutoff = now.saturating_sub(settings.checkpoint_interval);
@@ -401,6 +401,7 @@ mod tests {
                 kind: DeviceKind::Age,
                 recipient: "age1test".into(),
                 signing_key: Fixed(key.verifying_key().to_bytes()),
+                ml_dsa_key: None,
                 label: "laptop".into(),
                 protection: None,
                 attestation: None,
@@ -626,6 +627,7 @@ mod tests {
             token_hash: &[1; 32],
             user: None,
             signing_key: &Fixed([2; 32]),
+            ml_dsa_key: None,
             kind: SessionKind::Person,
             created: T0,
             expires: T0 + MINUTE,

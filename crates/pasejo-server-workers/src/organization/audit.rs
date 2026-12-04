@@ -70,13 +70,14 @@ impl<C: Connection> OrganizationDatabase<C> {
 
     fn insert_checkpoint(&self, chain: &str, checkpoint: NewCheckpoint) -> anyhow::Result<()> {
         self.db.run(
-            "INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time) VALUES ($1, $2, $3, $4, '[]', $5)",
+            "INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time, ml_dsa_signature) VALUES ($1, $2, $3, $4, '[]', $5, $6)",
             params![
                 chain,
                 checkpoint.seq,
                 checkpoint.payload,
                 checkpoint.signature.to_vec(),
-                checkpoint.time
+                checkpoint.time,
+                checkpoint.ml_dsa_signature
             ],
         )?;
         self.db.run(
@@ -185,7 +186,7 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
         Ok(self
             .db
             .query(
-                "SELECT seq, payload, signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq",
+                "SELECT seq, payload, signature, ml_dsa_signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq",
                 params![chain, since],
             )?
             .iter()
@@ -199,6 +200,7 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
                                 .try_into()
                                 .map_err(|_| anyhow::anyhow!("malformed checkpoint signature"))?,
                         ),
+                        server_ml_dsa: row.optional_blob("ml_dsa_signature")?.map(Bytes),
                         cosignatures: row.json("cosignatures")?,
                     },
                 ))

@@ -15,7 +15,7 @@ use std::str::FromStr;
 use pasejo_protocol::checkpoint::{AuditEvent, CheckpointPayload};
 use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::{
-    Context, PublicKeys, Signature, Signer, try_sign, verify, verify_signature,
+    Context, PublicKeys, Signature, Signer, try_sign, verify_signature,
 };
 use pasejo_protocol::tree::{InclusionProof, TreeHead, TreeHeadPayload, TreeLeaf, prove, root};
 use pasejo_protocol::{Hash, Id, Millis};
@@ -289,7 +289,11 @@ impl<S: Signer + ?Sized> TreeSealer<'_, S> {
             root: top,
             prev,
         })?;
-        let signature = try_sign(Context::TreeHead, &payload, self.key)?;
+        // A tree head carries a classic signature by the Ed25519 half of the
+        // checkpoint key; clients verify it against that half alone.
+        let signature = self
+            .key
+            .sign_message(&Context::TreeHead.message(&payload))?;
         Ok(Some(TreeHead {
             payload: Bytes(payload),
             signature: Fixed(signature),

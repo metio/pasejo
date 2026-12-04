@@ -7,8 +7,7 @@
 
 use pasejo_protocol::api::{
     DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, Me, PaperChallenge, ServerInfo,
-    SessionKeys,
-    TokenRequest, TokenResponse, purpose,
+    SessionKeys, TokenRequest, TokenResponse, purpose,
 };
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
