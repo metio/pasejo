@@ -188,8 +188,8 @@ try {
     Invoke-Pasejo -Arguments @('store', 'add', '--path', (Join-Path $work 'stores\personal.age'), '--name', 'personal', '--default') | Out-Null
     Invoke-Pasejo -Arguments @('store', 'add', '--path', (Join-Path $work 'stores\work.age'), '--name', 'work') | Out-Null
     Invoke-Pasejo -Arguments @('identity', 'add', '--global', '--file', $identity) | Out-Null
-    Invoke-Pasejo -Arguments @('recipient', 'add', '--store', 'personal', '--public-key', $PublicKey) | Out-Null
-    Invoke-Pasejo -Arguments @('recipient', 'add', '--store', 'work', '--public-key', $PublicKey) | Out-Null
+    Invoke-Pasejo -Arguments @('recipient', 'add', '--store', 'personal', '--allow-classic', '--public-key', $PublicKey) | Out-Null
+    Invoke-Pasejo -Arguments @('recipient', 'add', '--store', 'work', '--allow-classic', '--public-key', $PublicKey) | Out-Null
     Assert-True (Test-Path -LiteralPath (Join-Path $work 'stores\personal.age')) 'store file created'
 
     # PowerShell pipes each line with CRLF, as it does for a user.
