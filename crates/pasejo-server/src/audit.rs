@@ -339,15 +339,15 @@ impl reqwest::dns::Resolve for PublicResolver {
 /// # Errors
 ///
 /// Fails when the TLS backend cannot be initialized.
-pub fn org_webhook_client(targets: Targets) -> reqwest::Result<reqwest::Client> {
-    let builder = reqwest::Client::builder()
+pub fn org_webhook_client(targets: Targets) -> anyhow::Result<reqwest::Client> {
+    let builder = crate::tls::http_client()?
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none());
-    match targets {
+    Ok(match targets {
         Targets::Public => builder.dns_resolver(std::sync::Arc::new(PublicResolver)),
         Targets::Any => builder,
     }
-    .build()
+    .build()?)
 }
 
 /// Delivers one batch of `org`'s chain to the organization's webhook.
