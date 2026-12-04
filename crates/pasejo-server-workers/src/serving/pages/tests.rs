@@ -503,8 +503,10 @@ fn unknown_codes_have_no_pending_grant() {
 
 #[test]
 fn the_assets_carry_the_console_policy() {
+    // Windows checkouts end the script's lines with CRLF.
     let script = include_str!("../../../dev/assets.sh");
-    assert!(script.contains(&format!("Content-Security-Policy: {CONSOLE_CSP}\n")));
+    let header = format!("Content-Security-Policy: {CONSOLE_CSP}");
+    assert!(script.lines().any(|line| line.trim() == header));
 }
 
 const REDIRECT: &str = "pasejo://signed-in";
