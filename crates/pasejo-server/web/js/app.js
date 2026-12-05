@@ -74,6 +74,7 @@ export class Console {
       showRotation: (store, user) => this.showRotation(store, user),
       loadAudit: () => this.loadAudit(),
       unlockNames: () => this.unlockNames(),
+      copyStoreId: (store) => this.copyStoreId(store),
     };
   }
 
@@ -206,7 +207,20 @@ export class Console {
       await this.copy(this.model.me.user);
       this.set({ notice: { text: this.t("start-account-copied"), error: false } });
     } catch {
-      this.set({ notice: { text: this.t("start-account-copy-failed"), error: true } });
+      this.set({ notice: { text: this.t("copy-failed"), error: true } });
+    }
+  }
+
+  /**
+   * Copies a store's identifier, which names the store to the CLI while
+   * this browser cannot read the store's label.
+   */
+  async copyStoreId(store) {
+    try {
+      await this.copy(store);
+      this.set({ notice: { text: this.t("store-id-copied"), error: false } });
+    } catch {
+      this.set({ notice: { text: this.t("copy-failed"), error: true } });
     }
   }
 
