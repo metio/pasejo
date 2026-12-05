@@ -482,6 +482,7 @@ remote-emergency-logged-in = Connecté à { $url } en tant que { $email } via la
 remote-paper-device-created = L'appareil papier { $device } d'empreinte { $fingerprint } a été écrit dans { $path } et les clés de { $count } coffres ont été enveloppées pour lui. Imprimez le fichier, conservez-le hors ligne et supprimez-le de cet ordinateur.
 remote-paper-device-approved = { $device } a été approuvé avec l'appareil papier et les clés de { $count } coffres ont été enveloppées pour lui.
 remote-paper-device-revoked = { $device } a été révoqué avec l'appareil papier.
+remote-device-keys-waiting = { $count } coffres n'ont pas encore remis leurs clés à { $device } ; exécutez 'pasejo org actions --run' sur un appareil qui les détient.
 remote-paper-keys-not-wrapped = Les clés du coffre { $store } n'ont pas été enveloppées pour { $device } ; exécutez 'pasejo org actions --run' sur un appareil qui les détient.
 error-remote-paper-key-exists = { $path } existe déjà ; une clé papier n'écrase jamais un autre fichier.
 error-remote-paper-key-unwritable = Impossible d'écrire le fichier de clé papier { $path }.

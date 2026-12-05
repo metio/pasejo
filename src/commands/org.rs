@@ -475,9 +475,74 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
             reason
         ));
     }
+    let device = enrollment.device.id;
     context.change(Body::DeviceAdd {
         device: enrollment.device,
-    })
+    })?;
+    hand_over_keys(configuration, &mut context, device)
+}
+
+/// Wraps the keys of every store this device's user holds a role on for the
+/// newly approved `device`, so it reads secrets without anyone running
+/// `org actions --run`. Stores this user holds no role on wait for a device
+/// that holds their keys. Nothing runs while the approval waits for a
+/// second admin, because the device is not active until then.
+fn hand_over_keys(
+    configuration: &Configuration,
+    context: &mut OrgContext,
+    device: Id,
+) -> Result<()> {
+    let state = context.log.state();
+    if state.active_device(device).is_none() {
+        return Ok(());
+    }
+    let now = context.remote.client.now();
+    let stores: Vec<Id> = state
+        .active_device(context.remote.client.device.id)
+        .map(|own| {
+            state
+                .stores
+                .keys()
+                .copied()
+                .filter(|store| state.store_role(*store, own.user, now).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    let names_device = |action: &Action| matches!(action, Action::WrapKeys { devices, .. } if devices.contains(&device));
+    let runnable = |action: &Action| {
+        names_device(action)
+            && matches!(action, Action::WrapKeys { store, .. } if stores.contains(store))
+    };
+    let waiting = |context: &OrgContext| -> Result<Vec<Action>> {
+        Ok(context
+            .remote
+            .client
+            .actions(context.id())
+            .localized()?
+            .into_iter()
+            .filter(|action| names_device(action))
+            .collect())
+    };
+    let mut pending = waiting(context)?;
+    // Reading identities may ask for a passphrase, so it waits until there
+    // is something to wrap.
+    if pending.iter().any(|action| runnable(action)) {
+        let identities = OrgContext::identities(configuration)?;
+        let key = context.server_key()?;
+        let outcomes = context
+            .remote
+            .client
+            .run_actions_where(&mut context.log, &identities, &key, runnable)
+            .localized()?;
+        context.remote.files.save_log(context.id(), &context.log)?;
+        let users = context.remote.client.users(context.id()).localized()?;
+        report(context, &outcomes, &users);
+        pending = waiting(context)?;
+    }
+    if !pending.is_empty() {
+        i18n::remote_device_keys_waiting(&device.to_string(), &pending.len().to_string());
+    }
+    Ok(())
 }
 
 fn revoke(configuration: &Configuration, args: &OrgRevokeArgs) -> Result<()> {

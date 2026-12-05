@@ -108,6 +108,7 @@ export default {
   "action-run": "実行",
   "action-done": "完了しました。",
   "action-proposed": "提案しました。別の管理者が連署します。",
+  "action-approved-keys-waiting": "承認しました。鍵を持つデバイスが pasejo org actions --run を実行するか、その鍵を持つ管理者が pasejo org approve で承認すると、このデバイスはストアの鍵を受け取ります。",
   "action-needs-keys": "ストアの鍵が必要です。完全な鍵を持つデバイスで pasejo org actions --run を実行してください。",
   "action-skip-not-member": "デバイスのユーザーはメンバーではありません。",
   "action-skip-done": "完了済みです。",

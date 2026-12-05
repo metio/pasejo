@@ -108,6 +108,7 @@ export default {
   "action-run": "执行",
   "action-done": "已完成。",
   "action-proposed": "已提议；另一位管理员会共同签名。",
+  "action-approved-keys-waiting": "已批准。当持有存储密钥的设备运行 pasejo org actions --run，或持有这些密钥的管理员用 pasejo org approve 批准它时，该设备会获得其存储密钥。",
   "action-needs-keys": "需要存储库的密钥：请在拥有完整密钥的设备上运行 pasejo org actions --run。",
   "action-skip-not-member": "该设备的用户不是成员。",
   "action-skip-done": "已经完成。",

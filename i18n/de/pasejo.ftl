@@ -482,6 +482,7 @@ remote-emergency-logged-in = Über das Notfallfenster bei { $url } als { $email 
 remote-paper-device-created = Das Papiergerät { $device } mit dem Fingerabdruck { $fingerprint } wurde nach { $path } geschrieben, und die Schlüssel von { $count } Speichern wurden dafür verpackt. Drucken Sie die Datei aus, bewahren Sie sie offline auf und löschen Sie sie von diesem Computer.
 remote-paper-device-approved = { $device } wurde mit dem Papiergerät freigegeben, und die Schlüssel von { $count } Speichern wurden dafür verpackt.
 remote-paper-device-revoked = { $device } wurde mit dem Papiergerät widerrufen.
+remote-device-keys-waiting = { $count } Speicher haben { $device } ihre Schlüssel noch nicht übergeben; führen Sie 'pasejo org actions --run' auf einem Gerät aus, das sie hält.
 remote-paper-keys-not-wrapped = Die Schlüssel des Speichers { $store } wurden nicht für { $device } verpackt; führen Sie 'pasejo org actions --run' auf einem Gerät aus, das sie hält.
 error-remote-paper-key-exists = { $path } existiert bereits; ein Papierschlüssel überschreibt nie eine andere Datei.
 error-remote-paper-key-unwritable = Die Papierschlüsseldatei { $path } konnte nicht geschrieben werden.

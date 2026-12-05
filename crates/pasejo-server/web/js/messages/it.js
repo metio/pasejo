@@ -108,6 +108,7 @@ export default {
   "action-run": "Esegui",
   "action-done": "Fatto.",
   "action-proposed": "Proposto; un altro amministratore lo cofirma.",
+  "action-approved-keys-waiting": "Approvato. Il dispositivo riceve le chiavi dei suoi archivi quando un dispositivo che le possiede esegue pasejo org actions --run, oppure quando un amministratore con quelle chiavi lo approva con pasejo org approve.",
   "action-needs-keys": "Servono le chiavi dell'archivio: esegui pasejo org actions --run su un dispositivo con le chiavi complete.",
   "action-skip-not-member": "L'utente del dispositivo non è un membro.",
   "action-skip-done": "Già fatto.",

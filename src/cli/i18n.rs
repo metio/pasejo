@@ -2115,6 +2115,13 @@ fl_log!(
 );
 fl_log!(
     warn,
+    remote_device_keys_waiting,
+    "remote-device-keys-waiting",
+    device,
+    count
+);
+fl_log!(
+    warn,
     remote_paper_keys_not_wrapped,
     "remote-paper-keys-not-wrapped",
     store,

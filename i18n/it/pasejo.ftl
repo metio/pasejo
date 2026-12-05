@@ -482,6 +482,7 @@ remote-emergency-logged-in = Accesso a { $url } come { $email } tramite la fines
 remote-paper-device-created = Il dispositivo cartaceo { $device } con impronta { $fingerprint } è stato scritto in { $path } e per esso sono state incapsulate le chiavi di { $count } archivi. Stampa il file, conservalo offline ed eliminalo da questo computer.
 remote-paper-device-approved = { $device } è stato approvato con il dispositivo cartaceo e per esso sono state incapsulate le chiavi di { $count } archivi.
 remote-paper-device-revoked = { $device } è stato revocato con il dispositivo cartaceo.
+remote-device-keys-waiting = { $count } archivi non hanno ancora consegnato le loro chiavi a { $device }; esegui 'pasejo org actions --run' su un dispositivo che le possiede.
 remote-paper-keys-not-wrapped = Le chiavi dell'archivio { $store } non sono state incapsulate per { $device }; esegui 'pasejo org actions --run' su un dispositivo che le possiede.
 error-remote-paper-key-exists = { $path } esiste già; una chiave cartacea non sovrascrive mai un altro file.
 error-remote-paper-key-unwritable = Impossibile scrivere il file della chiave cartacea { $path }.

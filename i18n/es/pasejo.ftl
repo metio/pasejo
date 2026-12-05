@@ -482,6 +482,7 @@ remote-emergency-logged-in = Sesión iniciada en { $url } como { $email } median
 remote-paper-device-created = Se escribió el dispositivo de papel { $device } con la huella { $fingerprint } en { $path } y se envolvieron para él las claves de { $count } almacenes. Imprima el archivo, guárdelo sin conexión y bórrelo de este equipo.
 remote-paper-device-approved = Se aprobó { $device } con el dispositivo de papel y se envolvieron para él las claves de { $count } almacenes.
 remote-paper-device-revoked = Se revocó { $device } con el dispositivo de papel.
+remote-device-keys-waiting = { $count } almacenes aún no han entregado sus claves a { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
 remote-paper-keys-not-wrapped = Las claves del almacén { $store } no se envolvieron para { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
 error-remote-paper-key-exists = { $path } ya existe; una clave de papel nunca se escribe sobre otro archivo.
 error-remote-paper-key-unwritable = No se pudo escribir el archivo de clave de papel { $path }.

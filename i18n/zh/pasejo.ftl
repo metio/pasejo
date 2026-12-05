@@ -482,6 +482,7 @@ remote-emergency-logged-in = 已通过紧急窗口以 { $email } 身份登录 { 
 remote-paper-device-created = 已将指纹为 { $fingerprint } 的纸质设备 { $device } 写入 { $path }，并为其封装了 { $count } 个存储的密钥。请打印该文件，离线保存，并从这台计算机上删除它。
 remote-paper-device-approved = 已用纸质设备批准 { $device }，并为其封装了 { $count } 个存储的密钥。
 remote-paper-device-revoked = 已用纸质设备吊销 { $device }。
+remote-device-keys-waiting = { $count } 个存储尚未将其密钥交给 { $device }；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
 remote-paper-keys-not-wrapped = 存储 { $store } 的密钥未为 { $device } 封装；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
 error-remote-paper-key-exists = { $path } 已存在；纸质密钥从不覆盖其他文件。
 error-remote-paper-key-unwritable = 无法写入纸质密钥文件 { $path }。

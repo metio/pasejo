@@ -482,6 +482,7 @@ remote-emergency-logged-in = 긴급 창을 통해 { $email }(으)로 { $url }에
 remote-paper-device-created = 지문이 { $fingerprint }인 종이 장치 { $device }를 { $path }에 기록하고 { $count }개 저장소의 키를 감쌌습니다. 파일을 인쇄해 오프라인으로 보관하고 이 컴퓨터에서 삭제하세요.
 remote-paper-device-approved = 종이 장치로 { $device }를 승인하고 { $count }개 저장소의 키를 감쌌습니다.
 remote-paper-device-revoked = 종이 장치로 { $device }를 폐기했습니다.
+remote-device-keys-waiting = { $count }개 저장소가 아직 { $device }에 키를 넘기지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
 remote-paper-keys-not-wrapped = 저장소 { $store }의 키가 { $device }용으로 감싸지지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
 error-remote-paper-key-exists = { $path }이(가) 이미 있습니다. 종이 키는 다른 파일을 덮어쓰지 않습니다.
 error-remote-paper-key-unwritable = 종이 키 파일 { $path }을(를) 쓸 수 없습니다.

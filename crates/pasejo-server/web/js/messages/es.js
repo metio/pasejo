@@ -108,6 +108,7 @@ export default {
   "action-run": "Ejecutar",
   "action-done": "Hecho.",
   "action-proposed": "Propuesto; otro administrador lo firma también.",
+  "action-approved-keys-waiting": "Aprobado. El dispositivo recibe las claves de sus almacenes cuando un dispositivo que las tiene ejecuta pasejo org actions --run, o cuando un administrador con esas claves lo aprueba con pasejo org approve.",
   "action-needs-keys": "Necesita las claves del almacén: ejecuta pasejo org actions --run en un dispositivo con las claves completas.",
   "action-skip-not-member": "El usuario del dispositivo no es miembro.",
   "action-skip-done": "Ya está hecho.",
