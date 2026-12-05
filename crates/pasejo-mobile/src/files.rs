@@ -1756,6 +1756,7 @@ mod tests {
         );
         let request = FillRequest {
             domains: vec!["bank.example".into()],
+            web_scheme: Some("https".into()),
             app: None,
         };
         let found = files.query(request.clone(), None);
@@ -2241,8 +2242,31 @@ mod tests {
     fn web(domain: &str) -> FillRequest {
         FillRequest {
             domains: vec![domain.into()],
+            web_scheme: Some("https".into()),
             app: None,
         }
+    }
+
+    #[test]
+    fn a_page_on_plain_text_neither_finds_nor_fills_a_credential_stored_for_https() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &hotp_login(&phone));
+        let plain = FillRequest {
+            domains: vec!["bank.example".into()],
+            web_scheme: Some("http".into()),
+            app: None,
+        };
+        assert_eq!(files.query(plain.clone(), None).matches, Vec::new());
+        assert_eq!(
+            files.fill(plain, "f".into(), "bank".into()).err(),
+            Some(MobileError::NotFound)
+        );
+        assert!(!files.edited("f".into()).unwrap(), "no HOTP advance");
+        let unknown = FillRequest {
+            web_scheme: None,
+            ..web("bank.example")
+        };
+        assert_eq!(files.query(unknown, None).matches.len(), 1);
     }
 
     #[test]
@@ -2298,6 +2322,7 @@ mod tests {
                 "www.bank.example".into(),
                 "bank.example".into(),
             ],
+            web_scheme: Some("https".into()),
             app: None,
         };
         assert!(files.query(request.clone(), None).matches[0].exact);

@@ -100,7 +100,46 @@ pub struct AppRequest {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FillRequest {
     pub domains: Vec<String>,
+    /// The scheme of the web page `domains` names, as the platform reported
+    /// it (Android's `ViewNode.getWebScheme`). A page on any scheme but
+    /// `https` receives only credentials stored for `http://`. `None` names
+    /// no scheme, so the domains match as bare hosts without that check:
+    /// pass it only where the scheme is unknown. Ignored for an app request,
+    /// whose domains come from statement files rather than a page.
+    pub web_scheme: Option<String>,
     pub app: Option<AppRequest>,
+}
+
+impl FillRequest {
+    /// What the matcher compares against for `domain`: the page's origin
+    /// when a web request names its scheme, else the bare host.
+    ///
+    /// Every scheme but `https` is spelled `http`, which is how the matcher
+    /// reads any scheme other than `https`; a scheme the platform reports
+    /// in an unexpected form therefore never counts as secure.
+    fn page(&self, domain: &str) -> String {
+        match &self.web_scheme {
+            Some(scheme) if self.app.is_none() => {
+                let scheme = if scheme.trim().eq_ignore_ascii_case("https") {
+                    "https"
+                } else {
+                    "http"
+                };
+                format!("{scheme}://{}", domain.trim())
+            }
+            _ => domain.to_owned(),
+        }
+    }
+
+    /// Whether the request is a web page reported on a scheme other than
+    /// `https`.
+    fn plain_text(&self) -> bool {
+        self.app.is_none()
+            && self
+                .web_scheme
+                .as_deref()
+                .is_some_and(|scheme| !scheme.trim().eq_ignore_ascii_case("https"))
+    }
 }
 
 /// A match without secret material.
@@ -254,8 +293,9 @@ pub fn package_domains(package: String) -> Vec<String> {
 
 /// The text of a secret saved from a fill, which the same request finds.
 ///
-/// It holds the password, the username, a URL field per requested domain,
-/// and for an app its `androidapp://` URL with the fingerprint of each of
+/// It holds the password, the username, a URL field per requested domain
+/// (`http://` for a page reported on any scheme but `https`, so the page
+/// that saved it finds it again, else `https://`), and for an app its `androidapp://` URL with the fingerprint of each of
 /// its certificates.
 ///
 /// # Errors
@@ -282,8 +322,13 @@ pub fn autofill_secret(
     if !username.trim().is_empty() {
         lines.push(format!("username: {}", username.trim()));
     }
+    let scheme = if request.plain_text() {
+        "http"
+    } else {
+        "https"
+    };
     for domain in &request.domains {
-        lines.push(format!("url: https://{}", domain.trim()));
+        lines.push(format!("url: {scheme}://{}", domain.trim()));
     }
     if let Some(app) = &request.app {
         lines.push(format!("url: {ANDROID_APP_SCHEME}{}", app.package));
@@ -348,7 +393,7 @@ pub fn matches(
         for candidate in matcher::find_matches(
             &secrets,
             label,
-            domain,
+            &request.page(domain),
             &settings.uri_keys,
             &settings.username_keys,
         ) {
@@ -405,7 +450,7 @@ pub fn lookalikes(
         .flat_map(|domain| {
             matcher::find_lookalikes(
                 &secrets,
-                domain,
+                &request.page(domain),
                 &settings.uri_keys,
                 &settings.username_keys,
             )
@@ -455,8 +500,9 @@ pub fn release(
         .filter(|app| names_app(secret, app, settings))
         .map(|app| app.package.as_str());
     let mut first = None;
-    for domain in request.domains.iter().map(String::as_str).chain(app) {
-        match reveal(domain) {
+    let pages = request.domains.iter().map(|domain| request.page(domain));
+    for page in pages.chain(app.map(str::to_owned)) {
+        match reveal(&page) {
             Some((mut credential, true)) => {
                 credential.otp = code();
                 return Some(FillCredential::from(&credential));
@@ -496,6 +542,15 @@ mod tests {
     fn web(domain: &str) -> FillRequest {
         FillRequest {
             domains: vec![domain.into()],
+            web_scheme: Some("https".into()),
+            app: None,
+        }
+    }
+
+    fn page(scheme: Option<&str>, domain: &str) -> FillRequest {
+        FillRequest {
+            domains: vec![domain.into()],
+            web_scheme: scheme.map(str::to_owned),
             app: None,
         }
     }
@@ -503,6 +558,7 @@ mod tests {
     fn app(package: &str, cert: &str) -> FillRequest {
         FillRequest {
             domains: vec![],
+            web_scheme: None,
             app: Some(AppRequest {
                 package: package.into(),
                 certificates: vec![cert.into()],
@@ -545,6 +601,7 @@ mod tests {
         let lookup = texts(&[("a", "url: https://mail.example.com")]);
         let request = FillRequest {
             domains: vec!["example.com".into(), "mail.example.com".into()],
+            web_scheme: Some("https".into()),
             app: None,
         };
         let found = matches(&lookup, "s", "l", &StoreSettings::default(), &request);
@@ -574,10 +631,12 @@ mod tests {
         let pinned = format!("pw\nurl: androidapp://com.example.mail\nandroid-cert: {CERT}");
         let domains = |domains: &[&str]| FillRequest {
             domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+            web_scheme: Some("https".into()),
             app: None,
         };
         let with_app = |package: &str| FillRequest {
             domains: vec!["example.com".into()],
+            web_scheme: None,
             app: app(package, CERT).app,
         };
         let cases = [
@@ -690,6 +749,113 @@ mod tests {
             ["example.com"]
         );
         assert!(lookalikes(&lookup, &StoreSettings::default(), &web("example.com")).is_empty());
+    }
+
+    /// One secret per way a URL field can name its scheme, and one that
+    /// matches only through its name.
+    const BY_SCHEME: [(&str, &str); 4] = [
+        ("https", "pw-https\nurl: https://example.com"),
+        ("bare", "pw-bare\nurl: example.com"),
+        ("http", "pw-http\nurl: http://example.com"),
+        ("example.com", "pw-name\nuser: alice"),
+    ];
+
+    /// The secrets of [`BY_SCHEME`] the query finds and the fill releases
+    /// for `request`; the two must agree.
+    fn found_and_released(request: &FillRequest) -> Vec<&'static str> {
+        let settings = StoreSettings::default();
+        let lookup = texts(&BY_SCHEME.map(|(name, secret)| (name, lookup_text(secret))));
+        let mut found: Vec<String> = matches(&lookup, "s", "l", &settings, request)
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        let mut released: Vec<&'static str> = BY_SCHEME
+            .iter()
+            .filter(|(name, secret)| {
+                release(name, secret, "l", &settings, request, || None).is_some()
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        found.sort();
+        released.sort_unstable();
+        assert_eq!(found, released, "query and fill disagree for {request:?}");
+        released
+    }
+
+    #[test]
+    fn a_page_on_plain_text_receives_only_credentials_stored_for_http() {
+        assert_eq!(
+            found_and_released(&page(Some("http"), "example.com")),
+            ["http"]
+        );
+        // Android reports schemes as the page spells them; anything but
+        // `https` is plain text.
+        for scheme in ["HTTP", "ftp", "", "javascript", "https:"] {
+            assert_eq!(
+                found_and_released(&page(Some(scheme), "example.com")),
+                ["http"],
+                "{scheme:?}"
+            );
+        }
+        for scheme in ["https", "HTTPS", " https "] {
+            assert_eq!(
+                found_and_released(&page(Some(scheme), "example.com")),
+                ["bare", "example.com", "http", "https"],
+                "{scheme:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_of_unknown_scheme_matches_as_a_bare_host() {
+        assert_eq!(
+            found_and_released(&page(None, "example.com")),
+            ["bare", "example.com", "http", "https"]
+        );
+    }
+
+    #[test]
+    fn a_plain_text_page_names_no_lookalike_it_could_not_fill_either() {
+        let lookup = texts(&[("a", "url: https://example.com")]);
+        let settings = StoreSettings::default();
+        assert_eq!(
+            lookalikes(&lookup, &settings, &page(Some("http"), "examp1e.com")),
+            ["example.com"]
+        );
+    }
+
+    #[test]
+    fn an_app_request_ignores_a_web_scheme() {
+        let pinned = format!(
+            "pw\nurl: https://example.com\nurl: androidapp://com.example.mail\nandroid-cert: {CERT}"
+        );
+        let settings = StoreSettings::default();
+        let mut request = app("com.example.mail", CERT);
+        request.domains = vec!["example.com".into()];
+        request.web_scheme = Some("http".into());
+        let lookup = texts(&[("a", lookup_text(&pinned))]);
+        assert_eq!(
+            names(&matches(&lookup, "s", "l", &settings, &request)),
+            ["a"]
+        );
+        assert!(release("a", &pinned, "l", &settings, &request, || None).is_some());
+        let secret = autofill_secret(request, "bob".into(), "pw".into()).unwrap();
+        assert!(secret.contains("url: https://example.com"), "{secret}");
+    }
+
+    #[test]
+    fn a_secret_saved_from_a_plain_text_page_names_http() {
+        let secret = autofill_secret(
+            page(Some("http"), "example.com"),
+            "alice".into(),
+            "pw".into(),
+        )
+        .unwrap();
+        assert_eq!(secret, "pw\nusername: alice\nurl: http://example.com");
+        for request in [web("example.com"), page(None, "example.com")] {
+            let secret = autofill_secret(request, "alice".into(), "pw".into()).unwrap();
+            assert_eq!(secret, "pw\nusername: alice\nurl: https://example.com");
+        }
     }
 
     #[test]
@@ -872,6 +1038,8 @@ mod tests {
             web("login.example.com"),
             web("example.co.uk"),
             web("127.0.0.1"),
+            page(Some("http"), "intranet.example.com"),
+            page(None, "example.com"),
             app("com.example.mail", CERT),
             app("com.Example.Mail", CERT),
             app("com.example.my_app", CERT),
@@ -879,6 +1047,7 @@ mod tests {
             app("single", CERT),
             FillRequest {
                 domains: vec!["accounts.example.org".into()],
+                web_scheme: None,
                 app: Some(AppRequest {
                     package: "org.example.accounts".into(),
                     certificates: vec![CERT.into(), "AB".repeat(32)],
@@ -923,6 +1092,7 @@ mod tests {
         let settings = StoreSettings::default();
         let request = FillRequest {
             domains: vec!["login.example.com".into()],
+            web_scheme: None,
             app: Some(AppRequest {
                 package: "com.example.mail".into(),
                 certificates: vec![CERT.into()],
