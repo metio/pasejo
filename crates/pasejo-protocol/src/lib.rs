@@ -9,6 +9,7 @@
 pub mod api;
 pub mod attestation;
 pub mod checkpoint;
+pub mod composite;
 pub mod crypto;
 pub mod device;
 pub mod encoding;
