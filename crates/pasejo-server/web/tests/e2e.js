@@ -11,18 +11,18 @@ import { Api } from "../js/api.js";
 import { Console } from "../js/app.js";
 import { BreakGlass, sessionKey } from "../js/break-glass.js";
 import { parseRecord, recordFingerprint } from "../js/device.js";
+import { signerOf } from "../js/devicekeys.js";
 import { unb64 } from "../js/encoding.js";
 import { importPrivate } from "../js/hpke.js";
 import { translator } from "../js/i18n.js";
-import { memoryStore, publicKey, signingKey } from "./helpers.js";
+import { deviceKeys, memoryStore } from "./helpers.js";
 import { alerts, click, submit, text } from "./tree.js";
 
 const config = JSON.parse(process.env.PASEJO_CONSOLE_E2E);
 const device = {
   id: config.device.id,
   label: "Firefox console",
-  signingKey: await signingKey(config.device.signing_seed),
-  signingPublic: await publicKey(config.device.signing_seed),
+  ...(await deviceKeys(config.device.id, config.device.signing_seed)),
   hpkeKey: await importPrivate(unb64(config.device.hpke_private)),
   hpkePublic: unb64(config.device.hpke_public),
 };
@@ -34,7 +34,7 @@ const fetchWithCookie = (url, init) =>
     ? fetch(url, { ...init, headers: { ...init.headers, cookie: config.cookie } })
     : fetch(url, init);
 
-const api = new Api({ base: config.url, signingKey: device.signingKey, fetch: fetchWithCookie });
+const api = new Api({ base: config.url, signingKey: signerOf(device), fetch: fetchWithCookie });
 let tree = null;
 const app = new Console({ t: translator("en"), api, kv: memoryStore(), device, show: (next) => (tree = next) });
 const step = (name) => process.stdout.write(`${name}\n`);
@@ -88,7 +88,7 @@ expectScreen("sign-in");
 step("signed out");
 
 const breakGlassKey = await sessionKey();
-const breakGlassApi = new Api({ base: config.url, signingKey: breakGlassKey.privateKey });
+const breakGlassApi = new Api({ base: config.url, signingKey: breakGlassKey.signer });
 const pins = memoryStore();
 let breakGlassTree = null;
 const page = new BreakGlass({

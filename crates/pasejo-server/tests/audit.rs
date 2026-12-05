@@ -20,7 +20,8 @@ use pasejo_protocol::api::{
     AuditPage, Checkpoints, Cosign, ServerInfo, WebhookInfo, WebhookSecret, WebhookTarget,
 };
 use pasejo_protocol::checkpoint::verify_chain;
-use pasejo_protocol::encoding::{Fixed, Hash};
+use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::envelope::{Context, Signature, sign};
 use pasejo_protocol::log::{Body, RoleChange, Settings};
 use pasejo_server::audit::{self, Event, SERVER_CHAIN};
@@ -99,21 +100,9 @@ async fn checkpoints_are_signed_by_the_server_key() {
         .await
         .unwrap();
     let log = alice.log(org).await;
-    let keys = info
-        .checkpoint_endorsement
-        .as_ref()
-        .unwrap()
-        .verify(&info.checkpoint_key.0)
-        .unwrap();
+    let keys = info.checkpoint_key.clone();
     for entry in &listed.checkpoints {
-        let payload = entry.checkpoint.verify_server_keys(&keys).unwrap();
-        // The Ed25519 half alone is no classic signature.
-        assert!(
-            entry
-                .checkpoint
-                .verify_server(&info.checkpoint_key.0)
-                .is_err()
-        );
+        let payload = entry.checkpoint.verify_server(&keys).unwrap();
         assert_eq!(payload.org, Some(org));
         assert_eq!(payload.seq, entry.seq);
         assert_eq!(
@@ -124,7 +113,7 @@ async fn checkpoints_are_signed_by_the_server_key() {
         assert!(
             entry
                 .checkpoint
-                .verify_server_keys(&pasejo_protocol::envelope::PublicKeys::classic([9; 32]))
+                .verify_server(&common::unpinned_server_key())
                 .is_err()
         );
     }
@@ -162,7 +151,7 @@ async fn idle_chains_get_an_hourly_checkpoint() {
         .unwrap();
     let payload = server[0]
         .1
-        .verify_server_keys(&harness.state.keys.checkpoint.public())
+        .verify_server(&harness.state.keys.checkpoint.public_key())
         .unwrap();
     assert_eq!(payload.org, None);
     assert_eq!(payload.log_head, None);
@@ -182,13 +171,15 @@ async fn devices_co_sign_checkpoints() {
         .ok();
     let first = &listed.checkpoints[0];
     let signature = Signature {
-        ml_dsa: None,
         device: alice.record.id,
-        signature: Fixed(sign(
-            Context::Checkpoint,
-            &first.checkpoint.payload.0,
-            &alice.client.key,
-        )),
+        signature: pasejo_protocol::Bytes(
+            sign(
+                Context::Checkpoint,
+                &first.checkpoint.payload.0,
+                &alice.client.key,
+            )
+            .unwrap(),
+        ),
     };
     let path = format!("/v1/orgs/{org}/audit/checkpoints/{}/cosign", first.seq);
     assert_eq!(
@@ -210,26 +201,30 @@ async fn devices_co_sign_checkpoints() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
     let wrong = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(
-            Context::Checkpoint,
-            &first.checkpoint.payload.0,
-            &alice.client.key,
-        )),
+        signature: pasejo_protocol::Bytes(
+            sign(
+                Context::Checkpoint,
+                &first.checkpoint.payload.0,
+                &alice.client.key,
+            )
+            .unwrap(),
+        ),
     };
     bob.client
         .post(&path, &Cosign { signature: wrong })
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
     let other_context = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(
-            Context::LogEntry,
-            &first.checkpoint.payload.0,
-            &bob.client.key,
-        )),
+        signature: pasejo_protocol::Bytes(
+            sign(
+                Context::LogEntry,
+                &first.checkpoint.payload.0,
+                &bob.client.key,
+            )
+            .unwrap(),
+        ),
     };
     bob.client
         .post(
@@ -245,9 +240,8 @@ async fn devices_co_sign_checkpoints() {
             &format!("/v1/orgs/{org}/audit/checkpoints/9999/cosign"),
             &Cosign {
                 signature: Signature {
-                    ml_dsa: None,
                     device: bob.record.id,
-                    signature: Fixed([0; 64]),
+                    signature: pasejo_protocol::Bytes(vec![0; 64]),
                 },
             },
         )
@@ -261,11 +255,11 @@ async fn devices_co_sign_checkpoints() {
         .ok();
     let cosigned = &listed.checkpoints[0].checkpoint;
     cosigned
-        .verify_cosignature(alice.record.id, &alice.record.signing_key.0)
+        .verify_cosignature(alice.record.id, &alice.record.signing_key)
         .unwrap();
     assert!(
         cosigned
-            .verify_cosignature(bob.record.id, &bob.record.signing_key.0)
+            .verify_cosignature(bob.record.id, &bob.record.signing_key)
             .is_err()
     );
     let events = audit::events(&harness.state, &org.to_string(), 0, 1000)
@@ -455,7 +449,7 @@ async fn pruning_keeps_the_chain_verifiable_from_a_checkpoint() {
         .unwrap();
     let (seq, checkpoint) = &checkpoints[0];
     let payload = checkpoint
-        .verify_server_keys(&harness.state.keys.checkpoint.public())
+        .verify_server(&harness.state.keys.checkpoint.public_key())
         .unwrap();
     assert_eq!(after[0].seq, seq + 1);
     verify_chain(payload.hash, seq + 1, &after).unwrap();

@@ -5,10 +5,10 @@
 //! without any other pasejo installation. The file names its server and
 //! organization, pins the organization's genesis so a server cannot show
 //! it another log, and holds the device's signing keys and age identity in
-//! clear, which is why it is printed and kept offline. A paper device is
-//! hybrid and post-quantum, so it can sign in an organization that requires
-//! hybrid signatures and hold store keys where post-quantum wrappings are
-//! required.
+//! clear, which is why it is printed and kept offline. A paper device
+//! signs with a composite ML-DSA-87 + ECDSA P-384 key and holds a
+//! post-quantum age identity, so it can hold store keys where post-quantum
+//! wrappings are required.
 
 use std::fs;
 use std::io::Write as _;
@@ -18,15 +18,14 @@ use std::sync::Arc;
 
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result};
-use ed25519_dalek::SigningKey;
 use pasejo_client::transport::{DEFAULT_TIMEOUT, system_clock};
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Bytes, Fixed, Hash, b64, unb64};
-use pasejo_protocol::envelope::{HybridKey, Signer};
-use pasejo_protocol::hybrid::{ML_DSA_SEED_LEN, MlDsaKey};
+use pasejo_protocol::encoding::{Hash, b64};
+use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::policy::Protection;
 use serde::{Deserialize, Serialize};
@@ -34,8 +33,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::cli::i18n;
 
-/// The format version this release writes and reads.
-const VERSION: u32 = 1;
+/// The format version this release writes and reads. Version 1 files hold
+/// Ed25519 keys, which this release does not read.
+const VERSION: u32 = 2;
 
 /// A paper key file's contents.
 #[derive(Serialize, Deserialize)]
@@ -48,12 +48,9 @@ pub struct PaperKey {
     pub genesis: String,
     pub device: Id,
     pub user: Id,
-    /// The base64url Ed25519 signing key.
+    /// The composite signing key, in the text form of a device's
+    /// `signing.key` (see [`CompositeKey::to_text`]).
     signing_key: String,
-    /// The base64url seed of the ML-DSA-65 half of the signing key. A file
-    /// without one belongs to a classic paper device.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ml_dsa_key: Option<String>,
     /// The age identity that store keys are wrapped to: post-quantum
     /// (`AGE-SECRET-KEY-PQ-1…`), or X25519 for a classic paper device.
     identity: String,
@@ -62,9 +59,6 @@ pub struct PaperKey {
 impl Drop for PaperKey {
     fn drop(&mut self) {
         self.signing_key.zeroize();
-        if let Some(seed) = &mut self.ml_dsa_key {
-            seed.zeroize();
-        }
         self.identity.zeroize();
     }
 }
@@ -74,8 +68,7 @@ impl PaperKey {
     /// organization on `server`, and the record the log adds for it.
     #[must_use]
     pub fn generate(server: &str, log: &OrgLog, user: Id, label: &str) -> (Self, DeviceRecord) {
-        let signing = SigningKey::generate(&mut rand_core::OsRng);
-        let ml_dsa = MlDsaKey::generate();
+        let signing = CompositeKey::generate();
         let identity = age::pq::Identity::generate();
         let device = Id::random();
         let record = DeviceRecord {
@@ -83,8 +76,7 @@ impl PaperKey {
             user,
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
-            signing_key: Fixed(signing.verifying_key().to_bytes()),
-            ml_dsa_key: Some(Bytes(ml_dsa.public_key())),
+            signing_key: signing.public_key(),
             label: label.to_owned(),
             protection: Some(Protection::Paper),
             attestation: None,
@@ -97,8 +89,7 @@ impl PaperKey {
             genesis: b64(&log.genesis_hash().0),
             device,
             user,
-            signing_key: b64(signing.as_bytes()),
-            ml_dsa_key: Some(b64(ml_dsa.seed().as_slice())),
+            signing_key: signing.to_text().to_string(),
             identity: identity.to_string().expose_secret().to_owned(),
         };
         (key, record)
@@ -145,45 +136,18 @@ impl PaperKey {
         );
         let key: Self = toml::from_str(&text)
             .map_err(|_| anyhow::anyhow!(i18n::error_remote_paper_key_invalid(&display)))?;
-        if key.version != VERSION
-            || key.signing().is_err()
-            || key.ml_dsa().is_err()
-            || key.recipient().is_err()
-        {
+        if key.version != VERSION || key.signing().is_err() || key.recipient().is_err() {
             anyhow::bail!(i18n::error_remote_paper_key_invalid(&display));
         }
         Ok(key)
     }
 
-    fn signing(&self) -> Result<SigningKey> {
-        let bytes = Zeroizing::new(unb64(&self.signing_key).unwrap_or_default());
-        let bytes: &[u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("signing key"))?;
-        Ok(SigningKey::from_bytes(bytes))
-    }
-
-    fn ml_dsa(&self) -> Result<Option<MlDsaKey>> {
-        self.ml_dsa_key
-            .as_deref()
-            .map(|text| {
-                let bytes = Zeroizing::new(unb64(text).unwrap_or_default());
-                let seed: &[u8; ML_DSA_SEED_LEN] = bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("ML-DSA key"))?;
-                Ok(MlDsaKey::from_seed(seed))
-            })
-            .transpose()
+    fn signing(&self) -> Result<CompositeKey> {
+        CompositeKey::from_text(&self.signing_key).ok_or_else(|| anyhow::anyhow!("signing key"))
     }
 
     fn signer(&self) -> Result<Arc<dyn Signer>> {
-        let ed25519 = self.signing()?;
-        Ok(match self.ml_dsa()? {
-            Some(ml_dsa) => Arc::new(HybridKey { ed25519, ml_dsa }),
-            None => Arc::new(ed25519),
-        })
+        Ok(Arc::new(self.signing()?))
     }
 
     /// The age identity and its recipient string.
@@ -249,8 +213,7 @@ impl PaperKey {
     /// Fails otherwise.
     pub fn check(&self, log: &OrgLog) -> Result<()> {
         let recipient = self.recipient()?;
-        let signing_key = Fixed(self.signing()?.verifying_key().to_bytes());
-        let ml_dsa_key = self.ml_dsa()?.map(|key| Bytes(key.public_key()));
+        let signing_key = self.signing()?.public_key();
         let matches = log
             .state()
             .active_device(self.device)
@@ -259,7 +222,6 @@ impl PaperKey {
                     && device.user == self.user
                     && device.recipient == recipient
                     && device.signing_key == signing_key
-                    && device.ml_dsa_key == ml_dsa_key
             });
         if matches {
             Ok(())
@@ -279,14 +241,13 @@ mod tests {
     use super::*;
 
     fn log() -> OrgLog {
-        let key = SigningKey::from_bytes(&[3; 32]);
+        let key = CompositeKey::generate();
         let founder = DeviceRecord {
             id: Id::random(),
             user: Id::random(),
             kind: DeviceKind::Age,
             recipient: age::x25519::Identity::generate().to_public().to_string(),
-            signing_key: Fixed(key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: key.public_key(),
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -312,7 +273,7 @@ mod tests {
         let user = Id::random();
         let (key, record) = PaperKey::generate("https://pasejo.example", &log, user, "paper");
         assert!(record.is_paper());
-        assert!(record.hybrid() && record.post_quantum());
+        assert!(record.post_quantum());
         assert_eq!(record.user, user);
         key.write(&path).unwrap();
         let read = PaperKey::read(&path).unwrap();
@@ -342,12 +303,14 @@ mod tests {
         let text = toml::to_string(&key).unwrap();
         for broken in [
             "not toml at all".to_owned(),
-            text.replace("version = 1", "version = 2"),
+            text.replace("version = 2", "version = 1"),
+            text.replace("version = 2", "version = 3"),
             text.replace(
                 "identity = \"AGE-SECRET-KEY-",
                 "identity = \"AGE-SECRET-KEY-X",
             ),
-            text.replace("ml_dsa_key = \"", "ml_dsa_key = \"A"),
+            text.replace("signing_key = \"v1:", "signing_key = \"v2:"),
+            text.replace(":mldsa87-p384:", ":mldsa65-ed25519:"),
         ] {
             fs::write(&path, broken).unwrap();
             let error = PaperKey::read(&path).err().unwrap().to_string();

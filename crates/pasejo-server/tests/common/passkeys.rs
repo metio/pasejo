@@ -6,11 +6,9 @@
 //! ES256 or EdDSA keys and attestation `none`, and the steps the passkey
 //! page's module takes against the server.
 
-use pasejo_protocol::encoding::b64;
 // Not every test target names the algorithm.
 #[allow(unused_imports)]
 pub use pasejo_server_core::testing::{Algorithm, Authenticator};
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -102,13 +100,13 @@ impl Harness {
     /// a sign-up as `name` with `authenticator`, or a sign-in when the
     /// authenticator already holds a passkey.
     pub async fn passkey_client(&self, authenticator: &mut Authenticator, name: &str) -> Client {
-        let key = ed25519_dalek::SigningKey::generate(&mut OsRng);
+        let key = pasejo_protocol::composite::CompositeKey::generate();
         let authorization: pasejo_protocol::api::DeviceAuthorization = self
             .raw(
                 Method::POST,
                 "/v1/auth/device",
                 Some(json!({
-                    "signing_key": b64(key.verifying_key().as_bytes()),
+                    "signing_key": pasejo_protocol::envelope::Signer::public_key(&key),
                     "label": name,
                 })),
             )

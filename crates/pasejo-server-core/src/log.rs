@@ -59,7 +59,7 @@ pub fn cosign_proposal(envelope: &mut Envelope, signature: Signature) {
 
 #[cfg(test)]
 mod tests {
-    use pasejo_protocol::encoding::Fixed;
+    use pasejo_protocol::encoding::Bytes;
     use pasejo_protocol::log::Body;
 
     use super::*;
@@ -112,14 +112,12 @@ mod tests {
         });
         let device = Id::random();
         let first = Signature {
-            ml_dsa: None,
             device,
-            signature: Fixed([1; 64]),
+            signature: Bytes(vec![1; 64]),
         };
         let second = Signature {
-            ml_dsa: None,
             device,
-            signature: Fixed([2; 64]),
+            signature: Bytes(vec![2; 64]),
         };
         let signed = envelope.signatures.len();
         cosign_proposal(&mut envelope, first);

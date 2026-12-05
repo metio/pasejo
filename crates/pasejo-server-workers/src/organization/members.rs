@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::storage::{MemberStorage, NewUser, StorageResult, StoredEnrollment};
 
@@ -27,8 +26,7 @@ fn enrollment(row: &Row) -> anyhow::Result<StoredEnrollment> {
                 DeviceKind::Age
             },
             recipient: row.text("recipient")?,
-            signing_key: Fixed(row.bytes32("signing_key")?),
-            ml_dsa_key: row.optional_blob("ml_dsa_key")?.map(Bytes),
+            signing_key: row.signing_key("signing_key")?,
             label: row.text("label")?,
             protection: row
                 .optional_text("protection")?
@@ -77,7 +75,7 @@ impl<C: Connection> MemberStorage for OrganizationDatabase<C> {
         Ok(self
             .db
             .query(
-                "SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, e.ml_dsa_key, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested",
+                "SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested",
                 params![org],
             )?
             .iter()
@@ -105,19 +103,18 @@ impl<C: Connection> MemberStorage for OrganizationDatabase<C> {
             .transpose()
             .map_err(anyhow::Error::from)?;
         Ok(self.db.exists(
-            "INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation, ml_dsa_key) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING RETURNING device",
+            "INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING RETURNING device",
             params![
                 org,
                 record.id,
                 record.user,
                 record.kind.label(),
                 record.recipient.as_str(),
-                record.signing_key.0.to_vec(),
+                record.signing_key.bytes(),
                 record.label.as_str(),
                 requested,
                 record.protection.map(|protection| protection.as_str().to_owned()),
-                attestation,
-                record.ml_dsa_key.as_ref().map(|key| key.0.clone())
+                attestation
             ],
         )?)
     }

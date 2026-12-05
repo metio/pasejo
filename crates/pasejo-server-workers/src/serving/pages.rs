@@ -29,8 +29,8 @@
 //! account that holds it ([`APP_EXCHANGE_PATH`], [`WEB_EXCHANGE_PATH`]).
 
 use pasejo_protocol::api::{TokenRequest, purpose};
-use pasejo_protocol::encoding::{Fixed, b64};
-use pasejo_protocol::envelope::TokenClaim;
+use pasejo_protocol::encoding::b64;
+use pasejo_protocol::envelope::{PublicKey, TokenClaim};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::logins;
 use pasejo_server_core::auth::{check_claim, token_account};
@@ -143,7 +143,7 @@ pub struct WebExchange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub label: String,
-    pub signing_key: Fixed<32>,
+    pub signing_key: PublicKey,
 }
 
 /// The user code a grant object is asked about.
@@ -434,7 +434,7 @@ pub fn decision(
         next: Step::Approve {
             name: signed_in.name,
             label: pending.label,
-            fingerprint: key_fingerprint(&pending.signing_key.0),
+            fingerprint: key_fingerprint(&pending.signing_key),
             approval,
         },
     }

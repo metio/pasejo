@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use ed25519_dalek::SigningKey;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, recovery_id};
-use pasejo_protocol::encoding::{Fixed, Hash, Id, b64};
-use pasejo_protocol::envelope::{Context, Envelope};
+use pasejo_protocol::encoding::{Hash, Id, b64};
+use pasejo_protocol::envelope::Signer as _;
+use pasejo_protocol::envelope::{Context, Envelope, PublicKey};
 use pasejo_protocol::log::{
     Approval, Body, OrgLog, PolicySetting, Principal, Rejection, RoleChange, Settings, StoreRole,
     StoreRoleChange, genesis, next_entry, seal_entry,
@@ -18,7 +19,6 @@ use pasejo_protocol::log::{
 use pasejo_protocol::policy::{ApprovalPolicy, Direction, Policy, Scope, Source};
 use pasejo_protocol::store::{IndexPayload, sign_index};
 use pasejo_protocol::{Bytes, Error};
-use rand_core::OsRng;
 use serde_json::json;
 
 const AGE: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
@@ -27,24 +27,23 @@ const AGE: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8
 #[derive(Clone)]
 struct Dev {
     record: DeviceRecord,
-    key: SigningKey,
+    key: CompositeKey,
 }
 
 impl Dev {
     fn new(user: Id, kind: DeviceKind) -> Self {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let recipient = match kind {
             DeviceKind::Age => AGE.to_owned(),
             DeviceKind::Hpke => b64(&[9; 32]),
         };
         Self {
             record: DeviceRecord {
-                ml_dsa_key: None,
                 id: Id::random(),
                 user,
                 kind,
                 recipient,
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 label: "device".into(),
                 protection: None,
                 attestation: None,
@@ -113,7 +112,9 @@ impl Org {
     ) -> Result<(), Rejection> {
         let mut envelope = self.envelope(author, body);
         for cosigner in cosigners {
-            envelope.add_signature(Context::LogEntry, cosigner.id(), &cosigner.key);
+            envelope
+                .add_signature(Context::LogEntry, cosigner.id(), &cosigner.key)
+                .unwrap();
         }
         self.log.append(envelope).map(|_| ())
     }
@@ -194,7 +195,7 @@ fn a_valid_genesis_makes_the_founder_admin_with_one_device() {
 #[test]
 fn a_genesis_signed_by_another_key_is_rejected() {
     let founder = founder();
-    let impostor = SigningKey::generate(&mut OsRng);
+    let impostor = CompositeKey::generate();
     let envelope = genesis(
         Id::random(),
         "Example",
@@ -245,7 +246,9 @@ fn a_genesis_with_a_second_signature_is_rejected() {
         &founder.key,
     )
     .unwrap();
-    envelope.add_signature(Context::LogEntry, other.id(), &other.key);
+    envelope
+        .add_signature(Context::LogEntry, other.id(), &other.key)
+        .unwrap();
     assert_eq!(
         OrgLog::genesis(envelope).unwrap_err(),
         Rejection::AuthorNotFirstSigner
@@ -450,7 +453,9 @@ fn unknown_signers_bad_signatures_and_duplicates_are_rejected() {
         },
     );
     let mut envelope = seal_entry(&entry, &founder.key).unwrap();
-    envelope.add_signature(Context::LogEntry, founder.id(), &founder.key);
+    envelope
+        .add_signature(Context::LogEntry, founder.id(), &founder.key)
+        .unwrap();
     assert_eq!(org.log.append(envelope), Err(Rejection::DuplicateSigner));
 
     let entry = next_entry(
@@ -926,15 +931,11 @@ fn devices_of_non_members_and_invalid_devices_are_rejected() {
         Err(Rejection::InvalidDevice)
     );
     let mut bad_key = Dev::new(founder.user(), DeviceKind::Age);
-    let bytes = (0..=255u8)
-        .map(|first| {
-            let mut bytes = [0u8; 32];
-            bytes[0] = first;
-            bytes
-        })
-        .find(|bytes| ed25519_dalek::VerifyingKey::from_bytes(bytes).is_err())
-        .expect("some encoding is off the curve");
-    bad_key.record.signing_key = Fixed(bytes);
+    // A composite key whose P-384 point is off the curve.
+    let mut bytes = bad_key.record.signing_key.bytes().to_vec();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    bad_key.record.signing_key = PublicKey::MlDsa87P384(Bytes(bytes));
     assert_eq!(
         org.try_append(
             &founder,

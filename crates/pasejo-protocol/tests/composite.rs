@@ -76,7 +76,7 @@ fn the_rfc_signatures_carry_a_high_s_which_verifiers_accept() {
 fn the_rfc_private_key_derives_the_rfc_public_key_and_signs_for_it() {
     let vector = vector();
     let key = CompositeKey::from_rfc_private_key(&vector.private).unwrap();
-    assert_eq!(key.public_key(), vector.public);
+    assert_eq!(key.encoded_public_key(), vector.public);
     let signature = key.sign(&vector.ctx, &vector.message);
     composite::verify(&vector.public, &vector.ctx, &vector.message, &signature).unwrap();
     assert!(!bool::from(ecdsa_half(&signature).s().is_high()));
@@ -141,7 +141,7 @@ fn a_half_from_another_key_does_not_verify() {
 #[test]
 fn halves_over_another_label_do_not_verify() {
     let key = CompositeKey::generate();
-    let public = key.public_key();
+    let public = key.encoded_public_key();
     // M' with the ML-DSA-65 composite's label in place of this one's.
     let mut message = PREFIX.to_vec();
     message.extend_from_slice(b"COMPSIG-MLDSA65-Ed25519-SHA512");
@@ -193,7 +193,7 @@ fn non_der_encodings_of_the_ecdsa_half_do_not_verify() {
 #[test]
 fn a_low_s_and_a_high_s_signature_both_verify() {
     let key = CompositeKey::generate();
-    let public = key.public_key();
+    let public = key.encoded_public_key();
     let signature = key.sign(b"ctx", b"payload");
     let ecdsa = ecdsa_half(&signature);
     assert!(!bool::from(ecdsa.s().is_high()));

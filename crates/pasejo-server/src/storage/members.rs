@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Fixed, b64};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::storage::{AccountStorage, MemberStorage, StorageResult, StoredEnrollment};
@@ -29,8 +28,7 @@ fn enrollment(row: &AnyRow) -> anyhow::Result<StoredEnrollment> {
                 DeviceKind::Age
             },
             recipient: row.try_get("recipient")?,
-            signing_key: Fixed(db::bytes32(row, "signing_key")?),
-            ml_dsa_key: db::optional_b64(row, "ml_dsa_key")?,
+            signing_key: db::public_key(row, "signing_key")?,
             label: row.try_get("label")?,
             protection: row
                 .try_get::<Option<String>, _>("protection")?
@@ -48,7 +46,7 @@ fn enrollment(row: &AnyRow) -> anyhow::Result<StoredEnrollment> {
 
 impl MemberStorage for Db {
     async fn enrollments(&self, org: Id) -> StorageResult<Vec<StoredEnrollment>> {
-        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, e.ml_dsa_key, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
+        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
             .bind(org.to_string())
             .fetch_all(self.pool())
             .await?;
@@ -78,18 +76,17 @@ impl MemberStorage for Db {
             .map(serde_json::to_string)
             .transpose()
             .map_err(anyhow::Error::from)?;
-        let inserted = sqlx::query(self.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation, ml_dsa_key) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"))
+        let inserted = sqlx::query(self.sql("INSERT INTO enrollments (org, device, user_id, kind, recipient, signing_key, label, requested, protection, attestation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"))
             .bind(org.to_string())
             .bind(record.id.to_string())
             .bind(record.user.to_string())
             .bind(record.kind.label())
             .bind(record.recipient.clone())
-            .bind(record.signing_key.0.to_vec())
+            .bind(record.signing_key.bytes().to_vec())
             .bind(record.label.clone())
             .bind(to_i64(requested))
             .bind(record.protection.map(|protection| protection.as_str().to_owned()))
             .bind(attestation)
-            .bind(record.ml_dsa_key.as_ref().map(|key| b64(&key.0)))
             .execute(self.pool())
             .await;
         match inserted {

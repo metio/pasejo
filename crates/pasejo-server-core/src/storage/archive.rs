@@ -47,10 +47,8 @@ pub struct UserRecord {
 pub struct ImportedCheckpoint {
     pub seq: u64,
     pub payload: Vec<u8>,
-    pub signature: [u8; 64],
-    /// The ML-DSA-65 half of the signature when the importing server's
-    /// checkpoint key is hybrid.
-    pub ml_dsa_signature: Option<Vec<u8>>,
+    /// The importing server's composite signature over `payload`.
+    pub signature: Vec<u8>,
     pub cosignatures: Vec<Signature>,
     pub time: Millis,
 }

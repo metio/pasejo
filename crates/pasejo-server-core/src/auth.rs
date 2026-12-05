@@ -6,8 +6,8 @@
 use std::str::FromStr;
 
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::{Bytes, Fixed, b64, random, sha256};
-use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, TokenClaim, verify_signature};
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::{Context, Envelope, PublicKey, TokenClaim, verify_signature};
 use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
 use pasejo_protocol::{Id, Millis};
 
@@ -67,10 +67,8 @@ impl SessionKind {
 pub struct Session {
     pub token_hash: Vec<u8>,
     pub user: Option<Id>,
-    pub signing_key: Fixed<32>,
-    /// The ML-DSA-65 half of a hybrid device's key; with one, the session
-    /// takes only hybrid request proofs.
-    pub ml_dsa_key: Option<Bytes>,
+    /// The device key request proofs must be signed with.
+    pub signing_key: PublicKey,
     pub kind: SessionKind,
     pub expires: Millis,
 }
@@ -80,8 +78,7 @@ pub struct Session {
 pub struct SessionRecord {
     pub token_hash: Vec<u8>,
     pub user: Option<Id>,
-    pub signing_key: Fixed<32>,
-    pub ml_dsa_key: Option<Bytes>,
+    pub signing_key: PublicKey,
     pub kind: SessionKind,
     pub expires: Millis,
     pub revoked: bool,
@@ -108,7 +105,6 @@ impl SessionRecord {
             token_hash: self.token_hash,
             user: self.user,
             signing_key: self.signing_key,
-            ml_dsa_key: self.ml_dsa_key,
             kind: self.kind,
             expires: self.expires,
         })
@@ -116,24 +112,11 @@ impl SessionRecord {
 }
 
 impl Session {
-    /// The keys request proofs must be signed with.
-    #[must_use]
-    pub fn keys(&self) -> PublicKeys {
-        PublicKeys {
-            ed25519: self.signing_key,
-            ml_dsa: self.ml_dsa_key.clone(),
-        }
-    }
-
-    /// Whether the session speaks for `device`: same Ed25519 key, and the
-    /// same ML-DSA key when the device is hybrid. A classic session never
-    /// speaks for a hybrid device, so breaking Ed25519 alone does not
-    /// impersonate one; a hybrid session speaks for the classic record of
-    /// its device, which is how the device adds its ML-DSA key to the log.
+    /// Whether the session speaks for `device`: the session is bound to
+    /// the device's signing key.
     #[must_use]
     pub fn speaks_for(&self, device: &pasejo_protocol::device::DeviceRecord) -> bool {
         device.signing_key == self.signing_key
-            && (device.ml_dsa_key.is_none() || device.ml_dsa_key == self.ml_dsa_key)
     }
 }
 
@@ -166,7 +149,7 @@ pub async fn load_session<S: AccountStorage>(
 #[derive(Debug, Clone, Copy)]
 pub struct SessionGrant<'a> {
     pub user: Option<Id>,
-    pub keys: &'a PublicKeys,
+    pub key: &'a PublicKey,
     pub kind: SessionKind,
     pub lifetime: Millis,
     /// A time the session must end by, whatever its lifetime.
@@ -190,8 +173,7 @@ pub async fn start_session<S: AccountStorage>(
         .insert_session(NewSession {
             token_hash: &sha256(token.as_bytes()),
             user: grant.user,
-            signing_key: &grant.keys.ed25519,
-            ml_dsa_key: grant.keys.ml_dsa.as_ref().map(|key| key.0.as_slice()),
+            signing_key: grant.key,
             kind: grant.kind,
             created: now,
             expires,
@@ -212,7 +194,7 @@ pub async fn verify_proof<S: AccountStorage>(
     received: &Digested<'_>,
     now: Millis,
 ) -> ApiResult<()> {
-    check_digested(received, &session.keys(), now)
+    check_digested(received, &session.signing_key, now)
         .map_err(|error| ApiError::new(ErrorCode::InvalidProof, error.to_string()))?;
     if storage
         .remember_nonce(received.nonce, now + NONCE_LIFETIME)
@@ -258,14 +240,14 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
         .signatures
         .first()
         .ok_or_else(|| ApiError::new(ErrorCode::InvalidProof, "unsigned claim"))?;
-    if let Some(key) = &claim.ml_dsa_key {
-        pasejo_protocol::hybrid::check_public_key(&key.0)
-            .map_err(|_| ApiError::bad_request("invalid ML-DSA key"))?;
-    }
+    claim
+        .signing_key
+        .check()
+        .map_err(|_| ApiError::bad_request("invalid signing key"))?;
     verify_signature(
         Context::Token,
         &envelope.payload.0,
-        &claim.keys(),
+        &claim.signing_key,
         signature,
     )
     .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
@@ -275,29 +257,26 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
     if claim.time.abs_diff(now) > MAX_SKEW_MILLIS {
         return Err(ApiError::new(ErrorCode::InvalidProof, "claim is stale"));
     }
-    ed25519_dalek::VerifyingKey::from_bytes(&claim.signing_key.0)
-        .map_err(|_| ApiError::bad_request("invalid signing key"))?;
     Ok(claim)
 }
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
     use pasejo_protocol::api::purpose;
-    use rand_core::OsRng;
+    use pasejo_protocol::composite::CompositeKey;
+    use pasejo_protocol::envelope::Signer as _;
 
     use super::*;
 
     const NOW: Millis = 1_000_000_000;
 
-    fn claim(key: &SigningKey, purpose: &str, time: Millis) -> Envelope {
+    fn claim(key: &CompositeKey, purpose: &str, time: Millis) -> Envelope {
         Envelope::seal(
             Context::Token,
             &TokenClaim {
-                ml_dsa_key: None,
                 purpose: purpose.to_owned(),
                 value: "code".to_owned(),
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 time,
             },
             Id::random(),
@@ -308,10 +287,9 @@ mod tests {
 
     fn record() -> SessionRecord {
         SessionRecord {
-            ml_dsa_key: None,
             token_hash: vec![1; 32],
             user: Some(Id::random()),
-            signing_key: Fixed([2; 32]),
+            signing_key: CompositeKey::generate().public_key(),
             kind: SessionKind::Person,
             expires: NOW + 1,
             revoked: false,
@@ -401,22 +379,22 @@ mod tests {
 
     #[test]
     fn fresh_claims_for_their_purpose_are_accepted() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let claim = check_claim(&claim(&key, purpose::DEVICE, NOW), purpose::DEVICE, NOW).unwrap();
-        assert_eq!(claim.signing_key.0, key.verifying_key().to_bytes());
+        assert_eq!(claim.signing_key, key.public_key());
         assert_eq!(claim.value, "code");
     }
 
     #[test]
     fn claims_for_another_purpose_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let error = check_claim(&claim(&key, purpose::WEB, NOW), purpose::DEVICE, NOW).unwrap_err();
         assert_eq!(error.code, ErrorCode::BadRequest);
     }
 
     #[test]
     fn stale_claims_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let envelope = claim(&key, purpose::DEVICE, NOW - MAX_SKEW_MILLIS - 1);
         let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidProof);
@@ -425,9 +403,9 @@ mod tests {
 
     #[test]
     fn claims_signed_by_another_key_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let mut envelope = claim(&key, purpose::DEVICE, NOW);
-        let other = claim(&SigningKey::generate(&mut OsRng), purpose::DEVICE, NOW);
+        let other = claim(&CompositeKey::generate(), purpose::DEVICE, NOW);
         envelope.signatures = other.signatures;
         let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
         assert_eq!(error.message, "claim signature does not verify");
@@ -435,10 +413,31 @@ mod tests {
 
     #[test]
     fn unsigned_claims_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let mut envelope = claim(&key, purpose::DEVICE, NOW);
         envelope.signatures.clear();
         let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
         assert_eq!(error.message, "unsigned claim");
+    }
+
+    #[test]
+    fn claims_naming_a_malformed_key_are_refused() {
+        let key = CompositeKey::generate();
+        let mut public = key.public_key().bytes().to_vec();
+        public.truncate(public.len() - 1);
+        let envelope = Envelope::seal(
+            Context::Token,
+            &TokenClaim {
+                purpose: purpose::DEVICE.to_owned(),
+                value: "code".to_owned(),
+                signing_key: PublicKey::MlDsa87P384(pasejo_protocol::Bytes(public)),
+                time: NOW,
+            },
+            Id::random(),
+            &key,
+        )
+        .unwrap();
+        let error = check_claim(&envelope, purpose::DEVICE, NOW).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
     }
 }

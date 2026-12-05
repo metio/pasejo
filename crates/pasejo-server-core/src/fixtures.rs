@@ -3,27 +3,25 @@
 
 //! An organization log to test rules against.
 
-use ed25519_dalek::SigningKey;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::Fixed;
-use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::envelope::{Envelope, Signer as _};
 use pasejo_protocol::log::{Body, OrgLog, RoleChange, Settings, genesis, next_entry, seal_entry};
 use pasejo_protocol::{Id, Millis};
-use rand_core::OsRng;
 
 pub const TIME: Millis = 1_800_000_000_000;
 
 /// An organization with its founder's device, which signs every entry.
 pub struct Org {
     pub log: OrgLog,
-    pub key: SigningKey,
+    pub key: CompositeKey,
     pub founder: Id,
     pub device: Id,
 }
 
 impl Org {
     pub fn new() -> Self {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let founder = Id::random();
         let device = Id::random();
         let envelope = genesis(
@@ -65,14 +63,13 @@ impl Org {
 }
 
 /// A device record of `user` with `key`.
-pub fn record(id: Id, user: Id, key: &SigningKey) -> DeviceRecord {
+pub fn record(id: Id, user: Id, key: &CompositeKey) -> DeviceRecord {
     DeviceRecord {
-        ml_dsa_key: None,
         id,
         user,
         kind: DeviceKind::Age,
         recipient: "age1test".into(),
-        signing_key: Fixed(key.verifying_key().to_bytes()),
+        signing_key: key.public_key(),
         label: "laptop".into(),
         protection: None,
         attestation: None,

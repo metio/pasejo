@@ -8,7 +8,7 @@ use pasejo_server_core::passkeys::{AccountEventDraft, action, verify_chain};
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 
 use super::*;
-use crate::memory::{Memory, ready};
+use crate::memory::{Memory, ready, test_key};
 
 const ISSUER: &str = "urn:pasejo:passkey";
 
@@ -64,20 +64,16 @@ fn account() -> (AccountDatabase<Memory>, Id) {
     (db, id)
 }
 
-const KEY_1: Fixed<32> = Fixed([1; 32]);
-const KEY_2: Fixed<32> = Fixed([2; 32]);
-
 fn session<'a>(
     token_hash: &'a [u8],
     user: Option<Id>,
-    signing_key: &'a Fixed<32>,
+    signing_key: &'a PublicKey,
     kind: SessionKind,
 ) -> NewSession<'a> {
     NewSession {
         token_hash,
         user,
         signing_key,
-        ml_dsa_key: None,
         kind,
         created: 1,
         expires: 100,
@@ -140,21 +136,17 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
     let db = open();
     let id = Id::random();
     ready(db.insert_user(user(id, "a", 1))).unwrap();
-    ready(db.insert_session(session(b"t1", Some(id), &KEY_1, SessionKind::Person))).unwrap();
-    ready(db.insert_session(session(b"t2", Some(id), &KEY_2, SessionKind::Person))).unwrap();
-    ready(db.insert_session(session(b"t3", None, &KEY_2, SessionKind::BreakGlass))).unwrap();
+    let (key_1, key_2) = (test_key(1), test_key(2));
+    ready(db.insert_session(session(b"t1", Some(id), &key_1, SessionKind::Person))).unwrap();
+    ready(db.insert_session(session(b"t2", Some(id), &key_2, SessionKind::Person))).unwrap();
+    ready(db.insert_session(session(b"t3", None, &key_2, SessionKind::BreakGlass))).unwrap();
     let record = ready(db.session(b"t1")).unwrap().unwrap();
     assert_eq!(record.user, Some(id));
     assert_eq!(record.kind, SessionKind::Person);
     assert_eq!(record.expires, 100);
     assert_eq!(record.user_active, Some(true));
     assert!(!record.revoked);
-    assert_eq!(record.ml_dsa_key, None);
-    ready(db.set_session_ml_dsa_key(b"t1", &[5; 8])).unwrap();
-    assert_eq!(
-        ready(db.session(b"t1")).unwrap().unwrap().ml_dsa_key,
-        Some(Bytes(vec![5; 8]))
-    );
+    assert_eq!(record.signing_key, key_1);
     assert_eq!(ready(db.session(b"t3")).unwrap().unwrap().user_active, None);
     assert!(ready(db.session(b"none")).unwrap().is_none());
 
@@ -162,8 +154,8 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
     assert!(ready(db.session(b"t1")).unwrap().unwrap().revoked);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 1);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 0);
-    assert_eq!(ready(db.revoke_sessions_of_key(&KEY_2)).unwrap(), 1);
-    assert_eq!(ready(db.revoke_sessions_of_key(&KEY_2)).unwrap(), 0);
+    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 1);
+    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 0);
     assert_eq!(
         ready(db.revoke_sessions_of_kind(SessionKind::BreakGlass)).unwrap(),
         1
@@ -172,6 +164,18 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
         ready(db.revoke_sessions_of_kind(SessionKind::Machine)).unwrap(),
         0
     );
+}
+
+#[test]
+fn a_session_row_without_a_composite_signing_key_is_a_storage_error() {
+    let db = open();
+    db.db
+        .run(
+            "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, NULL, $2, 'person', 1, 100, 0)",
+            crate::params![b"t1".as_slice(), [2u8; 32].as_slice()],
+        )
+        .unwrap();
+    assert!(ready(db.session(b"t1")).is_err());
 }
 
 #[test]
@@ -188,7 +192,7 @@ fn device_grants_are_decided_once_and_consumed_once() {
     ready(db.insert_device_grant(NewDeviceGrant {
         code_hash: b"code",
         user_code: "ABCD-EFGH",
-        signing_key: &[5; 32],
+        signing_key: &test_key(5),
         label: "laptop",
         created: 1,
         expires: 50,
@@ -200,7 +204,7 @@ fn device_grants_are_decided_once_and_consumed_once() {
         ready(db.pending_grant("ABCD-EFGH", 10)).unwrap(),
         Some(PendingGrant {
             label: "laptop".to_owned(),
-            signing_key: [5; 32],
+            signing_key: test_key(5),
         })
     );
     assert_eq!(ready(db.pending_grant("ABCD-EFGH", 50)).unwrap(), None);
@@ -213,7 +217,7 @@ fn device_grants_are_decided_once_and_consumed_once() {
     assert_eq!(grant.status, GrantStatus::Approved);
     assert_eq!(grant.user, Some(id));
     assert_eq!(grant.last_poll, 12);
-    assert_eq!(grant.signing_key, [5; 32]);
+    assert_eq!(grant.signing_key, test_key(5));
     assert_eq!(grant.expires, 50);
     assert!(ready(db.consume_device_grant(b"code")).unwrap());
     assert!(!ready(db.consume_device_grant(b"code")).unwrap());
@@ -292,10 +296,11 @@ fn web_and_app_logins_are_taken_once() {
 fn pruning_deletes_only_what_expired_before_each_cutoff() {
     let db = open();
     let id = Id::random();
+    let key = test_key(5);
     let grant = |code_hash: &'static [u8], user_code: &'static str, expires| NewDeviceGrant {
         code_hash,
         user_code,
-        signing_key: &[5; 32],
+        signing_key: &key,
         label: "laptop",
         created: 1,
         expires,
@@ -324,9 +329,10 @@ fn pruning_deletes_only_what_expired_before_each_cutoff() {
     ready(db.insert_web_login(b"new", id, 40)).unwrap();
     ready(db.insert_app_login(b"old", "old", id, 44)).unwrap();
     ready(db.insert_app_login(b"new", "new", id, 45)).unwrap();
-    let mut old = session(b"old", None, &KEY_1, SessionKind::Person);
+    let key = test_key(1);
+    let mut old = session(b"old", None, &key, SessionKind::Person);
     old.expires = 49;
-    let mut new = session(b"new", None, &KEY_1, SessionKind::Person);
+    let mut new = session(b"new", None, &key, SessionKind::Person);
     new.expires = 50;
     ready(db.insert_session(old)).unwrap();
     ready(db.insert_session(new)).unwrap();

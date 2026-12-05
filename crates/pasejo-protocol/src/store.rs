@@ -381,10 +381,8 @@ pub fn check_chain(
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
-    use rand_core::OsRng;
-
     use super::*;
+    use crate::composite::CompositeKey;
 
     fn otp() -> OtpParams {
         OtpParams {
@@ -598,7 +596,7 @@ mod tests {
 
     #[test]
     fn index_chains_reject_rollbacks_forks_and_other_stores() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let device = Id::random();
         let store = Id::random();
         let first = payload(store, 1, None);
@@ -633,7 +631,7 @@ mod tests {
 
     #[test]
     fn version_one_has_no_predecessor_and_later_versions_do() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let store = Id::random();
         for (payload, ok) in [
             (payload(store, 1, Some(Hash::default())), false),

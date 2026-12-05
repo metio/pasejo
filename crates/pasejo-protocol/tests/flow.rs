@@ -8,12 +8,13 @@
 // Classic keys stay supported next to post-quantum ones.
 #![allow(deprecated)]
 
-use ed25519_dalek::SigningKey;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{
     EpochKeys, check_commitments, data_commitment, names_commitment, open_chain, seal_chain,
 };
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Fixed, Hash, Id, b64};
+use pasejo_protocol::encoding::{Hash, Id, b64};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{
     Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange, genesis, next_entry, seal_entry,
 };
@@ -23,26 +24,24 @@ use pasejo_protocol::store::{
 };
 use pasejo_protocol::wrapping::{hpke_keypair, unwrap_age, unwrap_hpke, wrap_age, wrap_hpke};
 use pasejo_protocol::{Bytes, Error};
-use rand_core::OsRng;
 
 struct Member {
     record: DeviceRecord,
-    key: SigningKey,
+    key: CompositeKey,
     identity: age::x25519::Identity,
 }
 
 impl Member {
     fn new() -> Self {
         let identity = age::x25519::Identity::generate();
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         Self {
             record: DeviceRecord {
-                ml_dsa_key: None,
                 id: Id::random(),
                 user: Id::random(),
                 kind: DeviceKind::Age,
                 recipient: identity.to_public().to_string(),
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 label: "laptop".into(),
                 protection: None,
                 attestation: None,
@@ -297,14 +296,13 @@ fn browser_devices_read_names_but_never_secrets() {
     )
     .unwrap();
     let (private, public) = hpke_keypair();
-    let browser_key = SigningKey::generate(&mut OsRng);
+    let browser_key = CompositeKey::generate();
     let browser = DeviceRecord {
-        ml_dsa_key: None,
         id: Id::random(),
         user: alice.record.user,
         kind: DeviceKind::Hpke,
         recipient: b64(&public),
-        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        signing_key: browser_key.public_key(),
         label: "browser".into(),
         protection: None,
         attestation: None,

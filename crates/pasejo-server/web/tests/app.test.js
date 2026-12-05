@@ -7,11 +7,12 @@ import { Api } from "../js/api.js";
 import { appendFresh } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { orgFingerprint, recordFingerprint } from "../js/device.js";
-import { deviceFingerprint } from "../js/devicekeys.js";
+import { deviceFingerprint, signerOf } from "../js/devicekeys.js";
+import { parsePublicKey, publicKeyJson } from "../js/envelope.js";
 import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
-import { memoryStore, vectors } from "./helpers.js";
+import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, submit, text } from "./tree.js";
 
@@ -20,7 +21,7 @@ const t = translator("en");
 async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}) {
   const server = await fakeServer(options);
   const own = device ?? (await browserDevice());
-  const api = new Api({ signingKey: own.signingKey, fetch: server.fetch, now: () => NOW });
+  const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
   let tree = null;
   const shown = [];
   const app = new Console({
@@ -104,8 +105,8 @@ describe("signing in", () => {
     const kv = memoryStore();
     const first = await setup({}, { kv });
     await first.app.start();
-    assert.equal(b64(await kv.get("server-key")), vectors.audit.server_key);
-    const second = await setup({ serverKey: b64(new Uint8Array(32).fill(9)) }, { kv });
+    assert.equal(b64(await kv.get("server-key")), vectors.audit.server_key.key);
+    const second = await setup({ serverKey: publicKeyJson(await publicKey(vectorKey(9))) }, { kv });
     await second.app.start();
     assert.equal(second.app.model.screen, "failure");
     assert.match(second.app.model.message, /Verification failed.*checkpoint key/);
@@ -144,7 +145,7 @@ describe("founding an organization", () => {
       user: ADMIN,
       kind: "hpke",
       recipient: b64(device.hpkePublic),
-      signing_key: b64(device.signingPublic),
+      signing_key: publicKeyJson(device.signingPublic),
       label: device.label,
       protection: "browser",
     });
@@ -418,7 +419,7 @@ describe("pending actions", () => {
     assert.match(alerts(view()).join(), /does not match/);
     assert.equal(server.state.log.state.devices.has(record.id), false);
 
-    const fingerprint = await recordFingerprint({ ...record, signingKey: unb64(record.signing_key) });
+    const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
     await submit(view(), { fingerprint: fingerprint.toUpperCase().replaceAll(" ", "") });
     assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
   });
@@ -432,7 +433,7 @@ describe("pending actions", () => {
       unset: [],
     });
     await click(view(), "Pending actions");
-    const fingerprint = await recordFingerprint({ ...record, signingKey: unb64(record.signing_key) });
+    const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
     await submit(view(), { fingerprint });
     assert.match(alerts(view()).join(), /carries no attestation of its keys/);
     assert.equal(server.state.log.state.devices.has(record.id), false);

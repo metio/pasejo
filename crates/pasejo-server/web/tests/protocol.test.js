@@ -7,16 +7,29 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { cosign, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPadded, unpad } from "../js/crypto.js";
-import { isOnCurve } from "../js/curve.js";
 import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
 import { entryJson } from "../js/log.js";
-import { Context, addSignature, message, open as openEnvelope, parseEnvelope, seal as sealEnvelope, sign, verify, verifyBy } from "../js/envelope.js";
+import {
+  Context,
+  addSignature,
+  checkPublicKey,
+  message,
+  open as openEnvelope,
+  parseEnvelope,
+  parsePublicKey,
+  publicKeyJson,
+  seal as sealEnvelope,
+  sign,
+  verify,
+  verifyBy,
+} from "../js/envelope.js";
+import { MLDSA87_SIGNATURE_LEN } from "../js/xwing.js";
 import * as hpke from "../js/hpke.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
-import { publicKey, signingKey, vectors } from "./helpers.js";
+import { publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 
-const seed = (byte) => new Uint8Array(32).fill(byte);
+const seed = vectorKey;
 const payload = new TextEncoder().encode("payload");
 
 describe("signatures", () => {
@@ -30,31 +43,21 @@ describe("signatures", () => {
     assert.equal(await verifyBy(envelope, Context.LogEntry, "1".repeat(32), await publicKey(seed(2))), false);
   });
 
-  test("refuse a non-canonical scalar", async () => {
+  test("refuse a signature missing either half, and malformed keys", async () => {
     const key = await signingKey(seed(3));
-    const envelope = await sealEnvelope(Context.Token, { x: 1 }, "1".repeat(32), key);
-    const signature = Uint8Array.from(envelope.signatures[0].signature);
-    // Adding the group order L to S leaves the equation intact but makes S non-canonical.
-    const order = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14];
-    let carry = 0;
-    for (let index = 0; index < 32; index++) {
-      const sum = signature[32 + index] + (order[index] ?? 0) + (index === 31 ? 0x10 : 0) + carry;
-      signature[32 + index] = sum & 0xff;
-      carry = sum >> 8;
-    }
-    assert.equal(await verify(Context.Token, envelope.payload, await publicKey(seed(3)), signature), false);
-  });
-
-  test("refuse small-order keys and R points, and wrong lengths", async () => {
-    const identity = new Uint8Array(32);
-    identity[0] = 1;
-    const signature = new Uint8Array(64);
-    signature.set(identity, 0);
-    assert.equal(await verify(Context.Token, payload, identity, signature), false);
-    const realKey = await publicKey(seed(4));
-    assert.equal(await verify(Context.Token, payload, realKey, signature), false);
-    assert.equal(await verify(Context.Token, payload, realKey.subarray(1), new Uint8Array(64)), false);
-    assert.equal(await verify(Context.Token, payload, realKey, new Uint8Array(63)), false);
+    const signature = await sign(Context.Token, payload, key);
+    const realKey = await publicKey(seed(3));
+    assert.equal(await verify(Context.Token, payload, realKey, signature), true);
+    assert.equal(await verify(Context.Token, payload, realKey, signature.subarray(0, MLDSA87_SIGNATURE_LEN)), false);
+    assert.equal(await verify(Context.Token, payload, realKey, signature.subarray(MLDSA87_SIGNATURE_LEN)), false);
+    const flipped = Uint8Array.from(signature);
+    flipped[0] ^= 1;
+    assert.equal(await verify(Context.Token, payload, realKey, flipped), false);
+    const ecdsaFlipped = Uint8Array.from(signature);
+    ecdsaFlipped[ecdsaFlipped.length - 1] ^= 1;
+    assert.equal(await verify(Context.Token, payload, realKey, ecdsaFlipped), false);
+    assert.equal(await verify(Context.Token, payload, realKey.subarray(1), signature), false);
+    assert.equal(await verify(Context.Token, payload, new Uint8Array(32), new Uint8Array(64)), false);
   });
 
   test("a second signature leaves the payload bytes untouched", async () => {
@@ -70,18 +73,26 @@ describe("signatures", () => {
     assert.throws(() => parseEnvelope({ payload: "e30", signatures: {} }));
     assert.throws(() => parseEnvelope({ payload: "e30=", signatures: [] }));
     assert.throws(() => parseEnvelope({ payload: "e30", signatures: [{ device: "X".repeat(32), signature: b64(new Uint8Array(64)) }] }));
-    assert.throws(() => parseEnvelope({ payload: "e30", signatures: [{ device: "1".repeat(32), signature: b64(new Uint8Array(63)) }] }));
+    assert.throws(() => parseEnvelope({ payload: "e30", signatures: [{ device: "1".repeat(32), signature: "!" }] }));
     assert.throws(() => openEnvelope({ payload: new Uint8Array([0xff]), signatures: [] }));
   });
 });
 
 describe("device records", () => {
-  test("public keys must lie on the curve", async () => {
-    assert.equal(isOnCurve(await publicKey(seed(7))), true);
-    const notOnCurve = new Uint8Array(32);
-    notOnCurve[0] = 2;
-    assert.equal(isOnCurve(notOnCurve), false);
-    assert.equal(isOnCurve(new Uint8Array(31)), false);
+  test("public keys are composite keys whose P-384 point lies on the curve", async () => {
+    const key = await publicKey(seed(7));
+    assert.equal(await checkPublicKey(key), true);
+    const offCurve = Uint8Array.from(key);
+    offCurve[offCurve.length - 1] ^= 1;
+    assert.equal(await checkPublicKey(offCurve), false);
+    const compressed = Uint8Array.from(key);
+    compressed[compressed.length - 97] = 2;
+    assert.equal(await checkPublicKey(compressed), false);
+    assert.equal(await checkPublicKey(key.subarray(1)), false);
+    assert.deepEqual(parsePublicKey(publicKeyJson(key)), key);
+    assert.deepEqual(publicKeyJson(key), { algorithm: "mldsa87-p384", key: b64(key) });
+    assert.throws(() => parsePublicKey({ algorithm: "ed25519", key: b64(new Uint8Array(32)) }));
+    assert.throws(() => parsePublicKey(b64(key)));
   });
 
   test("names follow Rust's whitespace and control rules", () => {
@@ -120,15 +131,23 @@ describe("device records", () => {
   });
 
   test("records with malformed fields are refused", () => {
-    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "hpke", recipient: "x", signing_key: b64(new Uint8Array(32)), label: "l" };
+    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "hpke", recipient: "x", signing_key: publicKeyJson(new Uint8Array(32)), label: "l" };
     assert.equal(parseRecord(record).signingKey.length, 32);
-    for (const change of [{ id: "1" }, { user: null }, { kind: "pgp" }, { recipient: 1 }, { label: null }, { signing_key: b64(new Uint8Array(31)) }]) {
+    for (const change of [
+      { id: "1" },
+      { user: null },
+      { kind: "pgp" },
+      { recipient: 1 },
+      { label: null },
+      { signing_key: b64(new Uint8Array(32)) },
+      { signing_key: { algorithm: "ed25519", key: b64(new Uint8Array(32)) } },
+    ]) {
       assert.throws(() => parseRecord({ ...record, ...change }), JSON.stringify(change));
     }
   });
 
   test("records keep a protection they know and drop one they do not", () => {
-    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: b64(new Uint8Array(32)), label: "l" };
+    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: publicKeyJson(new Uint8Array(32)), label: "l" };
     assert.equal(parseRecord(record).protection, undefined);
     assert.equal(parseRecord({ ...record, protection: "hardware" }).protection, "hardware");
     assert.equal(parseRecord({ ...record, protection: "quantum" }).protection, undefined);
@@ -139,7 +158,7 @@ describe("device records", () => {
   });
 
   test("records keep their attestation when signed again and refuse a malformed one", () => {
-    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: b64(new Uint8Array(32)), label: "l" };
+    const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: publicKeyJson(new Uint8Array(32)), label: "l" };
     const attestation = { platform: "android", signing: ["AA==", "AQ=="], agreement: ["Ag=="] };
     const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
     const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
@@ -194,10 +213,11 @@ describe("symmetric encryption", () => {
 
   test("signatures cover the hash of the payload, so large payloads sign short messages", async () => {
     const large = new Uint8Array(1 << 20).fill(97);
-    assert.equal((await message(Context.Index, large)).length, "pasejo:".length + Context.Index.length + 1 + 32);
-    const privateKey = await signingKey(new Uint8Array(32).fill(9));
+    const ctx = "pasejo:".length + Context.Index.length;
+    assert.equal((await message(Context.Index, large)).length, 32 + 33 + 1 + ctx + 64);
+    const privateKey = await signingKey(seed(9));
     const signature = await sign(Context.Index, large, privateKey);
-    const publicBytes = await publicKey(new Uint8Array(32).fill(9));
+    const publicBytes = await publicKey(seed(9));
     assert.equal(await verify(Context.Index, large, publicBytes, signature), true);
     const changed = Uint8Array.from(large);
     changed[0] = 98;
@@ -253,7 +273,7 @@ describe("browser wrappings", () => {
 describe("audit checkpoints", () => {
   test("refuse a checkpoint not signed by the pinned server key", async () => {
     await assert.rejects(verifyCheckpoint(vectors.audit.checkpoint, await publicKey(seed(9))), /not signed by the server/);
-    const payload = await verifyCheckpoint(vectors.audit.checkpoint, unb64(vectors.audit.server_key));
+    const payload = await verifyCheckpoint(vectors.audit.checkpoint, parsePublicKey(vectors.audit.server_key));
     assert.equal(payload.seq, vectors.audit.checkpoint_payload.seq);
   });
 

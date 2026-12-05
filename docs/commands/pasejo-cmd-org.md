@@ -9,30 +9,28 @@ Manage organizations on a pasejo server
 Usage: pasejo org [OPTIONS] <COMMAND>
 
 Commands:
-  actions         Show and run pending actions
-  approve         Approve a pending device
-  cosign          Co-sign a change proposed by another admin
-  create          Create an organization with this device as its founding device
-  devices         List the organization's devices and pending enrollments
-  export          Write the organization's signed archive for `pasejo-server import`
-  invitation      Manage the invitations people join the organization through
-  join            Join an organization, or check whether this device was approved
-  policy          Show and change the organization's policies
-  paper-device    Create paper devices and recover from lost devices with them
-  proposals       List changes waiting for a second admin
-  require-hybrid  Require hybrid Ed25519 and ML-DSA-65 signatures from every device
-  recover         Decrypt every store with the organization's recovery identity
-  recovery        Manage the organization's recovery recipient
-  review          Review who has access to a remote store
-  revoke          Revoke a device
-  role            Change a member's role
-  scim-token      Manage the tokens the identity provider provisions users with
-  settings        Change the organization's settings
-  stores          List the organization's stores
-  upgrade-key     Add an ML-DSA-65 key to this device's signing key
-  team            Manage teams
-  webhook         Manage the webhook the organization's audit events are posted to
-  help            Print this message or the help of the given subcommand(s)
+  actions       Show and run pending actions
+  approve       Approve a pending device
+  cosign        Co-sign a change proposed by another admin
+  create        Create an organization with this device as its founding device
+  devices       List the organization's devices and pending enrollments
+  export        Write the organization's signed archive for `pasejo-server import`
+  invitation    Manage the invitations people join the organization through
+  join          Join an organization, or check whether this device was approved
+  policy        Show and change the organization's policies
+  paper-device  Create paper devices and recover from lost devices with them
+  proposals     List changes waiting for a second admin
+  recover       Decrypt every store with the organization's recovery identity
+  recovery      Manage the organization's recovery recipient
+  review        Review who has access to a remote store
+  revoke        Revoke a device
+  role          Change a member's role
+  scim-token    Manage the tokens the identity provider provisions users with
+  settings      Change the organization's settings
+  stores        List the organization's stores
+  team          Manage teams
+  webhook       Manage the webhook the organization's audit events are posted to
+  help          Print this message or the help of the given subcommand(s)
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -149,7 +147,7 @@ A paper device signs in by signing a one-time challenge from the server. Its ses
 
 `org export --output FILE` is for admins. It downloads the organization's archive, which its server signs, and writes it to `FILE` with mode `0600`. The archive holds the membership log, every store with its encrypted objects and key wrappings, the audit chain, access reviews, SCIM users and groups, and the user records of members. Values stay encrypted to the members' devices, so the file reveals no secret, but it does name every store's members and the organization's audit history. pasejo refuses to replace an existing file unless `--force` is given, and writes nothing when the download breaks off.
 
-pasejo prints the server's checkpoint key, as pinned at your first sign-in, on standard output. When the server's key is hybrid, pasejo also checks that the archive names the ML-DSA-65 key pinned for the server. The operator of the new server passes it to the import, which refuses an archive that key did not sign:
+pasejo checks that the archive names the checkpoint key pinned for the server at your first sign-in, and prints that key, in unpadded base64url, on standard output. The operator of the new server passes it to the import, which refuses an archive that key did not sign:
 
 ```sh
 key=$(pasejo org export --output acme.json)

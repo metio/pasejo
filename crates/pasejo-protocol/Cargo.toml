@@ -29,7 +29,7 @@ bech32 = { version = "0.12.0" }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core", "pkcs8"] }
 hkdf = { version = "0.12.4" }
 hpke = { version = "0.15.2", default-features = false, features = ["aes", "alloc", "hkdfsha2", "mlkem", "x25519"] }
-# Exact: hybrid signing calls ExpandedSigningKey::sign_internal, which
+# Exact: composite signing calls ExpandedSigningKey::sign_internal, which
 # upstream may move behind a feature in a later release.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8", "std"] }

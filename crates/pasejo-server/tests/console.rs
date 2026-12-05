@@ -13,18 +13,18 @@ use std::process::Command;
 
 use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, totp_now};
-use ed25519_dalek::SigningKey;
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Committed, LogPage};
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Fixed, b64};
+use pasejo_protocol::encoding::b64;
+use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::log::{Body, Role, RoleChange, Settings};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
-use rand_core::{OsRng, RngCore};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -63,12 +63,11 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
 
     let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
     let browser = DeviceRecord {
-        ml_dsa_key: None,
         id: Id::random(),
         user: alice.user(),
         kind: DeviceKind::Hpke,
         recipient: b64(&hpke_public),
-        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        signing_key: browser_key.public_key(),
         label: "Firefox console".into(),
         protection: None,
         attestation: None,
@@ -150,7 +149,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
         "approve": phone.record.id,
         "device": {
             "id": browser.id,
-            "signing_seed": b64(&seed),
+            "signing_seed": seed,
             "hpke_private": b64(&hpke_private),
             "hpke_public": b64(&hpke_public),
         },
@@ -191,12 +190,11 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
     .unwrap();
     let public = xwing.public_key();
     let browser = DeviceRecord {
-        ml_dsa_key: None,
         id: Id::random(),
         user: alice.user(),
         kind: DeviceKind::Hpke,
         recipient: b64(&public),
-        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        signing_key: browser_key.public_key(),
         label: "Firefox console".into(),
         protection: Some(Protection::Browser),
         attestation: None,
@@ -281,7 +279,7 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
             "label": "Quantum — prod",
             "device": {
                 "id": browser.id,
-                "signing_seed": b64(&seed),
+                "signing_seed": seed,
                 "x25519_private": b64(&x25519_private),
                 "mlkem_seed": b64(&mlkem_seed),
             },
@@ -336,18 +334,17 @@ async fn run_console(node: String, script: &str, config: &Value) -> String {
     stdout
 }
 
-/// A browser device's keys as the scripts rebuild them: the Ed25519 seed and
-/// the X25519 key pair.
-fn browser_keys() -> (SigningKey, [u8; 32], [u8; 32], [u8; 32]) {
-    let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
+/// A browser device's keys as the scripts rebuild them: the composite
+/// signing key, its halves in the scripts' JSON form and the X25519 key
+/// pair.
+fn browser_keys() -> (CompositeKey, Value, [u8; 32], [u8; 32]) {
+    let key = CompositeKey::generate();
+    let seed = json!({
+        "ml_dsa_seed": b64(&*key.ml_dsa.seed()),
+        "ecdsa_scalar": b64(&*key.ecdsa.scalar()),
+    });
     let (hpke_private, hpke_public) = hpke_keypair();
-    (
-        SigningKey::from_bytes(&seed),
-        seed,
-        hpke_private,
-        hpke_public,
-    )
+    (key, seed, hpke_private, hpke_public)
 }
 
 #[tokio::test]
@@ -360,7 +357,7 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
     let browser = Id::random();
     let device = json!({
         "id": browser,
-        "signing_seed": b64(&seed),
+        "signing_seed": seed,
         "hpke_private": b64(&hpke_private),
         "hpke_public": b64(&hpke_public),
     });
@@ -392,10 +389,7 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
     let founding = &log.state().devices.get(&browser).unwrap().record;
     assert_eq!(founding.kind, DeviceKind::Hpke);
     assert_eq!(founding.protection, Some(Protection::Browser));
-    assert_eq!(
-        founding.signing_key.0,
-        browser_key.verifying_key().to_bytes()
-    );
+    assert_eq!(founding.signing_key, browser_key.public_key());
     cli.enroll(org).await.ok::<Value>();
 
     let cookie = console_cookie(&harness, "carol").await;
@@ -426,103 +420,4 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
     );
     let store = cli.create_store(org).await;
     assert!(cli.log(org).await.state().stores.contains_key(&store));
-}
-
-#[tokio::test]
-async fn the_console_founds_a_hybrid_organization() {
-    let Some(node) = node() else {
-        return;
-    };
-    let harness = Harness::start().await;
-    let cookie = console_cookie(&harness, "dora").await;
-    let stdout = run_console(
-        node,
-        "e2e-hybrid.js",
-        &json!({
-            "phase": "found",
-            "url": harness.url,
-            "cookie": cookie,
-            "name": "Doraco",
-        }),
-    )
-    .await;
-    let (org, browser) = stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("founded "))
-        .and_then(|rest| rest.split_once(" by "))
-        .expect("the founded organization");
-    let org: Id = org.parse().unwrap();
-    let browser: Id = browser.parse().unwrap();
-
-    let reader = harness.member("dora").await;
-    let log = reader.log(org).await;
-    assert_eq!(log.anchor().map(|(seq, _)| seq), Some(0));
-    let founding = &log.state().devices.get(&browser).unwrap().record;
-    assert!(founding.hybrid());
-    let page: LogPage = reader.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
-    assert!(page.entries[0].signatures[0].ml_dsa.is_some());
-}
-
-#[tokio::test]
-async fn a_classic_browser_admin_gains_a_hybrid_key_and_acts_after_the_cutover() {
-    let Some(node) = node() else {
-        return;
-    };
-    let harness = Harness::start().await;
-    let alice = harness.member("alice").await;
-    let bob = harness.member("bob").await;
-    let org = harness.org(&alice, Settings::default()).await;
-    harness.join(&alice, &bob, org, RoleChange::Member).await;
-
-    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
-    let browser = DeviceRecord {
-        ml_dsa_key: None,
-        id: Id::random(),
-        user: alice.user(),
-        kind: DeviceKind::Hpke,
-        recipient: b64(&hpke_public),
-        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
-        label: "Firefox console".into(),
-        protection: None,
-        attestation: None,
-    };
-    alice
-        .append(
-            org,
-            Body::DeviceAdd {
-                device: browser.clone(),
-            },
-        )
-        .await
-        .ok::<Value>();
-
-    let cookie = console_cookie(&harness, "alice").await;
-    let stdout = run_console(
-        node,
-        "e2e-hybrid.js",
-        &json!({
-            "phase": "upgrade",
-            "url": harness.url,
-            "cookie": cookie,
-            "promote": bob.user(),
-            "device": {
-                "id": browser.id,
-                "signing_seed": b64(&seed),
-                "hpke_private": b64(&hpke_private),
-                "hpke_public": b64(&hpke_public),
-            },
-        }),
-    )
-    .await;
-    assert!(stdout.contains("acted after the cutover"), "{stdout}");
-
-    let log = alice.log(org).await;
-    assert!(log.anchor().is_some());
-    let record = &log.state().devices.get(&browser.id).unwrap().record;
-    assert!(record.hybrid());
-    assert_eq!(log.state().members.get(&bob.user()), Some(&Role::Admin));
-    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
-    let last = page.entries.last().unwrap();
-    assert_eq!(last.signatures[0].device, browser.id);
-    assert!(last.signatures[0].ml_dsa.is_some());
 }

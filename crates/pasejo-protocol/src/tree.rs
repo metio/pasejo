@@ -21,8 +21,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::encoding::{Bytes, Fixed, Hash};
-use crate::envelope::{Context, verify};
+use crate::encoding::{Bytes, Hash};
+use crate::envelope::{Context, PublicKey, verify};
 use crate::{Error, Millis};
 
 /// The head of one audit chain as a tree records it.
@@ -190,7 +190,7 @@ pub struct TreeHeadPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeHead {
     pub payload: Bytes,
-    pub signature: Fixed<64>,
+    pub signature: Bytes,
 }
 
 impl TreeHead {
@@ -200,7 +200,7 @@ impl TreeHead {
     ///
     /// Fails when the signature does not verify or the payload does not
     /// parse.
-    pub fn verify(&self, server_key: &[u8; 32]) -> Result<TreeHeadPayload, Error> {
+    pub fn verify(&self, server_key: &PublicKey) -> Result<TreeHeadPayload, Error> {
         verify(
             Context::TreeHead,
             &self.payload.0,
@@ -257,7 +257,7 @@ pub struct Anchor {
 /// not hold.
 pub fn check_anchor(
     chain: &str,
-    server_key: &[u8; 32],
+    server_key: &PublicKey,
     pin: Option<&TreePin>,
     heads: &[TreeHead],
     proof: Option<&InclusionProof>,
@@ -375,10 +375,9 @@ pub fn check_leaf(
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
-
     use super::*;
-    use crate::envelope::sign;
+    use crate::composite::{CompositeKey, EcdsaKey, MlDsaKey};
+    use crate::envelope::{Signer, sign};
 
     fn leaf(index: usize) -> TreeLeaf {
         TreeLeaf {
@@ -474,20 +473,23 @@ mod tests {
     }
 
     struct Server {
-        key: SigningKey,
+        key: CompositeKey,
         heads: Vec<TreeHead>,
     }
 
     impl Server {
         fn new() -> Self {
             Self {
-                key: SigningKey::from_bytes(&[3; 32]),
+                key: CompositeKey {
+                    ml_dsa: MlDsaKey::from_seed(&[3; 32]),
+                    ecdsa: EcdsaKey::from_scalar(&[3; 48]).unwrap(),
+                },
                 heads: Vec::new(),
             }
         }
 
-        fn public(&self) -> [u8; 32] {
-            self.key.verifying_key().to_bytes()
+        fn public(&self) -> PublicKey {
+            Signer::public_key(&self.key)
         }
 
         fn sign(&mut self, tree: &[TreeLeaf]) -> &TreeHead {
@@ -503,7 +505,7 @@ mod tests {
             };
             let bytes = serde_json::to_vec(&payload).unwrap();
             self.heads.push(TreeHead {
-                signature: Fixed(sign(Context::TreeHead, &bytes, &self.key)),
+                signature: Bytes(sign(Context::TreeHead, &bytes, &self.key).unwrap()),
                 payload: Bytes(bytes),
             });
             self.heads.last().unwrap()
@@ -672,7 +674,7 @@ mod tests {
         assert!(
             check_anchor(
                 &tree[0].chain,
-                &[1; 32],
+                &Signer::public_key(&CompositeKey::generate()),
                 None,
                 &server.heads[3..],
                 proof.as_ref()

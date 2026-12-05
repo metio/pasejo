@@ -56,7 +56,7 @@ use js_sys::{Function, Reflect, Uint8Array};
 use pasejo_protocol::api::{ErrorBody, ErrorCode, OrgSummary, TokenRequest, purpose};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Fixed, sha256};
-use pasejo_protocol::envelope::PublicKeys;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, token_from_header};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::abuse::{Attempt, Gate, Guarded};
@@ -507,7 +507,7 @@ async fn device(mut request: Request, env: &Env) -> Result<Response> {
         let open = OpenGrant {
             user_code: code.clone(),
             device_code: device_code.clone(),
-            signing_key,
+            signing_key: signing_key.clone(),
             label: label.clone(),
         };
         let answer = call(&grant_stub(env, &code)?, GRANT_OPEN_PATH, &open).await?;
@@ -551,7 +551,7 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
     };
     let redeem = Redeem {
         device_code: claim.value.clone(),
-        signing_key: claim.signing_key,
+        signing_key: claim.signing_key.clone(),
     };
     let mut answer = call(&grant_stub(env, user_code)?, GRANT_REDEEM_PATH, &redeem).await?;
     if answer.status_code() != 200 {
@@ -564,7 +564,6 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
     let session = PersonSession {
         user,
         signing_key: claim.signing_key,
-        ml_dsa_key: claim.ml_dsa_key,
     };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
@@ -789,7 +788,7 @@ async fn session_for(
     ip: IpAddr,
     account: Id,
     mut redeemed: Response,
-    keys: PublicKeys,
+    signing_key: PublicKey,
 ) -> Result<Response> {
     if redeemed.status_code() != 200 {
         return Ok(redeemed);
@@ -801,11 +800,7 @@ async fn session_for(
     if let Err(error) = sign_in_network(env, user, ip).await? {
         return respond(Reply::error(error));
     }
-    let session = PersonSession {
-        user,
-        signing_key: keys.ed25519,
-        ml_dsa_key: keys.ml_dsa,
-    };
+    let session = PersonSession { user, signing_key };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
 
@@ -829,7 +824,7 @@ async fn app_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, APP_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.keys()).await
+    session_for(env, ip, account, redeemed, claim.signing_key).await
 }
 
 /// `POST /v1/auth/web`: exchanges the console's sign-in cookie, with a
@@ -853,7 +848,7 @@ async fn web_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, WEB_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.keys()).await
+    session_for(env, ip, account, redeemed, claim.signing_key).await
 }
 
 /// `POST /auth/verify/approve`: the decision the signed-in person took,

@@ -19,7 +19,8 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::crypto::{EpochKeys, check_commitments, open_chain};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Bytes, Fixed, Hash, b64};
+use pasejo_protocol::encoding::{Bytes, Hash, b64};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRole, StoreRoleChange};
 use pasejo_protocol::store::{IndexPlain, ObjectPlain, open_index, open_object};
 use pasejo_protocol::wrapping::{hpke_keypair, unwrap_age, unwrap_hpke};
@@ -260,7 +261,8 @@ async fn the_index_answers_not_modified_for_the_current_version() {
         b"",
         &alice.client.token,
         &alice.client.key,
-    );
+    )
+    .unwrap();
     let cached = alice
         .client
         .send_with(
@@ -748,12 +750,11 @@ async fn names_only_devices_read_the_index_but_never_secrets() {
     let (private, public) = hpke_keypair();
     let browser = Member {
         record: DeviceRecord {
-            ml_dsa_key: None,
             id: Id::random(),
             user: alice.user(),
             kind: DeviceKind::Hpke,
             recipient: b64(&public),
-            signing_key: Fixed(browser_client.key.verifying_key().to_bytes()),
+            signing_key: browser_client.key.public_key(),
             label: "browser".into(),
             protection: None,
             attestation: None,

@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{ChainLink, CheckpointEntry, Review};
 use pasejo_protocol::checkpoint::{AuditEvent, verify_chain};
-use pasejo_protocol::encoding::{Bytes, Fixed};
-use pasejo_protocol::envelope::{Context, Envelope, PublicKeys, Signer, try_sign, verify};
+use pasejo_protocol::encoding::Bytes;
+use pasejo_protocol::envelope::{Context, Envelope, PublicKey, Signer, sign, verify};
 use pasejo_protocol::log::{Entry, OrgLog};
 use pasejo_protocol::store::{IndexPayload, Pin, check_chain};
 use pasejo_protocol::{Hash, Id, Millis};
@@ -60,12 +60,7 @@ pub struct OrgArchive {
     pub exported: Millis,
     /// The checkpoint key of the exporting server, which signs the
     /// archive and every checkpoint in it.
-    pub server_key: Fixed<32>,
-    /// The ML-DSA-65 half of that key when it is hybrid; its checkpoints
-    /// then carry hybrid signatures. The archive's own signature by
-    /// `server_key` covers it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_ml_dsa_key: Option<Bytes>,
+    pub server_key: PublicKey,
     /// The membership log from genesis.
     pub log: Vec<Envelope>,
     pub stores: Vec<StoreArchive>,
@@ -157,16 +152,16 @@ impl From<ScimGroup> for ScimGroupRecord {
 #[derive(Serialize)]
 struct SignedOut<'a> {
     format: &'static str,
-    key: Fixed<32>,
-    signature: Fixed<64>,
+    key: &'a PublicKey,
+    signature: Bytes,
     archive: &'a RawValue,
 }
 
 #[derive(Deserialize)]
 struct SignedIn<'a> {
     format: String,
-    key: Fixed<32>,
-    signature: Fixed<64>,
+    key: PublicKey,
+    signature: Bytes,
     #[serde(borrow)]
     archive: &'a RawValue,
 }
@@ -191,7 +186,7 @@ fn internal(error: impl std::fmt::Display) -> ApiError {
 pub async fn export<S>(
     storage: &S,
     org: Id,
-    server_key: &PublicKeys,
+    server_key: &PublicKey,
     now: Millis,
 ) -> ApiResult<OrgArchive>
 where
@@ -274,8 +269,7 @@ where
                 org,
                 name: log.state().name.clone(),
                 exported: now,
-                server_key: server_key.ed25519,
-                server_ml_dsa_key: server_key.ml_dsa.clone(),
+                server_key: server_key.clone(),
                 log: entries,
                 stores,
                 users,
@@ -343,16 +337,12 @@ where
 /// Fails when the key cannot sign.
 pub fn seal<S: Signer + ?Sized>(archive: &OrgArchive, key: &S) -> ApiResult<Vec<u8>> {
     let bytes = serde_json::to_string(archive).map_err(internal)?;
-    // The archive names the Ed25519 half of the checkpoint key and carries
-    // a classic signature by that half.
-    let signature = key
-        .sign_message(&Context::Export.message(bytes.as_bytes()))
-        .map_err(internal)?;
+    let signature = sign(Context::Export, bytes.as_bytes(), key).map_err(internal)?;
     let raw = RawValue::from_string(bytes).map_err(internal)?;
     serde_json::to_vec(&SignedOut {
         format: FORMAT,
-        key: Fixed(archive.server_key.0),
-        signature: Fixed(signature),
+        key: &archive.server_key,
+        signature: Bytes(signature),
         archive: &raw,
     })
     .map_err(internal)
@@ -394,13 +384,13 @@ pub struct VerifiedArchive {
 /// # Errors
 ///
 /// Fails at the first check the archive does not pass.
-pub fn open(bytes: &[u8], source_key: &[u8; 32]) -> Result<VerifiedArchive, ArchiveError> {
+pub fn open(bytes: &[u8], source_key: &PublicKey) -> Result<VerifiedArchive, ArchiveError> {
     let signed: SignedIn<'_> = serde_json::from_slice(bytes)
         .map_err(|error| ArchiveError::Malformed(error.to_string()))?;
     if signed.format != FORMAT {
         return Err(ArchiveError::Format(signed.format));
     }
-    if signed.key.0 != *source_key {
+    if signed.key != *source_key {
         return Err(ArchiveError::OtherKey);
     }
     let raw = signed.archive.get().as_bytes();
@@ -408,7 +398,7 @@ pub fn open(bytes: &[u8], source_key: &[u8; 32]) -> Result<VerifiedArchive, Arch
         .map_err(|_| ArchiveError::Signature)?;
     let archive: OrgArchive =
         serde_json::from_slice(raw).map_err(|error| ArchiveError::Malformed(error.to_string()))?;
-    if archive.server_key.0 != *source_key {
+    if archive.server_key != *source_key {
         return Err(ArchiveError::OtherKey);
     }
     let log = check(&archive)?;
@@ -562,10 +552,6 @@ fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
 
 fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
     let org = archive.org;
-    let keys = PublicKeys {
-        ed25519: archive.server_key,
-        ml_dsa: archive.server_ml_dsa_key.clone(),
-    };
     let (Some(first), Some(last)) = (archive.audit.first(), archive.audit.last()) else {
         return Err(invalid("the audit chain is empty"));
     };
@@ -577,7 +563,7 @@ fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
         let fail = |what: &str| invalid(format!("checkpoint {}: {what}", entry.seq));
         let payload = entry
             .checkpoint
-            .verify_server_keys(&keys)
+            .verify_server(&archive.server_key)
             .map_err(|_| fail("not signed by the exporting server"))?;
         if payload.org != Some(org) || payload.seq != entry.seq || entry.seq > last.seq {
             return Err(fail("names another chain or position"));
@@ -596,7 +582,7 @@ fn check_audit(archive: &OrgArchive, log: &OrgLog) -> Result<(), ArchiveError> {
                 .ok_or_else(|| fail("co-signed by an unknown device"))?;
             entry
                 .checkpoint
-                .verify_cosignature_keys(cosignature.device, &device.record.keys())
+                .verify_cosignature(cosignature.device, &device.record.signing_key)
                 .map_err(|_| fail("a co-signature does not verify"))?;
         }
         if payloads.insert(entry.seq, payload).is_some() {
@@ -646,12 +632,11 @@ pub fn resign<S: Signer + ?Sized>(
             let payload = &entry.checkpoint.payload.0;
             let parsed: pasejo_protocol::checkpoint::CheckpointPayload =
                 serde_json::from_slice(payload)?;
-            let signature = try_sign(Context::Checkpoint, payload, key)?;
+            let signature = sign(Context::Checkpoint, payload, key)?;
             Ok(ImportedCheckpoint {
                 seq: entry.seq,
                 payload: payload.clone(),
-                signature: signature.ed25519,
-                ml_dsa_signature: signature.ml_dsa,
+                signature,
                 cosignatures: entry.checkpoint.cosignatures.clone(),
                 time: parsed.time,
             })
@@ -661,9 +646,8 @@ pub fn resign<S: Signer + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
     use pasejo_protocol::checkpoint::Checkpoint;
-    use rand_core::OsRng;
+    use pasejo_protocol::composite::CompositeKey;
 
     use super::*;
     use crate::audit::{Event, Origin, Sealer};
@@ -672,7 +656,7 @@ mod tests {
 
     /// An archive of an organization with only its genesis and two audit
     /// events, the second checkpointed by `key`.
-    fn archive(key: &SigningKey) -> OrgArchive {
+    fn archive(key: &CompositeKey) -> OrgArchive {
         let org = Org::new();
         let id = org.log.state().org;
         let sealer = Sealer {
@@ -701,8 +685,7 @@ mod tests {
             org: id,
             name: org.log.state().name.clone(),
             exported: TIME,
-            server_key: Fixed(key.verifying_key().to_bytes()),
-            server_ml_dsa_key: None,
+            server_key: key.public_key(),
             log: org.log.entries().to_vec(),
             stores: Vec::new(),
             users: Vec::new(),
@@ -711,8 +694,7 @@ mod tests {
                 seq: checkpoint.seq,
                 checkpoint: Checkpoint {
                     payload: Bytes(checkpoint.payload),
-                    server_signature: Fixed(checkpoint.signature),
-                    server_ml_dsa: None,
+                    server_signature: Bytes(checkpoint.signature),
                     cosignatures: Vec::new(),
                 },
             }],
@@ -722,13 +704,13 @@ mod tests {
         }
     }
 
-    fn key_of(key: &SigningKey) -> [u8; 32] {
-        key.verifying_key().to_bytes()
+    fn key_of(key: &CompositeKey) -> PublicKey {
+        key.public_key()
     }
 
     #[test]
     fn sealed_archives_open_with_the_exporting_key() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let archive = archive(&key);
         let bytes = seal(&archive, &key).unwrap();
         let verified = open(&bytes, &key_of(&key)).unwrap();
@@ -741,9 +723,9 @@ mod tests {
 
     #[test]
     fn another_key_another_format_or_changed_bytes_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let bytes = seal(&archive(&key), &key).unwrap();
-        let other = SigningKey::generate(&mut OsRng);
+        let other = CompositeKey::generate();
         assert_eq!(
             open(&bytes, &key_of(&other)).unwrap_err(),
             ArchiveError::OtherKey
@@ -768,10 +750,10 @@ mod tests {
 
     #[test]
     fn an_archive_signed_by_one_key_naming_another_is_refused() {
-        let key = SigningKey::generate(&mut OsRng);
-        let other = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
+        let other = CompositeKey::generate();
         let mut archive = archive(&key);
-        archive.server_key = Fixed(key_of(&other));
+        archive.server_key = key_of(&other);
         let bytes = seal(&archive, &key).unwrap();
         // The file names the archive's key, which did not sign it.
         assert_eq!(
@@ -782,15 +764,17 @@ mod tests {
 
     #[test]
     fn checkpoints_of_another_server_or_beyond_the_chain_are_refused() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let mut archive = archive(&key);
-        let other = SigningKey::generate(&mut OsRng);
-        archive.checkpoints[0].checkpoint.server_signature =
-            Fixed(pasejo_protocol::envelope::sign(
+        let other = CompositeKey::generate();
+        archive.checkpoints[0].checkpoint.server_signature = Bytes(
+            sign(
                 Context::Checkpoint,
                 &archive.checkpoints[0].checkpoint.payload.0,
                 &other,
-            ));
+            )
+            .unwrap(),
+        );
         assert!(
             check(&archive)
                 .unwrap_err()
@@ -819,9 +803,9 @@ mod tests {
 
     #[test]
     fn resigned_checkpoints_keep_payload_and_verify_under_the_new_key() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let archive = archive(&key);
-        let new = SigningKey::generate(&mut OsRng);
+        let new = CompositeKey::generate();
         let resigned = resign(&archive, &new).unwrap();
         assert_eq!(resigned.len(), 1);
         assert_eq!(

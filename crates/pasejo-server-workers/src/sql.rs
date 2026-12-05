@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use pasejo_protocol::Id;
+use pasejo_protocol::composite;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_server_core::storage::StorageError;
 use serde::de::DeserializeOwned;
 
@@ -179,6 +181,13 @@ impl Row {
         self.blob(column)?
             .try_into()
             .map_err(|_| anyhow!("{column} is not 32 bytes"))
+    }
+
+    /// A blob column holding a device or session signing key as its
+    /// composite public key bytes.
+    pub fn signing_key(&self, column: &str) -> anyhow::Result<PublicKey> {
+        PublicKey::from_parts(composite::ALGORITHM, &self.blob(column)?)
+            .map_err(|_| anyhow!("{column} is not a signing key"))
     }
 
     pub fn optional_id(&self, column: &str) -> anyhow::Result<Option<Id>> {

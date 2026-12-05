@@ -9,6 +9,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::bail;
+use pasejo_protocol::composite::{CompositeKey, EcdsaKey, MlDsaKey};
+use pasejo_protocol::envelope::{PublicKey, Signer as _};
 use pasejo_server_core::storage::StorageError;
 use rusqlite::types::ValueRef;
 
@@ -102,4 +104,19 @@ impl AsyncConnection for Memory {
 /// ready futures, so this never parks.
 pub fn ready<F: Future>(future: F) -> F::Output {
     futures::executor::block_on(future)
+}
+
+/// A composite signing key derived from `seed`, the same for every call
+/// with one seed.
+pub fn test_signing_key(seed: u8) -> CompositeKey {
+    CompositeKey {
+        ml_dsa: MlDsaKey::from_seed(&[seed; 32]),
+        ecdsa: EcdsaKey::from_scalar(&[seed.max(1); 48])
+            .unwrap_or_else(|_| unreachable!("a repeated byte scalar is below the order")),
+    }
+}
+
+/// The public key of [`test_signing_key`].
+pub fn test_key(seed: u8) -> PublicKey {
+    test_signing_key(seed).public_key()
 }

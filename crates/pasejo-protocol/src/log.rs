@@ -10,12 +10,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 
 use crate::device::{DeviceKind, DeviceRecord, post_quantum, recovery_id, validate_recipient};
-use crate::encoding::{Bytes, Hash, Id};
-use crate::envelope::{Context, Envelope, PublicKeys, verify_signature};
+use crate::encoding::{Hash, Id};
+use crate::envelope::{Context, Envelope, verify_signature};
 use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
 use crate::store::IndexPayload;
 use crate::{Error, Millis};
@@ -223,23 +222,11 @@ pub enum Body {
     },
     #[serde(rename = "store.delete")]
     StoreDelete { store: Id },
-    /// Switches the organization to hybrid signatures: this entry and every
-    /// later one, and every index version written against a log head from
-    /// here on, carry only hybrid signatures by hybrid devices. Members who
-    /// join later pin this entry's hash instead of the genesis.
-    #[serde(rename = "org.hybrid")]
-    OrgHybrid {},
-    /// A device adds the ML-DSA-65 half of its signing key, signed by
-    /// itself with a hybrid signature whose ML-DSA half is made with the new
-    /// key. Only before the switch to hybrid signatures; afterwards a
-    /// classic device can no longer sign and is enrolled again.
-    #[serde(rename = "device.signing")]
-    DeviceSigning { device: Id, ml_dsa_key: Bytes },
 }
 
 impl Body {
     /// Every kind [`Self::kind`] names, as it appears on the wire.
-    pub const KINDS: [&'static str; 17] = [
+    pub const KINDS: [&'static str; 15] = [
         "org.genesis",
         "org.settings",
         "org.policy",
@@ -255,8 +242,6 @@ impl Body {
         "store.grant",
         "store.epoch",
         "store.delete",
-        "org.hybrid",
-        "device.signing",
     ];
 
     /// The kind as it appears on the wire.
@@ -278,8 +263,6 @@ impl Body {
             Self::StoreGrant { .. } => "store.grant",
             Self::StoreEpoch { .. } => "store.epoch",
             Self::StoreDelete { .. } => "store.delete",
-            Self::OrgHybrid {} => "org.hybrid",
-            Self::DeviceSigning { .. } => "device.signing",
         }
     }
 
@@ -389,10 +372,6 @@ pub enum Rejection {
     InvalidRecovery,
     #[error("the organization requires post-quantum recipients")]
     ClassicRecipient,
-    #[error("the organization requires hybrid signatures by hybrid devices")]
-    ClassicSignature,
-    #[error("the organization already requires hybrid signatures")]
-    AlreadyHybrid,
 }
 
 /// A device, whether it is still active, and when the log added it.
@@ -476,10 +455,6 @@ pub struct OrgState {
     pub next_seq: u64,
     pub head: Hash,
     pub last_time: Millis,
-    /// The sequence number of the entry from which the organization
-    /// requires hybrid signatures: a hybrid genesis (0) or an `org.hybrid`
-    /// entry.
-    pub hybrid_since: Option<u64>,
 }
 
 impl OrgState {
@@ -675,7 +650,7 @@ impl OrgLog {
         verify_signature(
             Context::LogEntry,
             &envelope.payload.0,
-            &device.keys(),
+            &device.signing_key,
             &envelope.signatures[0],
         )
         .map_err(|_| Rejection::BadSignature)?;
@@ -706,7 +681,6 @@ impl OrgLog {
             next_seq: 1,
             head: hash,
             last_time: entry.time,
-            hybrid_since: device.hybrid().then_some(0),
         };
         Ok(Self {
             entries: vec![envelope],
@@ -752,23 +726,11 @@ impl OrgLog {
         self.hashes[0]
     }
 
-    /// The entry members pin once the organization requires hybrid
-    /// signatures: its sequence number and hash. Its hash commits to every
-    /// earlier entry through the chain, so a member who pins it trusts no
-    /// classic signature on them.
-    #[must_use]
-    pub fn anchor(&self) -> Option<(u64, Hash)> {
-        let seq = self.state.hybrid_since?;
-        Some((seq, self.hashes[usize::try_from(seq).ok()?]))
-    }
-
     /// The hash members compare when they join, as
-    /// [`crate::device::org_fingerprint`] groups it: the anchor's once the
-    /// organization requires hybrid signatures, the genesis' before.
+    /// [`crate::device::org_fingerprint`] groups it: the genesis entry's.
     #[must_use]
     pub fn fingerprint_hash(&self) -> Hash {
-        self.anchor()
-            .map_or_else(|| self.genesis_hash(), |(_, hash)| hash)
+        self.genesis_hash()
     }
 
     /// Checks that the log holds `hash` at `seq`, which a member pinned.
@@ -942,10 +904,7 @@ impl OrgLog {
         let device = state
             .active_device(author)
             .ok_or(Error::Invalid("index author is not an active device"))?;
-        if state.hybrid_since.is_some() && !device.hybrid() {
-            return Err(Error::Invalid("index author is not a hybrid device"));
-        }
-        envelope.verify_by_keys(Context::Index, author, &device.keys())?;
+        envelope.verify_by(Context::Index, author, &device.signing_key)?;
         match state.store_role(payload.store, device.user, payload.time) {
             Some(StoreRole::Writer | StoreRole::Admin) => {}
             _ => return Err(Error::Invalid("index author may not write the store")),
@@ -971,8 +930,6 @@ impl OrgLog {
 }
 
 /// Verifies every signature and returns the signers' users, author first.
-/// Once the organization requires hybrid signatures, and on the entry that
-/// starts requiring them, every signer must be a hybrid device.
 fn check_signatures(
     state: &OrgState,
     envelope: &Envelope,
@@ -986,7 +943,6 @@ fn check_signatures(
     {
         return Err(Rejection::AuthorNotFirstSigner);
     }
-    let hybrid_only = state.hybrid_since.is_some() || matches!(entry.body, Body::OrgHybrid {});
     let mut seen = BTreeSet::new();
     let mut signers = Vec::new();
     for signature in &envelope.signatures {
@@ -996,22 +952,13 @@ fn check_signatures(
         let device = state
             .active_device(signature.device)
             .ok_or(Rejection::InactiveSigner)?;
-        let keys = match &entry.body {
-            // The device proves possession of the key it adds.
-            Body::DeviceSigning {
-                device: target,
-                ml_dsa_key,
-            } if *target == signature.device && !device.hybrid() => PublicKeys {
-                ed25519: device.signing_key,
-                ml_dsa: Some(ml_dsa_key.clone()),
-            },
-            _ => device.keys(),
-        };
-        if hybrid_only && !keys.hybrid() {
-            return Err(Rejection::ClassicSignature);
-        }
-        verify_signature(Context::LogEntry, &envelope.payload.0, &keys, signature)
-            .map_err(|_| Rejection::BadSignature)?;
+        verify_signature(
+            Context::LogEntry,
+            &envelope.payload.0,
+            &device.signing_key,
+            signature,
+        )
+        .map_err(|_| Rejection::BadSignature)?;
         signers.push((signature.device, device.user));
     }
     Ok(signers)
@@ -1212,42 +1159,8 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 }
             }
         }
-        Body::OrgHybrid {} => {
-            require_admin(state, author, "require hybrid signatures")?;
-            if state.settings.two_admin {
-                require_two(signers, |user| {
-                    state.members.get(&user) == Some(&Role::Admin)
-                })?;
-            }
-            if state.hybrid_since.is_some() {
-                return Err(Rejection::AlreadyHybrid);
-            }
-            state.hybrid_since = Some(entry.seq);
-        }
-        Body::DeviceSigning { device, ml_dsa_key } => {
-            let target = state
-                .active_device(*device)
-                .ok_or(Rejection::UnknownDevice)?;
-            if entry.author != *device {
-                return Err(Rejection::Unauthorized(
-                    "add the signing key of another device",
-                ));
-            }
-            if target.hybrid() || state.hybrid_since.is_some() {
-                return Err(Rejection::InvalidDevice);
-            }
-            crate::hybrid::check_public_key(&ml_dsa_key.0).map_err(|_| Rejection::InvalidDevice)?;
-            if let Some(device) = state.devices.get_mut(device) {
-                device.record.ml_dsa_key = Some(ml_dsa_key.clone());
-            }
-        }
         Body::DeviceAdd { device } => {
             device.validate().map_err(|_| Rejection::InvalidDevice)?;
-            if state.hybrid_since.is_some() && !device.hybrid() {
-                return Err(Rejection::ClassicSignature);
-            }
-            VerifyingKey::from_bytes(&device.signing_key.0)
-                .map_err(|_| Rejection::InvalidDevice)?;
             if !state.may_receive(device) {
                 return Err(Rejection::ClassicRecipient);
             }

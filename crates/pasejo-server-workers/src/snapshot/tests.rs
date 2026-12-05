@@ -4,11 +4,12 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::Commit;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{Settings as LogSettings, genesis};
 use pasejo_protocol::store::SealedObject;
 use pasejo_server_core::maintenance::{MINUTE, Task};
@@ -17,7 +18,6 @@ use pasejo_server_core::storage::{
     CommitOutcome, CommitPlan, LogStorage, MemberStorage, NewOrg, OrgStorage,
 };
 use pasejo_server_core::webhook::{Delivery, Transport};
-use rand_core::OsRng;
 
 use super::*;
 use crate::maintenance::Settings;
@@ -78,7 +78,7 @@ impl Transport for Unused {
 
 /// An organization with a genesis that replays, one store with a commit,
 /// an audit event and a webhook.
-fn founded(key: &SigningKey) -> (OrganizationDatabase<Memory>, Id, Id) {
+fn founded(key: &CompositeKey) -> (OrganizationDatabase<Memory>, Id, Id) {
     let db = OrganizationDatabase::open(Memory::new()).unwrap();
     let org = Id::random();
     let envelope = genesis(
@@ -89,8 +89,7 @@ fn founded(key: &SigningKey) -> (OrganizationDatabase<Memory>, Id, Id) {
             user: Id::random(),
             kind: DeviceKind::Age,
             recipient: "age1test".into(),
-            signing_key: Fixed(key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: key.public_key(),
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -155,7 +154,7 @@ fn commit(db: &OrganizationDatabase<Memory>, store: Id, expected: u64, now: Mill
     );
 }
 
-fn record(db: &OrganizationDatabase<Memory>, org: Id, key: &SigningKey, now: Millis) {
+fn record(db: &OrganizationDatabase<Memory>, org: Id, key: &CompositeKey, now: Millis) {
     let sealer = Sealer {
         now,
         log_head: None,
@@ -210,7 +209,7 @@ fn an_object_without_an_organization_has_no_snapshot() {
 
 #[test]
 fn a_restore_brings_back_exactly_the_rows_of_the_snapshot() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, store) = founded(&key);
     let before = db.take_snapshot(T0).unwrap().unwrap();
     assert_eq!(before.org, org);
@@ -253,7 +252,7 @@ fn a_restore_brings_back_exactly_the_rows_of_the_snapshot() {
 
 #[test]
 fn a_snapshot_restores_into_an_empty_object() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, _, _) = founded(&key);
     let snapshot = db.take_snapshot(T0).unwrap().unwrap();
     let empty = OrganizationDatabase::open(Memory::new()).unwrap();
@@ -266,7 +265,7 @@ fn a_snapshot_restores_into_an_empty_object() {
 
 #[test]
 fn a_restore_refuses_snapshots_that_do_not_fit_and_writes_nothing() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, _) = founded(&key);
     let snapshot = db.take_snapshot(T0).unwrap().unwrap();
 
@@ -317,7 +316,7 @@ fn a_restore_refuses_snapshots_that_do_not_fit_and_writes_nothing() {
 
 #[test]
 fn sealed_snapshots_open_only_for_their_organization_day_and_snapshot_key() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, _) = founded(&key);
     let snapshot = db.take_snapshot(T0).unwrap().unwrap();
     let today = day(T0);
@@ -341,7 +340,7 @@ fn sealed_snapshots_open_only_for_their_organization_day_and_snapshot_key() {
 
 #[test]
 fn nightly_snapshots_are_kept_for_thirty_days() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, _) = founded(&key);
     let bucket = MemoryBucket::default();
     for night in 0..40 {
@@ -375,7 +374,7 @@ fn nightly_snapshots_are_kept_for_thirty_days() {
 
 #[test]
 fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, store) = founded(&key);
     let bucket = MemoryBucket::default();
     ready(write_snapshot(&db, &bucket, &snapshot_key(), T0)).unwrap();
@@ -410,7 +409,7 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
             .last()
             .unwrap()
             .1
-            .verify_server_keys(&keys().checkpoint.public())
+            .verify_server(&keys().checkpoint.public_key())
             .is_ok()
     );
 
@@ -455,7 +454,7 @@ fn a_restore_from_the_bucket_is_recorded_and_checkpointed_in_the_chain() {
 
 #[test]
 fn the_alarm_writes_a_snapshot_a_day_at_the_snapshot_time() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, _) = founded(&key);
     let bucket = MemoryBucket::default();
     let settings = Settings::default();
@@ -536,7 +535,7 @@ fn snapshot_keys_and_times_parse_strictly() {
 
 #[test]
 fn a_restore_into_an_empty_object_lists_the_organization_in_the_directory() {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let (db, org, _) = founded(&key);
     let bucket = MemoryBucket::default();
     ready(write_snapshot(&db, &bucket, &snapshot_key(), T0)).unwrap();

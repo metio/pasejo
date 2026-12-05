@@ -465,12 +465,9 @@ fn a_second_admin_co_signs_a_proposal_into_the_log() {
     let forged = Cosign {
         signature: Signature {
             device,
-            signature: Fixed(sign(
-                Context::LogEntry,
-                &proposal.entry.payload.0,
-                &founder.key,
-            )),
-            ml_dsa: None,
+            signature: Bytes(
+                sign(Context::LogEntry, &proposal.entry.payload.0, &founder.key).unwrap(),
+            ),
         },
     };
     assert_eq!(
@@ -480,12 +477,9 @@ fn a_second_admin_co_signs_a_proposal_into_the_log() {
     let cosign = Cosign {
         signature: Signature {
             device,
-            signature: Fixed(sign(
-                Context::LogEntry,
-                &proposal.entry.payload.0,
-                &second.key,
-            )),
-            ml_dsa: None,
+            signature: Bytes(
+                sign(Context::LogEntry, &proposal.entry.payload.0, &second.key).unwrap(),
+            ),
         },
     };
     let reply = founded.post(&second, &path, &cosign);

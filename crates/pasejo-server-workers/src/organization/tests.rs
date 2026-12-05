@@ -369,8 +369,7 @@ fn enrollments_carry_the_copy_of_their_user() {
         user,
         kind: pasejo_protocol::device::DeviceKind::Hpke,
         recipient: "r".into(),
-        signing_key: pasejo_protocol::encoding::Fixed([7; 32]),
-        ml_dsa_key: Some(Bytes(vec![8; 16])),
+        signing_key: crate::memory::test_key(7),
         label: "phone".into(),
         protection: None,
         attestation: None,
@@ -416,7 +415,6 @@ fn join_requests_and_proposals_round_trip() {
 
 mod audit {
     use pasejo_protocol::checkpoint::AuditEvent;
-    use pasejo_protocol::encoding::Fixed;
     use pasejo_protocol::envelope::Signature;
     use pasejo_protocol::tree::{TreeHead, TreeHeadPayload, TreeLeaf};
     use pasejo_server_core::error::ApiError;
@@ -451,8 +449,7 @@ mod audit {
         NewCheckpoint {
             seq,
             payload: vec![u8::try_from(seq % 256).unwrap()],
-            signature: [9; 64],
-            ml_dsa_signature: (seq % 2 == 0).then(|| vec![6; 4]),
+            signature: vec![9; 64],
             time,
         }
     }
@@ -509,8 +506,7 @@ mod audit {
         assert_eq!(checkpoints.len(), 1);
         assert_eq!(checkpoints[0].0, 2);
         assert_eq!(checkpoints[0].1.payload, Bytes(vec![2]));
-        assert_eq!(checkpoints[0].1.server_signature, Fixed([9; 64]));
-        assert_eq!(checkpoints[0].1.server_ml_dsa, Some(Bytes(vec![6; 4])));
+        assert_eq!(checkpoints[0].1.server_signature, Bytes(vec![9; 64]));
         assert!(checkpoints[0].1.cosignatures.is_empty());
         assert!(ready(db.checkpoints(CHAIN, 2)).unwrap().is_empty());
         assert!(ready(db.chains_due(1_000)).unwrap().is_empty());
@@ -545,8 +541,7 @@ mod audit {
         assert_eq!(ready(db.uncosigned_checkpoints(CHAIN)).unwrap(), vec![1, 2]);
         let cosignature = Signature {
             device: Id::random(),
-            signature: Fixed([4; 64]),
-            ml_dsa: None,
+            signature: Bytes(vec![4; 64]),
         };
         let refused = ready(db.update_cosignatures(CHAIN, 1, |_, cosignatures| {
             cosignatures.push(cosignature.clone());
@@ -606,7 +601,7 @@ mod audit {
                 })
                 .unwrap(),
             ),
-            signature: Fixed([u8::try_from(seq % 256).unwrap(); 64]),
+            signature: Bytes(vec![u8::try_from(seq % 256).unwrap(); 64]),
         }
     }
 

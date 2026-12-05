@@ -10,36 +10,33 @@ import {
   createDevice,
   deviceFingerprint,
   enrollmentRequest,
-  hybridDevice,
   loadOrCreateDevice,
   signerOf,
   unsealSeed,
   unsealSigningSeed,
-  withMlDsaKey,
 } from "../js/devicekeys.js";
 import { postQuantum, recordFingerprint } from "../js/device.js";
 import { b64, unb64, utf8 } from "../js/encoding.js";
-import { Context, hybridMessage, parseEnvelope, verify, verifyBy, verifyWith } from "../js/envelope.js";
+import { Context, parseEnvelope, publicKeyJson, verify, verifyBy } from "../js/envelope.js";
+import { PUBLIC_KEY_LEN } from "../js/composite.js";
 import * as hpke from "../js/hpke.js";
 import { proofMessage } from "../js/request.js";
-import { MLDSA_PUBLIC_LEN, MLDSA_SIGNATURE_LEN, mlDsaPublicKey, mlkemPublicKey } from "../js/xwing.js";
+import { MLDSA87_PUBLIC_LEN, MLDSA87_SIGNATURE_LEN, mlDsa87PublicKey, mlkemPublicKey } from "../js/xwing.js";
 import {
   append,
   appendFresh,
   auditEvents,
-  bindSessionKeys,
   cosignProposal,
   fetchLog,
   proposals,
-  recordSigningKey,
   serverKey,
   treeHeads,
 } from "../js/session.js";
-import { errorResponse, fakeFetch, memoryStore, signingKey } from "./helpers.js";
-import { ADMIN, NOW, ORG, READER, WRITER, browserDevice, fakeServer } from "./server.js";
+import { errorResponse, fakeFetch, memoryStore, publicKey, vectorKey } from "./helpers.js";
+import { ADMIN, NOW, ORG, READER, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
-  const api = new Api({ signingKey: device.signingKey, fetch: server.fetch, now: () => NOW });
+  const api = new Api({ signingKey: signerOf(device), fetch: server.fetch, now: () => NOW });
   server.state.sessionKey = device.signingPublic;
   server.state.token = "token";
   api.session = { token: "token", expires: NOW + 1000, user: ADMIN };
@@ -50,7 +47,7 @@ describe("the API", () => {
   test("signs the exact method, path, query and body bytes", async () => {
     const device = await browserDevice();
     const { fetch, requests } = fakeFetch({ "POST /v1/x": () => ({ ok: true }) });
-    const api = new Api({ signingKey: device.signingKey, fetch, now: () => 1234 });
+    const api = new Api({ signingKey: signerOf(device), fetch, now: () => 1234 });
     api.session = { token: "secret", expires: 0, user: null };
     assert.deepEqual(await api.post("/v1/x?a=1", { b: "ü" }), { ok: true });
     const [request] = requests;
@@ -62,37 +59,23 @@ describe("the API", () => {
     assert.equal(request.body, '{"b":"ü"}');
   });
 
-  test("proves requests of a hybrid device with both halves, and with Ed25519 alone when asked", async () => {
+  test("proves requests of a new device with a composite signature", async () => {
     const device = await createDevice("Firefox console");
     const { fetch, requests } = fakeFetch({ "POST /v1/x": () => ({}) });
     const api = new Api({ signingKey: signerOf(device), fetch, now: () => 1234 });
     api.session = { token: "secret", expires: 0, user: null };
     await api.post("/v1/x", {});
-    await api.request("POST", "/v1/x", {}, { classic: true });
-    const message = async (request) =>
-      proofMessage("POST", "/v1/x", "1234", request.headers["pasejo-nonce"], utf8(request.body), "secret");
-    const hybrid = unb64(requests[0].headers["pasejo-proof"]);
-    assert.equal(hybrid.length, MLDSA_SIGNATURE_LEN + 64);
-    const keys = { ed25519: device.signingPublic, mlDsa: device.mlDsaPublic };
-    assert.ok(
-      await verifyWith(
-        Context.Request,
-        await message(requests[0]),
-        keys,
-        hybrid.subarray(MLDSA_SIGNATURE_LEN),
-        hybrid.subarray(0, MLDSA_SIGNATURE_LEN),
-      ),
-    );
-    const classic = unb64(requests[1].headers["pasejo-proof"]);
-    assert.equal(classic.length, 64);
-    assert.ok(await verify(Context.Request, await message(requests[1]), device.signingPublic, classic));
-    assert.equal((await hybridMessage(Context.Request, utf8("m"))).length, 32 + 30 + 1 + 17 + 64);
+    const message = await proofMessage("POST", "/v1/x", "1234", requests[0].headers["pasejo-nonce"], utf8(requests[0].body), "secret");
+    const proof = unb64(requests[0].headers["pasejo-proof"]);
+    assert.ok(proof.length > MLDSA87_SIGNATURE_LEN);
+    assert.ok(await verify(Context.Request, message, device.signingPublic, proof));
+    assert.equal(await verify(Context.Request, message, device.signingPublic, proof.subarray(0, MLDSA87_SIGNATURE_LEN)), false);
   });
 
   test("uses a fresh nonce per request", async () => {
     const device = await browserDevice();
     const { fetch, requests } = fakeFetch({ "GET /v1/me": () => ({}) });
-    const api = new Api({ signingKey: device.signingKey, fetch });
+    const api = new Api({ signingKey: signerOf(device), fetch });
     api.session = { token: "t", expires: 0, user: null };
     await api.get("/v1/me");
     await api.get("/v1/me");
@@ -146,11 +129,11 @@ describe("the API", () => {
 describe("device keys", () => {
   test("private keys cannot be exported", async () => {
     const device = await createDevice("Firefox console");
-    assert.equal(device.signingKey.extractable, false);
+    assert.equal(device.ecdsaKey.extractable, false);
     assert.equal(device.hpkeKey.extractable, false);
-    await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", device.signingKey));
+    await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", device.ecdsaKey));
     await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", device.hpkeKey));
-    assert.equal(device.signingPublic.length, 32);
+    assert.equal(device.signingPublic.length, PUBLIC_KEY_LEN);
     assert.match(device.id, /^[0-9a-f]{32}$/);
   });
 
@@ -186,46 +169,37 @@ describe("device keys", () => {
     const device = await createDevice("Chrome console");
     const request = enrollmentRequest(device);
     assert.deepEqual(request, { id: device.id, kind: "hpke", recipient: b64(device.hpkePublic), label: "Chrome console" });
-    const record = { ...request, user: ADMIN, signingKey: device.signingPublic, mlDsaKey: device.mlDsaPublic };
+    const record = { ...request, user: ADMIN, signingKey: device.signingPublic };
     assert.equal(await deviceFingerprint(device), await recordFingerprint(record));
   });
 
-  test("sign hybrid with an ML-DSA seed sealed by a non-extractable key bound to the device", async () => {
+  test("sign with a composite key whose ML-DSA-87 seed is sealed by a non-extractable key bound to the device", async () => {
     const device = structuredClone(await createDevice("Firefox console"));
-    assert.ok(hybridDevice(device));
-    assert.equal(device.mlDsaPublic.length, MLDSA_PUBLIC_LEN);
     assert.equal(device.mlDsaSealKey.extractable, false);
     await assert.rejects(globalThis.crypto.subtle.exportKey("raw", device.mlDsaSealKey));
     const seed = await unsealSigningSeed(device);
     assert.equal(seed.length, 32);
-    assert.deepEqual(await mlDsaPublicKey(seed), device.mlDsaPublic);
+    assert.deepEqual(await mlDsa87PublicKey(seed), device.signingPublic.subarray(0, MLDSA87_PUBLIC_LEN));
     await assert.rejects(unsealSigningSeed({ ...device, id: "0".repeat(32) }));
     // The ML-KEM seed's key opens nothing of the signing seed.
     await assert.rejects(unsealSigningSeed({ ...device, mlDsaSealKey: device.sealKey }));
 
     const sealed = parseEnvelope(await claim(device, "web", "", NOW));
-    const keys = { ed25519: device.signingPublic, mlDsa: device.mlDsaPublic };
-    assert.equal(sealed.signatures[0].mlDsa.length, MLDSA_SIGNATURE_LEN);
-    assert.ok(await verifyBy(sealed, Context.Token, device.id, keys));
-    assert.equal(await verifyBy(sealed, Context.Token, device.id, device.signingPublic), false);
+    assert.ok(await verifyBy(sealed, Context.Token, device.id, device.signingPublic));
+    assert.equal(await verifyBy(sealed, Context.Token, device.id, await publicKey(vectorKey(1))), false);
     const payload = JSON.parse(new TextDecoder().decode(sealed.payload));
-    assert.equal(payload.ml_dsa_key, b64(device.mlDsaPublic));
+    assert.deepEqual(payload.signing_key, publicKeyJson(device.signingPublic));
+    assert.deepEqual(Object.keys(payload), ["purpose", "value", "signing_key", "time"]);
   });
 
-  test("a classic device gains an ML-DSA half once, on its next load", async () => {
-    const created = await createDevice("Firefox console");
-    const classic = { ...created, mlDsaPublic: undefined, mlDsaSealKey: undefined, mlDsaSeed: undefined };
-    assert.equal(hybridDevice(classic), false);
-    assert.equal(signerOf(classic), classic.signingKey);
+  test("a stored device without a composite signing key is replaced", async () => {
     const kv = memoryStore();
-    await kv.put("device", classic);
-    const upgraded = await loadOrCreateDevice(kv, "unused");
-    assert.ok(hybridDevice(upgraded));
-    assert.equal(upgraded.id, classic.id);
-    assert.equal(upgraded.signingKey, classic.signingKey);
-    assert.deepEqual(await kv.get("device"), upgraded);
-    assert.equal(await loadOrCreateDevice(kv, "unused"), upgraded);
-    assert.equal(await withMlDsaKey(upgraded), upgraded);
+    await kv.put("device", { id: "1".repeat(32), label: "old", signingKey: {}, signingPublic: new Uint8Array(32) });
+    const replaced = await loadOrCreateDevice(kv, "new");
+    assert.notEqual(replaced.id, "1".repeat(32));
+    assert.equal(replaced.label, "new");
+    assert.equal(replaced.signingPublic.length, PUBLIC_KEY_LEN);
+    assert.deepEqual(await kv.get("device"), replaced);
   });
 
   test("name the browser from its user agent", () => {
@@ -244,8 +218,10 @@ describe("the server key", () => {
     const kv = memoryStore();
     const first = await serverKey(api, kv);
     assert.equal(b64(await kv.get("server-key")), b64(first.key));
-    server.state.serverKey = b64(new Uint8Array(32).fill(1));
+    server.state.serverKey = publicKeyJson(await publicKey(vectorKey(1)));
     await assert.rejects(serverKey(api, kv), /differs from the pinned one/);
+    server.state.serverKey = { algorithm: "ed25519", key: b64(new Uint8Array(32)) };
+    await assert.rejects(serverKey(api, kv), /checkpoint key/);
   });
 });
 
@@ -324,12 +300,12 @@ describe("the membership log", () => {
     assert.deepEqual(rest, []);
     assert.equal(proposal.entry.kind, "org.settings");
 
-    const reader = { id: "03".repeat(16), signingKey: await signingKey(new Uint8Array(32).fill(3)) };
+    const reader = await keyedDevice("03".repeat(16), 3);
     const posts = () => server.paths().filter((path) => path.endsWith("/cosign")).length;
     await assert.rejects(cosignProposal(api, log, reader, proposal));
     assert.equal(posts(), 0);
 
-    const writer = { id: "02".repeat(16), signingKey: await signingKey(new Uint8Array(32).fill(2)) };
+    const writer = await keyedDevice("02".repeat(16), 2);
     const after = await cosignProposal(api, log, writer, proposal);
     assert.equal(posts(), 1);
     assert.equal(after.state.settings.two_admin, true);
@@ -369,50 +345,5 @@ describe("audit pages", () => {
       server.requests.filter((request) => request.path === "/v1/audit/trees").map((request) => request.query),
       ["?since=0&until=5", "?since=2&until=5", "?since=4&until=5"],
     );
-  });
-});
-
-describe("hybrid signing keys", () => {
-  test("a session takes on the device's ML-DSA half through a claim sent with a classic proof", async () => {
-    const device = await createDevice("Firefox console");
-    const { fetch, requests } = fakeFetch({
-      "POST /v1/auth/session/keys": () => new Response(null, { status: 204 }),
-    });
-    const api = new Api({ signingKey: signerOf(device), fetch, now: () => NOW });
-    api.session = { token: "t", expires: NOW + 1000, user: ADMIN };
-    assert.equal(await bindSessionKeys(api, device), true);
-    const [request] = requests;
-    assert.equal(unb64(request.headers["pasejo-proof"]).length, 64);
-    const sent = parseEnvelope(JSON.parse(request.body).claim);
-    const payload = JSON.parse(new TextDecoder().decode(sent.payload));
-    assert.equal(payload.purpose, "session-keys");
-    assert.equal(payload.ml_dsa_key, b64(device.mlDsaPublic));
-  });
-
-  test("a session that has the key already counts as bound, and other refusals fail", async () => {
-    const device = await createDevice("Firefox console");
-    let status = 403;
-    const { fetch } = fakeFetch({
-      "POST /v1/auth/session/keys": () => errorResponse(status, status === 403 ? "forbidden" : "unavailable"),
-    });
-    const api = new Api({ signingKey: signerOf(device), fetch, now: () => NOW });
-    api.session = { token: "t", expires: NOW + 1000, user: ADMIN };
-    assert.equal(await bindSessionKeys(api, device), true);
-    status = 503;
-    await assert.rejects(bindSessionKeys(api, device), { status: 503 });
-    const classic = { ...device, mlDsaSeed: undefined };
-    assert.equal(await bindSessionKeys(api, classic), false);
-  });
-
-  test("a device records its signing key only while active, classic in the log and before the cutover", async () => {
-    const device = await createDevice("Firefox console");
-    const record = { mlDsaKey: undefined };
-    const log = { state: { hybridSince: null, devices: new Map([[device.id, { active: false, record }]]) } };
-    assert.equal(await recordSigningKey(null, log, device), log);
-    log.state.devices.set(device.id, { active: true, record: { mlDsaKey: device.mlDsaPublic } });
-    assert.equal(await recordSigningKey(null, log, device), log);
-    log.state.devices.set(device.id, { active: true, record });
-    log.state.hybridSince = 3;
-    assert.equal(await recordSigningKey(null, log, device), log);
   });
 });

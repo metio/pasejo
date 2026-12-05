@@ -23,8 +23,8 @@ mod webhooks;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{ChainLink, Commit, OrgSummary, UserSummary, Wrapping, WrappingUpload};
-use pasejo_protocol::encoding::Fixed;
 use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::store::SealedObject;
 use pasejo_protocol::{Hash, Id, Millis};
 
@@ -228,8 +228,7 @@ pub struct NewUser<'a> {
 pub struct NewSession<'a> {
     pub token_hash: &'a [u8],
     pub user: Option<Id>,
-    pub signing_key: &'a Fixed<32>,
-    pub ml_dsa_key: Option<&'a [u8]>,
+    pub signing_key: &'a PublicKey,
     pub kind: SessionKind,
     pub created: Millis,
     pub expires: Millis,
@@ -240,7 +239,7 @@ pub struct NewSession<'a> {
 pub struct NewDeviceGrant<'a> {
     pub code_hash: &'a [u8],
     pub user_code: &'a str,
-    pub signing_key: &'a [u8; 32],
+    pub signing_key: &'a PublicKey,
     pub label: &'a str,
     pub created: Millis,
     pub expires: Millis,
@@ -250,7 +249,7 @@ pub struct NewDeviceGrant<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingGrant {
     pub label: String,
-    pub signing_key: [u8; 32],
+    pub signing_key: PublicKey,
 }
 
 /// What an app sign-in returns to: the PKCE challenge, the redirect URI and
@@ -406,14 +405,11 @@ pub trait AccountStorage {
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()>;
 
-    /// Binds the ML-DSA-65 half of the device's key to a live session.
-    async fn set_session_ml_dsa_key(&self, token_hash: &[u8], key: &[u8]) -> StorageResult<()>;
-
     /// Revokes the live sessions of `user`; answers how many.
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;
 
     /// Revokes the live sessions bound to `signing_key`; answers how many.
-    async fn revoke_sessions_of_key(&self, signing_key: &Fixed<32>) -> StorageResult<u64>;
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64>;
 
     /// Revokes the live sessions of `kind`; answers how many.
     async fn revoke_sessions_of_kind(&self, kind: SessionKind) -> StorageResult<u64>;

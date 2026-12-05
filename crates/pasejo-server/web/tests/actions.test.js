@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { plan } from "../js/actions.js";
-import { parseEnvelope } from "../js/envelope.js";
+import { parseEnvelope, publicKeyJson } from "../js/envelope.js";
 import { OrgLog } from "../js/log.js";
 import { READER, STORE, WRITER, logEnvelopes, strangerDevice } from "./server.js";
 
@@ -40,7 +40,7 @@ describe("planning actions", () => {
       reason: "action-skip-not-member",
     });
     const known = state.devices.values().next().value.record;
-    const json = { ...known, signing_key: Buffer.from(known.signingKey).toString("base64url") };
+    const json = { ...known, signing_key: publicKeyJson(known.signingKey) };
     assert.deepEqual(plan({ action: "approve-device", enrollment: enrollmentOf(json) }, state), { type: "skip", reason: "action-skip-done" });
   });
 

@@ -3,9 +3,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::{ErrorCode, TokenRequest, TokenResponse, purpose};
-use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::logins;
@@ -19,7 +20,6 @@ use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStora
 use pasejo_server_core::storage::{AccountStorage, NewUser};
 use pasejo_server_core::testing::{Algorithm, Authenticator};
 use pasejo_server_core::users::PASSKEY;
-use rand_core::OsRng;
 use serde_json::{Value, json};
 
 use super::*;
@@ -48,7 +48,7 @@ struct Setup {
     authenticator: Authenticator,
     account: AccountDatabase<Memory>,
     grant: GrantDatabase<Memory>,
-    device: SigningKey,
+    device: CompositeKey,
     device_code: String,
 }
 
@@ -96,7 +96,7 @@ impl Setup {
         }))
         .unwrap();
         let grant = GrantDatabase::open(Memory::new()).unwrap();
-        let device = SigningKey::generate(&mut OsRng);
+        let device = CompositeKey::generate();
         let device_code = device_code(USER_CODE);
         let opened = grant_call(
             &grant,
@@ -104,7 +104,7 @@ impl Setup {
             &OpenGrant {
                 user_code: USER_CODE.to_owned(),
                 device_code: device_code.clone(),
-                signing_key: Fixed(device.verifying_key().to_bytes()),
+                signing_key: device.public_key(),
                 label: "laptop".into(),
             },
             NOW,
@@ -204,8 +204,7 @@ impl Setup {
             &TokenClaim {
                 purpose: purpose.to_owned(),
                 value: value.to_owned(),
-                signing_key: Fixed(self.device.verifying_key().to_bytes()),
-                ml_dsa_key: None,
+                signing_key: self.device.public_key(),
                 time: NOW,
             },
             Id::random(),
@@ -231,8 +230,7 @@ impl Setup {
                 SESSION_PATH,
                 &serde_json::to_vec(&PersonSession {
                     user,
-                    signing_key: claim.signing_key,
-                    ml_dsa_key: claim.ml_dsa_key.clone(),
+                    signing_key: claim.signing_key.clone(),
                 })
                 .unwrap(),
                 NOW,
@@ -305,7 +303,7 @@ impl Setup {
             GRANT_REDEEM_PATH,
             &Redeem {
                 device_code: self.device_code.clone(),
-                signing_key: Fixed(self.device.verifying_key().to_bytes()),
+                signing_key: self.device.public_key(),
             },
             now,
         )
@@ -342,7 +340,7 @@ fn a_device_signs_in_after_its_person_approves_it_with_a_passkey() {
     assert_eq!(step["next"]["approve"]["label"], "laptop");
     assert_eq!(
         step["next"]["approve"]["fingerprint"],
-        key_fingerprint(&setup.device.verifying_key().to_bytes())
+        key_fingerprint(&setup.device.public_key())
     );
     assert_eq!(
         setup.redeem(NOW).code,
@@ -360,8 +358,7 @@ fn a_device_signs_in_after_its_person_approves_it_with_a_passkey() {
             SESSION_PATH,
             &serde_json::to_vec(&PersonSession {
                 user,
-                signing_key: Fixed(setup.device.verifying_key().to_bytes()),
-                ml_dsa_key: None,
+                signing_key: setup.device.public_key(),
             })
             .unwrap(),
             NOW + 10_000,

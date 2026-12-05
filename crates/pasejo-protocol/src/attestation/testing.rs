@@ -29,6 +29,9 @@ use super::{Anchors, BootState, SecurityLevel};
 pub enum LeafKey {
     Ed25519([u8; 32]),
     X25519([u8; 32]),
+    /// The uncompressed point of a P-384 key, the ECDSA half of a device's
+    /// signing key.
+    P384([u8; 97]),
 }
 
 /// What the leaf's key description reports.
@@ -221,16 +224,19 @@ impl Authority {
         from: u64,
         until: u64,
     ) -> Vec<String> {
-        let (oid, raw) = match key {
-            LeafKey::Ed25519(raw) => (super::ED25519, raw),
-            LeafKey::X25519(raw) => (super::X25519, raw),
+        let (oid, curve, raw): (_, _, &[u8]) = match &key {
+            LeafKey::Ed25519(raw) => (super::ED25519, None, raw),
+            LeafKey::X25519(raw) => (super::X25519, None, raw),
+            LeafKey::P384(raw) => (super::EC_PUBLIC_KEY, Some(super::P384), raw),
         };
         let spki = SubjectPublicKeyInfoOwned {
             algorithm: AlgorithmIdentifierOwned {
                 oid: ObjectIdentifier::new_unwrap(oid),
-                parameters: None,
+                parameters: curve.map(|curve| {
+                    x509_cert::der::Any::encode_from(&ObjectIdentifier::new_unwrap(curve)).unwrap()
+                }),
             },
-            subject_public_key: BitString::from_bytes(&raw).unwrap(),
+            subject_public_key: BitString::from_bytes(raw).unwrap(),
         };
         let issuer = x509_cert::Certificate::from_der(&self.root)
             .unwrap()

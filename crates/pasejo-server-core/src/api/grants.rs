@@ -9,7 +9,8 @@
 //! through [`GrantStorage`].
 
 use pasejo_protocol::api::{DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode};
-use pasejo_protocol::encoding::{Fixed, sha256};
+use pasejo_protocol::encoding::sha256;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::{ApiError, ApiResult};
@@ -99,11 +100,13 @@ impl<S: AccountStorage> GrantStorage for S {
 ///
 /// # Errors
 ///
-/// Fails with `bad_request` for a body that does not parse, a key that is
-/// no Ed25519 point, or an empty, overlong or control-character label.
-pub fn device_request(body: &[u8]) -> ApiResult<(Fixed<32>, String)> {
+/// Fails with `bad_request` for a body that does not parse, a malformed
+/// composite key, or an empty, overlong or control-character label.
+pub fn device_request(body: &[u8]) -> ApiResult<(PublicKey, String)> {
     let request: DeviceAuthorizationRequest = serde_json::from_slice(body)?;
-    ed25519_dalek::VerifyingKey::from_bytes(&request.signing_key.0)
+    request
+        .signing_key
+        .check()
         .map_err(|_| ApiError::bad_request("invalid signing key"))?;
     let label = request.label.trim();
     if label.is_empty() || label.len() > MAX_LABEL_LEN || label.chars().any(char::is_control) {
@@ -123,7 +126,7 @@ pub async fn open_grant<S: GrantStorage>(
     storage: &S,
     user_code: &str,
     device_code: &str,
-    signing_key: &Fixed<32>,
+    signing_key: &PublicKey,
     label: &str,
     now: Millis,
 ) -> ApiResult<()> {
@@ -134,7 +137,7 @@ pub async fn open_grant<S: GrantStorage>(
         .insert_device_grant(NewDeviceGrant {
             code_hash: &sha256(device_code.as_bytes()),
             user_code,
-            signing_key: &signing_key.0,
+            signing_key,
             label,
             created: now,
             expires: now + GRANT_LIFETIME,
@@ -172,7 +175,7 @@ pub fn authorization(
 pub async fn redeem<S: GrantStorage>(
     storage: &S,
     device_code: &str,
-    signing_key: &[u8; 32],
+    signing_key: &PublicKey,
     now: Millis,
 ) -> ApiResult<Id> {
     let hash = sha256(device_code.as_bytes());

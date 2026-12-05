@@ -13,10 +13,8 @@
 use std::str::FromStr;
 
 use pasejo_protocol::checkpoint::{AuditEvent, CheckpointPayload};
-use pasejo_protocol::encoding::{Bytes, Fixed};
-use pasejo_protocol::envelope::{
-    Context, PublicKeys, Signature, Signer, try_sign, verify_signature,
-};
+use pasejo_protocol::encoding::Bytes;
+use pasejo_protocol::envelope::{Context, PublicKey, Signature, Signer, sign, verify_signature};
 use pasejo_protocol::tree::{InclusionProof, TreeHead, TreeHeadPayload, TreeLeaf, prove, root};
 use pasejo_protocol::{Hash, Id, Millis};
 
@@ -214,12 +212,11 @@ impl<S: Signer + ?Sized> Sealer<'_, S> {
             log_head: self.log_head,
             time: self.now,
         })?;
-        let signature = try_sign(Context::Checkpoint, &payload, self.key)?;
+        let signature = sign(Context::Checkpoint, &payload, self.key)?;
         Ok(NewCheckpoint {
             seq,
             payload,
-            signature: signature.ed25519,
-            ml_dsa_signature: signature.ml_dsa,
+            signature,
             time: self.now,
         })
     }
@@ -289,14 +286,10 @@ impl<S: Signer + ?Sized> TreeSealer<'_, S> {
             root: top,
             prev,
         })?;
-        // A tree head carries a classic signature by the Ed25519 half of the
-        // checkpoint key; clients verify it against that half alone.
-        let signature = self
-            .key
-            .sign_message(&Context::TreeHead.message(&payload))?;
+        let signature = sign(Context::TreeHead, &payload, self.key)?;
         Ok(Some(TreeHead {
             payload: Bytes(payload),
-            signature: Fixed(signature),
+            signature: Bytes(signature),
         }))
     }
 }
@@ -317,7 +310,7 @@ pub fn proof_for(leaves: &[TreeLeaf], chain: &str) -> Option<InclusionProof> {
 }
 
 /// Adds `signature` to a checkpoint's co-signatures after verifying it over
-/// `payload` with the device's keys, replacing an earlier one of the same
+/// `payload` with the device's key, replacing an earlier one of the same
 /// device.
 ///
 /// # Errors
@@ -327,9 +320,9 @@ pub fn add_cosignature(
     payload: &[u8],
     cosignatures: &mut Vec<Signature>,
     signature: Signature,
-    keys: &PublicKeys,
+    key: &PublicKey,
 ) -> ApiResult<()> {
-    verify_signature(Context::Checkpoint, payload, keys, &signature)?;
+    verify_signature(Context::Checkpoint, payload, key, &signature)?;
     cosignatures.retain(|existing| existing.device != signature.device);
     cosignatures.push(signature);
     Ok(())
@@ -392,17 +385,14 @@ pub async fn prune_chains<A: AuditStorage>(storage: &A, before: Millis) -> Stora
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
     use pasejo_protocol::checkpoint::{Checkpoint, verify_chain};
-    use pasejo_protocol::encoding::{Bytes, Fixed};
-    use pasejo_protocol::envelope::sign;
-    use rand_core::OsRng;
+    use pasejo_protocol::composite::CompositeKey;
 
     use super::*;
 
     const NOW: Millis = 1_800_000_000_000;
 
-    fn sealer(key: &SigningKey, every: u64) -> Sealer<'_, SigningKey> {
+    fn sealer(key: &CompositeKey, every: u64) -> Sealer<'_, CompositeKey> {
         Sealer {
             now: NOW,
             log_head: Some(Hash([7; 32])),
@@ -431,7 +421,7 @@ mod tests {
 
     #[test]
     fn account_checkpoints_name_their_chain() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let user = Id::random();
         let origin = Origin {
             user: Some(user),
@@ -466,8 +456,8 @@ mod tests {
 
     #[test]
     fn tree_heads_are_due_after_the_interval_when_a_chain_moved() {
-        let key = SigningKey::generate(&mut OsRng);
-        let public = key.verifying_key().to_bytes();
+        let key = CompositeKey::generate();
+        let public = key.public_key();
         let tree = leaves(&["server", "account:b", "0f"]);
         let at = |now| TreeSealer {
             now,
@@ -520,7 +510,7 @@ mod tests {
 
     #[test]
     fn sealed_events_extend_the_chain() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let sealer = sealer(&key, 100);
         let user = Id::random();
         let origin = Origin {
@@ -552,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_checkpoint_is_due_after_the_configured_number_of_events() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let sealer = sealer(&key, 2);
         let org = Id::random();
         let head = AuditHead {
@@ -566,12 +556,11 @@ mod tests {
         let checkpoint = sealed.checkpoint.unwrap();
         assert_eq!(checkpoint.seq, 2);
         let payload = Checkpoint {
-            server_ml_dsa: None,
             payload: Bytes(checkpoint.payload),
-            server_signature: Fixed(checkpoint.signature),
+            server_signature: Bytes(checkpoint.signature),
             cosignatures: Vec::new(),
         }
-        .verify_server(&key.verifying_key().to_bytes())
+        .verify_server(&key.public_key())
         .unwrap();
         assert_eq!(payload.org, Some(org));
         assert_eq!(payload.hash, sealed.event.hash);
@@ -592,7 +581,7 @@ mod tests {
 
     #[test]
     fn a_head_gets_a_checkpoint_only_when_events_follow_the_last_one() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let sealer = sealer(&key, 100);
         let head = AuditHead {
             seq: 4,
@@ -621,19 +610,17 @@ mod tests {
 
     #[test]
     fn cosignatures_verify_and_replace_the_devices_earlier_one() {
-        let key = SigningKey::generate(&mut OsRng);
-        let public = PublicKeys::classic(key.verifying_key().to_bytes());
+        let key = CompositeKey::generate();
+        let public = key.public_key();
         let device = Id::random();
         let payload = b"payload";
         let signature = Signature {
-            ml_dsa: None,
             device,
-            signature: Fixed(sign(Context::Checkpoint, payload, &key)),
+            signature: Bytes(sign(Context::Checkpoint, payload, &key).unwrap()),
         };
         let mut cosignatures = vec![Signature {
-            ml_dsa: None,
             device,
-            signature: Fixed([0; 64]),
+            signature: Bytes(vec![0; 64]),
         }];
         add_cosignature(payload, &mut cosignatures, signature.clone(), &public).unwrap();
         assert_eq!(cosignatures, vec![signature.clone()]);
@@ -642,7 +629,7 @@ mod tests {
 
     #[test]
     fn only_successful_break_glass_sign_ins_alert() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let sealer = sealer(&key, 100);
         let event = |event| {
             sealer

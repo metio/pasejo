@@ -7,9 +7,9 @@
 
 use pasejo_protocol::api::{
     DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, Me, PaperChallenge, ServerInfo,
-    SessionKeys, TokenRequest, TokenResponse, purpose,
+    TokenRequest, TokenResponse, purpose,
 };
-use pasejo_protocol::encoding::{Bytes, Fixed, b64, random, sha256};
+use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
 use zeroize::Zeroizing;
 
@@ -88,10 +88,9 @@ impl Client {
         Ok(Envelope::seal(
             Context::Token,
             &TokenClaim {
-                ml_dsa_key: self.device.signer.ml_dsa_key().map(Bytes),
                 purpose: purpose.to_owned(),
                 value,
-                signing_key: Fixed(self.device.signer.verifying_key()),
+                signing_key: self.device.signer.public_key(),
                 time: self.now(),
             },
             self.device.id,
@@ -110,7 +109,7 @@ impl Client {
             "POST",
             "/v1/auth/device",
             Some(&DeviceAuthorizationRequest {
-                signing_key: Fixed(self.device.signer.verifying_key()),
+                signing_key: self.device.signer.public_key(),
                 label: self.device.label.clone(),
             }),
         )
@@ -237,17 +236,6 @@ impl Client {
         };
         self.set_session(Some(session.clone()));
         session
-    }
-
-    /// Binds the ML-DSA half of the device's key to the current classic
-    /// session, so a device that just gained one keeps its session.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the device key has no ML-DSA half or the server refuses.
-    pub fn upgrade_session(&self) -> Result<()> {
-        let claim = self.claim(purpose::SESSION_KEYS, String::new())?;
-        self.call_empty_with_classic_proof("/v1/auth/session/keys", &SessionKeys { claim })
     }
 
     /// Ends the session on the server and forgets it.

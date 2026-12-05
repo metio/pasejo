@@ -8,16 +8,15 @@
 mod common;
 
 use common::{Client, Harness, Options, totp_now};
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::{
     AuditPage, BreakGlassLogin, BreakGlassToken, Checkpoints, EmergencyState, EmergencyWindow, Me,
     OrgList, ServerInfo, TokenRequest, TokenResponse, Users,
 };
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::Settings;
 use pasejo_server::audit::{self, SERVER_CHAIN};
 use pasejo_server::auth::break_glass::{self, Created};
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
@@ -27,7 +26,7 @@ async fn account(harness: &Harness) -> Created {
 
 async fn login(
     harness: &Harness,
-    key: &SigningKey,
+    key: &CompositeKey,
     username: &str,
     password: &str,
     totp: &str,
@@ -41,7 +40,7 @@ async fn login(
                     username: username.into(),
                     password: password.into(),
                     totp: totp.into(),
-                    signing_key: Fixed(key.verifying_key().to_bytes()),
+                    signing_key: key.public_key(),
                 })
                 .unwrap(),
             ),
@@ -50,7 +49,7 @@ async fn login(
 }
 
 async fn session(harness: &Harness, created: &Created) -> Client {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let token: BreakGlassToken = login(
         harness,
         &key,
@@ -96,10 +95,31 @@ async fn creation_prints_strong_credentials_once() {
 }
 
 #[tokio::test]
+async fn a_login_with_a_malformed_composite_key_is_refused() {
+    let harness = Harness::start().await;
+    let created = account(&harness).await;
+    for malformed in common::malformed_signing_keys() {
+        harness
+            .raw(
+                Method::POST,
+                "/v1/break-glass/login",
+                Some(serde_json::json!({
+                    "username": "admin",
+                    "password": created.password.as_str(),
+                    "totp": totp_now(&harness, &created.totp_secret, 0),
+                    "signing_key": malformed,
+                })),
+            )
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+    }
+}
+
+#[tokio::test]
 async fn a_login_needs_password_and_current_code() {
     let harness = Harness::start().await;
     let created = account(&harness).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let code = totp_now(&harness, &created.totp_secret, 0);
     login(&harness, &key, "admin", "wrong", &code)
         .await
@@ -140,7 +160,7 @@ async fn a_login_needs_password_and_current_code() {
 async fn five_failures_lock_the_account_for_fifteen_minutes() {
     let harness = Harness::start().await;
     let created = account(&harness).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     for _ in 0..5 {
         login(&harness, &key, "admin", "wrong", "000000")
             .await
@@ -172,7 +192,7 @@ async fn break_glass_is_off_unless_enabled() {
     let info: ServerInfo = harness.raw(Method::GET, "/v1/server", None).await.ok();
     assert!(!info.break_glass);
     let created = account(&harness).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     login(
         &harness,
         &key,
@@ -193,7 +213,7 @@ async fn logins_come_only_from_allowed_networks() {
     })
     .await;
     let created = account(&harness).await;
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     login(
         &harness,
         &key,
@@ -224,7 +244,7 @@ async fn a_disabled_account_cannot_log_in() {
             .await
             .is_err()
     );
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     login(
         &harness,
         &key,
@@ -327,9 +347,13 @@ async fn suspending_a_user_ends_their_sessions_and_sign_ins() {
         .await
         .expect(StatusCode::UNAUTHORIZED, "unauthorized");
     // A new sign-in is refused at the callback.
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let authorization: pasejo_protocol::api::DeviceAuthorization = harness
-        .raw(Method::POST, "/v1/auth/device", Some(serde_json::json!({"signing_key": pasejo_protocol::encoding::b64(key.verifying_key().as_bytes()), "label": "x"})))
+        .raw(
+            Method::POST,
+            "/v1/auth/device",
+            Some(serde_json::json!({"signing_key": key.public_key(), "label": "x"})),
+        )
         .await
         .ok();
     harness.idp.set_user("alice", "alice@example.com", "Alice");
@@ -386,8 +410,8 @@ async fn the_emergency_window_admits_existing_devices_without_sso() {
     let harness = Harness::start().await;
     let alice = harness.member("alice").await;
     harness.org(&alice, Settings::default()).await;
-    let stranger = SigningKey::generate(&mut OsRng);
-    let emergency = |key: &SigningKey| {
+    let stranger = CompositeKey::generate();
+    let emergency = |key: &CompositeKey| {
         let claim = harness.claim(key, "emergency", "");
         harness.raw(
             Method::POST,
@@ -529,14 +553,9 @@ async fn break_glass_reads_signed_checkpoints_of_the_server_chain() {
     let events = audit::events(&harness.state, SERVER_CHAIN, 0, 1000)
         .await
         .unwrap();
-    let keys = info
-        .checkpoint_endorsement
-        .as_ref()
-        .unwrap()
-        .verify(&info.checkpoint_key.0)
-        .unwrap();
+    let keys = info.checkpoint_key.clone();
     for entry in &listed.checkpoints {
-        let payload = entry.checkpoint.verify_server_keys(&keys).unwrap();
+        let payload = entry.checkpoint.verify_server(&keys).unwrap();
         assert_eq!(payload.org, None);
         assert_eq!(payload.log_head, None);
         assert_eq!(payload.seq, entry.seq);
@@ -567,13 +586,7 @@ async fn break_glass_reads_and_proves_the_operator_and_account_chains() {
     let created = account(&harness).await;
     let operator = session(&harness, &created).await;
     assert!(audit::sign_tree_due(&harness.state).await.unwrap());
-    let key = harness
-        .state
-        .keys
-        .checkpoint
-        .ed25519
-        .verifying_key()
-        .to_bytes();
+    let key = harness.state.keys.checkpoint.public_key();
     let anchor: pasejo_protocol::api::AuditAnchor = operator.get("/v1/audit/tree").await.ok();
     let head = anchor.head.unwrap();
     let proof = anchor.proof.unwrap();

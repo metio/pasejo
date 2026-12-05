@@ -5,8 +5,7 @@
 
 use pasejo_protocol::Millis;
 use pasejo_protocol::api::ServerInfo;
-use pasejo_protocol::checkpoint::KeyEndorsement;
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::envelope::PublicKey;
 
 use crate::policy::{OperatorTable, operator_settings};
 
@@ -14,10 +13,7 @@ use crate::policy::{OperatorTable, operator_settings};
 #[derive(Debug, Clone)]
 pub struct ServerFacts<'a> {
     /// The public key checkpoints are signed with.
-    pub checkpoint_key: Fixed<32>,
-    /// The ML-DSA-65 half of the checkpoint key, endorsed by the Ed25519
-    /// half, when the key is hybrid.
-    pub checkpoint_endorsement: Option<KeyEndorsement>,
+    pub checkpoint_key: PublicKey,
     pub oidc: bool,
     pub passkeys: bool,
     pub break_glass: bool,
@@ -31,7 +27,6 @@ pub fn server_info(facts: ServerFacts<'_>) -> ServerInfo {
     ServerInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         checkpoint_key: facts.checkpoint_key,
-        checkpoint_endorsement: facts.checkpoint_endorsement,
         oidc: facts.oidc,
         passkeys: facts.passkeys,
         break_glass: facts.break_glass,

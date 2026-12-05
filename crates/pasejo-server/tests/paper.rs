@@ -11,38 +11,36 @@ mod common;
 
 use common::passkeys::{self, Algorithm, Authenticator};
 use common::{Client, Harness, Member, Reply};
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Append, Appended, Enrollment, Enrollments, LogPage, PaperChallenge, TokenRequest, TokenResponse,
 };
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
 use pasejo_protocol::log::{Body, OrgLog, RoleChange, Settings, next_entry, seal_entry};
 use pasejo_protocol::policy::Protection;
 use pasejo_server::audit;
 use pasejo_server_core::storage::Directory;
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 /// A paper device's keys and record.
 struct Paper {
-    key: SigningKey,
+    key: CompositeKey,
     record: DeviceRecord,
 }
 
 /// Has `admin` add a paper device of their own to `org`.
 async fn add_paper(admin: &Member, org: Id) -> Paper {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let record = DeviceRecord {
         id: Id::random(),
         user: admin.user(),
         kind: DeviceKind::Age,
         recipient: age::x25519::Identity::generate().to_public().to_string(),
-        signing_key: Fixed(key.verifying_key().to_bytes()),
-        ml_dsa_key: None,
+        signing_key: key.public_key(),
         label: "paper".into(),
         protection: Some(Protection::Paper),
         attestation: None,
@@ -85,7 +83,7 @@ async fn answer(harness: &Harness, claim: Envelope) -> Reply {
         .await
 }
 
-async fn sign_in(harness: &Harness, key: &SigningKey) -> Reply {
+async fn sign_in(harness: &Harness, key: &CompositeKey) -> Reply {
     let challenge = challenge(harness).await;
     answer(harness, harness.claim(key, "paper", &challenge)).await
 }
@@ -299,10 +297,10 @@ async fn a_paper_device_cannot_bring_in_a_device_of_whoever_holds_it() {
     let (alice, bob, org, paper) = organization(&harness).await;
     let client = paper_client(&harness, &paper).await;
     // A device of alice's that never signed in.
-    let stranger = SigningKey::generate(&mut OsRng);
+    let stranger = CompositeKey::generate();
     let mut record = alice.record.clone();
     record.id = Id::random();
-    record.signing_key = Fixed(stranger.verifying_key().to_bytes());
+    record.signing_key = stranger.public_key();
     paper_append(
         &harness,
         &client,
@@ -385,14 +383,13 @@ async fn a_forged_signature_is_refused() {
     let (_, _, _, paper) = organization(&harness).await;
     let challenge = challenge(&harness).await;
     // A claim naming the paper device's key, signed by another key.
-    let forger = SigningKey::generate(&mut OsRng);
+    let forger = CompositeKey::generate();
     let claim = Envelope::seal(
         Context::Token,
         &TokenClaim {
             purpose: "paper".into(),
             value: challenge.clone(),
-            signing_key: Fixed(paper.key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: paper.key.public_key(),
             time: harness.now(),
         },
         Id::random(),
@@ -514,7 +511,7 @@ async fn paper_devices_come_only_from_an_admins_own_session() {
     let mut sheet = paper.record.clone();
     sheet.id = Id::random();
     sheet.user = bob.user();
-    sheet.signing_key = Fixed(SigningKey::generate(&mut OsRng).verifying_key().to_bytes());
+    sheet.signing_key = CompositeKey::generate().public_key();
     bob.append(org, Body::DeviceAdd { device: sheet })
         .await
         .expect(StatusCode::BAD_REQUEST, "rejected");
@@ -522,7 +519,7 @@ async fn paper_devices_come_only_from_an_admins_own_session() {
     let client = paper_client(&harness, &paper).await;
     let mut another = paper.record.clone();
     another.id = Id::random();
-    another.signing_key = Fixed(SigningKey::generate(&mut OsRng).verifying_key().to_bytes());
+    another.signing_key = CompositeKey::generate().public_key();
     paper_append(
         &harness,
         &client,

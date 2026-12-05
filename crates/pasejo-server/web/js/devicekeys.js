@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// The browser's device keys: an Ed25519 key that signs requests and log
-// entries, and the key names-only wrappings are sealed to. Private keys are
-// generated non-extractable, so script can use them but never read them,
-// and they are kept in IndexedDB as CryptoKey objects.
+// The browser's device keys: a composite ML-DSA-87 + ECDSA P-384 key that
+// signs requests and log entries, and the key names-only wrappings are
+// sealed to. Private WebCrypto keys are generated non-extractable, so
+// script can use them but never read them, and they are kept in IndexedDB
+// as CryptoKey objects.
 //
 // A new device's wrapping key is X-Wing (xwing.js): its X25519 half is a
 // non-extractable X25519 key, and its ML-KEM-768 half a 64-byte seed kept
@@ -13,16 +14,15 @@
 // device created before X-Wing holds a plain X25519 key (a 32-byte
 // `hpkePublic` and no `mlkemSeed`) and keeps working with v1 wrappings.
 //
-// The signing key is hybrid: the Ed25519 half is a non-extractable WebCrypto
-// key, and the ML-DSA-65 half a 32-byte seed sealed the same way, under its
-// own non-extractable AES-GCM key and a label of its own, so it exists in
-// the clear only while one signature is made. A device created before
-// hybrid signing gains the seed on its next load (`withMlDsaKey`) and
-// records it in each organization's log with `device.signing`.
+// The signing key's P-384 half is a non-extractable WebCrypto key, and its
+// ML-DSA-87 half a 32-byte seed sealed the same way, under its own
+// non-extractable AES-GCM key and a label of its own, so it exists in the
+// clear only while one signature is made.
 
 import { b64, concat, idBytes, random, randomId, utf8 } from "./encoding.js";
 import { fingerprint } from "./device.js";
-import { Context, seal, envelopeJson } from "./envelope.js";
+import { Context, seal, envelopeJson, publicKeyJson } from "./envelope.js";
+import * as composite from "./composite.js";
 import * as xwing from "./xwing.js";
 
 const subtle = () => globalThis.crypto.subtle;
@@ -64,43 +64,38 @@ export function unsealSeed(device) {
   return unsealUnder(SEED_LABEL, device.id, device.sealKey, device.mlkemSeed);
 }
 
-/** The ML-DSA seed of a hybrid device, unsealed. */
+/**
+ * Seals a 32-byte ML-DSA-87 seed for device `id` under a new
+ * non-extractable AES-GCM key. Returns the key and the sealed seed.
+ */
+export async function sealSigningSeed(id, seed) {
+  const { key, sealed } = await sealUnder(SIGNING_SEED_LABEL, id, seed);
+  return { mlDsaSealKey: key, mlDsaSeed: sealed };
+}
+
+/** The ML-DSA-87 seed of a device's signing key, unsealed. */
 export function unsealSigningSeed(device) {
   return unsealUnder(SIGNING_SEED_LABEL, device.id, device.mlDsaSealKey, device.mlDsaSeed);
 }
 
 /**
- * `device` with an ML-DSA-65 signing half from a fresh 32-byte seed, sealed
- * under a new non-extractable AES-GCM key; a device that has one is
- * returned as it is.
+ * The signing parts of device `id`: a fresh non-extractable P-384 key pair,
+ * and the 32-byte ML-DSA-87 `seed` sealed under a new non-extractable
+ * AES-GCM key. The seed is wiped.
  */
-export async function withMlDsaKey(device, seed = random(xwing.MLDSA_SEED_LEN)) {
-  if (device.mlDsaSeed) {
-    return device;
-  }
+export async function signingKeys(id, seed = random(xwing.MLDSA_SEED_LEN)) {
   try {
-    const mlDsaPublic = await xwing.mlDsaPublicKey(seed);
-    const { key, sealed } = await sealUnder(SIGNING_SEED_LABEL, device.id, seed);
-    return { ...device, mlDsaPublic, mlDsaSealKey: key, mlDsaSeed: sealed };
+    const ecdsa = await composite.generateEcdsaKey();
+    const signingPublic = await composite.publicKey(seed, await composite.ecdsaPublicKey(ecdsa));
+    return { ecdsaKey: ecdsa.privateKey, signingPublic, ...(await sealSigningSeed(id, seed)) };
   } finally {
     seed.fill(0);
   }
 }
 
-/** Whether the device signs hybrid. */
-export function hybridDevice(device) {
-  return device.mlDsaSeed !== undefined && device.mlDsaSeed !== null;
-}
-
-/**
- * The device's signer as envelope.js takes it: the Ed25519 CryptoKey of a
- * classic device, or the hybrid signer of one with an ML-DSA half.
- */
+/** The device's signer as envelope.js takes it. */
 export function signerOf(device) {
-  if (!hybridDevice(device)) {
-    return device.signingKey;
-  }
-  return { ed25519: device.signingKey, mlDsaSeed: () => unsealSigningSeed(device) };
+  return { ecdsaKey: device.ecdsaKey, mlDsaSeed: () => unsealSigningSeed(device) };
 }
 
 /**
@@ -130,32 +125,25 @@ export async function xwingKeys(id, x25519Key, x25519Public, seed) {
 
 export async function createDevice(label) {
   const id = randomId();
-  const signing = await subtle().generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
   const x25519 = await subtle().generateKey({ name: "X25519" }, false, ["deriveBits"]);
   const x25519Public = new Uint8Array(await subtle().exportKey("raw", x25519.publicKey));
-  return withMlDsaKey({
+  return {
     id,
     label,
-    signingKey: signing.privateKey,
-    signingPublic: new Uint8Array(await subtle().exportKey("raw", signing.publicKey)),
+    ...(await signingKeys(id)),
     ...(await xwingKeys(id, x25519.privateKey, x25519Public, random(xwing.MLKEM_SEED_LEN))),
-  });
+  };
 }
 
 /**
- * The device kept in `store` under `name`, created on first use. A classic
- * device gains its ML-DSA half here, and is stored with it before anything
- * reaches the server, so every later step uses the same key.
+ * The device kept in `store` under `name`, created on first use. A stored
+ * device without a composite signing key cannot sign for any server and is
+ * replaced.
  */
 export async function loadOrCreateDevice(store, label, name = "device") {
   const existing = await store.get(name);
-  if (existing) {
-    if (hybridDevice(existing)) {
-      return existing;
-    }
-    const upgraded = await withMlDsaKey(existing);
-    await store.put(name, upgraded);
-    return upgraded;
+  if (existing?.ecdsaKey && existing.mlDsaSeed) {
+    return existing;
   }
   const device = await createDevice(label);
   await store.put(name, device);
@@ -174,29 +162,18 @@ export function deviceRecord(device, user) {
     kind: "hpke",
     recipient: b64(device.hpkePublic),
     signingKey: device.signingPublic,
-    ...(device.mlDsaPublic ? { mlDsaKey: device.mlDsaPublic } : {}),
     label: device.label,
     protection: "browser",
   };
 }
 
 export function deviceFingerprint(device) {
-  return fingerprint("hpke", b64(device.hpkePublic), device.signingPublic, device.mlDsaPublic);
+  return fingerprint("hpke", b64(device.hpkePublic), device.signingPublic);
 }
 
-/**
- * A signed session claim for `purpose`. A hybrid device's claim names its
- * ML-DSA key and carries both halves, so the session takes only hybrid
- * request proofs.
- */
+/** A signed session claim for `purpose`, naming the device's signing key. */
 export async function claim(device, purpose, value, time) {
-  const payload = {
-    purpose,
-    value,
-    signing_key: b64(device.signingPublic),
-    ...(hybridDevice(device) ? { ml_dsa_key: b64(device.mlDsaPublic) } : {}),
-    time,
-  };
+  const payload = { purpose, value, signing_key: publicKeyJson(device.signingPublic), time };
   return envelopeJson(await seal(Context.Token, payload, device.id, signerOf(device)));
 }
 

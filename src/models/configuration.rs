@@ -224,12 +224,8 @@ pub struct ServerRegistration {
     pub recipient: String,
 
     /// The server's checkpoint key, pinned at the first sign-in
-    pub checkpoint_key: String,
-
-    /// The ML-DSA-65 half of the server's checkpoint key, pinned once the
-    /// pinned Ed25519 half endorsed it
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkpoint_ml_dsa_key: Option<String>,
+    pub checkpoint_key: Option<CheckpointPin>,
 
     /// A file holding a workload token, read again whenever the session
     /// has expired
@@ -251,6 +247,22 @@ pub struct ServerRegistration {
     pub attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
 }
 
+/// A pinned checkpoint key as the configuration holds it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CheckpointPin {
+    /// A composite ML-DSA-87 + ECDSA P-384 key.
+    Key(pasejo_protocol::envelope::PublicKey),
+    /// A pin in any other form, such as an Ed25519 key as base64 text. It
+    /// still parses, so `pasejo server logout --forget` can remove the
+    /// registration, and is refused wherever the key is used.
+    Unsupported(toml::Value),
+}
+
+// Equality only decides whether a pin changed; an unsupported pin holding
+// a NaN float is refused before it is compared.
+impl Eq for CheckpointPin {}
+
 /// Where a machine's workload token comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkloadTokenSource<'a> {
@@ -261,6 +273,22 @@ pub enum WorkloadTokenSource<'a> {
 }
 
 impl ServerRegistration {
+    /// The pinned checkpoint key, `None` before the first sign-in.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the pin is not a composite key: the device has to be
+    /// registered again.
+    pub fn pinned_checkpoint_key(&self) -> Result<Option<&pasejo_protocol::envelope::PublicKey>> {
+        match &self.checkpoint_key {
+            None => Ok(None),
+            Some(CheckpointPin::Key(key)) if key.check().is_ok() => Ok(Some(key)),
+            Some(_) => {
+                anyhow::bail!(i18n::error_remote_checkpoint_key_outdated(&self.url))
+            }
+        }
+    }
+
     /// Whether this device signs in as a machine, with a workload token.
     #[must_use]
     pub const fn is_machine(&self) -> bool {
@@ -293,40 +321,18 @@ pub struct OrgRegistration {
     pub id: String,
     pub name: String,
     pub genesis: String,
-
-    /// The entry from which the organization requires hybrid signatures,
-    /// as `<sequence number>:<hash>`. Its hash commits to every earlier
-    /// entry, so the classic signatures before it need no trust.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anchor: Option<String>,
 }
 
 impl OrgRegistration {
-    /// The registration of `log`'s organization, pinning its genesis and,
-    /// once it requires hybrid signatures, its anchor.
+    /// The registration of `log`'s organization, pinning its genesis.
     #[must_use]
     pub fn for_log(id: &str, name: &str, log: &pasejo_protocol::log::OrgLog) -> Self {
         Self {
             id: id.to_owned(),
             name: name.to_owned(),
             genesis: pasejo_protocol::encoding::b64(&log.genesis_hash().0),
-            anchor: anchor_text(log),
         }
     }
-
-    /// The pinned anchor, if any.
-    #[must_use]
-    pub fn anchor_pin(&self) -> Option<(u64, String)> {
-        let (seq, hash) = self.anchor.as_deref()?.split_once(':')?;
-        Some((seq.parse().ok()?, hash.to_owned()))
-    }
-}
-
-/// `log`'s anchor as [`OrgRegistration::anchor`] spells it.
-#[must_use]
-pub fn anchor_text(log: &pasejo_protocol::log::OrgLog) -> Option<String> {
-    log.anchor()
-        .map(|(seq, hash)| format!("{seq}:{}", pasejo_protocol::encoding::b64(&hash.0)))
 }
 
 /// A store on a server.

@@ -4,7 +4,7 @@
 //! The sqlx backend of [`AccountStorage`].
 
 use pasejo_protocol::api::UserSummary;
-use pasejo_protocol::encoding::{Fixed, b64};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::auth::{SessionKind, SessionRecord};
 use pasejo_server_core::error::is_unique_violation;
@@ -137,21 +137,20 @@ impl AccountStorage for Db {
     }
 
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
-        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked, ml_dsa_key) VALUES ($1, $2, $3, $4, $5, $6, 0, $7)"))
+        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)"))
             .bind(session.token_hash.to_vec())
             .bind(session.user.map(|user| user.to_string()))
-            .bind(session.signing_key.0.to_vec())
+            .bind(session.signing_key.bytes().to_vec())
             .bind(session.kind.label())
             .bind(to_i64(session.created))
             .bind(to_i64(session.expires))
-            .bind(session.ml_dsa_key.map(b64))
             .execute(self.pool())
             .await?;
         Ok(())
     }
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
-        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.ml_dsa_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
+        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
             .bind(token_hash.to_vec())
             .fetch_optional(self.pool())
             .await?
@@ -162,8 +161,7 @@ impl AccountStorage for Db {
         Ok(Some(SessionRecord {
             token_hash: token_hash.to_vec(),
             user: db::optional_id(&row, "user_id")?,
-            signing_key: Fixed(db::bytes32(&row, "signing_key")?),
-            ml_dsa_key: db::optional_b64(&row, "ml_dsa_key")?,
+            signing_key: db::public_key(&row, "signing_key")?,
             kind: SessionKind::parse(&kind)
                 .ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))?,
             expires: db::uint(&row, "expires")?,
@@ -172,15 +170,6 @@ impl AccountStorage for Db {
                 .try_get::<Option<i64>, _>("active")?
                 .map(|active| active == 1),
         }))
-    }
-
-    async fn set_session_ml_dsa_key(&self, token_hash: &[u8], key: &[u8]) -> StorageResult<()> {
-        sqlx::query(self.sql("UPDATE sessions SET ml_dsa_key = $1 WHERE token_hash = $2"))
-            .bind(b64(key))
-            .bind(token_hash.to_vec())
-            .execute(self.pool())
-            .await?;
-        Ok(())
     }
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()> {
@@ -201,11 +190,11 @@ impl AccountStorage for Db {
         .rows_affected())
     }
 
-    async fn revoke_sessions_of_key(&self, signing_key: &Fixed<32>) -> StorageResult<u64> {
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
         Ok(sqlx::query(
             self.sql("UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0"),
         )
-        .bind(signing_key.0.to_vec())
+        .bind(signing_key.bytes().to_vec())
         .execute(self.pool())
         .await?
         .rows_affected())
@@ -248,7 +237,7 @@ impl AccountStorage for Db {
         sqlx::query(self.sql("INSERT INTO device_grants (code_hash, user_code, signing_key, label, created, expires, user_id, status, last_poll) VALUES ($1, $2, $3, $4, $5, $6, NULL, 'pending', 0)"))
             .bind(grant.code_hash.to_vec())
             .bind(grant.user_code.to_owned())
-            .bind(grant.signing_key.to_vec())
+            .bind(grant.signing_key.bytes().to_vec())
             .bind(grant.label.to_owned())
             .bind(to_i64(grant.created))
             .bind(to_i64(grant.expires))
@@ -267,7 +256,7 @@ impl AccountStorage for Db {
         };
         let status: String = row.try_get("status")?;
         Ok(Some(DeviceGrant {
-            signing_key: db::bytes32(&row, "signing_key")?,
+            signing_key: db::public_key(&row, "signing_key")?,
             expires: db::uint(&row, "expires")?,
             user: db::optional_id(&row, "user_id")?,
             status: GrantStatus::parse(&status),
@@ -309,7 +298,7 @@ impl AccountStorage for Db {
             .map(|row| -> anyhow::Result<_> {
                 Ok(PendingGrant {
                     label: row.try_get("label")?,
-                    signing_key: db::bytes32(&row, "signing_key")?,
+                    signing_key: db::public_key(&row, "signing_key")?,
                 })
             })
             .transpose()?)

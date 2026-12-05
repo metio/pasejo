@@ -10,6 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, bail};
 use pasejo_protocol::Id;
+use pasejo_protocol::composite;
+use pasejo_protocol::envelope::PublicKey;
 use sqlx::any::{AnyPoolOptions, AnyRow};
 use sqlx::{AnyPool, Executor, Row};
 
@@ -43,6 +45,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/sqlite/0011_hybrid_signatures.sql"),
     ),
     (12, include_str!("../migrations/sqlite/0012_billing.sql")),
+    (
+        13,
+        include_str!("../migrations/sqlite/0013_composite_signatures.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -77,6 +83,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/postgres/0011_hybrid_signatures.sql"),
     ),
     (12, include_str!("../migrations/postgres/0012_billing.sql")),
+    (
+        13,
+        include_str!("../migrations/postgres/0013_composite_signatures.sql"),
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -319,6 +329,17 @@ pub fn optional_b64(row: &AnyRow, column: &str) -> anyhow::Result<Option<pasejo_
                 .with_context(|| format!("column {column} is not base64url"))
         })
         .transpose()
+}
+
+/// Reads a signing key column holding the composite public key's bytes.
+///
+/// # Errors
+///
+/// Fails when the column is missing or does not hold a valid key.
+pub fn public_key(row: &AnyRow, column: &str) -> anyhow::Result<PublicKey> {
+    let bytes: Vec<u8> = row.try_get(column)?;
+    PublicKey::from_parts(composite::ALGORITHM, &bytes)
+        .map_err(|_| anyhow::anyhow!("{column} is not a valid signing key"))
 }
 
 /// Reads a 32-byte column.

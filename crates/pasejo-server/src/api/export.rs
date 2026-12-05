@@ -7,6 +7,7 @@
 use axum::extract::{Path, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::Role;
 use pasejo_server_core::export;
 
@@ -37,8 +38,13 @@ pub async fn export(
         return Err(ApiError::forbidden("only admins export the organization"));
     }
     audit::record(&state, Some(&authed.ctx), Event::ok("org.export").org(org)).await?;
-    let archive =
-        export::export(&state.db, org, &state.keys.checkpoint.public(), state.now()).await?;
+    let archive = export::export(
+        &state.db,
+        org,
+        &state.keys.checkpoint.public_key(),
+        state.now(),
+    )
+    .await?;
     let bytes = export::seal(&archive, &state.keys.checkpoint)?;
     Ok((
         [

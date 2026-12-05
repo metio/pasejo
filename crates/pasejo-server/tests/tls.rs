@@ -15,12 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::Harness;
-use ed25519_dalek::SigningKey;
 use pasejo_client::transport::system_clock;
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_protocol::Id;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
-use rand_core::OsRng;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -55,7 +54,7 @@ fn certificate() -> Certificate {
 fn client(address: SocketAddr, root: &CertificateDer<'static>) -> Client {
     let device = DeviceIdentity {
         id: Id::random(),
-        signer: Arc::new(SigningKey::generate(&mut OsRng)),
+        signer: Arc::new(CompositeKey::generate()),
         kind: DeviceKind::Age,
         recipient: "age1unused".into(),
         label: "tls".into(),

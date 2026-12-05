@@ -22,7 +22,7 @@ use std::sync::Arc;
 use pasejo_protocol::api::{CreateOrg, ErrorCode, OrgSummary, ServerInfo};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
-use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::envelope::{Envelope, PublicKey, Signer as _};
 use pasejo_protocol::log::{Body, Entry, OrgLog};
 use pasejo_protocol::request::Digested;
 use pasejo_protocol::{Id, Millis};
@@ -113,10 +113,7 @@ pub struct UserRecord {
 pub struct Authenticated {
     pub token_hash: Bytes,
     pub user: Option<Id>,
-    pub signing_key: Fixed<32>,
-    /// The ML-DSA-65 half of a hybrid session's key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ml_dsa_key: Option<Bytes>,
+    pub signing_key: PublicKey,
     pub kind: String,
     pub expires: Millis,
     pub record: Option<UserRecord>,
@@ -127,8 +124,7 @@ impl Authenticated {
         Ok(Session {
             token_hash: self.token_hash.0.clone(),
             user: self.user,
-            signing_key: self.signing_key,
-            ml_dsa_key: self.ml_dsa_key.clone(),
+            signing_key: self.signing_key.clone(),
             kind: SessionKind::parse(&self.kind).ok_or_else(ApiError::internal)?,
             expires: self.expires,
         })
@@ -182,8 +178,7 @@ pub fn client_address(header: Option<&str>) -> IpAddr {
 #[must_use]
 pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
     server_info(ServerFacts {
-        checkpoint_key: Fixed(keys.checkpoint.ed25519.verifying_key().to_bytes()),
-        checkpoint_endorsement: Some(keys.endorsement.clone()),
+        checkpoint_key: keys.checkpoint.public_key(),
         oidc: false,
         passkeys: false,
         break_glass: false,
@@ -287,7 +282,6 @@ impl<C: Connection> AccountDatabase<C> {
             token_hash: Bytes(session.token_hash),
             user: session.user,
             signing_key: session.signing_key,
-            ml_dsa_key: session.ml_dsa_key,
             kind: session.kind.label().to_owned(),
             expires: session.expires,
             record,

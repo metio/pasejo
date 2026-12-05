@@ -7,6 +7,7 @@
 
 use anyhow::{Context as _, bail};
 use pasejo_protocol::encoding::b64;
+use pasejo_protocol::envelope::{PublicKey, Signer as _};
 use pasejo_protocol::{Hash, Id};
 use pasejo_server_core::export::{self, VerifiedArchive};
 use pasejo_server_core::storage::{ArchiveStorage, ImportOutcome, ImportPlan};
@@ -25,7 +26,7 @@ pub struct Imported {
     pub events: usize,
     /// This server's checkpoint key, which clients pin in place of the
     /// exporting server's.
-    pub checkpoint_key: [u8; 32],
+    pub checkpoint_key: PublicKey,
 }
 
 /// Verifies `bytes` as an archive signed by the server whose checkpoint key
@@ -43,7 +44,7 @@ pub struct Imported {
 pub async fn import(
     state: &AppState,
     bytes: &[u8],
-    source_key: &[u8; 32],
+    source_key: &PublicKey,
 ) -> anyhow::Result<Imported> {
     let VerifiedArchive {
         archive,
@@ -73,7 +74,7 @@ pub async fn import(
         None,
         Event::ok("org.import").org(org).detail(format!(
             "source key {}, archive {}",
-            b64(source_key),
+            b64(source_key.bytes()),
             b64(&digest.0)
         )),
     )
@@ -88,6 +89,6 @@ pub async fn import(
         genesis: log.genesis_hash(),
         stores: archive.stores.len(),
         events: archive.audit.len(),
-        checkpoint_key: state.keys.checkpoint.ed25519.verifying_key().to_bytes(),
+        checkpoint_key: state.keys.checkpoint.public_key(),
     })
 }

@@ -9,9 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pasejo_protocol::api::{ClientKind, ErrorBody, user_agent};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::{Bytes, Fixed};
 use pasejo_protocol::envelope::Signer;
-use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, try_prove};
+use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, prove};
 use pasejo_protocol::{Id, Millis};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,8 +59,7 @@ impl DeviceIdentity {
             user,
             kind: self.kind,
             recipient: self.recipient.clone(),
-            signing_key: Fixed(self.signer.verifying_key()),
-            ml_dsa_key: self.signer.ml_dsa_key().map(Bytes),
+            signing_key: self.signer.public_key(),
             label: self.label.clone(),
             protection: self.protection,
             attestation: self.attestation.clone(),
@@ -71,28 +69,7 @@ impl DeviceIdentity {
     /// The fingerprint approvers compare.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        pasejo_protocol::device::fingerprint(
-            self.kind,
-            &self.recipient,
-            &self.signer.verifying_key(),
-            self.signer.ml_dsa_key().as_deref(),
-        )
-    }
-}
-
-/// The Ed25519 half of a device key alone.
-struct ClassicHalf<'a>(&'a dyn Signer);
-
-impl Signer for ClassicHalf<'_> {
-    fn verifying_key(&self) -> [u8; 32] {
-        self.0.verifying_key()
-    }
-
-    fn sign_message(
-        &self,
-        message: &[u8],
-    ) -> std::result::Result<[u8; 64], pasejo_protocol::Error> {
-        self.0.sign_message(message)
+        pasejo_protocol::device::fingerprint(self.kind, &self.recipient, &self.signer.public_key())
     }
 }
 
@@ -315,7 +292,7 @@ impl Client {
         let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
         if let Some(signer) = signer {
             let session = self.session.as_ref().ok_or(Error::NoSession)?;
-            let proof = try_prove(
+            let proof = prove(
                 method,
                 path,
                 self.now(),
@@ -454,28 +431,6 @@ impl Client {
         }
     }
 
-    /// A `POST` whose proof carries only the Ed25519 half of the device key,
-    /// for a session that does not know the ML-DSA half yet.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the server refuses.
-    pub fn call_empty_with_classic_proof<B: Serialize>(&self, path: &str, body: &B) -> Result<()> {
-        let classic = ClassicHalf(&*self.device.signer);
-        let (status, bytes) = self.send_signed(
-            "POST",
-            path,
-            Some(Self::encode(body)?),
-            Some(&classic),
-            ANSWER_LIMIT,
-        )?;
-        if (200..300).contains(&status) {
-            Ok(())
-        } else {
-            Err(api_error(status, &bytes))
-        }
-    }
-
     /// An unauthenticated request.
     ///
     /// # Errors
@@ -521,8 +476,6 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
-    use rand_core::OsRng;
-
     use super::*;
 
     /// The request headers one call sends, read by a loopback server that
@@ -554,7 +507,7 @@ mod tests {
     fn client(base: &str) -> Client {
         let device = DeviceIdentity {
             id: Id::random(),
-            signer: Arc::new(ed25519_dalek::SigningKey::generate(&mut OsRng)),
+            signer: Arc::new(pasejo_protocol::composite::CompositeKey::generate()),
             kind: DeviceKind::Age,
             recipient: String::new(),
             label: "test".into(),

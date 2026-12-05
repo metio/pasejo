@@ -1,23 +1,20 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! A device's files in the local data directory: its signing key (the
-//! Ed25519 seed, and the ML-DSA-65 seed of a hybrid key), its session and
-//! the organization logs it verified, all mode `0600`.
+//! A device's files in the local data directory: its composite ML-DSA-87 +
+//! ECDSA P-384 signing key, its session and the organization logs it
+//! verified, all mode `0600`.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use ed25519_dalek::SigningKey;
 use pasejo_client::Session;
-use pasejo_protocol::encoding::{b64, unb64};
-use pasejo_protocol::envelope::{Envelope, HybridKey, Signer};
-use pasejo_protocol::hybrid::MlDsaKey;
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::envelope::{Envelope, Signer};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::{Id, Millis};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -59,10 +56,6 @@ impl DeviceFiles {
         self.dir.join("signing.key")
     }
 
-    fn ml_dsa_key_path(&self) -> PathBuf {
-        self.dir.join("signing-ml-dsa.key")
-    }
-
     fn session_path(&self) -> PathBuf {
         self.dir.join("session.json")
     }
@@ -71,86 +64,40 @@ impl DeviceFiles {
         self.dir.join("orgs").join(format!("{org}.json"))
     }
 
-    /// Generates and stores a new hybrid signing key.
+    /// Generates and stores a new signing key.
     ///
     /// # Errors
     ///
     /// Fails when the key cannot be written.
-    pub fn create_signing_key(&self) -> Result<HybridKey> {
-        let key = SigningKey::generate(&mut OsRng);
-        let text = Zeroizing::new(b64(key.as_bytes()));
-        atomic_write::write(&self.signing_key_path(), text.as_bytes())?;
-        Ok(HybridKey {
-            ed25519: key,
-            ml_dsa: self.create_ml_dsa_key()?,
-        })
-    }
-
-    /// Generates and stores the ML-DSA-65 half of the signing key, which
-    /// makes a classic device hybrid.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the key cannot be written.
-    pub fn create_ml_dsa_key(&self) -> Result<MlDsaKey> {
-        let key = MlDsaKey::generate();
-        let text = Zeroizing::new(b64(key.seed().as_slice()));
-        atomic_write::write(&self.ml_dsa_key_path(), text.as_bytes())?;
+    pub fn create_signing_key(&self) -> Result<CompositeKey> {
+        let key = CompositeKey::generate();
+        atomic_write::write(&self.signing_key_path(), key.to_text().as_bytes())?;
         Ok(key)
     }
 
-    /// The ML-DSA-65 half of the signing key, if the device has one.
+    /// The device's signer.
     ///
-    /// # Errors
-    ///
-    /// Fails when the key exists but is malformed.
-    pub fn ml_dsa_key(&self) -> Result<Option<MlDsaKey>> {
-        let path = self.ml_dsa_key_path();
-        if !path.exists() {
-            return Ok(None);
-        }
-        let display = path.display().to_string();
-        let text = Zeroizing::new(
-            fs::read_to_string(&path)
-                .with_context(|| i18n::error_remote_signing_key_unreadable(&display))?,
-        );
-        let bytes = Zeroizing::new(unb64(text.trim()).ok().unwrap_or_default());
-        let seed: &[u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!(i18n::error_remote_signing_key_unreadable(&display)))?;
-        Ok(Some(MlDsaKey::from_seed(seed)))
-    }
-
-    /// The device's signer: hybrid once it has an ML-DSA-65 half.
-    ///
-    /// # Errors
-    ///
-    /// Fails when a key is missing or malformed.
-    pub fn signer(&self) -> Result<Arc<dyn Signer>> {
-        let ed25519 = self.signing_key()?;
-        Ok(match self.ml_dsa_key()? {
-            Some(ml_dsa) => Arc::new(HybridKey { ed25519, ml_dsa }),
-            None => Arc::new(ed25519),
-        })
-    }
-
     /// # Errors
     ///
     /// Fails when the key is missing or malformed.
-    pub fn signing_key(&self) -> Result<SigningKey> {
+    pub fn signer(&self) -> Result<Arc<dyn Signer>> {
+        Ok(Arc::new(self.signing_key()?))
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the key is missing or unreadable, and when it is not a
+    /// composite key in the current text form: such a device has to be
+    /// registered again.
+    pub fn signing_key(&self) -> Result<CompositeKey> {
         let path = self.signing_key_path();
         let display = path.display().to_string();
         let text = Zeroizing::new(
             fs::read_to_string(&path)
                 .with_context(|| i18n::error_remote_signing_key_unreadable(&display))?,
         );
-        let bytes = Zeroizing::new(unb64(text.trim()).ok().unwrap_or_default());
-        let bytes: &[u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!(i18n::error_remote_signing_key_unreadable(&display)))?;
-        Ok(SigningKey::from_bytes(bytes))
+        CompositeKey::from_text(&text)
+            .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_signing_key_outdated(&display)))
     }
 
     /// The stored session, if one exists.
@@ -237,6 +184,8 @@ impl DeviceFiles {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::encoding::b64;
+
     use super::*;
 
     fn files() -> (assert_fs::TempDir, DeviceFiles) {
@@ -252,13 +201,12 @@ mod tests {
         assert!(files.signing_key().is_err());
         let key = files.create_signing_key().unwrap();
         assert_eq!(
-            files.signing_key().unwrap().to_bytes(),
-            key.ed25519.to_bytes()
+            files.signing_key().unwrap().encoded_public_key(),
+            key.encoded_public_key()
         );
-        assert_eq!(
-            files.signer().unwrap().ml_dsa_key(),
-            Some(key.ml_dsa.public_key())
-        );
+        assert_eq!(files.signer().unwrap().public_key(), key.public_key());
+        let text = fs::read_to_string(files.signing_key_path()).unwrap();
+        assert!(text.starts_with("v1:mldsa87-p384:"), "{text}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -275,11 +223,30 @@ mod tests {
         i18n::init_for_tests();
         let (_temp, files) = files();
         fs::create_dir_all(&files.dir).unwrap();
-        for text in ["", "not base64!", &b64(&[1; 31])] {
-            fs::write(files.signing_key_path(), text).unwrap();
+        let body = b64(&[1; 80]);
+        for text in [
+            String::new(),
+            "not base64!".into(),
+            // An Ed25519 seed as earlier key files hold it.
+            b64(&[1; 32]),
+            format!("v2:mldsa87-p384:{body}"),
+            format!("v1:mldsa65-ed25519:{body}"),
+            format!("v1:mldsa87-p384:{}", b64(&[1; 79])),
+            format!("v1:mldsa87-p384:{}", b64(&[0; 80])),
+        ] {
+            fs::write(files.signing_key_path(), &text).unwrap();
             let error = files.signing_key().unwrap_err().to_string();
-            assert!(error.contains("signing.key"), "{error}");
+            assert!(error.contains("signing.key"), "{text}: {error}");
+            assert!(error.contains("logout --forget"), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_signing_key_names_its_file() {
+        i18n::init_for_tests();
+        let (_temp, files) = files();
+        let error = files.signing_key().unwrap_err().to_string();
+        assert!(error.contains("signing.key"), "{error}");
     }
 
     #[test]

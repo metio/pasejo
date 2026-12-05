@@ -14,11 +14,9 @@ use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{
-    DeviceAuthorization, ErrorCode, SessionKeys, TokenRequest, TokenResponse, purpose,
-};
+use pasejo_protocol::api::{DeviceAuthorization, ErrorCode, TokenRequest, TokenResponse, purpose};
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
-use pasejo_protocol::envelope::PublicKeys;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_server_core::api::grants;
 use pasejo_server_core::api::logins;
 pub use pasejo_server_core::flows::key_fingerprint;
@@ -104,12 +102,12 @@ pub async fn token(
     let request: TokenRequest = parse(&body)?;
     let now = state.now();
     let claim = check_claim(&request.claim, purpose::DEVICE, now)?;
-    let user = grants::redeem(&state.db, &claim.value, &claim.signing_key.0, now).await?;
+    let user = grants::redeem(&state.db, &claim.value, &claim.signing_key, now).await?;
     crate::policy::require_sign_in_network(&state, user, ctx.ip).await?;
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Person,
         PERSON_LIFETIME,
         None,
@@ -606,7 +604,7 @@ pub async fn web(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Person,
         PERSON_LIFETIME,
         None,
@@ -643,7 +641,7 @@ pub async fn app(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Person,
         PERSON_LIFETIME,
         None,
@@ -730,7 +728,7 @@ pub async fn workload(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Machine,
         PERSON_LIFETIME,
         None,
@@ -779,7 +777,7 @@ pub async fn emergency(
         .await?;
         return Err(ApiError::forbidden("no emergency window is open"));
     };
-    let user = device_user(&state, &claim.keys())
+    let user = device_user(&state, &claim.signing_key)
         .await?
         .ok_or_else(|| ApiError::unauthorized("no active device has this key"))?;
     if !users::summary(&state, user)
@@ -792,7 +790,7 @@ pub async fn emergency(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Emergency,
         EMERGENCY_LIFETIME,
         Some(until),
@@ -807,41 +805,19 @@ pub async fn emergency(
     }))
 }
 
-/// The user owning an active device with `keys` in some organization. A
+/// The user owning an active device with `key` in some organization. A
 /// paper device signs in only through its own challenge, so its key names
 /// nobody here.
-async fn device_user(state: &AppState, keys: &PublicKeys) -> ApiResult<Option<Id>> {
+async fn device_user(state: &AppState, key: &PublicKey) -> ApiResult<Option<Id>> {
     for org in state.db.orgs().await? {
         let log = state.logs.get(&state.db, org.id).await?;
         if let Some(device) = log.state().devices.values().find(|device| {
-            device.active && device.record.keys() == *keys && !device.record.is_paper()
+            device.active && device.record.signing_key == *key && !device.record.is_paper()
         }) {
             return Ok(Some(device.record.user));
         }
     }
     Ok(None)
-}
-
-/// `POST /v1/auth/session/keys`: a classic session takes on the ML-DSA-65
-/// half of its device's key, proven by a hybrid claim of the same Ed25519
-/// key. A session that already has one keeps it.
-pub async fn session_keys(State(state): State<AppState>, authed: Authed) -> ApiResult<StatusCode> {
-    let request: SessionKeys = authed.json()?;
-    let claim = check_claim(&request.claim, purpose::SESSION_KEYS, state.now())?;
-    let Some(key) = &claim.ml_dsa_key else {
-        return Err(ApiError::bad_request("the claim names no ML-DSA key"));
-    };
-    if claim.signing_key != authed.session.signing_key || authed.session.ml_dsa_key.is_some() {
-        return Err(ApiError::forbidden(
-            "the claim must extend this classic session's key",
-        ));
-    }
-    state
-        .db
-        .set_session_ml_dsa_key(&authed.session.token_hash, &key.0)
-        .await?;
-    audit::record(&state, Some(&authed.ctx), Event::ok("auth.session-keys")).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/auth/logout`

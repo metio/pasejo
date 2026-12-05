@@ -29,11 +29,11 @@ age-core = { version = "0.13.0" }
 base64 = { version = "0.22.1" }
 bech32 = { version = "0.12.0" }
 chacha20poly1305 = { version = "0.10.1" }
-ed25519-dalek = { version = "2.2.0" }
 hkdf = { version = "0.12.4" }
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "nistp", "x25519"] }
 ml-kem = { version = "0.3.4", features = ["zeroize"] }
 otp-std = { version = "0.2.3", features = ["sha2", "unsafe-length"] }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "std"] }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-match = { path = "../pasejo-match" }
 pasejo-protocol = { path = "../pasejo-protocol" }

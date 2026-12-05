@@ -3,8 +3,9 @@
 
 // Device records, their fingerprints and the text rules the log applies.
 
-import { EncodingError, concat, hex, isId, sha256, unb64, unb64Fixed, utf8 } from "./encoding.js";
-import { MLDSA_PUBLIC_LEN } from "./xwing.js";
+import { EncodingError, concat, hex, isId, sha256, unb64, utf8 } from "./encoding.js";
+import { ALGORITHM } from "./composite.js";
+import { parsePublicKey } from "./envelope.js";
 
 export const MAX_LABEL_LEN = 200;
 export const MAX_RECIPIENT_LEN = 2048;
@@ -96,23 +97,11 @@ export function validRecord(record) {
   );
 }
 
-/** Parses a device record from its JSON form. */
-function optionalMlDsaKey(value) {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  const key = unb64(value);
-  if (key.length !== MLDSA_PUBLIC_LEN) {
-    throw new EncodingError("ML-DSA-65 public key");
-  }
-  return key;
-}
-
-/** The keys a device's signatures verify under: hybrid with an ML-DSA half. */
-export function recordKeys(record) {
-  return { ed25519: record.signingKey, mlDsa: record.mlDsaKey };
-}
-
+/**
+ * Parses a device record from its JSON form. The signing key is the
+ * composite key's bytes; whether they form a valid key is the log's check
+ * (`checkPublicKey`), as the Rust implementation validates records there.
+ */
 export function parseRecord(value) {
   if (typeof value !== "object" || value === null) {
     throw new EncodingError("device record");
@@ -129,8 +118,7 @@ export function parseRecord(value) {
     user,
     kind,
     recipient,
-    signingKey: unb64Fixed(signingKey, 32, "signing key"),
-    mlDsaKey: optionalMlDsaKey(value.ml_dsa_key),
+    signingKey: parsePublicKey(signingKey, "signing key"),
     label,
     protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
     attestation: parseAttestation(value.attestation),
@@ -165,17 +153,17 @@ function groups(hash) {
 }
 
 /**
- * The fingerprint people compare before approving a device; a hybrid
- * device's ML-DSA key follows a zero byte.
+ * The fingerprint people compare before approving a device: SHA-256 over
+ * kind, recipient, the signing key's algorithm and its bytes, separated by
+ * zero bytes.
  */
-export async function fingerprint(kind, recipient, signingKey, mlDsaKey) {
+export async function fingerprint(kind, recipient, signingKey) {
   const zero = new Uint8Array([0]);
-  const hybrid = mlDsaKey === undefined ? [] : [zero, mlDsaKey];
-  return groups(await sha256(concat(utf8(kind), zero, utf8(recipient), zero, signingKey, ...hybrid)));
+  return groups(await sha256(concat(utf8(kind), zero, utf8(recipient), zero, utf8(ALGORITHM), zero, signingKey)));
 }
 
 export function recordFingerprint(record) {
-  return fingerprint(record.kind, record.recipient, record.signingKey, record.mlDsaKey);
+  return fingerprint(record.kind, record.recipient, record.signingKey);
 }
 
 /** The fingerprint of an organization: its genesis hash, grouped. */

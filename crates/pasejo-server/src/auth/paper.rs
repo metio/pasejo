@@ -20,7 +20,7 @@ use axum::extract::State;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{PaperChallenge, TokenRequest, TokenResponse, purpose};
 use pasejo_protocol::device::DeviceRecord;
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_server_core::auth::PAPER_LIFETIME;
 use pasejo_server_core::paper::{CHALLENGE_LIFETIME, issue_challenge, open_challenge};
 use pasejo_server_core::storage::{AccountStorage, Directory};
@@ -43,7 +43,7 @@ pub async fn challenge(
 }
 
 /// The organization and record of the active paper device with `key`.
-async fn paper_device(state: &AppState, key: &Fixed<32>) -> ApiResult<Option<(Id, DeviceRecord)>> {
+async fn paper_device(state: &AppState, key: &PublicKey) -> ApiResult<Option<(Id, DeviceRecord)>> {
     for org in state.db.orgs().await? {
         let log = state.logs.get(&state.db, org.id).await?;
         if let Some(device) = log
@@ -122,7 +122,7 @@ pub async fn sign_in(
     let (token, expires) = create_session(
         &state,
         Some(user),
-        &claim.keys(),
+        &claim.signing_key,
         SessionKind::Paper,
         PAPER_LIFETIME,
         None,

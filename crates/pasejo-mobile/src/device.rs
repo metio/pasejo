@@ -26,9 +26,9 @@ use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
 use pasejo_protocol::device::DeviceKind;
-use pasejo_protocol::encoding::{Bytes, Hash, b64};
-use pasejo_protocol::envelope::{Envelope, Signer};
-use pasejo_protocol::log::{Body, OrgLog, PolicySetting, Settings, StoreRole, StoreState};
+use pasejo_protocol::encoding::{Hash, b64};
+use pasejo_protocol::envelope::{Envelope, PublicKey, Signer};
+use pasejo_protocol::log::{OrgLog, PolicySetting, Settings, StoreRole, StoreState};
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
@@ -40,12 +40,14 @@ use crate::authenticator::{self, covers};
 use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
-use crate::keys::{DecryptionIdentity, DeviceSigner, Shared, SignerAdapter};
+use crate::keys::{DecryptionIdentity, DeviceSigner, Shared};
 use crate::offline::{self, Record};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
 
-const STATE_VERSION: u32 = 1;
+/// The state's format. Version 1 states hold Ed25519 signing keys, which
+/// this release does not restore.
+const STATE_VERSION: u32 = 2;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a relying party that names no timeout accepts a registration,
 /// in milliseconds.
@@ -58,6 +60,8 @@ const WRITE_ATTEMPTS: usize = 3;
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ServerInfo {
     pub version: String,
+    /// The server's composite checkpoint key, as unpadded base64url of its
+    /// bytes.
     pub checkpoint_key: String,
     /// Whether the server signs people in at an identity provider.
     pub oidc: bool,
@@ -165,12 +169,7 @@ struct State {
     server: String,
     device: Id,
     label: String,
-    signing_key: String,
-    /// The ML-DSA-65 half of the signing key, once the session knows it: a
-    /// session claimed or bound since then takes only hybrid proofs. A
-    /// state without one belongs to a device that signed classic so far.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ml_dsa_key: Option<String>,
+    signing_key: PublicKey,
     recipient: String,
     checkpoint_key: Option<String>,
     org: Option<Id>,
@@ -515,7 +514,7 @@ impl Inner {
             .state()
             .devices_of(user)
             .find(|device| {
-                b64(&device.signing_key.0) == self.state.signing_key
+                device.signing_key == self.state.signing_key
                     && device.recipient == self.state.recipient
             })
             .map(|device| device.id)
@@ -527,17 +526,13 @@ impl Inner {
         true
     }
 
-    /// Keeps a session the signer just claimed, which knows the signer's
-    /// ML-DSA half when it has one.
+    /// Keeps a session the signer just claimed.
     fn remember_session(&mut self, session: &Session) {
         self.state.session = Some(StoredSession {
             token: session.token.to_string(),
             expires: session.expires,
             user: session.user,
         });
-        if let Some(key) = self.client.device.signer.ml_dsa_key() {
-            self.state.ml_dsa_key = Some(b64(&key));
-        }
     }
 
     fn forget(&mut self) {
@@ -1057,20 +1052,18 @@ impl Device {
     pub fn create(
         server_url: String,
         label: String,
-        signer: Arc<dyn DeviceSigner>,
+        signer: Arc<DeviceSigner>,
         identity: Arc<DecryptionIdentity>,
         trust_anchors: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>, MobileError> {
         let server = check_server_url(&server_url)?;
-        let signer = SignerAdapter::new(signer)?;
         signer.probe()?;
         let state = State {
             version: STATE_VERSION,
             server,
             device: Id::random(),
             label,
-            signing_key: b64(&signer.verifying_key()),
-            ml_dsa_key: signer.ml_dsa_key().map(|key| b64(&key)),
+            signing_key: Signer::public_key(&*signer),
             recipient: identity.recipient(),
             checkpoint_key: None,
             org: None,
@@ -1088,7 +1081,7 @@ impl Device {
         };
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
-                client: client_for(&state, Arc::new(signer), &trust_anchors),
+                client: client_for(&state, signer, &trust_anchors),
                 state,
                 log: None,
                 stores: BTreeMap::new(),
@@ -1105,14 +1098,13 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Fails for malformed state and for a signer whose public key is not
-    /// the device's. A signer with an ML-DSA half is accepted for a device
-    /// that signed classic so far; [`Device::upgrade_signing`] then records
-    /// that half.
+    /// Fails for malformed state, for state of another format version
+    /// (such as one holding an Ed25519 signing key) and for a signer whose
+    /// public key is not the device's.
     #[uniffi::constructor]
     pub fn restore(
         state: String,
-        signer: Arc<dyn DeviceSigner>,
+        signer: Arc<DeviceSigner>,
         trust_anchors: Vec<Vec<u8>>,
     ) -> Result<Arc<Self>, MobileError> {
         let state: State = serde_json::from_str(&state)
@@ -1121,16 +1113,12 @@ impl Device {
             return Err(MobileError::invalid(InvalidReason::UnsupportedState));
         }
         check_server_url(&state.server)?;
-        let signer = SignerAdapter::new(signer)?;
-        let ml_dsa = signer.ml_dsa_key().map(|key| b64(&key));
-        if b64(&signer.verifying_key()) != state.signing_key
-            || state.ml_dsa_key.is_some() && state.ml_dsa_key != ml_dsa
-        {
+        if Signer::public_key(&*signer) != state.signing_key {
             return Err(MobileError::key("the signing key is not this device's"));
         }
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
-                client: client_for(&state, Arc::new(signer), &trust_anchors),
+                client: client_for(&state, signer, &trust_anchors),
                 state,
                 log: None,
                 stores: BTreeMap::new(),
@@ -1173,8 +1161,8 @@ impl Device {
     }
 
     /// Fetches the server's description and pins its checkpoint key on
-    /// first use, or to `checkpoint_key` when managed configuration
-    /// supplies one.
+    /// first use, or to `checkpoint_key` (unpadded base64url of the
+    /// composite key's bytes) when managed configuration supplies one.
     ///
     /// # Errors
     ///
@@ -1183,7 +1171,7 @@ impl Device {
     pub fn connect(&self, checkpoint_key: Option<String>) -> Result<ServerInfo, MobileError> {
         let mut inner = self.lock_inner();
         let info = inner.client.server_info()?;
-        let offered = b64(&info.checkpoint_key.0);
+        let offered = b64(info.checkpoint_key.bytes());
         let pinned = inner
             .state
             .checkpoint_key
@@ -1668,93 +1656,6 @@ impl Device {
         inner.state.recipient = recipient;
         inner.state.offline.clear();
         inner.stores.clear();
-        Ok(())
-    }
-
-    /// Whether [`Device::upgrade_signing`] has work left: the signer has an
-    /// ML-DSA half that the session or the cached membership log does not
-    /// know yet, and the organization still admits classic signers.
-    #[must_use]
-    pub fn signing_upgrade_pending(&self) -> bool {
-        let inner = self.lock_inner();
-        let Some(key) = inner.client.device.signer.ml_dsa_key() else {
-            return false;
-        };
-        if inner.state.ml_dsa_key.is_none() {
-            return true;
-        }
-        let log = inner
-            .log
-            .clone()
-            .or_else(|| OrgLog::replay(inner.state.log.clone()).ok());
-        log.is_some_and(|log| {
-            log.state().hybrid_since.is_none()
-                && log
-                    .state()
-                    .active_device(inner.state.device)
-                    .is_some_and(|record| record.ml_dsa_key.as_ref().map(|k| &k.0) != Some(&key))
-        })
-    }
-
-    /// Moves a phone enrolled with a classic signing key to the hybrid
-    /// signer the app now passes (Ed25519 plus ML-DSA-65, see
-    /// [`crate::hybrid_signer`]): the session takes the ML-DSA key on
-    /// through a claim sent with a classic proof, and the organization
-    /// records it with a `device.signing` entry the hybrid key signs as
-    /// proof of possession. A device that is not active yet records it
-    /// once approved, by calling this again; a repeated call does nothing.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a classic signer, when the server refuses, and when the
-    /// organization requires hybrid signatures already, because a classic
-    /// device can no longer sign there and has to enroll anew.
-    pub fn upgrade_signing(&self) -> Result<(), MobileError> {
-        let mut inner = self.lock_inner();
-        let key = inner
-            .client
-            .device
-            .signer
-            .ml_dsa_key()
-            .ok_or_else(|| MobileError::key("the signer has no ML-DSA half"))?;
-        // A session claimed with the hybrid key, or bound to it before,
-        // takes only hybrid proofs, so the classic proof of the binding is
-        // sent only while the state names no ML-DSA key.
-        if inner.state.ml_dsa_key.is_none() {
-            if inner.state.session.is_some() {
-                let bound = match inner.client.upgrade_session() {
-                    Err(error) if error.is(ErrorCode::Forbidden) => Ok(()),
-                    other => other,
-                };
-                inner.checked(bound)?;
-            }
-            inner.state.ml_dsa_key = Some(b64(&key));
-        }
-        if inner.state.org.is_some() {
-            let device = inner.state.device;
-            let mut log = inner.fetch_log()?.clone();
-            let classic = log
-                .state()
-                .active_device(device)
-                .is_some_and(|record| record.ml_dsa_key.is_none());
-            if classic {
-                if log.state().hybrid_since.is_some() {
-                    return Err(MobileError::key(
-                        "the organization requires hybrid signatures; enroll this device anew",
-                    ));
-                }
-                let appended = inner.client.append_fresh(
-                    &mut log,
-                    Body::DeviceSigning {
-                        device,
-                        ml_dsa_key: Bytes(key),
-                    },
-                );
-                inner.checked(appended)?;
-                inner.state.log = log.entries().to_vec();
-                inner.log = Some(log);
-            }
-        }
         Ok(())
     }
 
@@ -2355,29 +2256,43 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::keys::{generate_secret, software_signer};
+    use crate::keys::{generate_ecdsa_scalar, generate_secret, software_ecdsa_signer};
     use crate::xwing::software_xwing;
 
     fn identity() -> Arc<DecryptionIdentity> {
         DecryptionIdentity::post_quantum(software_xwing(generate_secret()).unwrap()).unwrap()
     }
 
-    fn device(url: &str) -> Result<Arc<Device>, MobileError> {
-        Device::create(
-            url.into(),
-            "phone".into(),
-            software_signer(generate_secret()).unwrap(),
-            identity(),
-            vec![],
+    /// A software signer over a fresh P-384 scalar and ML-DSA seed, and the
+    /// two secrets.
+    fn signer_with_secrets() -> (Arc<DeviceSigner>, Vec<u8>, Vec<u8>) {
+        let (scalar, seed) = (generate_ecdsa_scalar(), generate_secret());
+        let signer = software_signer(&scalar, &seed);
+        (signer, scalar, seed)
+    }
+
+    fn software_signer(scalar: &[u8], seed: &[u8]) -> Arc<DeviceSigner> {
+        DeviceSigner::new(
+            software_ecdsa_signer(scalar.to_vec()).unwrap(),
+            seed.to_vec(),
         )
+        .unwrap()
+    }
+
+    fn signer() -> Arc<DeviceSigner> {
+        signer_with_secrets().0
+    }
+
+    fn device(url: &str) -> Result<Arc<Device>, MobileError> {
+        Device::create(url.into(), "phone".into(), signer(), identity(), vec![])
     }
 
     #[test]
     fn server_info_reports_passkeys_and_defaults_them_to_off() {
-        let key = b64(&[7; 32]);
+        let key = b64(&[7; 2689]);
         let parse = |passkeys: &str| {
             let json = format!(
-                r#"{{"version":"1","checkpoint_key":"{key}","oidc":false,{passkeys}"break_glass":false,"emergency_until":null}}"#
+                r#"{{"version":"1","checkpoint_key":{{"algorithm":"mldsa87-p384","key":"{key}"}},"oidc":false,{passkeys}"break_glass":false,"emergency_until":null}}"#
             );
             ServerInfo::new(serde_json::from_str(&json).unwrap(), key.clone())
         };
@@ -2411,18 +2326,18 @@ mod tests {
 
     #[test]
     fn the_state_round_trips_with_the_same_signer() {
-        let seed = generate_secret();
+        let (signer, scalar, seed) = signer_with_secrets();
         let created = Device::create(
             "https://pasejo.example.com".into(),
             "phone".into(),
-            software_signer(seed.clone()).unwrap(),
+            signer,
             identity(),
             vec![],
         )
         .unwrap();
         let state = created.state();
         let restored =
-            Device::restore(state.clone(), software_signer(seed).unwrap(), vec![]).unwrap();
+            Device::restore(state.clone(), software_signer(&scalar, &seed), vec![]).unwrap();
         assert_eq!(restored.device_id(), created.device_id());
         assert_eq!(restored.fingerprint(), created.fingerprint());
         assert_eq!(restored.state(), state);
@@ -2432,20 +2347,51 @@ mod tests {
 
     #[test]
     fn a_state_restored_with_another_signer_is_refused() {
-        let created = device("https://pasejo.example.com").unwrap();
-        let error = Device::restore(
-            created.state(),
-            software_signer(generate_secret()).unwrap(),
+        let (signer, scalar, seed) = signer_with_secrets();
+        let created = Device::create(
+            "https://pasejo.example.com".into(),
+            "phone".into(),
+            signer,
+            identity(),
             vec![],
         )
-        .err()
         .unwrap();
-        assert!(matches!(error, MobileError::Key { .. }), "{error}");
+        // Either half alone differing makes it another key.
+        for other in [
+            software_signer(&generate_ecdsa_scalar(), &seed),
+            software_signer(&scalar, &generate_secret()),
+        ] {
+            let error = Device::restore(created.state(), other, vec![])
+                .err()
+                .unwrap();
+            assert!(matches!(error, MobileError::Key { .. }), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_state_of_another_version_is_refused() {
+        let (signer, scalar, seed) = signer_with_secrets();
+        let created = Device::create(
+            "https://pasejo.example.com".into(),
+            "phone".into(),
+            signer,
+            identity(),
+            vec![],
+        )
+        .unwrap();
+        let older = created
+            .state()
+            .replacen("\"version\":2", "\"version\":1", 1);
+        assert_ne!(older, created.state());
+        assert_eq!(
+            Device::restore(older, software_signer(&scalar, &seed), vec![]).err(),
+            Some(MobileError::invalid(InvalidReason::UnsupportedState))
+        );
     }
 
     #[test]
     fn malformed_or_tampered_state_is_refused() {
-        let signer = software_signer(generate_secret()).unwrap();
+        let signer = signer();
         assert!(Device::restore("{}".into(), Arc::clone(&signer), vec![]).is_err());
         let created = device("https://pasejo.example.com").unwrap();
         let downgraded = created
@@ -2456,16 +2402,20 @@ mod tests {
 
     #[test]
     fn the_state_holds_no_private_key() {
-        let seed = generate_secret();
+        let (signer, scalar, seed) = signer_with_secrets();
         let created = Device::create(
             "https://pasejo.example.com".into(),
             "phone".into(),
-            software_signer(seed.clone()).unwrap(),
+            signer,
             identity(),
             vec![],
         )
         .unwrap();
-        assert!(!created.state().contains(&b64(&seed)));
+        let state = created.state();
+        for secret in [&scalar, &seed] {
+            assert!(!state.contains(&b64(secret)));
+            assert!(!state.contains(&STANDARD.encode(secret)));
+        }
     }
 
     #[test]

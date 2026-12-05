@@ -7,14 +7,13 @@
 // so the views stay independent of the transport.
 
 import { ApiError } from "./api.js";
-import { b64, randomId, sha256, unb64Fixed } from "./encoding.js";
-import { addSignature, Context, envelopeJson, parseEnvelope, seal } from "./envelope.js";
-import { claim, deviceRecord, enrollmentRequest, hybridDevice, recipientOf, signerOf } from "./devicekeys.js";
+import { b64, randomId, sha256 } from "./encoding.js";
+import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, seal } from "./envelope.js";
+import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
 import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
-import { cosign, endorsedKeys, verifyCheckpoint, verifyTrail } from "./audit.js";
-import { recordKeys } from "./device.js";
+import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
 import { checkAnchor, checkLeaf, verifyTreeHead } from "./tree.js";
 
 /** Exchanges the single-use console cookie for a session bound to the device key. */
@@ -24,56 +23,6 @@ export async function signIn(api, device) {
   });
   api.session = { token: response.token, expires: response.expires, user: response.user };
   return api.session;
-}
-
-/**
- * Binds the ML-DSA half of a hybrid device's key to a session claimed
- * before the device had one: a hybrid claim of purpose `session-keys`, sent
- * with a classic proof. A session that took on the key already refuses it
- * as forbidden, which counts as success. Returns whether the session is
- * hybrid now.
- */
-export async function bindSessionKeys(api, device) {
-  if (!hybridDevice(device)) {
-    return false;
-  }
-  try {
-    await api.request(
-      "POST",
-      "/v1/auth/session/keys",
-      { claim: await claim(device, "session-keys", "", api.now()) },
-      { classic: true },
-    );
-  } catch (error) {
-    if (!(error instanceof ApiError && error.status === 403)) {
-      throw error;
-    }
-  }
-  return true;
-}
-
-/**
- * Records the device's ML-DSA key in the log of `log`'s organization with
- * `device.signing`, signed by the hybrid key as proof of possession, when
- * the device is active there with a classic record and the organization
- * still admits classic devices. Returns the log, with the entry when one
- * was appended.
- */
-export async function recordSigningKey(api, log, device) {
-  const known = log.state.devices.get(device.id);
-  if (
-    !hybridDevice(device) ||
-    !known?.active ||
-    known.record.mlDsaKey ||
-    log.state.hybridSince !== null
-  ) {
-    return log;
-  }
-  const appended = await appendFresh(api, log, device, "device.signing", {
-    device: device.id,
-    ml_dsa_key: b64(device.mlDsaPublic),
-  });
-  return appended.log;
 }
 
 export async function signOut(api) {
@@ -90,7 +39,7 @@ export async function signOut(api) {
  */
 export async function serverKey(api, store) {
   const info = await api.anonymous("GET", "/v1/server");
-  const key = unb64Fixed(info.checkpoint_key, 32, "checkpoint key");
+  const key = await parseCheckedPublicKey(info.checkpoint_key, "checkpoint key");
   const pinned = await store.get("server-key");
   if (pinned && b64(pinned) !== b64(key)) {
     throw new ProtocolError("the server's checkpoint key differs from the pinned one");
@@ -98,17 +47,7 @@ export async function serverKey(api, store) {
   if (!pinned) {
     await store.put("server-key", key);
   }
-  // The ML-DSA half is pinned once the pinned Ed25519 key endorsed it, and
-  // a server that drops or changes it afterwards is refused.
-  const keys = await endorsedKeys(key, info.checkpoint_endorsement);
-  const pinnedMlDsa = await store.get("server-ml-dsa-key");
-  if (pinnedMlDsa && (!keys.mlDsa || b64(pinnedMlDsa) !== b64(keys.mlDsa))) {
-    throw new ProtocolError("the server's checkpoint key differs from the pinned one");
-  }
-  if (!pinnedMlDsa && keys.mlDsa) {
-    await store.put("server-ml-dsa-key", keys.mlDsa);
-  }
-  return { key, keys, info };
+  return { key, info };
 }
 
 /**
@@ -317,9 +256,6 @@ export async function treeHeads(api, since, until) {
  * it (null while the chain is younger than the tree).
  */
 export async function verifyAnchor(api, { route, chain, key, store, events }) {
-  // Tree heads carry a classic signature by the Ed25519 half of the
-  // server's checkpoint key.
-  const treeKey = key instanceof Uint8Array ? key : key.ed25519;
   const pinKey = `audit-tree:${chain}`;
   const pin = store ? ((await store.get(pinKey)) ?? null) : null;
   const anchor = await api.get(route);
@@ -327,7 +263,7 @@ export async function verifyAnchor(api, { route, chain, key, store, events }) {
   if (anchor.head && pin) {
     let until;
     try {
-      until = (await verifyTreeHead(anchor.head, treeKey)).seq;
+      until = (await verifyTreeHead(anchor.head, key)).seq;
     } catch {
       throw new ProtocolError("an audit tree head is not signed by the server");
     }
@@ -335,7 +271,7 @@ export async function verifyAnchor(api, { route, chain, key, store, events }) {
   } else if (anchor.head) {
     heads = [anchor.head];
   }
-  const checked = await checkAnchor(chain, treeKey, pin, heads, anchor.proof ?? null);
+  const checked = await checkAnchor(chain, key, pin, heads, anchor.proof ?? null);
   if (checked.leaf) {
     const zero = b64(new Uint8Array(32));
     const last = events.length === 0 ? [0, zero] : [events.at(-1).seq, events.at(-1).hash];
@@ -364,10 +300,7 @@ export async function verifyAudit(api, log, key, store = null) {
     events,
     serverKey: key,
     check: (seq, payload) => checkPayload(org, seq, payload, log),
-    cosigner: (device) => {
-      const record = log.state.devices.get(device)?.record;
-      return record && recordKeys(record);
-    },
+    cosigner: (device) => log.state.devices.get(device)?.record?.signingKey,
   });
   const anchor = await verifyAnchor(api, { route: `/v1/orgs/${org}/audit/tree`, chain: org, key, store, events });
   return { events, ...result, ...anchor };

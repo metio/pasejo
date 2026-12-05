@@ -161,7 +161,7 @@ pub fn attests_recipient(attested: &Attested, kind: DeviceKind, recipient: &str)
         KeyAlgorithm::P256 => yubikey_agreement_key(kind, recipient).is_some_and(|key| {
             p256::PublicKey::from_sec1_bytes(&attested.key).is_ok_and(|point| point == key)
         }),
-        KeyAlgorithm::Ed25519 | KeyAlgorithm::Other => false,
+        KeyAlgorithm::Ed25519 | KeyAlgorithm::P384 | KeyAlgorithm::Other => false,
     }
 }
 
@@ -186,7 +186,8 @@ pub fn check(
         super::verify(evidence, anchors, now).map_err(Shortfall::Invalid)?;
     let agreement_matches = attests_recipient(&agreement, device.kind, &device.recipient);
     let signing_matches = signing.as_ref().is_none_or(|signing| {
-        signing.algorithm == KeyAlgorithm::Ed25519 && signing.key == device.signing_key.0
+        signing.algorithm == KeyAlgorithm::P384
+            && Some(signing.key.as_slice()) == device.signing_key.ecdsa_half()
     });
     if !agreement_matches || !signing_matches {
         return Err(Shortfall::ForeignKeys);

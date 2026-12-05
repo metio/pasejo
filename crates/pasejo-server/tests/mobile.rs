@@ -26,8 +26,7 @@ use pasejo_mobile::{
     InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PasskeySignUp,
     PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
     PolicyValue, SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome,
-    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret, generate_secret,
-    hybrid_signer,
+    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -565,7 +564,7 @@ async fn an_identity_provider_server_reports_no_passkeys() {
 /// passkey of `authenticator`.
 async fn passkey_laptop(harness: &Harness, authenticator: &mut Authenticator) -> Laptop {
     let identity = age::x25519::Identity::generate();
-    let key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let key = pasejo_protocol::composite::CompositeKey::generate();
     let mut client = pasejo_client::Client::new(
         &harness.url,
         pasejo_client::DeviceIdentity {
@@ -744,11 +743,11 @@ fn set_offline_reads(w: &mut World, offline_reads: bool) {
 
 /// A copy of `device` whose server URL points at a closed port, as a phone
 /// without network sees its server.
-fn without_network(device: &Device, signer: &Arc<dyn DeviceSigner>) -> Arc<Device> {
+fn without_network(device: &Device, signer: &Arc<DeviceSigner>) -> Arc<Device> {
     with_server(device, signer, "http://127.0.0.1:9")
 }
 
-fn with_server(device: &Device, signer: &Arc<dyn DeviceSigner>, server: &str) -> Arc<Device> {
+fn with_server(device: &Device, signer: &Arc<DeviceSigner>, server: &str) -> Arc<Device> {
     let mut state: serde_json::Value = serde_json::from_str(&device.state()).unwrap();
     state["server"] = server.into();
     Device::restore(state.to_string(), Arc::clone(signer), vec![]).unwrap()
@@ -1224,12 +1223,13 @@ async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
             })
             .collect::<Vec<_>>()
     };
-    let signing: [u8; 32] = attested.signer.public_key().try_into().unwrap();
+    // The key store attests the P-384 half, the last 97 bytes of the
+    // composite key.
+    let signing: [u8; 97] = attested.signer.public_key()[2592..].try_into().unwrap();
     let agreement: [u8; 32] = attested.agreement.public_key().try_into().unwrap();
-    attested.device.attest(
-        der(LeafKey::Ed25519(signing)),
-        der(LeafKey::X25519(agreement)),
-    );
+    attested
+        .device
+        .attest(der(LeafKey::P384(signing)), der(LeafKey::X25519(agreement)));
     sync(|| attested.device.join(org.to_string(), genesis)).unwrap();
     approve(&alice, &mut log, &attested);
     assert!(
@@ -1552,7 +1552,7 @@ async fn bobs_phone(w: &mut World, role: StoreRoleChange) -> Phone {
             .run_actions(
                 &mut w.log,
                 &w.alice.identities(),
-                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+                &common::unpinned_server_key(),
             )
             .unwrap();
     });
@@ -2704,110 +2704,6 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_with_a_classic_signing_key_gains_a_hybrid_one_and_writes_after_the_cutover() {
-    use pasejo_protocol::encoding::Bytes;
-    use pasejo_protocol::envelope::HybridKey;
-    use pasejo_protocol::hybrid::MlDsaKey;
-
-    let mut w = world().await;
-    let id: Id = w.phone.device.device_id().parse().unwrap();
-    assert!(!w.phone.device.signing_upgrade_pending());
-
-    // The app gives its key store's Ed25519 key an ML-DSA half and restores
-    // the device with it; the session and the log learn the half.
-    let signer = hybrid_signer(Arc::clone(&w.phone.signer), generate_secret()).unwrap();
-    let ml_dsa_key = signer.ml_dsa_public_key().unwrap();
-    let phone = Device::restore(w.phone.device.state(), Arc::clone(&signer), vec![]).unwrap();
-    assert!(phone.signing_upgrade_pending());
-    sync(|| phone.upgrade_signing()).unwrap();
-    assert!(!phone.signing_upgrade_pending());
-    sync(|| phone.upgrade_signing()).unwrap();
-    let log = sync(|| w.alice.client.fetch_log(w.org, None, None)).unwrap();
-    let record = log.state().active_device(id).unwrap();
-    assert_eq!(
-        record.ml_dsa_key.as_ref().map(|key| &key.0),
-        Some(&ml_dsa_key)
-    );
-    assert_eq!(phone.fingerprint(), record.fingerprint());
-
-    // Once hybrid, the state refuses the classic signer it had before.
-    assert!(Device::restore(phone.state(), Arc::clone(&w.phone.signer), vec![]).is_err());
-
-    // The laptop upgrades too and records the cutover; the phone still
-    // writes, because its index versions are signed hybrid.
-    w.alice.client.device.signer = Arc::new(HybridKey {
-        ed25519: w.alice.key.clone(),
-        ml_dsa: MlDsaKey::generate(),
-    });
-    let laptop_key = w.alice.client.device.signer.ml_dsa_key().unwrap();
-    let laptop = w.alice.client.device.id;
-    sync(|| {
-        w.alice.client.upgrade_session().unwrap();
-        let mut log = w.alice.client.fetch_log(w.org, None, None).unwrap();
-        w.alice
-            .client
-            .append_fresh(
-                &mut log,
-                Body::DeviceSigning {
-                    device: laptop,
-                    ml_dsa_key: Bytes(laptop_key),
-                },
-            )
-            .unwrap();
-        w.alice
-            .client
-            .append_fresh(&mut log, Body::OrgHybrid {})
-            .unwrap();
-        w.log = log;
-    });
-    assert!(w.log.anchor().is_some());
-    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
-    sync(|| phone.set_secret(w.store.to_string(), "after".into(), "cutover".into())).unwrap();
-    assert_eq!(
-        sync(|| phone.reveal(w.store.to_string(), "after".into())).unwrap(),
-        "cutover"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_classic_phone_cannot_gain_a_hybrid_key_after_the_cutover() {
-    use pasejo_protocol::encoding::Bytes;
-    use pasejo_protocol::envelope::HybridKey;
-    use pasejo_protocol::hybrid::MlDsaKey;
-
-    let mut w = world().await;
-    w.alice.client.device.signer = Arc::new(HybridKey {
-        ed25519: w.alice.key.clone(),
-        ml_dsa: MlDsaKey::generate(),
-    });
-    let laptop_key = w.alice.client.device.signer.ml_dsa_key().unwrap();
-    let laptop = w.alice.client.device.id;
-    sync(|| {
-        w.alice.client.upgrade_session().unwrap();
-        w.alice
-            .client
-            .append_fresh(
-                &mut w.log,
-                Body::DeviceSigning {
-                    device: laptop,
-                    ml_dsa_key: Bytes(laptop_key),
-                },
-            )
-            .unwrap();
-        w.alice
-            .client
-            .append_fresh(&mut w.log, Body::OrgHybrid {})
-            .unwrap();
-    });
-    let signer = hybrid_signer(Arc::clone(&w.phone.signer), generate_secret()).unwrap();
-    let phone = Device::restore(w.phone.device.state(), signer, vec![]).unwrap();
-    assert!(matches!(
-        sync(|| phone.upgrade_signing()),
-        Err(MobileError::Key { .. })
-    ));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
     let harness = Harness::start().await;
     let alice = laptop(&harness, "alice").await;
@@ -2842,7 +2738,7 @@ async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
         alice.client.run_actions(
             &mut log,
             &alice.identities(),
-            &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+            &common::unpinned_server_key(),
         )
     })
     .unwrap();

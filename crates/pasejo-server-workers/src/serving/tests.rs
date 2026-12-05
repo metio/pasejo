@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used)]
 
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::{EnrollmentStatus, ErrorBody, LogPage, TokenResponse};
+use pasejo_protocol::composite::{CompositeKey, ML_DSA_SIGNATURE_LEN};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::sha256;
 use pasejo_protocol::log::{Settings, genesis};
@@ -13,7 +13,6 @@ use pasejo_server_core::auth::{account_token, token_account};
 use pasejo_server_core::flows::GRANT_LIFETIME;
 use pasejo_server_core::storage::passkeys::PasskeyStorage;
 use pasejo_server_core::storage::{AccountStorage, LogStorage, MemberStorage, NewOrg, NewSession};
-use rand_core::OsRng;
 
 use super::*;
 use crate::grant::{GrantDatabase, code_user_code, device_code};
@@ -26,14 +25,13 @@ fn keys() -> ServerKeys {
     ServerKeys::parse(&b64(&[9; 32])).unwrap()
 }
 
-fn record(id: Id, user: Id, key: &SigningKey) -> DeviceRecord {
+fn record(id: Id, user: Id, key: &CompositeKey) -> DeviceRecord {
     DeviceRecord {
         id,
         user,
         kind: DeviceKind::Age,
         recipient: "age1test".into(),
-        signing_key: Fixed(key.verifying_key().to_bytes()),
-        ml_dsa_key: None,
+        signing_key: key.public_key(),
         label: "laptop".into(),
         protection: None,
         attestation: None,
@@ -44,7 +42,7 @@ fn record(id: Id, user: Id, key: &SigningKey) -> DeviceRecord {
 /// device key.
 struct Person {
     user: Id,
-    key: SigningKey,
+    key: CompositeKey,
     token: String,
     account: AccountDatabase<Memory>,
 }
@@ -52,7 +50,7 @@ struct Person {
 impl Person {
     fn new() -> Self {
         let user = Id::random();
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let account = AccountDatabase::open(Memory::new()).unwrap();
         ready(account.insert_user(NewUser {
             id: user,
@@ -68,8 +66,7 @@ impl Person {
         ready(account.insert_session(NewSession {
             token_hash: &sha256(token.as_bytes()),
             user: Some(user),
-            signing_key: &Fixed(key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: &key.public_key(),
             kind: SessionKind::Person,
             created: NOW,
             expires: NOW + 3_600_000,
@@ -85,7 +82,7 @@ impl Person {
 
     /// The check the front sends for a request this person signed.
     fn check(&self, method: &str, path_and_query: &str, body: &[u8]) -> Check {
-        let proof = prove(method, path_and_query, NOW, body, &self.token, &self.key);
+        let proof = prove(method, path_and_query, NOW, body, &self.token, &self.key).unwrap();
         Check {
             token_sha256: Fixed(sha256(self.token.as_bytes())),
             method: method.to_owned(),
@@ -257,6 +254,26 @@ fn a_proof_over_another_request_is_refused() {
             ErrorCode::InvalidProof
         );
     }
+}
+
+#[test]
+fn a_proof_with_one_half_of_its_composite_signature_stripped_is_refused() {
+    let person = Person::new();
+    let signed = person.check("GET", "/v1/orgs/x/log", b"");
+    let signature = unb64(&signed.proof).unwrap();
+    let halves = [
+        &signature[..ML_DSA_SIGNATURE_LEN],
+        &signature[ML_DSA_SIGNATURE_LEN..],
+    ];
+    for stripped in halves {
+        let check = Check {
+            proof: b64(stripped),
+            ..signed.clone()
+        };
+        let error = person.authenticate(&check).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidProof);
+    }
+    person.authenticate(&signed).unwrap();
 }
 
 #[test]
@@ -438,11 +455,7 @@ fn only_organizations_the_directory_lists_are_forwarded() {
 fn the_hosted_server_information_names_the_checkpoint_key() {
     let keys = keys();
     let info = hosted_server_info(&keys);
-    assert_eq!(
-        info.checkpoint_key.0,
-        keys.checkpoint.ed25519.verifying_key().to_bytes()
-    );
-    assert_eq!(info.checkpoint_endorsement, Some(keys.endorsement.clone()));
+    assert_eq!(info.checkpoint_key, keys.checkpoint.public_key());
     assert!(!info.oidc && !info.passkeys && !info.break_glass);
     assert!(info.policy.is_empty());
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
@@ -467,7 +480,7 @@ fn opened(person: &Person) -> (GrantDatabase<Memory>, String, String) {
         &OpenGrant {
             user_code: user_code.clone(),
             device_code: device_code.clone(),
-            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            signing_key: person.key.public_key(),
             label: "laptop".into(),
         },
         NOW,
@@ -487,7 +500,7 @@ fn redeem_call(
         GRANT_REDEEM_PATH,
         &Redeem {
             device_code: device_code.to_owned(),
-            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            signing_key: person.key.public_key(),
         },
         now,
     )
@@ -535,8 +548,7 @@ fn an_approved_grant_yields_one_session_that_names_its_account() {
             SESSION_PATH,
             &serde_json::to_vec(&PersonSession {
                 user: person.user,
-                signing_key: Fixed(person.key.verifying_key().to_bytes()),
-                ml_dsa_key: None,
+                signing_key: person.key.public_key(),
             })
             .unwrap(),
             NOW,
@@ -566,7 +578,7 @@ fn a_user_code_holds_one_grant() {
         &OpenGrant {
             device_code: device_code(&user_code),
             user_code,
-            signing_key: Fixed(person.key.verifying_key().to_bytes()),
+            signing_key: person.key.public_key(),
             label: "phone".into(),
         },
         NOW,
@@ -613,8 +625,7 @@ fn sessions_start_only_for_active_users_the_account_holds() {
     let request = |user| {
         serde_json::to_vec(&PersonSession {
             user,
-            signing_key: Fixed(person.key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: person.key.public_key(),
         })
         .unwrap()
     };
@@ -704,8 +715,7 @@ fn sessions_and_logouts_are_recorded_in_the_account_chain() {
     let person = Person::new();
     let request = PersonSession {
         user: person.user,
-        signing_key: Fixed(person.key.verifying_key().to_bytes()),
-        ml_dsa_key: None,
+        signing_key: person.key.public_key(),
     };
     ready(person.account.start_person_session(&request, NOW)).unwrap();
     ready(

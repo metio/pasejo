@@ -166,7 +166,7 @@ export async function verifyTreeHead(head, serverKey) {
   let signature;
   try {
     payload = unb64(head.payload);
-    signature = unb64Fixed(head.signature, 64, "signature");
+    signature = unb64(head.signature);
   } catch {
     throw refused();
   }
