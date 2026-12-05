@@ -58,7 +58,10 @@ fn host_answers_query_with_matching_secret() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let response = read_response(&mut stdout);
 
     assert!(
@@ -142,7 +145,7 @@ fn host_lists_stores_with_default_marker() {
     );
     assert!(response.contains(r#""default":true"#));
     assert!(
-        response.contains(r#""protocol_version":3"#),
+        response.contains(r#""protocol_version":4"#),
         "list_stores must include protocol_version so the extension can refuse a mismatched host; response was: {response}"
     );
 
@@ -178,7 +181,10 @@ fn host_reports_store_unreachable_when_store_file_missing() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let response = read_response(&mut stdout);
 
     assert!(
@@ -214,7 +220,7 @@ fn host_echoes_request_id_on_a_query() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":42,"action":"query","domain":"example.com"}"#,
+        br#"{"request_id":42,"action":"query","origin":"https://example.com"}"#,
     );
     let response = read_response(&mut stdout);
     assert!(
@@ -380,11 +386,11 @@ fn host_processes_requests_concurrently_so_a_slow_store_does_not_gate_a_fast_one
 
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"query","store":"slow","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"query","store":"slow","origin":"https://example.com"}"#,
     );
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"query","store":"fast","domain":"example.com"}"#,
+        br#"{"request_id":2,"action":"query","store":"fast","origin":"https://example.com"}"#,
     );
 
     let first = read_response(&mut stdout);
@@ -497,12 +503,18 @@ fn host_handles_multiple_requests_in_sequence() {
     let first = read_response(&mut stdout);
     assert!(first.contains(r#""stores":"#));
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let second = read_response(&mut stdout);
     assert!(second.contains(r#""results":"#));
     assert!(second.contains(r#""name":"alice""#));
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"nothing.test"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://nothing.test"}"#,
+    );
     let third = read_response(&mut stdout);
     assert!(third.contains(r#""results":[]"#));
 
@@ -544,11 +556,11 @@ fn host_runs_pull_hooks_of_stores_sharing_a_directory_one_at_a_time() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"query","store":"slow","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"query","store":"slow","origin":"https://example.com"}"#,
     );
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"query","store":"fast","domain":"example.com"}"#,
+        br#"{"request_id":2,"action":"query","store":"fast","origin":"https://example.com"}"#,
     );
 
     let replies = [read_response(&mut stdout), read_response(&mut stdout)];
@@ -595,7 +607,7 @@ fn host_reveals_the_credential_only_for_the_domain_the_secret_matches() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","origin":"https://example.com"}"#,
     );
     let revealed = read_response(&mut stdout);
     assert_eq!(
@@ -605,12 +617,75 @@ fn host_reveals_the_credential_only_for_the_domain_the_secret_matches() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","domain":"example.org"}"#,
+        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","origin":"https://example.org"}"#,
     );
     let refused = read_response(&mut stdout);
     assert_eq!(
         refused,
         r#"{"request_id":2,"error":"not_matched","store":"test"}"#
+    );
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn host_offers_and_reveals_a_credential_stored_for_https_only_on_https() {
+    let temp = common::StoreScaffold::new()
+        .store("test")
+        .identity()
+        .recipient()
+        .secret("secure", "hunter2\nurl: https://example.com\n")
+        .secret("bare", "hunter3\nurl: example.com\n")
+        .secret("plain", "hunter4\nurl: http://example.com\n")
+        .temp;
+    let config = temp.path().join("config.toml");
+
+    let mut child = spawn_host_in(&config, "en");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+
+    write_request(
+        &mut stdin,
+        br#"{"request_id":1,"action":"query","origin":"http://example.com"}"#,
+    );
+    let query = read_response(&mut stdout);
+    assert!(query.contains(r#""name":"plain""#), "response was: {query}");
+    assert!(
+        !query.contains(r#""name":"secure""#),
+        "response was: {query}"
+    );
+    assert!(!query.contains(r#""name":"bare""#), "response was: {query}");
+
+    for (id, name) in [(2, "secure"), (3, "bare")] {
+        let request = format!(
+            r#"{{"request_id":{id},"action":"reveal","store":"test","name":"{name}","origin":"http://example.com"}}"#
+        );
+        write_request(&mut stdin, request.as_bytes());
+        assert_eq!(
+            read_response(&mut stdout),
+            format!(r#"{{"request_id":{id},"error":"not_matched","store":"test"}}"#)
+        );
+    }
+
+    write_request(
+        &mut stdin,
+        br#"{"request_id":4,"action":"reveal","store":"test","name":"secure","origin":"https://example.com"}"#,
+    );
+    let secure = read_response(&mut stdout);
+    assert!(
+        secure.contains(r#""password":"hunter2""#),
+        "response was: {secure}"
+    );
+
+    write_request(
+        &mut stdin,
+        br#"{"request_id":5,"action":"query","domain":"example.com"}"#,
+    );
+    let bare_host = read_response(&mut stdout);
+    assert!(
+        bare_host.contains(r#""error":"decode_error""#),
+        "response was: {bare_host}"
     );
 
     drop(stdin);
@@ -640,14 +715,14 @@ fn host_reveals_a_totp_code_only_on_an_exact_host_match() {
 
     write_request(
         &mut stdin,
-        br#"{"action":"reveal","store":"test","name":"alice","domain":"login.example.com"}"#,
+        br#"{"action":"reveal","store":"test","name":"alice","origin":"https://login.example.com"}"#,
     );
     let exact = read_response(&mut stdout);
     assert!(exact.contains(r#""otp":""#), "response was: {exact}");
 
     write_request(
         &mut stdin,
-        br#"{"action":"reveal","store":"test","name":"alice","domain":"www.example.com"}"#,
+        br#"{"action":"reveal","store":"test","name":"alice","origin":"https://www.example.com"}"#,
     );
     let sibling = read_response(&mut stdout);
     assert!(
@@ -670,7 +745,10 @@ fn host_translates_the_missing_store_file_hint() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let response = read_response(&mut stdout);
 
     assert!(
@@ -735,7 +813,10 @@ fn host_runs_no_pull_hook_while_another_process_holds_the_store_lock() {
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
 
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let response = read_response(&mut stdout);
     let pulled_under_lock = marker.exists();
     drop(lock);
@@ -792,7 +873,10 @@ fn query_with_pinentry(config: &std::path::Path, pinentry: &std::path::Path) -> 
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = child.stdout.take().unwrap();
-    write_request(&mut stdin, br#"{"action":"query","domain":"example.com"}"#);
+    write_request(
+        &mut stdin,
+        br#"{"action":"query","origin":"https://example.com"}"#,
+    );
     let response = read_response(&mut stdout);
     drop(stdin);
     assert!(child.wait().unwrap().success());
@@ -872,7 +956,7 @@ fn host_honours_the_fill_and_confirm_policies_stored_in_secrets() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"query","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"query","origin":"https://example.com"}"#,
     );
     let query = read_response(&mut stdout);
     assert_eq!(
@@ -882,7 +966,7 @@ fn host_honours_the_fill_and_confirm_policies_stored_in_secrets() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"reveal","store":"test","name":"bob","domain":"example.com"}"#,
+        br#"{"request_id":2,"action":"reveal","store":"test","name":"bob","origin":"https://example.com"}"#,
     );
     let refused = read_response(&mut stdout);
     assert_eq!(
@@ -911,7 +995,7 @@ fn host_names_stored_lookalike_domains_when_a_query_finds_nothing() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"query","domain":"www.examp1e.com"}"#,
+        br#"{"request_id":1,"action":"query","origin":"https://www.examp1e.com"}"#,
     );
     assert_eq!(
         read_response(&mut stdout),
@@ -920,7 +1004,7 @@ fn host_names_stored_lookalike_domains_when_a_query_finds_nothing() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"query","domain":"unrelated.org"}"#,
+        br#"{"request_id":2,"action":"query","origin":"https://unrelated.org"}"#,
     );
     assert_eq!(
         read_response(&mut stdout),
@@ -929,7 +1013,7 @@ fn host_names_stored_lookalike_domains_when_a_query_finds_nothing() {
 
     write_request(
         &mut stdin,
-        br#"{"request_id":3,"action":"query","domain":"example.com"}"#,
+        br#"{"request_id":3,"action":"query","origin":"https://example.com"}"#,
     );
     let matched = read_response(&mut stdout);
     assert!(matched.contains(r#""name":"alice""#), "{matched}");
@@ -1024,13 +1108,13 @@ fn host_records_each_release_and_browser_log_prints_it() {
     let mut stdout = child.stdout.take().unwrap();
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","origin":"https://example.com"}"#,
     );
     let revealed = read_response(&mut stdout);
     assert!(revealed.contains(r#""credential""#), "{revealed}");
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","domain":"example.org"}"#,
+        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","origin":"https://example.org"}"#,
     );
     let refused = read_response(&mut stdout);
     assert!(refused.contains("not_matched"), "{refused}");
@@ -1078,7 +1162,7 @@ fn host_withholds_a_credential_whose_release_cannot_be_recorded() {
     let mut stdout = child.stdout.take().unwrap();
     write_request(
         &mut stdin,
-        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","domain":"example.com"}"#,
+        br#"{"request_id":1,"action":"reveal","store":"test","name":"alice","origin":"https://example.com"}"#,
     );
     let response = read_response(&mut stdout);
     drop(stdin);
@@ -1141,7 +1225,7 @@ fn host_answers_callers_among_its_allowed_callers() {
         let response = read_response(&mut stdout);
         assert_eq!(
             response,
-            r#"{"request_id":1,"protocol_version":3,"features":["passkeys"],"stores":[{"name":"test","default":true}]}"#,
+            r#"{"request_id":1,"protocol_version":4,"features":["passkeys"],"stores":[{"name":"test","default":true}]}"#,
             "{browser_args:?}"
         );
         drop(stdin);
@@ -1169,7 +1253,7 @@ fn host_refuses_a_caller_missing_from_its_allowed_callers() {
     let listed = read_response(&mut stdout);
     write_request(
         &mut stdin,
-        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","domain":"example.com"}"#,
+        br#"{"request_id":2,"action":"reveal","store":"test","name":"alice","origin":"https://example.com"}"#,
     );
     let revealed = read_response(&mut stdout);
     drop(stdin);
@@ -1271,7 +1355,7 @@ fn installed_wrapper_admits_only_the_extension_its_manifest_lists() {
 
     let allowed_origin = format!("chrome-extension://{extension_id}/");
     for (origin, expected) in [
-        (allowed_origin.as_str(), r#""protocol_version":3"#),
+        (allowed_origin.as_str(), r#""protocol_version":4"#),
         (
             "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/",
             r#""error":"caller_not_allowed""#,

@@ -93,6 +93,16 @@ impl Release {
         }
     }
 
+    /// The password of `name` released for a page on `origin`, recorded
+    /// under the origin's host as its domain.
+    pub fn password_now(origin: &str, store: &str, name: &str, caller: Option<&str>) -> Self {
+        let domain = pasejo_match::matcher::extract_host(origin).unwrap_or_else(|| origin.into());
+        Self {
+            origin: Some(origin.to_owned()),
+            ..Self::now(&domain, store, name, caller)
+        }
+    }
+
     /// An assertion the passkey `name` signed for `rp_id` on `origin`.
     pub fn passkey_now(
         rp_id: &str,

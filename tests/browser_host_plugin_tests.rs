@@ -189,7 +189,7 @@ impl Drop for Host {
 
 fn reveal(request_id: u32, store: &str) -> String {
     format!(
-        r#"{{"request_id":{request_id},"action":"reveal","store":"{store}","name":"alice","domain":"example.com"}}"#
+        r#"{{"request_id":{request_id},"action":"reveal","store":"{store}","name":"alice","origin":"https://example.com"}}"#
     )
 }
 
@@ -212,7 +212,7 @@ fn host_runs_the_plugin_once_per_query_and_once_per_reveal() {
     let world = World::new().store("key", true);
     let mut host = world.host(&[]);
 
-    host.send(r#"{"request_id":1,"action":"query","store":"key","domain":"example.com"}"#);
+    host.send(r#"{"request_id":1,"action":"query","store":"key","origin":"https://example.com"}"#);
     let query = host.reply();
     assert!(query.contains(r#""name":"alice""#), "reply was: {query}");
     assert_eq!(world.plugin_runs(), 1);

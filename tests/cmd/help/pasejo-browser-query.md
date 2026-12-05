@@ -5,7 +5,7 @@ Search a store for credentials matching a domain
 Usage: pasejo browser query [OPTIONS] <DOMAIN>
 
 Arguments:
-  <DOMAIN>  Domain to search for matching credentials
+  <DOMAIN>  Page origin or domain to search for matching credentials; a page on http matches only URLs stored for http
 
 Options:
   -s, --store <STORE>                  Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
@@ -25,7 +25,7 @@ Search a store for credentials matching a domain
 Usage: pasejo browser query [OPTIONS] <DOMAIN>
 
 Arguments:
-  <DOMAIN>  Domain to search for matching credentials
+  <DOMAIN>  Page origin or domain to search for matching credentials; a page on http matches only URLs stored for http
 
 Options:
   -s, --store <STORE>                  Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
@@ -45,7 +45,7 @@ Search a store for credentials matching a domain
 Usage: pasejo browser query [OPTIONS] <DOMAIN>
 
 Arguments:
-  <DOMAIN>  Domain to search for matching credentials
+  <DOMAIN>  Page origin or domain to search for matching credentials; a page on http matches only URLs stored for http
 
 Options:
   -s, --store <STORE>                  Optional name of store to use. Defaults to the default store or the first one defined in the local user configuration
