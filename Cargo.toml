@@ -32,7 +32,7 @@ age = { version = "0.13.0", features = ["armor", "cli-common", "plugin", "ssh"] 
 anyhow = { version = "1.0.102" }
 async-trait = { version = "0.1.92" }
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
-base64 = { version = "0.22.1", optional = true }
+base64 = { version = "0.23.0", optional = true }
 bech32 = { version = "0.12.0" }
 clap = { version = "4.6.1", features = ["derive"] }
 clap_complete = { version = "4.6.5", features = ["unstable-dynamic"] }
@@ -90,7 +90,7 @@ zeroize = { version = "1.8.2" }
 age-core = { version = "0.13.0" }
 assert_cmd = { version = "2.2.2" }
 assert_fs = { version = "1.1.4" }
-base64 = { version = "0.22.1" }
+base64 = { version = "0.23.0" }
 #mockall = { version = "0.13.1" }
 pasejo-protocol = { path = "crates/pasejo-protocol", features = ["testing"] }
 predicates = "3.1.4"
@@ -124,7 +124,7 @@ pasejo-secret-service = { path = "crates/pasejo-secret-service", version = "=1.0
 # file in a known directory, so `browser::install_manifest` writes an HKCU
 # key there. Used exclusively by the `#[cfg(windows)]` registration path.
 [target.'cfg(windows)'.dependencies]
-winreg = { version = "0.55.0" }
+winreg = { version = "0.56.0" }
 
 # Every crate carries the workspace version, and the published crates require
 # each other at exactly that version; dev/set-version.sh changes all of them.
