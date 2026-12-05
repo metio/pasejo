@@ -71,10 +71,18 @@ fn editor_command(visual: Option<OsString>, editor: Option<OsString>) -> OsStrin
         .unwrap_or_else(|| OsString::from(if cfg!(windows) { "notepad" } else { "nano" }))
 }
 
+/// Runs the editor in the directory of the file it edits. The caller's working
+/// directory may no longer exist, which some editors refuse, and it may hold
+/// project-local editor configuration that has no business running while a
+/// secret is open.
 fn run_editor(editor: &OsStr, path: &Path) -> anyhow::Result<()> {
     let name = editor.to_string_lossy();
-    let status = Command::new(editor)
-        .arg(path)
+    let mut command = Command::new(editor);
+    command.arg(path);
+    if let Some(directory) = path.parent() {
+        command.current_dir(directory);
+    }
+    let status = command
         .status()
         .with_context(|| i18n::error_editor_launch_failed(&name))?;
     if !status.success() {
@@ -225,6 +233,27 @@ mod tests {
         drop(file);
         assert!(!path.exists());
         assert_eq!(fs::read(&link)?, vec![0; "secret\n\n".len()]);
+        fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_runs_in_the_directory_of_its_file() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = env::temp_dir().join(format!("pasejo-editor-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&directory)?;
+        let editor = directory.join("editor.sh");
+        fs::write(&editor, "#!/bin/sh\npwd -P > \"$1\"\n")?;
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700))?;
+        let file = EditorFile::create_in(&directory, "")?;
+        run_editor(editor.as_os_str(), file.path())?;
+        assert_eq!(
+            PathBuf::from(file.read()?.as_str()),
+            fs::canonicalize(&directory)?
+        );
+        drop(file);
         fs::remove_dir_all(&directory)?;
         Ok(())
     }
