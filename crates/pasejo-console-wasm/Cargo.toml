@@ -3,7 +3,7 @@
 
 [package]
 name = "pasejo-console-wasm"
-description = "The ML-KEM-768 half of the browser console's X-Wing device key and ML-DSA-65 signing and verification, compiled to WebAssembly"
+description = "The ML-KEM-768 half of the browser console's X-Wing device key and ML-DSA-65 and ML-DSA-87 signing and verification, compiled to WebAssembly"
 # A fixed version: the committed module must not change when a release sets
 # the workspace version.
 version = "0.0.0"

@@ -81,6 +81,7 @@ fn the_committed_vectors_verify() {
     verify_fingerprints(&vectors["fingerprints"]);
     verify_hybrid(&vectors["hybrid"]);
     verify_attestation(&vectors["attestation"]);
+    verify_composite(&vectors["composite"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -3021,6 +3022,7 @@ fn generate() -> Value {
         "fingerprints": fingerprints(),
         "hybrid": hybrid_vectors(),
         "attestation": attestation_vectors(),
+        "composite": composite_vectors(),
     })
 }
 
@@ -3615,5 +3617,181 @@ fn verify_attestation(vectors: &Value) {
                 Shortfall::Boot => "boot",
             });
         assert_eq!(found, case["expected"].as_str(), "{}", case["name"]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Composite signatures (RFC 10073, id-MLDSA87-ECDSA-P384-SHA512)
+
+/// A composite key from a fixed ML-DSA seed and a fixed P-384 scalar.
+fn composite_key(byte: u8) -> pasejo_protocol::composite::CompositeKey {
+    use pasejo_protocol::composite::{CompositeKey, EcdsaKey, MlDsaKey};
+
+    CompositeKey {
+        ml_dsa: MlDsaKey::from_seed(&[byte; 32]),
+        ecdsa: EcdsaKey::from_scalar(&[byte; 48]).unwrap(),
+    }
+}
+
+/// A deterministic composite signature: ML-DSA-87 with `rnd` all zeros,
+/// ECDSA with RFC 6979 nonces and a low `s`.
+fn composite_signature(
+    key: &pasejo_protocol::composite::CompositeKey,
+    ctx: &[u8],
+    payload: &[u8],
+) -> Vec<u8> {
+    let message = pasejo_protocol::composite::message(ctx, payload);
+    let mut signature = key.ml_dsa.sign_with(&message, &[0; 32]);
+    signature.extend_from_slice(&key.ecdsa.sign(&message));
+    signature
+}
+
+/// The same signature with `s` replaced by `n - s`.
+fn with_high_s(signature: &[u8]) -> Vec<u8> {
+    use p384::ecdsa::Signature as EcdsaSignature;
+    use pasejo_protocol::composite::ML_DSA_SIGNATURE_LEN;
+
+    let (ml_dsa, der) = signature.split_at(ML_DSA_SIGNATURE_LEN);
+    let ecdsa = EcdsaSignature::from_der(der).unwrap();
+    let (r, s) = ecdsa.split_scalars();
+    let high = EcdsaSignature::from_scalars(r.to_bytes(), (-*s).to_bytes()).unwrap();
+    let mut changed = ml_dsa.to_vec();
+    changed.extend_from_slice(high.to_der().as_bytes());
+    changed
+}
+
+fn composite_case(byte: u8, ctx: &[u8], payload: &[u8]) -> Value {
+    let key = composite_key(byte);
+    let signature = composite_signature(&key, ctx, payload);
+    json!({
+        "ctx": b64(ctx),
+        "payload": b64(payload),
+        "public_key": b64(&key.public_key()),
+        "ml_dsa_seed": b64(&key.ml_dsa.seed()[..]),
+        "ecdsa_scalar": b64(&key.ecdsa.scalar()[..]),
+        "message": b64(&pasejo_protocol::composite::message(ctx, payload)),
+        "signature": b64(&signature),
+        "high_s": false,
+    })
+}
+
+/// Composite signatures from fixed keys, one of them with a high `s`, and
+/// signatures under the first case's key that must not verify.
+fn composite_vectors() -> Value {
+    use pasejo_protocol::composite::ML_DSA_SIGNATURE_LEN;
+
+    let long_ctx = [b'c'; 255];
+    let mut cases = vec![
+        composite_case(21, b"pasejo:log-entry/v1", b"payload"),
+        composite_case(22, b"", b""),
+        composite_case(23, &long_ctx, &[7; 1000]),
+    ];
+    let first = composite_key(21);
+    let signature = composite_signature(&first, b"pasejo:log-entry/v1", b"payload");
+    let mut high = cases[0].clone();
+    high["signature"] = json!(b64(&with_high_s(&signature)));
+    high["high_s"] = json!(true);
+    high["low_s_signature"] = json!(b64(&signature));
+    cases.push(high);
+
+    let (ml_dsa, der) = signature.split_at(ML_DSA_SIGNATURE_LEN);
+    let joined = |ml_dsa: &[u8], der: &[u8]| {
+        let mut joined = ml_dsa.to_vec();
+        joined.extend_from_slice(der);
+        joined
+    };
+    let mut long_form = vec![0x30, 0x81, der[1]];
+    long_form.extend_from_slice(&der[2..]);
+    let mut padded = vec![0x30, der[1] + 1, 0x02, der[3] + 1, 0x00];
+    padded.extend_from_slice(&der[4..]);
+    let mut trailing = der.to_vec();
+    trailing.push(0);
+    let other = composite_key(24);
+    let foreign = composite_signature(&other, b"pasejo:log-entry/v1", b"payload");
+    let invalid = |name: &str, ctx: &[u8], payload: &[u8], signature: &[u8]| {
+        json!({
+            "name": name,
+            "ctx": b64(ctx),
+            "payload": b64(payload),
+            "signature": b64(signature),
+        })
+    };
+    let ctx: &[u8] = b"pasejo:log-entry/v1";
+    let payload: &[u8] = b"payload";
+    json!({
+        "cases": cases,
+        "invalid": {
+            "public_key": b64(&first.public_key()),
+            "cases": [
+                invalid("ml_dsa_half_only", ctx, payload, ml_dsa),
+                invalid("ecdsa_half_only", ctx, payload, der),
+                invalid("swapped_halves", ctx, payload, &joined(der, ml_dsa)),
+                invalid("ber_sequence_length", ctx, payload, &joined(ml_dsa, &long_form)),
+                invalid("padded_r", ctx, payload, &joined(ml_dsa, &padded)),
+                invalid("trailing_byte", ctx, payload, &joined(ml_dsa, &trailing)),
+                invalid("truncated_ecdsa_half", ctx, payload, &joined(ml_dsa, &der[..der.len() - 1])),
+                invalid("wrong_ctx", b"pasejo:request/v1", payload, &signature),
+                invalid("wrong_payload", ctx, b"payloae", &signature),
+                invalid("foreign_ml_dsa_half", ctx, payload, &joined(&foreign[..ML_DSA_SIGNATURE_LEN], der)),
+                invalid("foreign_ecdsa_half", ctx, payload, &joined(ml_dsa, &foreign[ML_DSA_SIGNATURE_LEN..])),
+            ],
+        },
+    })
+}
+
+fn verify_composite(vectors: &Value) {
+    use p384::ecdsa::Signature as EcdsaSignature;
+    use p384::elliptic_curve::scalar::IsHigh as _;
+    use pasejo_protocol::composite::{
+        self, CompositeKey, EcdsaKey, ML_DSA_SIGNATURE_LEN, MlDsaKey,
+    };
+
+    let cases = vectors["cases"].as_array().unwrap();
+    assert!(cases.iter().any(|case| case["high_s"] == true));
+    for case in cases {
+        let ctx = bytes(&case["ctx"]);
+        let payload = bytes(&case["payload"]);
+        let public = bytes(&case["public_key"]);
+        let signature = bytes(&case["signature"]);
+        let key = CompositeKey {
+            ml_dsa: MlDsaKey::from_seed(&key32(&case["ml_dsa_seed"])),
+            ecdsa: EcdsaKey::from_scalar(&bytes(&case["ecdsa_scalar"]).try_into().unwrap())
+                .unwrap(),
+        };
+        assert_eq!(key.public_key(), public);
+        assert_eq!(composite::message(&ctx, &payload), bytes(&case["message"]));
+        composite::verify(&public, &ctx, &payload, &signature).unwrap();
+        let ecdsa = EcdsaSignature::from_der(&signature[ML_DSA_SIGNATURE_LEN..]).unwrap();
+        assert_eq!(bool::from(ecdsa.s().is_high()), case["high_s"] == true);
+        let deterministic = composite_signature(&key, &ctx, &payload);
+        if case["high_s"] == true {
+            assert_eq!(deterministic, bytes(&case["low_s_signature"]));
+            assert_eq!(
+                composite::assemble(
+                    &signature[..ML_DSA_SIGNATURE_LEN],
+                    &signature[ML_DSA_SIGNATURE_LEN..]
+                )
+                .unwrap(),
+                deterministic
+            );
+        } else {
+            assert_eq!(deterministic, signature);
+        }
+    }
+
+    let invalid = &vectors["invalid"];
+    let public = bytes(&invalid["public_key"]);
+    for case in invalid["cases"].as_array().unwrap() {
+        assert!(
+            composite::verify(
+                &public,
+                &bytes(&case["ctx"]),
+                &bytes(&case["payload"]),
+                &bytes(&case["signature"])
+            )
+            .is_err(),
+            "{}",
+            case["name"]
+        );
     }
 }
