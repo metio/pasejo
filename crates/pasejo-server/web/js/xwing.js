@@ -14,6 +14,10 @@
 // WebCrypto has no ML-DSA either, so the module also verifies ML-DSA-65
 // signatures and signs with the ML-DSA-65 half of a browser device's
 // hybrid signing key, whose 32-byte seed script keeps sealed.
+//
+// For the composite signatures of RFC 10073's id-MLDSA87-ECDSA-P384-SHA512
+// (composite.js) it derives ML-DSA-87 keys from 32-byte seeds and signs and
+// verifies ML-DSA-87 halves with that algorithm's label as context string.
 
 import { concat, random } from "./encoding.js";
 import { dh } from "./hpke.js";
@@ -51,6 +55,18 @@ const SIGN_MESSAGE = SIGN_RND + 32;
 const SIGN_OUTPUT = SIGN_MESSAGE + MLDSA_MESSAGE_LEN;
 const SIGN_BUFFER_LEN = SIGN_OUTPUT + MLDSA_SIGNATURE_LEN;
 
+// The layout of the module's ML-DSA-87 verification and signing buffers.
+export const MLDSA87_PUBLIC_LEN = 2592;
+export const MLDSA87_SIGNATURE_LEN = 4627;
+const MLDSA87_MESSAGE_LEN = 32 + 33 + 1 + 255 + 64;
+const VERIFY87_SIGNATURE = MLDSA87_PUBLIC_LEN;
+const VERIFY87_MESSAGE = VERIFY87_SIGNATURE + MLDSA87_SIGNATURE_LEN;
+const VERIFY87_BUFFER_LEN = VERIFY87_MESSAGE + MLDSA87_MESSAGE_LEN;
+const SIGN87_RND = MLDSA_SEED_LEN;
+const SIGN87_MESSAGE = SIGN87_RND + 32;
+const SIGN87_OUTPUT = SIGN87_MESSAGE + MLDSA87_MESSAGE_LEN;
+const SIGN87_BUFFER_LEN = SIGN87_OUTPUT + MLDSA87_SIGNATURE_LEN;
+
 export class XWingError extends Error {}
 
 let module = null;
@@ -65,7 +81,9 @@ async function instantiate(source) {
   if (
     exports.buffer_len() !== BUFFER_LEN ||
     exports.verify_buffer_len() !== VERIFY_BUFFER_LEN ||
-    exports.sign_buffer_len() !== SIGN_BUFFER_LEN
+    exports.sign_buffer_len() !== SIGN_BUFFER_LEN ||
+    exports.verify87_buffer_len() !== VERIFY87_BUFFER_LEN ||
+    exports.sign87_buffer_len() !== SIGN87_BUFFER_LEN
   ) {
     throw new XWingError("xwing.wasm has an unexpected buffer layout");
   }
@@ -181,6 +199,84 @@ export function signMlDsa(seed, message, rnd = random(32)) {
       [SIGN_MESSAGE, message],
     ],
     MLDSA_SIGNATURE_LEN,
+  );
+}
+
+/**
+ * Whether the ML-DSA-87 `signature` by `key` covers the message
+ * representative `message`, with the context string of RFC 10073's
+ * id-MLDSA87-ECDSA-P384-SHA512. Malformed input gives false.
+ */
+export async function verifyMlDsa87(key, message, signature) {
+  if (
+    !(key instanceof Uint8Array) ||
+    !(message instanceof Uint8Array) ||
+    !(signature instanceof Uint8Array) ||
+    key.length !== MLDSA87_PUBLIC_LEN ||
+    signature.length !== MLDSA87_SIGNATURE_LEN ||
+    message.length > MLDSA87_MESSAGE_LEN
+  ) {
+    return false;
+  }
+  const wasm = await exports();
+  const buffer = new Uint8Array(wasm.memory.buffer, wasm.verify87_buffer(), VERIFY87_BUFFER_LEN);
+  buffer.set(key, 0);
+  buffer.set(signature, VERIFY87_SIGNATURE);
+  buffer.set(message, VERIFY87_MESSAGE);
+  return wasm.verify_ml_dsa87(message.length) === 0;
+}
+
+/**
+ * Writes `inputs` into the ML-DSA-87 signing buffer, runs `name` with
+ * `args` and returns `length` bytes of output. The buffers are wiped
+ * whatever happens.
+ */
+async function runSigning87(name, args, inputs, length) {
+  const wasm = await exports();
+  const buffer = () => new Uint8Array(wasm.memory.buffer, wasm.sign87_buffer(), SIGN87_BUFFER_LEN);
+  try {
+    for (const [offset, bytes] of inputs) {
+      buffer().set(bytes, offset);
+    }
+    if (wasm[name](...args) !== 0) {
+      throw new XWingError(`${name} refused its input`);
+    }
+    return buffer().slice(SIGN87_OUTPUT, SIGN87_OUTPUT + length);
+  } finally {
+    wasm.wipe();
+  }
+}
+
+/** The ML-DSA-87 public key of a 32-byte seed (FIPS 204, algorithm 6). */
+export function mlDsa87PublicKey(seed) {
+  checkMlDsaSeed(seed);
+  return runSigning87("ml_dsa87_public_key", [], [[0, seed]], MLDSA87_PUBLIC_LEN);
+}
+
+/**
+ * The ML-DSA-87 signature of the key with `seed` over the message
+ * representative `message`, with the context string of RFC 10073's
+ * id-MLDSA87-ECDSA-P384-SHA512. Hedged: `rnd` is fresh randomness from
+ * crypto.getRandomValues unless a test passes all zeros, FIPS 204's
+ * deterministic variant.
+ */
+export function signMlDsa87(seed, message, rnd = random(32)) {
+  checkMlDsaSeed(seed);
+  if (message.length > MLDSA87_MESSAGE_LEN) {
+    throw new XWingError("the message representative is too long");
+  }
+  if (rnd.length !== 32) {
+    throw new XWingError("the signature's randomness is not 32 bytes");
+  }
+  return runSigning87(
+    "sign_ml_dsa87",
+    [message.length],
+    [
+      [0, seed],
+      [SIGN87_RND, rnd],
+      [SIGN87_MESSAGE, message],
+    ],
+    MLDSA87_SIGNATURE_LEN,
   );
 }
 
