@@ -129,7 +129,7 @@ Device management can tighten the policy of one computer with a TOML file of the
 
 A new webhook receives the events recorded from the moment it was set; earlier events stay available through `pasejo audit log`. The webhook receives this organization's events only. Each request is a `POST` with a JSON body `{"chain", "alert", "events"}`, a `pasejo-timestamp` header (milliseconds since the Unix epoch) and a `pasejo-signature` header, `sha256=` followed by the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret. Any 2xx answer accepts the batch; any other answer, including a redirect, is retried with a backoff from one second up to five minutes. Delivery is at least once: a batch whose answer was lost is sent again, and every event carries an `id` (`<chain>:<seq>`) that stays the same across retries, so receivers drop events whose `id` they already have.
 
-On the hosted service, events go out within about a minute of being recorded, since each organization checks for new events once a minute; on a self-hosted server they go out within seconds. A self-hosted server accepts only `https` URLs naming public hosts unless its operator sets `org_webhook_targets = "any"` in `[audit]`; the hosted service accepts only those.
+Events go out within seconds of being recorded, or within about a minute on a deployment that checks each organization for new events once a minute. The server accepts only `https` URLs naming public hosts unless its operator sets `org_webhook_targets = "any"` in `[audit]`.
 
 ## Recovery
 
