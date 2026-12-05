@@ -46,4 +46,4 @@ pasejo-server-core = { path = "../pasejo-server-core", features = ["testing"] }
 rand = { version = "0.10.1" }
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 # The same libsqlite3-sys as sqlx, which links SQLite once per build.
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
