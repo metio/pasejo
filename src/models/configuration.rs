@@ -710,8 +710,23 @@ pub fn decrypt_store_bytes(
     pasejo_store::decrypt_store(encrypted, identities).map_err(password_store::localize)
 }
 
+/// Writes a copy of `store` to the file of `registration`, see
+/// [`write_store`].
 pub fn encrypt_store(registration: &StoreRegistration, store: &PasswordStore) -> Result<()> {
-    encrypt_store_to_path(store, registration.path())
+    write_store(registration, &mut store.clone())
+}
+
+/// Writes `store` to the file of `registration` with a store key and the
+/// next generation (see [`crate::integrity::prepare`]), which stay in
+/// `store` for a caller that keeps writing it, and pins what it wrote as
+/// this device's view of the store.
+pub fn write_store(registration: &StoreRegistration, store: &mut PasswordStore) -> Result<()> {
+    let prepared = crate::integrity::prepare(registration.path(), store)?;
+    encrypt_store_to_path(&prepared, registration.path())?;
+    crate::integrity::record(registration.path(), &prepared)?;
+    store.store_key.clone_from(&prepared.store_key);
+    store.generation = prepared.generation;
+    Ok(())
 }
 
 pub fn encrypt_store_to_path(store: &PasswordStore, store_path: &Path) -> Result<()> {

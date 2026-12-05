@@ -114,6 +114,13 @@ fn secret_edit_works_from_a_deleted_working_directory() {
         .arg(&gone)
         .arg(assert_cmd::cargo::cargo_bin("pasejo"))
         .env("PASEJO_CONFIG", &world.scaffold.config)
+        .env(
+            "PASEJO_DATA_DIR",
+            std::path::Path::new(&&world.scaffold.config)
+                .parent()
+                .unwrap()
+                .join("data"),
+        )
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -368,6 +375,13 @@ fn secret_add_multiline_refuses_an_empty_secret() -> anyhow::Result<()> {
     command
         .args(["secret", "add", "--multiline", "bob"])
         .env("PASEJO_CONFIG", &world.scaffold.config)
+        .env(
+            "PASEJO_DATA_DIR",
+            std::path::Path::new(&&world.scaffold.config)
+                .parent()
+                .unwrap()
+                .join("data"),
+        )
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")

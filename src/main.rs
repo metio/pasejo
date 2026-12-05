@@ -9,6 +9,7 @@ mod exporters;
 mod hooks;
 mod identities;
 mod importers;
+mod integrity;
 mod models;
 mod one_time_passwords;
 mod recipients;

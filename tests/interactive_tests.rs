@@ -76,6 +76,13 @@ mod interactive_tests {
                     .arg("show")
                     .arg(secret_name)
                     .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+                    .env(
+                        "PASEJO_DATA_DIR",
+                        std::path::Path::new(&temp.path().join("config.toml"))
+                            .parent()
+                            .unwrap()
+                            .join("data"),
+                    )
                     .assert()
                     .stdout(predicate::eq(format!("{secret_text}\n")))
                     .success()
@@ -87,6 +94,13 @@ mod interactive_tests {
                     .arg("--qrcode")
                     .arg(secret_name)
                     .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+                    .env(
+                        "PASEJO_DATA_DIR",
+                        std::path::Path::new(&temp.path().join("config.toml"))
+                            .parent()
+                            .unwrap()
+                            .join("data"),
+                    )
                     .assert()
                     .stdout(predicate::eq(qrcode))
                     .success()
@@ -146,6 +160,13 @@ mod interactive_tests {
             .arg("--name")
             .arg("test")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .success()
             .code(0);
@@ -156,6 +177,13 @@ mod interactive_tests {
             .arg("--file")
             .arg(&identity_file)
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .success()
             .code(0);
@@ -167,12 +195,20 @@ mod interactive_tests {
             .arg("--public-key")
             .arg(public_key)
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .success()
             .code(0);
 
         unsafe {
             env::set_var("PASEJO_CONFIG", temp.path().join("config.toml"));
+            env::set_var("PASEJO_DATA_DIR", temp.path().join("data"));
         }
 
         Ok(temp)
@@ -214,6 +250,13 @@ mod interactive_tests {
             .arg("grep")
             .arg("alpha")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq("bar\nfoo\n"))
             .success()
@@ -244,6 +287,13 @@ mod interactive_tests {
             .arg("--show-values")
             .arg("alpha")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq(expected))
             .success()
@@ -256,6 +306,13 @@ mod interactive_tests {
             .arg("-V")
             .arg("alpha")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq(expected))
             .success()
@@ -284,6 +341,13 @@ mod interactive_tests {
             .arg("--regex")
             .arg(r"^alpha-.+$")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq("bar\nfoo\n"))
             .success()
@@ -296,6 +360,13 @@ mod interactive_tests {
             .arg("--show-values")
             .arg(r"^alpha-.+$")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq("bar:\nalpha-charlie\nfoo:\nalpha-bravo\n"))
             .success()
@@ -321,6 +392,13 @@ mod interactive_tests {
             .arg("grep")
             .arg("nothing-here")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(predicate::eq(""))
             .success()
@@ -349,6 +427,13 @@ mod interactive_tests {
             .arg("add")
             .arg("alice")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .write_stdin("hunter2\nurl: https://example.com\nlogin: alice@example.com\n")
             .assert()
             .success()
@@ -359,6 +444,13 @@ mod interactive_tests {
             .arg("query")
             .arg("example.com")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(
                 predicate::str::contains(r#""name":"alice""#)
@@ -390,6 +482,13 @@ mod interactive_tests {
             .arg("add")
             .arg("alice")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .write_stdin("hunter2\nurl: https://www.example.com\n")
             .assert()
             .success();
@@ -399,6 +498,13 @@ mod interactive_tests {
             .arg("query")
             .arg("mail.example.com")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .stdout(
                 predicate::str::contains(r#""match_kind":"url_field""#)
@@ -423,6 +529,13 @@ mod interactive_tests {
         spawn_cmd
             .args(["browser", "host"])
             .env("PASEJO_CONFIG", &config)
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&&config)
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .env_remove("LANGUAGE")
             .env("LANG", "en")
             .env("LC_ALL", "en");
@@ -450,6 +563,13 @@ mod interactive_tests {
             .arg("--regex")
             .arg("[unclosed")
             .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&temp.path().join("config.toml"))
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .assert()
             .failure();
 

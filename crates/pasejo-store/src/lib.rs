@@ -27,7 +27,7 @@ pub use pasejo_protocol::passkey::Passkey;
 
 pub use crate::crypto::{decrypt_bytes, decrypt_store, encrypt, encrypt_store};
 pub use crate::error::Error;
-pub use crate::integrity::StoreKey;
+pub use crate::integrity::{Changes, Pin, StoreKey, StoreKeyChange};
 pub use crate::model::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
     StoreSettings,

@@ -26,14 +26,22 @@ pub const TEST_PRIVATE_KEY: &str = "# public key: age1fdalwkzzv0vztxm08gmh6geddk
      AGE-SECRET-KEY-14LGKWZMHDDWMLCL5EUU2FSQNEX33DZYR3F8VEPZSA670QRC3DA3SNSD535";
 pub const TEST_PUBLIC_KEY: &str = "age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd";
 
-/// A `pasejo` command pre-wired with the test config path and a pinned
-/// English locale, so assertions see English output regardless of the host
-/// environment. A host `LANGUAGE` outranks `LC_ALL` in the i18n loader, so it
-/// is removed; a test that needs another locale overrides `LANG`/`LC_ALL`.
+/// The local data directory of the tests using `config`: `data` beside it,
+/// so pins and hook markers stay in the test's sandbox.
+pub fn data_dir(config: &Path) -> PathBuf {
+    config.parent().unwrap_or(config).join("data")
+}
+
+/// A `pasejo` command pre-wired with the test config path, a local data
+/// directory beside it and a pinned English locale, so assertions see English
+/// output regardless of the host environment. A host `LANGUAGE` outranks
+/// `LC_ALL` in the i18n loader, so it is removed; a test that needs another
+/// locale overrides `LANG`/`LC_ALL`.
 pub fn pasejo(config: &Path) -> AssertCommand {
     let mut command = AssertCommand::cargo_bin("pasejo").unwrap();
     command
         .env("PASEJO_CONFIG", config)
+        .env("PASEJO_DATA_DIR", data_dir(config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en");

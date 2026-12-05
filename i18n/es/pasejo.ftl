@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = El registro de miembros de la organización { $or
 error-remote-classic-devices = Estos dispositivos aún firman solo con Ed25519: { $devices }. Ejecute primero `pasejo org upgrade-key` en cada uno o revóquelos.
 remote-anchor-pinned = La organización { $name } ahora exige firmas híbridas; se fijó la entrada a partir de la cual lo hace.
 remote-device-key-upgraded = Este dispositivo ahora firma con Ed25519 y ML-DSA-65. Su nueva huella es { $fingerprint }.
+
+# File-store integrity
+error-store-changed = El almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que pasejo no lo lee ni lo escribe:
+error-store-changed-in-merge = La otra versión del almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que la fusión se detiene:
+error-store-changed-hint = Si confía en el cambio, ejecute 'pasejo store ack --store { $store }'. Si no, restaure el archivo del almacén desde su historial, por ejemplo con 'git revert'.
+error-store-unconfirmed = El almacén '{ $store }' se añadió desde un archivo existente y nadie ha confirmado todavía sus destinatarios en este dispositivo. Ejecute 'pasejo store ack --store { $store }' para revisarlos.
+store-changed-recipient-added = destinatario añadido: { $recipient }
+store-changed-recipient-removed = destinatario eliminado: { $recipient }
+store-changed-store-key-missing = falta su clave de almacén: una versión de pasejo anterior a esta reescribió el almacén, o alguien lo escribió desde cero
+store-changed-store-key-replaced = su clave de almacén fue reemplazada: alguien que nunca leyó este almacén lo escribió, u otro dispositivo eliminó un destinatario
+store-changed-rolled-back = volvió de la generación { $pinned } a la { $found }
+error-pin-unreadable = No se pudo leer el estado fijado de un almacén: { $path }
+error-pin-unwritable = No se pudo escribir el estado fijado de un almacén: { $path }
+store-ack-recipients = El almacén '{ $store }' está cifrado para:
+store-ack-changes = El almacén '{ $store }' cambió desde la última vez que este dispositivo lo vio:
+store-ack-other-version = Una fusión rechazó otra versión del almacén '{ $store }', que cambió:
+prompt-store-ack = ¿Confiar en el almacén '{ $store }' tal como se muestra?
+store-ack-success = Se confía en el almacén '{ $store }' tal como se muestra
+store-ack-nothing = El almacén '{ $store }' coincide con lo que este dispositivo vio por última vez; nada que confirmar
+error-store-ack-declined = El almacén '{ $store }' sigue sin ser de confianza
+error-store-ack-needs-yes = Sin terminal, pase --yes para confiar en el almacén '{ $store }'
+store-add-unconfirmed = El archivo del almacén ya existe: confirme sus destinatarios con 'pasejo store ack --store { $store }' antes de usarlo

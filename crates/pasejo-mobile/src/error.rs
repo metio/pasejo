@@ -286,6 +286,11 @@ pub enum FileRefusal {
     NotAStoreFile,
     /// Encrypting the store failed.
     EncryptionFailed,
+    /// The file of a pinned store changed in ways no save of this device
+    /// accounts for; `FileStores::open_pinned` says how.
+    StoreChanged,
+    /// The pin the app passed does not parse.
+    PinUnreadable,
 }
 
 /// Why the password options produce no password.

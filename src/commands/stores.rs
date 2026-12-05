@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, path};
@@ -9,11 +10,12 @@ use anyhow::Context;
 use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
-use crate::cli::{i18n, merger};
+use crate::cli::{i18n, merger, prompts};
 use crate::commands::remote_stores;
 use crate::commands::store_op::{
     acquire_store_lock, open_store_fetching, require_file_store, require_store,
 };
+use crate::integrity::{self, Pending};
 use crate::models::cli::StoreCommands;
 use crate::models::configuration::{Configuration, encrypt_store_to_path};
 use crate::remote::funnel::Fetch;
@@ -24,6 +26,9 @@ pub fn dispatch(
     offline: bool,
 ) -> anyhow::Result<()> {
     match command {
+        StoreCommands::Ack(args) => {
+            acknowledge(configuration, args.store_selection.store.as_ref(), args.yes)
+        }
         StoreCommands::Add(args) => {
             let mut owned = configuration.clone();
             add(&mut owned, args.path.as_path(), &args.name, args.default)
@@ -93,6 +98,12 @@ fn add(
         if default {
             set_default(configuration, store_name)?;
         }
+        if absolute_path.exists() {
+            // First contact: the file's recipients wait for the person's
+            // confirmation before any flow reads or writes the store.
+            integrity::mark_first_contact(&absolute_path)?;
+            i18n::store_add_unconfirmed(store_name);
+        }
         Ok(())
     } else {
         anyhow::bail!(i18n::error_cannot_create_store_path());
@@ -124,6 +135,9 @@ fn remove(
         delete_store_file_if_requested(&path, remove_data)?
     };
     configuration.remove_store(&name)?;
+    if !remote {
+        integrity::forget(&path);
+    }
     // Distinct message when the encrypted data file was actually deleted —
     // an irreversible action that the plain "removed" line would hide.
     if deleted {
@@ -234,14 +248,87 @@ fn merge(
         .decrypt_store_from_path(registration, other_version)
         .context(i18n::error_cannot_decrypt_other_version_store())?;
 
+    // A forged other version would make this merge write the current
+    // version's secrets to whatever recipients it lists, so both versions
+    // must pass the pin before anything is written.
+    integrity::verify(
+        &registration.name,
+        registration.path(),
+        &current_version_store,
+    )?;
+    integrity::verify_other(
+        &registration.name,
+        registration.path(),
+        &other_version_store,
+    )?;
+
     match pasejo_store::merge::merge_stores(
         &common_ancestor_store,
         &current_version_store,
         &other_version_store,
     ) {
-        Ok(merged) => encrypt_store_to_path(&merged, current_version),
+        Ok(merged) => {
+            let prepared = integrity::prepare(registration.path(), &merged)?;
+            encrypt_store_to_path(&prepared, current_version)?;
+            integrity::record(registration.path(), &prepared)
+        }
         Err(conflicts) => Err(merger::conflict_error(&conflicts)),
     }
+}
+
+/// Shows what changed in a store against this device's pin, or every
+/// recipient of a store nobody confirmed yet, and pins the store as found
+/// once the person trusts it.
+fn acknowledge(
+    configuration: &Configuration,
+    store_name: Option<&String>,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let registration = require_store(configuration, store_name)?;
+    require_file_store(registration)?;
+    let _lock = acquire_store_lock(registration.path())?;
+    let store = configuration.decrypt_store_from_path(registration, registration.path())?;
+    let name = &registration.name;
+    let mut lines = vec![];
+    match integrity::pending(registration.path(), &store)? {
+        Pending::Nothing => {
+            i18n::store_ack_nothing(name);
+            return Ok(());
+        }
+        Pending::FirstContact => {
+            lines.push(i18n::store_ack_recipients(name));
+            lines.extend(
+                store
+                    .recipients
+                    .iter()
+                    .map(|recipient| format!("  {}", integrity::describe(recipient))),
+            );
+        }
+        Pending::Changed(changes) => {
+            lines.push(i18n::store_ack_changes(name));
+            lines.extend(integrity::change_lines(&changes));
+        }
+        Pending::RefusedOther(changes) => {
+            lines.push(i18n::store_ack_other_version(name));
+            lines.extend(integrity::change_lines(&changes));
+        }
+    }
+    for line in &lines {
+        log::warn!("{line}");
+    }
+    let trusted = if yes {
+        true
+    } else if std::io::stdin().is_terminal() {
+        prompts::get_confirmation_from_user(&i18n::prompt_store_ack(name))?
+    } else {
+        anyhow::bail!(i18n::error_store_ack_needs_yes(name));
+    };
+    if !trusted {
+        anyhow::bail!(i18n::error_store_ack_declined(name));
+    }
+    integrity::acknowledge(registration.path(), &store)?;
+    i18n::store_ack_success(name);
+    Ok(())
 }
 
 fn exec(

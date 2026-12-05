@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = Das Mitgliederprotokoll der Organisation { $org }
 error-remote-classic-devices = Diese Geräte signieren noch allein mit Ed25519: { $devices }. Führen Sie zuerst `pasejo org upgrade-key` auf jedem von ihnen aus oder widerrufen Sie sie.
 remote-anchor-pinned = Die Organisation { $name } verlangt jetzt hybride Signaturen; der Eintrag, ab dem sie das tut, wurde gespeichert.
 remote-device-key-upgraded = Dieses Gerät signiert jetzt mit Ed25519 und ML-DSA-65. Sein neuer Fingerabdruck ist { $fingerprint }.
+
+# File-store integrity
+error-store-changed = Der Speicher '{ $store }' wurde auf eine Weise geändert, die nicht von diesem Gerät stammt, daher liest und schreibt pasejo ihn nicht:
+error-store-changed-in-merge = Die andere Version des Speichers '{ $store }' wurde auf eine Weise geändert, die nicht von diesem Gerät stammt, daher bricht das Zusammenführen ab:
+error-store-changed-hint = Wenn Sie der Änderung vertrauen, führen Sie 'pasejo store ack --store { $store }' aus. Andernfalls stellen Sie die Speicherdatei aus ihrem Verlauf wieder her, zum Beispiel mit 'git revert'.
+error-store-unconfirmed = Der Speicher '{ $store }' wurde aus einer vorhandenen Datei hinzugefügt, und seine Empfänger wurden auf diesem Gerät noch nicht bestätigt. Führen Sie 'pasejo store ack --store { $store }' aus, um sie zu prüfen.
+store-changed-recipient-added = Empfänger hinzugefügt: { $recipient }
+store-changed-recipient-removed = Empfänger entfernt: { $recipient }
+store-changed-store-key-missing = sein Speicherschlüssel fehlt: eine ältere pasejo-Version als diese hat den Speicher neu geschrieben, oder jemand hat ihn von Grund auf neu erstellt
+store-changed-store-key-replaced = sein Speicherschlüssel wurde ersetzt: jemand, der diesen Speicher nie gelesen hat, hat ihn geschrieben, oder ein anderes Gerät hat einen Empfänger entfernt
+store-changed-rolled-back = er ist von Generation { $pinned } auf { $found } zurückgegangen
+error-pin-unreadable = Der festgehaltene Zustand eines Speichers konnte nicht gelesen werden: { $path }
+error-pin-unwritable = Der festgehaltene Zustand eines Speichers konnte nicht geschrieben werden: { $path }
+store-ack-recipients = Der Speicher '{ $store }' ist verschlüsselt für:
+store-ack-changes = Der Speicher '{ $store }' hat sich geändert, seit dieses Gerät ihn zuletzt gesehen hat:
+store-ack-other-version = Ein Zusammenführen hat eine andere Version des Speichers '{ $store }' abgelehnt, die sich geändert hat:
+prompt-store-ack = Dem Speicher '{ $store }' wie angezeigt vertrauen?
+store-ack-success = Dem Speicher '{ $store }' wird wie angezeigt vertraut
+store-ack-nothing = Der Speicher '{ $store }' entspricht dem, was dieses Gerät zuletzt gesehen hat; nichts zu bestätigen
+error-store-ack-declined = Dem Speicher '{ $store }' wird weiterhin nicht vertraut
+error-store-ack-needs-yes = Übergeben Sie ohne Terminal --yes, um dem Speicher '{ $store }' zu vertrauen
+store-add-unconfirmed = Die Speicherdatei existiert bereits: Bestätigen Sie ihre Empfänger mit 'pasejo store ack --store { $store }', bevor Sie den Speicher verwenden

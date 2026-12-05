@@ -32,7 +32,7 @@ use crate::hooks::executor::HookExecutor;
 use crate::identities;
 use crate::models::configuration::{
     Configuration, DEFAULT_IGNORE_MISSING_IDENTITIES, StoreRegistration, decrypt_store_bytes,
-    encrypt_store,
+    write_store,
 };
 use crate::models::password_store::PasswordStore;
 use crate::secrets;
@@ -148,7 +148,10 @@ impl Inner {
             &PrompterCallbacks(Arc::clone(prompter)),
         )
         .map_err(|error| failed(&error))?;
-        decrypt_store_bytes(ciphertext, &identities).map_err(|error| failed(&error))
+        let store = decrypt_store_bytes(ciphertext, &identities).map_err(|error| failed(&error))?;
+        crate::integrity::verify(&self.registration.name, self.registration.path(), &store)
+            .map_err(|error| failed(&error))?;
+        Ok(store)
     }
 
     fn stored_prompter(&self) -> Result<Arc<dyn Prompter>, Error> {
@@ -197,7 +200,7 @@ impl Inner {
         let mut state = self.current()?;
         let unlocked = state.as_mut().ok_or(Error::Locked)?;
         mutate(&mut unlocked.store)?;
-        let written = encrypt_store(&self.registration, &unlocked.store)
+        let written = write_store(&self.registration, &mut unlocked.store)
             .map_err(|error| failed(&error))
             .and_then(|()| self.read_file());
         match written {

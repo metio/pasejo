@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = The membership log of organization { $org } does 
 error-remote-classic-devices = These devices still sign with Ed25519 alone: { $devices }. Run `pasejo org upgrade-key` on each of them, or revoke them, first.
 remote-anchor-pinned = Organization { $name } now requires hybrid signatures; pinned the entry from which it does.
 remote-device-key-upgraded = This device now signs with Ed25519 and ML-DSA-65. Its new fingerprint is { $fingerprint }.
+
+# File-store integrity
+error-store-changed = The store '{ $store }' changed in ways this device did not make, so pasejo neither reads nor writes it:
+error-store-changed-in-merge = The other version of the store '{ $store }' changed in ways this device did not make, so the merge stops:
+error-store-changed-hint = If you trust the change, run 'pasejo store ack --store { $store }'. Otherwise restore the store file from its history, for example with 'git revert'.
+error-store-unconfirmed = The store '{ $store }' was added from an existing file and nobody confirmed its recipients on this device yet. Run 'pasejo store ack --store { $store }' to review them.
+store-changed-recipient-added = recipient added: { $recipient }
+store-changed-recipient-removed = recipient removed: { $recipient }
+store-changed-store-key-missing = its store key is missing: a pasejo release older than this one rewrote the store, or somebody wrote it from scratch
+store-changed-store-key-replaced = its store key was replaced: somebody who never read this store wrote it, or another device removed a recipient
+store-changed-rolled-back = it went back from generation { $pinned } to { $found }
+error-pin-unreadable = Could not read the pinned state of a store: { $path }
+error-pin-unwritable = Could not write the pinned state of a store: { $path }
+store-ack-recipients = The store '{ $store }' is encrypted to:
+store-ack-changes = The store '{ $store }' changed since this device last saw it:
+store-ack-other-version = A merge refused another version of the store '{ $store }', which changed:
+prompt-store-ack = Trust the store '{ $store }' as shown?
+store-ack-success = The store '{ $store }' is trusted as shown
+store-ack-nothing = The store '{ $store }' matches what this device saw last; nothing to acknowledge
+error-store-ack-declined = The store '{ $store }' stays untrusted
+error-store-ack-needs-yes = Without a terminal, pass --yes to trust the store '{ $store }'
+store-add-unconfirmed = The store file exists already: confirm its recipients with 'pasejo store ack --store { $store }' before using it

@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = 組織 { $org } のメンバーログに、ハイ
 error-remote-classic-devices = 次のデバイスはまだ Ed25519 のみで署名しています: { $devices }。先にそれぞれで `pasejo org upgrade-key` を実行するか、失効させてください。
 remote-anchor-pinned = 組織 { $name } はハイブリッド署名を要求するようになりました。その開始エントリを固定しました。
 remote-device-key-upgraded = このデバイスは Ed25519 と ML-DSA-65 で署名するようになりました。新しいフィンガープリントは { $fingerprint } です。
+
+# File-store integrity
+error-store-changed = ストア '{ $store }' はこのデバイスが行っていない方法で変更されたため、pasejo は読み書きしません:
+error-store-changed-in-merge = ストア '{ $store }' のもう一方のバージョンはこのデバイスが行っていない方法で変更されたため、マージを中止します:
+error-store-changed-hint = この変更を信頼する場合は 'pasejo store ack --store { $store }' を実行してください。そうでない場合は、たとえば 'git revert' でストアファイルを履歴から復元してください。
+error-store-unconfirmed = ストア '{ $store }' は既存のファイルから追加され、このデバイスではまだ受信者が確認されていません。'pasejo store ack --store { $store }' を実行して確認してください。
+store-changed-recipient-added = 追加された受信者: { $recipient }
+store-changed-recipient-removed = 削除された受信者: { $recipient }
+store-changed-store-key-missing = ストアキーがありません: これより古い pasejo のリリースがストアを書き直したか、誰かが一から書きました
+store-changed-store-key-replaced = ストアキーが置き換えられました: このストアを読んだことのない誰かが書いたか、別のデバイスが受信者を削除しました
+store-changed-rolled-back = 世代 { $pinned } から { $found } に戻りました
+error-pin-unreadable = ストアの固定された状態を読み込めませんでした: { $path }
+error-pin-unwritable = ストアの固定された状態を書き込めませんでした: { $path }
+store-ack-recipients = ストア '{ $store }' の暗号化先:
+store-ack-changes = このデバイスが最後に見てから、ストア '{ $store }' は変更されました:
+store-ack-other-version = マージがストア '{ $store }' の別のバージョンを拒否しました。その変更点:
+prompt-store-ack = 表示されたとおりにストア '{ $store }' を信頼しますか?
+store-ack-success = ストア '{ $store }' を表示されたとおりに信頼しました
+store-ack-nothing = ストア '{ $store }' はこのデバイスが最後に見た状態と一致しています。確認するものはありません
+error-store-ack-declined = ストア '{ $store }' は信頼されないままです
+error-store-ack-needs-yes = 端末がない場合は、ストア '{ $store }' を信頼するために --yes を指定してください
+store-add-unconfirmed = ストアファイルはすでに存在します: 使用する前に 'pasejo store ack --store { $store }' で受信者を確認してください

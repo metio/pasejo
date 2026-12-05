@@ -796,6 +796,53 @@ fl_string!(
     "error-no-store-in-configuration"
 );
 fl_string!(error_unknown_store, "error-unknown-store", store_name);
+fl_string!(error_store_changed, "error-store-changed", store);
+fl_string!(
+    error_store_changed_in_merge,
+    "error-store-changed-in-merge",
+    store
+);
+fl_string!(error_store_changed_hint, "error-store-changed-hint", store);
+fl_string!(error_store_unconfirmed, "error-store-unconfirmed", store);
+fl_string!(
+    store_changed_recipient_added,
+    "store-changed-recipient-added",
+    recipient
+);
+fl_string!(
+    store_changed_recipient_removed,
+    "store-changed-recipient-removed",
+    recipient
+);
+fl_string!(
+    store_changed_store_key_missing,
+    "store-changed-store-key-missing"
+);
+fl_string!(
+    store_changed_store_key_replaced,
+    "store-changed-store-key-replaced"
+);
+fl_string!(
+    store_changed_rolled_back,
+    "store-changed-rolled-back",
+    pinned,
+    found
+);
+fl_string!(error_pin_unreadable, "error-pin-unreadable", path);
+fl_string!(error_pin_unwritable, "error-pin-unwritable", path);
+fl_string!(store_ack_recipients, "store-ack-recipients", store);
+fl_string!(store_ack_changes, "store-ack-changes", store);
+fl_string!(store_ack_other_version, "store-ack-other-version", store);
+fl_string!(prompt_store_ack, "prompt-store-ack", store);
+fl_log!(info, store_ack_success, "store-ack-success", store);
+fl_log!(info, store_ack_nothing, "store-ack-nothing", store);
+fl_string!(error_store_ack_declined, "error-store-ack-declined", store);
+fl_string!(
+    error_store_ack_needs_yes,
+    "error-store-ack-needs-yes",
+    store
+);
+fl_log!(warn, store_add_unconfirmed, "store-add-unconfirmed", store);
 fl_string!(
     error_decrypt_requires_yes_i_know,
     "error-decrypt-requires-yes-i-know"

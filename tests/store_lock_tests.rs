@@ -17,6 +17,13 @@ fn spawn(scaffold: &StoreScaffold, args: &[&str]) -> Child {
     StdCommand::new(cargo_bin("pasejo"))
         .args(args)
         .env("PASEJO_CONFIG", &scaffold.config)
+        .env(
+            "PASEJO_DATA_DIR",
+            std::path::Path::new(&&scaffold.config)
+                .parent()
+                .unwrap()
+                .join("data"),
+        )
         .env("PASEJO_DISABLE_HOOK_THROTTLING", "1")
         .env_remove("LANGUAGE")
         .env("LANG", "en")

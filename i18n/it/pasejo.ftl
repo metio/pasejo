@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = Il registro dei membri dell'organizzazione { $org
 error-remote-classic-devices = Questi dispositivi firmano ancora solo con Ed25519: { $devices }. Esegui prima `pasejo org upgrade-key` su ciascuno di essi, oppure revocali.
 remote-anchor-pinned = L'organizzazione { $name } ora richiede firme ibride; la voce da cui lo fa è stata fissata.
 remote-device-key-upgraded = Questo dispositivo ora firma con Ed25519 e ML-DSA-65. La sua nuova impronta è { $fingerprint }.
+
+# File-store integrity
+error-store-changed = L'archivio '{ $store }' è stato modificato in modi che non provengono da questo dispositivo, quindi pasejo non lo legge né lo scrive:
+error-store-changed-in-merge = L'altra versione dell'archivio '{ $store }' è stata modificata in modi che non provengono da questo dispositivo, quindi l'unione si ferma:
+error-store-changed-hint = Se ti fidi della modifica, esegui 'pasejo store ack --store { $store }'. Altrimenti ripristina il file dell'archivio dalla sua cronologia, per esempio con 'git revert'.
+error-store-unconfirmed = L'archivio '{ $store }' è stato aggiunto da un file esistente e nessuno ha ancora confermato i suoi destinatari su questo dispositivo. Esegui 'pasejo store ack --store { $store }' per controllarli.
+store-changed-recipient-added = destinatario aggiunto: { $recipient }
+store-changed-recipient-removed = destinatario rimosso: { $recipient }
+store-changed-store-key-missing = manca la sua chiave di archivio: una versione di pasejo precedente a questa ha riscritto l'archivio, oppure qualcuno l'ha scritto da zero
+store-changed-store-key-replaced = la sua chiave di archivio è stata sostituita: qualcuno che non ha mai letto questo archivio l'ha scritto, oppure un altro dispositivo ha rimosso un destinatario
+store-changed-rolled-back = è tornato dalla generazione { $pinned } alla { $found }
+error-pin-unreadable = Impossibile leggere lo stato fissato di un archivio: { $path }
+error-pin-unwritable = Impossibile scrivere lo stato fissato di un archivio: { $path }
+store-ack-recipients = L'archivio '{ $store }' è cifrato per:
+store-ack-changes = L'archivio '{ $store }' è cambiato dall'ultima volta che questo dispositivo l'ha visto:
+store-ack-other-version = Un'unione ha rifiutato un'altra versione dell'archivio '{ $store }', che è cambiata:
+prompt-store-ack = Fidarsi dell'archivio '{ $store }' come mostrato?
+store-ack-success = L'archivio '{ $store }' è considerato affidabile come mostrato
+store-ack-nothing = L'archivio '{ $store }' corrisponde a quanto questo dispositivo ha visto per ultimo; niente da confermare
+error-store-ack-declined = L'archivio '{ $store }' resta non affidabile
+error-store-ack-needs-yes = Senza terminale, passa --yes per fidarti dell'archivio '{ $store }'
+store-add-unconfirmed = Il file dell'archivio esiste già: conferma i suoi destinatari con 'pasejo store ack --store { $store }' prima di usarlo

@@ -34,6 +34,9 @@ Added one-time password at 'some-name'
 The store 'other' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo store decrypt --store something --yes-i-know
+store_key = "[..]"
+generation = 3
+
 [[recipients]]
 name = ""
 public_key = "age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd"
@@ -52,8 +55,22 @@ skew = 0
 
 
 $ pasejo store merge --common-ancestor something --current-version something --other-version other
+? 1
+Error: The other version of the store 'something' changed in ways this device did not make, so the merge stops:
+  its store key was replaced: somebody who never read this store wrote it, or another device removed a recipient
+If you trust the change, run 'pasejo store ack --store something'. Otherwise restore the store file from its history, for example with 'git revert'.
+
+$ pasejo store ack --store something --yes
+A merge refused another version of the store 'something', which changed:
+  its store key was replaced: somebody who never read this store wrote it, or another device removed a recipient
+The store 'something' is trusted as shown
+
+$ pasejo store merge --common-ancestor something --current-version something --other-version other
 
 $ pasejo store decrypt --store something --yes-i-know
+store_key = "[..]"
+generation = 4
+
 [[recipients]]
 name = ""
 public_key = "age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd"

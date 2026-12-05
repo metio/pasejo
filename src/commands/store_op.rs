@@ -392,10 +392,12 @@ pub fn open_locked<'a>(
         PasswordStore::default()
     } else {
         hooks.execute_pull_commands()?;
-        decrypt_store_with(
+        let store = decrypt_store_with(
             registration.path(),
             &read_identities(configuration, registration, prompts)?,
-        )?
+        )?;
+        crate::integrity::verify(&registration.name, registration.path(), &store)?;
+        store
     };
     Ok(OpenStore {
         registration,

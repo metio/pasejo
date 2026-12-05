@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = Le journal des membres de l'organisation { $org }
 error-remote-classic-devices = Ces appareils signent encore avec Ed25519 seul : { $devices }. Exécutez d'abord `pasejo org upgrade-key` sur chacun d'eux, ou révoquez-les.
 remote-anchor-pinned = L'organisation { $name } exige désormais des signatures hybrides ; l'entrée à partir de laquelle elle le fait a été épinglée.
 remote-device-key-upgraded = Cet appareil signe désormais avec Ed25519 et ML-DSA-65. Sa nouvelle empreinte est { $fingerprint }.
+
+# File-store integrity
+error-store-changed = Le coffre '{ $store }' a été modifié d'une manière qui ne vient pas de cet appareil, donc pasejo ne le lit ni ne l'écrit :
+error-store-changed-in-merge = L'autre version du coffre '{ $store }' a été modifiée d'une manière qui ne vient pas de cet appareil, donc la fusion s'arrête :
+error-store-changed-hint = Si vous faites confiance à la modification, exécutez 'pasejo store ack --store { $store }'. Sinon, restaurez le fichier du coffre depuis son historique, par exemple avec 'git revert'.
+error-store-unconfirmed = Le coffre '{ $store }' a été ajouté depuis un fichier existant et personne n'a encore confirmé ses destinataires sur cet appareil. Exécutez 'pasejo store ack --store { $store }' pour les vérifier.
+store-changed-recipient-added = destinataire ajouté : { $recipient }
+store-changed-recipient-removed = destinataire supprimé : { $recipient }
+store-changed-store-key-missing = sa clé de coffre manque : une version de pasejo antérieure à celle-ci a réécrit le coffre, ou quelqu'un l'a écrit de zéro
+store-changed-store-key-replaced = sa clé de coffre a été remplacée : quelqu'un qui n'a jamais lu ce coffre l'a écrit, ou un autre appareil a supprimé un destinataire
+store-changed-rolled-back = il est revenu de la génération { $pinned } à { $found }
+error-pin-unreadable = Impossible de lire l'état épinglé d'un coffre : { $path }
+error-pin-unwritable = Impossible d'écrire l'état épinglé d'un coffre : { $path }
+store-ack-recipients = Le coffre '{ $store }' est chiffré pour :
+store-ack-changes = Le coffre '{ $store }' a changé depuis la dernière fois que cet appareil l'a vu :
+store-ack-other-version = Une fusion a refusé une autre version du coffre '{ $store }', qui a changé :
+prompt-store-ack = Faire confiance au coffre '{ $store }' tel qu'affiché ?
+store-ack-success = Le coffre '{ $store }' est approuvé tel qu'affiché
+store-ack-nothing = Le coffre '{ $store }' correspond à ce que cet appareil a vu en dernier ; rien à confirmer
+error-store-ack-declined = Le coffre '{ $store }' reste non approuvé
+error-store-ack-needs-yes = Sans terminal, passez --yes pour faire confiance au coffre '{ $store }'
+store-add-unconfirmed = Le fichier du coffre existe déjà : confirmez ses destinataires avec 'pasejo store ack --store { $store }' avant de l'utiliser

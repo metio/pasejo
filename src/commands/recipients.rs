@@ -142,14 +142,19 @@ fn add(
     }
 
     if replace {
+        if !replaced.is_empty() {
+            pasejo_store::integrity::rotate_store_key(&mut store);
+        }
+        let prepared = crate::integrity::prepare(registration.path(), &store)?;
         let encrypted =
-            encrypt_store_to_bytes(&store).context(i18n::error_cannot_encrypt_store())?;
+            encrypt_store_to_bytes(&prepared).context(i18n::error_cannot_encrypt_store())?;
         let identities = configuration
             .read_identities(registration)
             .context(i18n::error_replacement_locks_identities_out())?;
         decrypt_store_bytes(&encrypted, &identities)
             .context(i18n::error_replacement_locks_identities_out())?;
         atomic_write::write(registration.path(), &encrypted)?;
+        crate::integrity::record(registration.path(), &prepared)?;
     } else {
         encrypt_store(registration, &store).context(i18n::error_cannot_encrypt_store())?;
     }
@@ -195,6 +200,9 @@ fn remove(
             anyhow::bail!(i18n::error_recipient_not_found_in_store());
         }
         store.recipients.retain(|recipient| !matches(recipient));
+        // The removed recipient knows the current store key; the next
+        // version carries a fresh one.
+        pasejo_store::integrity::rotate_store_key(store);
         i18n::recipient_removed(&public_key);
         Ok(((), StoreMutation::Modified))
     })

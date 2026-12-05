@@ -655,3 +655,25 @@ error-remote-anchor-mismatch = 组织 { $org } 的成员日志中没有它开始
 error-remote-classic-devices = 以下设备仍只用 Ed25519 签名：{ $devices }。请先在每台设备上运行 `pasejo org upgrade-key`，或吊销它们。
 remote-anchor-pinned = 组织 { $name } 现在要求混合签名；已固定它开始要求的条目。
 remote-device-key-upgraded = 此设备现在使用 Ed25519 和 ML-DSA-65 签名。它的新指纹是 { $fingerprint }。
+
+# File-store integrity
+error-store-changed = 存储 '{ $store }' 以本设备未做过的方式被更改，因此 pasejo 既不读取也不写入它：
+error-store-changed-in-merge = 存储 '{ $store }' 的另一个版本以本设备未做过的方式被更改，因此合并已停止：
+error-store-changed-hint = 如果你信任此更改，请运行 'pasejo store ack --store { $store }'。否则请从历史记录中恢复存储文件，例如使用 'git revert'。
+error-store-unconfirmed = 存储 '{ $store }' 是从现有文件添加的，本设备上尚无人确认其接收者。请运行 'pasejo store ack --store { $store }' 进行检查。
+store-changed-recipient-added = 新增接收者：{ $recipient }
+store-changed-recipient-removed = 移除的接收者：{ $recipient }
+store-changed-store-key-missing = 其存储密钥缺失：比本版本更旧的 pasejo 重写了该存储，或有人从头写了它
+store-changed-store-key-replaced = 其存储密钥已被替换：从未读取过此存储的人写入了它，或另一台设备移除了一个接收者
+store-changed-rolled-back = 它从第 { $pinned } 代回退到了第 { $found } 代
+error-pin-unreadable = 无法读取存储的固定状态：{ $path }
+error-pin-unwritable = 无法写入存储的固定状态：{ $path }
+store-ack-recipients = 存储 '{ $store }' 加密给：
+store-ack-changes = 自本设备上次查看以来，存储 '{ $store }' 已更改：
+store-ack-other-version = 一次合并拒绝了存储 '{ $store }' 的另一个版本，其更改为：
+prompt-store-ack = 按所示内容信任存储 '{ $store }' 吗？
+store-ack-success = 已按所示内容信任存储 '{ $store }'
+store-ack-nothing = 存储 '{ $store }' 与本设备上次看到的一致；无需确认
+error-store-ack-declined = 存储 '{ $store }' 仍不受信任
+error-store-ack-needs-yes = 没有终端时，请传入 --yes 以信任存储 '{ $store }'
+store-add-unconfirmed = 存储文件已存在：使用前请用 'pasejo store ack --store { $store }' 确认其接收者

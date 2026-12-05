@@ -65,6 +65,13 @@ fn load_credential(scaffold: &common::StoreScaffold, unit: &str) -> (Output, Out
         Command::new(cargo_bin("pasejo"))
             .args(["systemd-credential", "serve"])
             .env("PASEJO_CONFIG", &config)
+            .env(
+                "PASEJO_DATA_DIR",
+                std::path::Path::new(&&config)
+                    .parent()
+                    .unwrap()
+                    .join("data"),
+            )
             .env_remove("LANGUAGE")
             .env("LANG", "en")
             .env("LC_ALL", "en")

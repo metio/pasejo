@@ -702,10 +702,15 @@ fn decrypt_with_host_identities(
     encrypted: &[u8],
 ) -> std::result::Result<PasswordStore, (ErrorKind, anyhow::Error)> {
     let (identities, protected) = host_identities(configuration, registration)?;
-    decrypt_store_bytes(encrypted, &identities).map_err(|err| {
+    let store = decrypt_store_bytes(encrypted, &identities).map_err(|err| {
         let kind = decrypt_error_kind(&err);
         with_passphrase_hint(kind, err, protected)
-    })
+    })?;
+    // A store that changed against this device's pin is neither read nor
+    // filled from until its person acknowledges the change in the CLI.
+    crate::integrity::verify(&registration.name, registration.path(), &store)
+        .map_err(|err| (ErrorKind::StoreUnreachable, err))?;
+    Ok(store)
 }
 
 /// Names the passphrase-protected identities the host left out when no

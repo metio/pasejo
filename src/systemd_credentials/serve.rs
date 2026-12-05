@@ -193,6 +193,7 @@ fn read_secret(
     }
     let identities = configuration.read_identity_files_without_terminal(usable)?;
     let store = decrypt_store_bytes(&encrypted, &identities)?;
+    crate::integrity::verify(&registration.name, registration.path(), &store)?;
     let Some(secret) = store.secrets.get(&entry.secret) else {
         bail!(i18n::error_no_secret_found(&entry.secret))
     };
