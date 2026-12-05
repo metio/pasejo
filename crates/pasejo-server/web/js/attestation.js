@@ -11,6 +11,7 @@
 
 import { hex, unb64 } from "./encoding.js";
 import { GOOGLE, REVOKED, YUBICO_PIV } from "./anchors.js";
+import { ECDSA_PUBLIC_KEY_LEN, PUBLIC_KEY_LEN } from "./composite.js";
 
 export const MAX_CHAIN = 8;
 export const MAX_CERTIFICATE = 4096;
@@ -341,7 +342,10 @@ function keyAlgorithm(certificate) {
   if (certificate.keyAlgorithm === X25519) {
     return "x25519";
   }
-  return certificate.keyAlgorithm === EC_PUBLIC_KEY && certificate.curve === P256 ? "p256" : "other";
+  if (certificate.keyAlgorithm === EC_PUBLIC_KEY && certificate.curve === P256) {
+    return "p256";
+  }
+  return certificate.keyAlgorithm === EC_PUBLIC_KEY && certificate.curve === P384 ? "p384" : "other";
 }
 
 function small(bytes, item) {
@@ -641,8 +645,11 @@ export async function shortfall(requirement, trust, record, now) {
     throw error;
   }
   const { signing, agreement } = verified;
+  // The attested signing key is the P-384 half of the composite key.
+  const ecdsaHalf =
+    record.signingKey.length === PUBLIC_KEY_LEN ? record.signingKey.subarray(PUBLIC_KEY_LEN - ECDSA_PUBLIC_KEY_LEN) : null;
   const signingMatches =
-    signing === null || (signing.algorithm === "ed25519" && hex(signing.key) === hex(record.signingKey));
+    signing === null || (signing.algorithm === "p384" && ecdsaHalf !== null && hex(signing.key) === hex(ecdsaHalf));
   if (!attestsRecipient(agreement, record.kind, record.recipient) || !signingMatches) {
     return "foreign";
   }

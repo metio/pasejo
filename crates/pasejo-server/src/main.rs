@@ -10,7 +10,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use pasejo_protocol::Id;
+use pasejo_protocol::composite;
 use pasejo_protocol::encoding::{b64, random, unb64};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_server::audit::{self, Event};
 use pasejo_server::auth::break_glass;
 use pasejo_server::clock::Clock;
@@ -320,10 +322,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Import { file, source_key } => {
-            let source_key: [u8; 32] = unb64(source_key.trim())
+            let source_key = unb64(source_key.trim())
                 .ok()
-                .and_then(|key| key.try_into().ok())
-                .context("--source-key must be a base64 Ed25519 public key")?;
+                .and_then(|key| PublicKey::from_parts(composite::ALGORITHM, &key).ok())
+                .context(
+                    "--source-key must be a base64 composite ML-DSA-87 and P-384 public key",
+                )?;
             let bytes =
                 std::fs::read(&file).with_context(|| format!("cannot read {}", file.display()))?;
             let state = open(&cli.config).await?;
@@ -334,7 +338,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 "{} stores, {} audit events",
                 imported.stores, imported.events
             );
-            println!("checkpoint key: {}", b64(&imported.checkpoint_key));
+            println!("checkpoint key: {}", b64(imported.checkpoint_key.bytes()));
         }
         Command::Plan(PlanCommand::Set { org, plan, status }) => {
             let state = open(&cli.config).await?;

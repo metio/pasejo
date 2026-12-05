@@ -12,11 +12,11 @@
 import assert from "node:assert/strict";
 import { Api } from "../js/api.js";
 import { Console } from "../js/app.js";
-import { xwingKeys } from "../js/devicekeys.js";
+import { signerOf, xwingKeys } from "../js/devicekeys.js";
 import { unb64 } from "../js/encoding.js";
 import { importPrivate, publicOf } from "../js/hpke.js";
 import { translator } from "../js/i18n.js";
-import { memoryStore, publicKey, signingKey } from "./helpers.js";
+import { deviceKeys, memoryStore } from "./helpers.js";
 import { alerts, click } from "./tree.js";
 import { isXWing } from "../js/wrapping.js";
 
@@ -25,8 +25,7 @@ const x25519 = await importPrivate(unb64(config.device.x25519_private));
 const created = {
   id: config.device.id,
   label: "Firefox console",
-  signingKey: await signingKey(config.device.signing_seed),
-  signingPublic: await publicKey(config.device.signing_seed),
+  ...(await deviceKeys(config.device.id, config.device.signing_seed)),
   ...(await xwingKeys(config.device.id, x25519, await publicOf(x25519), unb64(config.device.mlkem_seed))),
 };
 assert.equal(created.hpkePublic.length, 1216);
@@ -38,7 +37,7 @@ const fetchWithCookie = (url, init) =>
     ? fetch(url, { ...init, headers: { ...init.headers, cookie: config.cookie } })
     : fetch(url, init);
 
-const api = new Api({ base: config.url, signingKey: device.signingKey, fetch: fetchWithCookie });
+const api = new Api({ base: config.url, signingKey: signerOf(device), fetch: fetchWithCookie });
 let tree = null;
 const app = new Console({ t: translator("en"), api, kv: memoryStore(), device, show: (next) => (tree = next) });
 const expectScreen = (screen) => assert.equal(app.model.screen, screen, `${app.model.message ?? ""} ${alerts(tree).join(" ")}`);

@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createECDH } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { concat, unb64 } from "../js/encoding.js";
+import { publicKey as compositePublicKey } from "../js/composite.js";
+import { sealSigningSeed } from "../js/devicekeys.js";
+import { b64, unb64 } from "../js/encoding.js";
 import { provide } from "../js/xwing.js";
 
 // Node's fetch reads no file URLs, so the console's WebAssembly module is
@@ -14,30 +17,63 @@ const VECTORS = new URL("../../../pasejo-protocol/vectors/console.json", import.
 /** The vectors the Rust test in crates/pasejo-protocol/tests/vectors.rs verifies too. */
 export const vectors = JSON.parse(readFileSync(VECTORS, "utf8"));
 
-const PKCS8_ED25519 = Uint8Array.from([
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-]);
-
-/** An Ed25519 private CryptoKey from a 32-byte seed. */
-export function signingKey(seed) {
-  const bytes = typeof seed === "string" ? unb64(seed) : seed;
-  return globalThis.crypto.subtle.importKey("pkcs8", concat(PKCS8_ED25519, bytes), { name: "Ed25519" }, false, [
-    "sign",
-  ]);
+/** The 97-byte uncompressed P-384 point of a 48-byte scalar. */
+export function ecdsaPoint(scalar) {
+  const ecdh = createECDH("secp384r1");
+  ecdh.setPrivateKey(scalar);
+  return new Uint8Array(ecdh.getPublicKey());
 }
 
-/** The raw public key of a seed. */
-export async function publicKey(seed) {
-  const bytes = typeof seed === "string" ? unb64(seed) : seed;
-  const key = await globalThis.crypto.subtle.importKey(
-    "pkcs8",
-    concat(PKCS8_ED25519, bytes),
-    { name: "Ed25519" },
-    true,
-    ["sign"],
-  );
-  const jwk = await globalThis.crypto.subtle.exportKey("jwk", key);
-  return unb64(jwk.x);
+function keyBytes(key) {
+  return {
+    mlDsaSeed: typeof key.ml_dsa_seed === "string" ? unb64(key.ml_dsa_seed) : key.ml_dsa_seed,
+    scalar: typeof key.ecdsa_scalar === "string" ? unb64(key.ecdsa_scalar) : key.ecdsa_scalar,
+  };
+}
+
+/**
+ * The signer of a vector key `{ml_dsa_seed, ecdsa_scalar}` (base64url or
+ * bytes), as envelope.js takes it.
+ */
+export async function signingKey(key) {
+  const { mlDsaSeed, scalar } = keyBytes(key);
+  const point = ecdsaPoint(scalar);
+  const jwk = {
+    kty: "EC",
+    crv: "P-384",
+    x: b64(point.subarray(1, 49)),
+    y: b64(point.subarray(49, 97)),
+    d: b64(scalar),
+  };
+  const ecdsaKey = await globalThis.crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-384" }, false, [
+    "sign",
+  ]);
+  return { mlDsaSeed, ecdsaKey };
+}
+
+/** The composite public key of a vector key. */
+export function publicKey(key) {
+  const { mlDsaSeed, scalar } = keyBytes(key);
+  return compositePublicKey(mlDsaSeed, ecdsaPoint(scalar));
+}
+
+/**
+ * The signing parts of browser device `id` from a vector key, as
+ * devicekeys.js shapes them: the P-384 CryptoKey, the ML-DSA-87 seed sealed
+ * under a non-extractable key, and the composite public key.
+ */
+export async function deviceKeys(id, key) {
+  const signer = await signingKey(key);
+  return {
+    ecdsaKey: signer.ecdsaKey,
+    ...(await sealSigningSeed(id, signer.mlDsaSeed)),
+    signingPublic: await publicKey(key),
+  };
+}
+
+/** A vector key whose bytes all are `byte`, as the Rust vectors derive them. */
+export function vectorKey(byte) {
+  return { ml_dsa_seed: new Uint8Array(32).fill(byte), ecdsa_scalar: new Uint8Array(48).fill(byte) };
 }
 
 /** A key-value store over a Map, with the interface of kv.js. */

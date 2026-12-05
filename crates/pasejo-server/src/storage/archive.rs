@@ -5,7 +5,7 @@
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::Wrapping;
-use pasejo_protocol::encoding::{Bytes, b64};
+use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::log::Entry;
 use pasejo_protocol::store::SealedObject;
 use pasejo_server_core::audit;
@@ -302,14 +302,13 @@ impl Db {
                 .await?;
         }
         for checkpoint in plan.checkpoints {
-            sqlx::query(self.sql("INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time, ml_dsa_signature) VALUES ($1, $2, $3, $4, $5, $6, $7)"))
+            sqlx::query(self.sql("INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time) VALUES ($1, $2, $3, $4, $5, $6)"))
                 .bind(chain.to_owned())
                 .bind(to_i64(checkpoint.seq))
                 .bind(checkpoint.payload.clone())
-                .bind(checkpoint.signature.to_vec())
+                .bind(checkpoint.signature.clone())
                 .bind(json(&checkpoint.cosignatures)?)
                 .bind(to_i64(checkpoint.time))
-                .bind(checkpoint.ml_dsa_signature.as_deref().map(b64))
                 .execute(&mut **transaction)
                 .await?;
         }

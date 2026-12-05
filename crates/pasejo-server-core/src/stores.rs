@@ -385,16 +385,15 @@ pub fn existing_at(versions: &[IndexVersion], cutoff: Millis) -> ApiResult<BTree
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
     use pasejo_protocol::api::ErrorCode;
+    use pasejo_protocol::composite::CompositeKey;
     use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-    use pasejo_protocol::encoding::{Bytes, Fixed};
-    use pasejo_protocol::envelope::{Context, Envelope};
+    use pasejo_protocol::encoding::Bytes;
+    use pasejo_protocol::envelope::{Context, Envelope, Signer as _};
     use pasejo_protocol::log::{
         Body, Principal, RoleChange, Settings, StoreRoleChange, genesis, next_entry, seal_entry,
     };
     use pasejo_protocol::store::SealedObject;
-    use rand_core::OsRng;
 
     use super::*;
 
@@ -404,7 +403,7 @@ mod tests {
     /// An organization whose founder created one store with one epoch.
     struct Org {
         log: OrgLog,
-        key: SigningKey,
+        key: CompositeKey,
         founder: Id,
         device: Id,
         store: Id,
@@ -412,16 +411,15 @@ mod tests {
 
     impl Org {
         fn new(settings: Settings) -> Self {
-            let key = SigningKey::generate(&mut OsRng);
+            let key = CompositeKey::generate();
             let founder = Id::random();
             let device = Id::random();
             let record = DeviceRecord {
-                ml_dsa_key: None,
                 id: device,
                 user: founder,
                 kind: DeviceKind::Age,
                 recipient: "age1test".into(),
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 label: "laptop".into(),
                 protection: None,
                 attestation: None,

@@ -14,7 +14,7 @@ use pasejo_protocol::api::{
     OrgCreation, Proposal, Proposals, ScimTokenCreated, Users,
 };
 use pasejo_protocol::device::DeviceKind;
-use pasejo_protocol::encoding::{Fixed, b64};
+use pasejo_protocol::encoding::{Bytes, b64};
 use pasejo_protocol::envelope::{Context, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, Settings, genesis, next_entry, seal_entry};
 use pasejo_protocol::policy::Protection;
@@ -609,7 +609,10 @@ async fn entries_with_a_far_off_time_are_refused() {
                 .await
         }
     };
-    post(harness.now() + 301_000)
+    // The margin past the five-minute window covers the time composite
+    // signing takes in debug builds, since the harness clock follows the
+    // wall clock.
+    post(harness.now() + 330_000)
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
     // Ten minutes later, an entry dated at the founding is still in order
@@ -717,9 +720,8 @@ async fn two_admin_changes_go_through_proposals() {
     assert_eq!(listed.proposals, vec![proposal.clone()]);
     // Alice cannot co-sign her own proposal into acceptance.
     let own = Signature {
-        ml_dsa: None,
         device: alice.record.id,
-        signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &alice.client.key)),
+        signature: Bytes(sign(Context::LogEntry, &entry.payload.0, &alice.client.key).unwrap()),
     };
     alice
         .client
@@ -731,9 +733,8 @@ async fn two_admin_changes_go_through_proposals() {
         .expect(StatusCode::BAD_REQUEST, "rejected");
     // A signature by another key under bob's device is refused.
     let forged = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &carol.client.key)),
+        signature: Bytes(sign(Context::LogEntry, &entry.payload.0, &carol.client.key).unwrap()),
     };
     bob.client
         .post(
@@ -743,9 +744,8 @@ async fn two_admin_changes_go_through_proposals() {
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
     let cosignature = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &bob.client.key)),
+        signature: Bytes(sign(Context::LogEntry, &entry.payload.0, &bob.client.key).unwrap()),
     };
     let appended: Appended = bob
         .client
@@ -833,9 +833,8 @@ async fn a_proposal_goes_stale_when_the_log_moves_on() {
         .await
         .ok::<Appended>();
     let cosignature = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(Context::LogEntry, &entry.payload.0, &bob.client.key)),
+        signature: Bytes(sign(Context::LogEntry, &entry.payload.0, &bob.client.key).unwrap()),
     };
     bob.client
         .post(

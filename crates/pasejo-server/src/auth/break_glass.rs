@@ -21,7 +21,6 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::crypto::{open, seal};
 use pasejo_protocol::encoding::random;
-use pasejo_protocol::envelope::PublicKeys;
 use pasejo_server_core::storage::{AccountStorage, Directory};
 use sqlx::Row;
 use zeroize::Zeroizing;
@@ -151,7 +150,9 @@ pub async fn login(
     limit(&state, &ctx, "break-glass")?;
     let request: BreakGlassLogin = parse(&body)?;
     let password = Zeroizing::new(request.password);
-    ed25519_dalek::VerifyingKey::from_bytes(&request.signing_key.0)
+    request
+        .signing_key
+        .check()
         .map_err(|_| ApiError::bad_request("invalid signing key"))?;
     let db = &state.db;
     let now = state.now();
@@ -243,7 +244,7 @@ pub async fn login(
     let (token, expires) = create_session(
         &state,
         None,
-        &PublicKeys::classic(request.signing_key.0),
+        &request.signing_key,
         SessionKind::BreakGlass,
         BREAK_GLASS_LIFETIME,
         None,

@@ -132,7 +132,7 @@ impl<C: Connection> Grants<'_, C> {
             params![
                 grant.code_hash,
                 grant.user_code,
-                grant.signing_key.to_vec(),
+                grant.signing_key.bytes(),
                 grant.label,
                 grant.created,
                 grant.expires
@@ -152,7 +152,7 @@ impl<C: Connection> Grants<'_, C> {
             return Ok(None);
         };
         Ok(Some(DeviceGrant {
-            signing_key: row.bytes32("signing_key")?,
+            signing_key: row.signing_key("signing_key")?,
             expires: row.uint("expires")?,
             user: row.optional_id("user_id")?,
             status: GrantStatus::parse(&row.text("status")?),
@@ -192,7 +192,7 @@ impl<C: Connection> Grants<'_, C> {
             .map(|row| -> anyhow::Result<_> {
                 Ok(PendingGrant {
                     label: row.text("label")?,
-                    signing_key: row.bytes32("signing_key")?,
+                    signing_key: row.signing_key("signing_key")?,
                 })
             })
             .transpose()?)

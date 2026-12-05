@@ -6,8 +6,11 @@
 // page load and kept only in memory, so reloading the page signs out.
 
 import { ApiError } from "./api.js";
-import { b64, unb64Fixed } from "./encoding.js";
-import { endorsedKeys, verifyTrail } from "./audit.js";
+import { b64, random } from "./encoding.js";
+import { verifyTrail } from "./audit.js";
+import * as composite from "./composite.js";
+import { parseCheckedPublicKey, publicKeyJson } from "./envelope.js";
+import { MLDSA_SEED_LEN } from "./xwing.js";
 import { ProtocolError } from "./log.js";
 import { auditEvents, serverKey, verifyAnchor } from "./session.js";
 import { userDisplay } from "./orgview.js";
@@ -17,12 +20,18 @@ import { anchorLine, errorText } from "./views.js";
 const HOUR = 3_600_000;
 export const MAX_HOURS = 24;
 
-/** A fresh, non-extractable signing key for one break-glass session. */
+/**
+ * A fresh composite signing key for one break-glass session: a
+ * non-extractable P-384 key and an ML-DSA-87 seed held only in this
+ * object, so it is gone with the page. `signer` is the key as envelope.js
+ * takes it, `publicKey` the composite public key.
+ */
 export async function sessionKey() {
-  const pair = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
+  const mlDsaSeed = random(MLDSA_SEED_LEN);
+  const ecdsa = await composite.generateEcdsaKey();
   return {
-    privateKey: pair.privateKey,
-    publicKey: new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", pair.publicKey)),
+    signer: { mlDsaSeed, ecdsaKey: ecdsa.privateKey },
+    publicKey: await composite.publicKey(mlDsaSeed, await composite.ecdsaPublicKey(ecdsa)),
   };
 }
 
@@ -201,7 +210,7 @@ export class BreakGlass {
         username,
         password,
         totp,
-        signing_key: b64(this.key.publicKey),
+        signing_key: publicKeyJson(this.key.publicKey),
       });
       this.api.session = { token: answer.token, expires: answer.expires, user: null };
       await this.load();
@@ -256,20 +265,19 @@ export class BreakGlass {
 
   loadAudit() {
     return this.attempt(async () => {
-      let keys;
+      let key;
       if (this.kv) {
-        keys = (await serverKey(this.api, this.kv)).keys;
+        key = (await serverKey(this.api, this.kv)).key;
       } else {
         const info = await this.api.anonymous("GET", "/v1/server");
-        keys = await endorsedKeys(unb64Fixed(info.checkpoint_key, 32, "checkpoint key"), info.checkpoint_endorsement);
+        key = await parseCheckedPublicKey(info.checkpoint_key, "checkpoint key");
       }
-      const key = keys.ed25519;
       const { checkpoints } = await this.api.get("/v1/audit/checkpoints?since=0");
       const events = await auditEvents(this.api, "/v1/audit", 0);
       const result = await verifyTrail({
         checkpoints,
         events,
-        serverKey: keys,
+        serverKey: key,
         check: (seq, payload) => {
           if (payload.seq !== seq || payload.org !== null || payload.log_head !== null) {
             throw new ProtocolError(`checkpoint ${seq} names another chain or position`);

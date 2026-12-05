@@ -11,9 +11,9 @@ use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     AuditAnchor, AuditPage, CheckpointEntry, Checkpoints, Cosign, TreeHeads,
 };
-use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
+use pasejo_protocol::checkpoint::{AuditEvent, CheckpointPayload, verify_chain};
 use pasejo_protocol::encoding::Hash;
-use pasejo_protocol::envelope::{Context, PublicKeys, Signature};
+use pasejo_protocol::envelope::{Context, PublicKey, Signature};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::tree::{TreeHead, TreeLeaf, TreePin, check_anchor, check_leaf};
 
@@ -162,7 +162,7 @@ impl Client {
     fn anchor(
         &self,
         routes: &ChainRoutes,
-        server_key: &[u8; 32],
+        server_key: &PublicKey,
         pin: Option<&TreePin>,
         first_seq: u64,
         last: (u64, Hash),
@@ -214,7 +214,7 @@ impl Client {
     pub fn verify_audit(
         &self,
         org: Id,
-        server_key: &PublicKeys,
+        server_key: &PublicKey,
         log: Option<&OrgLog>,
         trusted: Option<(u64, Hash)>,
         pin: Option<&TreePin>,
@@ -242,7 +242,7 @@ impl Client {
     pub fn verify_account_audit(
         &self,
         user: Id,
-        server_key: &PublicKeys,
+        server_key: &PublicKey,
         trusted: Option<(u64, Hash)>,
         pin: Option<&TreePin>,
     ) -> Result<Verified> {
@@ -265,7 +265,7 @@ impl Client {
     fn verify_routes(
         &self,
         routes: &ChainRoutes,
-        server_key: &PublicKeys,
+        server_key: &PublicKey,
         trusted: Option<(u64, Hash)>,
         pin: Option<&TreePin>,
         check: &dyn Fn(u64, &CheckpointPayload) -> Result<()>,
@@ -273,24 +273,13 @@ impl Client {
     ) -> Result<Verified> {
         let mut checkpoints = BTreeMap::new();
         let mut cosignatures = 0;
-        let mut seen_hybrid = false;
         for entry in self.checkpoints_at(&routes.checkpoints, 0)? {
-            if seen_hybrid && !entry.checkpoint.hybrid() {
-                return Err(Error::verification(format!(
-                    "checkpoint {} is classic after a hybrid one",
+            let payload = entry.checkpoint.verify_server(server_key).map_err(|_| {
+                Error::verification(format!(
+                    "checkpoint {} is not signed by the server",
                     entry.seq
-                )));
-            }
-            seen_hybrid |= entry.checkpoint.hybrid();
-            let payload = entry
-                .checkpoint
-                .verify_server_keys(&server_keys_for(&entry.checkpoint, server_key))
-                .map_err(|_| {
-                    Error::verification(format!(
-                        "checkpoint {} is not signed by the server",
-                        entry.seq
-                    ))
-                })?;
+                ))
+            })?;
             check(entry.seq, &payload)?;
             cosignatures += cosigners(&entry)?;
             checkpoints.insert(entry.seq, payload);
@@ -304,8 +293,7 @@ impl Client {
             if let Some((seq, hash)) = trusted {
                 hashes.insert(seq, hash);
             }
-            let (tree, leaf, pin) =
-                self.anchor(routes, &server_key.ed25519.0, pin, last.0, last, &hashes)?;
+            let (tree, leaf, pin) = self.anchor(routes, server_key, pin, last.0, last, &hashes)?;
             return Ok(Verified {
                 events: 0,
                 checkpoints: checkpoints.len(),
@@ -355,7 +343,7 @@ impl Client {
         }
         let (tree, leaf, pin) = self.anchor(
             routes,
-            &server_key.ed25519.0,
+            server_key,
             pin,
             verified_from,
             (last_seq, last),
@@ -378,7 +366,7 @@ impl Client {
     /// # Errors
     ///
     /// Fails when the server refuses a co-signature.
-    pub fn cosign_checkpoints(&self, log: &OrgLog, server_key: &PublicKeys) -> Result<usize> {
+    pub fn cosign_checkpoints(&self, log: &OrgLog, server_key: &PublicKey) -> Result<usize> {
         let org = log.state().org;
         let mut signed = 0;
         for entry in self.checkpoints(org, 0)? {
@@ -390,10 +378,7 @@ impl Client {
             {
                 continue;
             }
-            let Ok(payload) = entry
-                .checkpoint
-                .verify_server_keys(&server_keys_for(&entry.checkpoint, server_key))
-            else {
+            let Ok(payload) = entry.checkpoint.verify_server(server_key) else {
                 continue;
             };
             if check_payload(org, entry.seq, &payload, Some(log)).is_err() {
@@ -425,18 +410,6 @@ impl Client {
     }
 }
 
-/// The server keys a checkpoint must verify under: the hybrid keys for a
-/// hybrid checkpoint, the Ed25519 half for a classic one, which a server
-/// signed before it had a hybrid key. Callers refuse classic checkpoints
-/// after the first hybrid one.
-pub(crate) fn server_keys_for(checkpoint: &Checkpoint, keys: &PublicKeys) -> PublicKeys {
-    if checkpoint.hybrid() {
-        keys.clone()
-    } else {
-        PublicKeys::classic(keys.ed25519.0)
-    }
-}
-
 /// Checks every co-signature of `entry` against the signing key the log
 /// records for its device, revoked devices included: a device co-signs
 /// while it is active, and its later revocation does not undo that.
@@ -446,7 +419,7 @@ fn check_cosignatures(entry: &CheckpointEntry, log: &OrgLog) -> Result<usize> {
             .state()
             .devices
             .get(&cosignature.device)
-            .map(|state| state.record.keys())
+            .map(|state| state.record.signing_key.clone())
             .ok_or_else(|| {
                 Error::verification(format!(
                     "checkpoint {} carries a co-signature by an unknown device",
@@ -455,7 +428,7 @@ fn check_cosignatures(entry: &CheckpointEntry, log: &OrgLog) -> Result<usize> {
             })?;
         entry
             .checkpoint
-            .verify_cosignature_keys(cosignature.device, &key)
+            .verify_cosignature(cosignature.device, &key)
             .map_err(|_| {
                 Error::verification(format!(
                     "a co-signature of checkpoint {} does not verify",

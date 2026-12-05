@@ -11,16 +11,15 @@ mod common;
 
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Member, Options, Reply, between, capitalize};
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Action, Actions, Appended, DeviceAuthorization, InvitationCreated, Invitations, Redeemed,
     Stores, TokenResponse,
 };
-use pasejo_protocol::encoding::b64;
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{Body, RoleChange, Settings};
 use pasejo_server_core::plans::DAY;
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -37,13 +36,13 @@ async fn start() -> Harness {
 /// A member signed in at the identity provider through the passkey page's
 /// link to it.
 async fn oidc_member(harness: &Harness, subject: &str) -> Member {
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let authorization: DeviceAuthorization = harness
         .raw(
             Method::POST,
             "/v1/auth/device",
             Some(json!({
-                "signing_key": b64(key.verifying_key().as_bytes()),
+                "signing_key": key.public_key(),
                 "label": "laptop",
             })),
         )

@@ -27,18 +27,6 @@ enum Command {
         #[arg(long, default_value = "device.json")]
         output: PathBuf,
     },
-    /// Writes a copy of a device file whose signing key has no ML-DSA-65
-    /// half yet, with one added. Replace the mounted file with the copy;
-    /// the bridge records the half in the organization's log on its next
-    /// start, while the organization still admits classic signers.
-    UpgradeKey {
-        /// The device file to upgrade.
-        #[arg(long)]
-        input: PathBuf,
-        /// Where to write the upgraded keys; the file must not exist yet.
-        #[arg(long)]
-        output: PathBuf,
-    },
     /// Prints a new bearer token for a tenant and the line for the
     /// configuration.
     Credential {
@@ -69,17 +57,6 @@ fn main() -> Result<()> {
                 device.id,
                 output.display(),
                 device.recipient(),
-                device.identity("").fingerprint()
-            );
-            Ok(())
-        }
-        Command::UpgradeKey { input, output } => {
-            let device = Device::load(&input)?.upgraded()?;
-            device.create(&output)?;
-            eprintln!(
-                "Wrote device {} with a hybrid signing key to {}.\nFingerprint: {}",
-                device.id,
-                output.display(),
                 device.identity("").fingerprint()
             );
             Ok(())

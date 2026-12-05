@@ -11,7 +11,7 @@
 mod passkeys;
 
 use pasejo_protocol::api::UserSummary;
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::auth::{SessionKind, SessionRecord};
 use pasejo_server_core::flows::DeviceGrant;
@@ -163,22 +163,21 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
 
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
         Ok(self.db.run(
-            "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked, ml_dsa_key) VALUES ($1, $2, $3, $4, $5, $6, 0, $7)",
+            "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)",
             params![
                 session.token_hash,
                 session.user,
-                session.signing_key.0.to_vec(),
+                session.signing_key.bytes(),
                 session.kind.label(),
                 session.created,
-                session.expires,
-                session.ml_dsa_key
+                session.expires
             ],
         )?)
     }
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
         let Some(row) = self.db.optional(
-            "SELECT s.user_id, s.signing_key, s.ml_dsa_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
+            "SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
             params![token_hash],
         )?
         else {
@@ -188,21 +187,13 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         Ok(Some(SessionRecord {
             token_hash: token_hash.to_vec(),
             user: row.optional_id("user_id")?,
-            signing_key: Fixed(row.bytes32("signing_key")?),
-            ml_dsa_key: row.optional_blob("ml_dsa_key")?.map(Bytes),
+            signing_key: row.signing_key("signing_key")?,
             kind: SessionKind::parse(&kind)
                 .ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))?,
             expires: row.uint("expires")?,
             revoked: row.flag("revoked")?,
             user_active: row.optional_int("active")?.map(|active| active == 1),
         }))
-    }
-
-    async fn set_session_ml_dsa_key(&self, token_hash: &[u8], key: &[u8]) -> StorageResult<()> {
-        Ok(self.db.run(
-            "UPDATE sessions SET ml_dsa_key = $1 WHERE token_hash = $2",
-            params![key, token_hash],
-        )?)
     }
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()> {
@@ -219,10 +210,10 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn revoke_sessions_of_key(&self, signing_key: &Fixed<32>) -> StorageResult<u64> {
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
         Ok(self.changed(
             "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 RETURNING token_hash",
-            params![signing_key.0.to_vec()],
+            params![signing_key.bytes()],
         )?)
     }
 

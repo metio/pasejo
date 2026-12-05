@@ -1336,12 +1336,11 @@ mod tests {
     fn a_device_that_declared_nothing_counts_by_its_kind() {
         use crate::device::DeviceKind;
         let record = |kind, protection| DeviceRecord {
-            ml_dsa_key: None,
             id: Id([1; 16]),
             user: Id([2; 16]),
             kind,
             recipient: String::new(),
-            signing_key: crate::encoding::Fixed([0; 32]),
+            signing_key: crate::envelope::PublicKey::MlDsa87P384(crate::Bytes(Vec::new())),
             label: String::new(),
             protection,
             attestation: None,

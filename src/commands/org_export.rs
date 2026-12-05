@@ -9,6 +9,8 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 
 use anyhow::{Context, Result};
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::encoding::b64;
+use pasejo_protocol::envelope::PublicKey;
 use serde::Deserialize;
 
 use crate::cli::{atomic_write, i18n};
@@ -29,25 +31,8 @@ const FORMAT: &str = "pasejo-org-export/v1";
 #[derive(Deserialize)]
 struct Header {
     format: String,
-    /// The Ed25519 half of the server's checkpoint key, which signs the
-    /// archive.
-    key: String,
-    archive: ArchiveHeader,
-}
-
-#[derive(Deserialize)]
-struct ArchiveHeader {
-    /// The ML-DSA-65 half of the checkpoint key when the server's key is
-    /// hybrid; the archive's Ed25519 signature covers it.
-    #[serde(default)]
-    server_ml_dsa_key: Option<String>,
-}
-
-/// The checkpoint key pinned for the server: the Ed25519 half the import
-/// takes, and the ML-DSA-65 half once one was pinned.
-struct Pinned<'a> {
-    key: &'a str,
-    ml_dsa_key: Option<&'a str>,
+    /// The server's checkpoint key, which signs the archive.
+    key: PublicKey,
 }
 
 pub fn export(configuration: &Configuration, args: &OrgExportArgs) -> Result<()> {
@@ -57,10 +42,7 @@ pub fn export(configuration: &Configuration, args: &OrgExportArgs) -> Result<()>
     }
     let context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
     let server = &context.remote.server;
-    let pinned = Pinned {
-        key: &server.checkpoint_key,
-        ml_dsa_key: server.checkpoint_ml_dsa_key.as_deref(),
-    };
+    let pinned = context.server_key()?;
     let mut archive = context
         .remote
         .client
@@ -79,7 +61,9 @@ pub fn export(configuration: &Configuration, args: &OrgExportArgs) -> Result<()>
         check(file, &pinned, &server.url)
     })?;
     i18n::org_exported(&context.org.name, &output);
-    println!("{}", pinned.key);
+    // `pasejo-server import --source-key` takes the key's bytes in
+    // unpadded base64url; the algorithm is the only one servers accept.
+    println!("{}", b64(pinned.bytes()));
     Ok(())
 }
 
@@ -105,10 +89,8 @@ fn copy(archive: &mut impl Read, file: &mut File, tmp: &str) -> Result<()> {
 
 /// Refuses a file that is not an archive, or that names another server key
 /// than the one pinned for the server. The key printed for the import is
-/// the pinned Ed25519 half, so an archive naming another key would not
-/// import. Once an ML-DSA-65 half is pinned, the archive must name that
-/// half too, or its hybrid checkpoints would verify against another key.
-fn check(file: &mut File, pinned: &Pinned<'_>, url: &str) -> Result<()> {
+/// the pinned one, so an archive naming another key would not import.
+fn check(file: &mut File, pinned: &PublicKey, url: &str) -> Result<()> {
     file.seek(SeekFrom::Start(0))
         .context(i18n::error_org_export_not_an_archive())?;
     let header: Header = serde_json::from_reader(BufReader::new(&mut *file))
@@ -116,10 +98,7 @@ fn check(file: &mut File, pinned: &Pinned<'_>, url: &str) -> Result<()> {
     if header.format != FORMAT {
         anyhow::bail!(i18n::error_org_export_not_an_archive());
     }
-    let ml_dsa_differs = pinned
-        .ml_dsa_key
-        .is_some_and(|key| header.archive.server_ml_dsa_key.as_deref() != Some(key));
-    if header.key != pinned.key || ml_dsa_differs {
+    if header.key != *pinned {
         anyhow::bail!(i18n::error_org_export_key_mismatch(url));
     }
     Ok(())
@@ -142,31 +121,34 @@ mod tests {
             .unwrap()
     }
 
-    fn checked_hybrid(contents: &str, key: &str, ml_dsa_key: Option<&str>) -> Result<()> {
+    fn key(byte: u8) -> PublicKey {
+        PublicKey::MlDsa87P384(pasejo_protocol::encoding::Bytes(vec![byte; 2689]))
+    }
+
+    fn archive(format: &str, key: &PublicKey) -> String {
+        format!(
+            r#"{{"format":"{format}","key":{},"signature":"S","archive":{{"org":"o"}}}}"#,
+            serde_json::to_string(key).unwrap()
+        )
+    }
+
+    fn checked(contents: &str, key: &PublicKey) -> Result<()> {
         let dir = TempDir::new().unwrap();
         let mut file = temp_file(&dir);
         file.write_all(contents.as_bytes()).unwrap();
-        let pinned = Pinned { key, ml_dsa_key };
-        check(&mut file, &pinned, "https://pasejo.example")
-    }
-
-    fn checked(contents: &str, key: &str) -> Result<()> {
-        checked_hybrid(contents, key, None)
+        check(&mut file, key, "https://pasejo.example")
     }
 
     #[test]
     fn an_archive_naming_the_pinned_key_passes() {
         i18n::init_for_tests();
-        let archive = r#"{"format":"pasejo-org-export/v1","key":"KEY","signature":"S","archive":{"org":"o"}}"#;
-        assert!(checked(archive, "KEY").is_ok());
+        assert!(checked(&archive(FORMAT, &key(1)), &key(1)).is_ok());
     }
 
     #[test]
     fn an_archive_naming_another_key_is_refused() {
         i18n::init_for_tests();
-        let archive =
-            r#"{"format":"pasejo-org-export/v1","key":"OTHER","signature":"S","archive":{}}"#;
-        let error = checked(archive, "KEY").unwrap_err();
+        let error = checked(&archive(FORMAT, &key(2)), &key(1)).unwrap_err();
         assert!(
             format!("{error}").contains("https://pasejo.example"),
             "{error}"
@@ -174,28 +156,17 @@ mod tests {
     }
 
     #[test]
-    fn a_hybrid_archive_must_name_the_pinned_ml_dsa_key() {
-        i18n::init_for_tests();
-        let hybrid = r#"{"format":"pasejo-org-export/v1","key":"KEY","signature":"S","archive":{"server_ml_dsa_key":"MLDSA"}}"#;
-        let classic =
-            r#"{"format":"pasejo-org-export/v1","key":"KEY","signature":"S","archive":{}}"#;
-        assert!(checked_hybrid(hybrid, "KEY", Some("MLDSA")).is_ok());
-        // Nothing pinned yet: the Ed25519 half decides.
-        assert!(checked_hybrid(hybrid, "KEY", None).is_ok());
-        assert!(checked_hybrid(hybrid, "KEY", Some("OTHER")).is_err());
-        assert!(checked_hybrid(classic, "KEY", Some("MLDSA")).is_err());
-    }
-
-    #[test]
     fn other_answers_are_refused() {
         i18n::init_for_tests();
         for contents in [
-            r#"{"format":"pasejo-org-export/v2","key":"KEY","signature":"S","archive":{}}"#,
-            r#"{"error":"nope"}"#,
-            "<html>",
-            "",
+            archive("pasejo-org-export/v2", &key(1)),
+            // An Ed25519 key as base64 text.
+            r#"{"format":"pasejo-org-export/v1","key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk","signature":"S","archive":{}}"#.into(),
+            r#"{"error":"nope"}"#.into(),
+            "<html>".into(),
+            String::new(),
         ] {
-            assert!(checked(contents, "KEY").is_err(), "{contents}");
+            assert!(checked(&contents, &key(1)).is_err(), "{contents}");
         }
     }
 

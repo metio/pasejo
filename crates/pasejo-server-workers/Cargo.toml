@@ -19,7 +19,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 anyhow = { version = "1.0.100" }
-ed25519-dalek = { version = "2.2.0" }
 pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
 pasejo-server-core = { path = "../pasejo-server-core" }
 # RS256 verification of Cloudflare Access tokens; the same rsa as
@@ -44,6 +43,5 @@ pasejo-protocol = { path = "../pasejo-protocol", features = ["testing"] }
 pasejo-server-core = { path = "../pasejo-server-core", features = ["testing"] }
 # Key generation for rsa 0.10, which takes a rand_core 0.10 generator.
 rand = { version = "0.10.1" }
-rand_core = { version = "0.6.4", features = ["getrandom"] }
 # The same libsqlite3-sys as sqlx, which links SQLite once per build.
 rusqlite = { version = "0.32.1", features = ["bundled"] }

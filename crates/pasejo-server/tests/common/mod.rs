@@ -29,10 +29,10 @@ use pasejo_protocol::api::{
     Append, Appended, CreateOrg, DeviceAuthorization, DeviceAuthorizationRequest,
     EnrollmentRequest, LogPage, OrgSummary, TokenRequest, TokenResponse,
 };
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::Fixed;
 use pasejo_protocol::encoding::{b64, sha256};
-use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
+use pasejo_protocol::envelope::{Context, Envelope, PublicKey, Signer as _, TokenClaim};
 use pasejo_protocol::log::{Body, OrgLog, RoleChange, Settings, genesis, next_entry, seal_entry};
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, prove};
 use pasejo_protocol::{Id, Millis};
@@ -407,14 +407,13 @@ impl Harness {
     }
 
     /// A signed `token/v1` claim.
-    pub fn claim(&self, key: &SigningKey, purpose: &str, value: &str) -> Envelope {
+    pub fn claim(&self, key: &CompositeKey, purpose: &str, value: &str) -> Envelope {
         Envelope::seal(
             Context::Token,
             &TokenClaim {
-                ml_dsa_key: None,
                 purpose: purpose.into(),
                 value: value.into(),
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 time: self.now(),
             },
             Id::random(),
@@ -427,7 +426,7 @@ impl Harness {
     /// approval page; returns the device code and the approval token.
     pub async fn device_grant(
         &self,
-        key: &SigningKey,
+        key: &CompositeKey,
         subject: &str,
     ) -> (DeviceAuthorization, String) {
         let authorization: DeviceAuthorization = self
@@ -436,7 +435,7 @@ impl Harness {
                 "/v1/auth/device",
                 Some(
                     serde_json::to_value(DeviceAuthorizationRequest {
-                        signing_key: Fixed(key.verifying_key().to_bytes()),
+                        signing_key: key.public_key(),
                         label: "laptop".into(),
                     })
                     .unwrap(),
@@ -482,7 +481,7 @@ impl Harness {
         .await
     }
 
-    pub async fn poll(&self, key: &SigningKey, device_code: &str) -> Reply {
+    pub async fn poll(&self, key: &CompositeKey, device_code: &str) -> Reply {
         let claim = self.claim(key, "device", device_code);
         self.raw(
             Method::POST,
@@ -501,7 +500,7 @@ impl Harness {
 
     /// Signs `subject` in through the whole device grant.
     pub async fn sign_in(&self, subject: &str) -> Client {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (authorization, approval) = self.device_grant(&key, subject).await;
         assert_eq!(
             self.approve(&approval, "approve").await.status,
@@ -511,7 +510,7 @@ impl Harness {
         self.client(key, response)
     }
 
-    pub fn client(&self, key: SigningKey, response: TokenResponse) -> Client {
+    pub fn client(&self, key: CompositeKey, response: TokenResponse) -> Client {
         Client {
             url: self.url.clone(),
             http: self.http.clone(),
@@ -538,7 +537,7 @@ impl Harness {
         )
     }
 
-    pub async fn workload(&self, key: &SigningKey, jwt: &str) -> Reply {
+    pub async fn workload(&self, key: &CompositeKey, jwt: &str) -> Reply {
         let claim = self.claim(key, "workload", &b64(&sha256(jwt.as_bytes())));
         self.raw(
             Method::POST,
@@ -703,7 +702,7 @@ pub struct Client {
     pub http: reqwest::Client,
     pub clock: Arc<Clock>,
     pub token: String,
-    pub key: SigningKey,
+    pub key: CompositeKey,
     pub user: Option<Id>,
 }
 
@@ -717,7 +716,8 @@ impl Client {
             &body,
             &self.token,
             &self.key,
-        );
+        )
+        .unwrap();
         self.send_with(
             method,
             path,
@@ -784,12 +784,11 @@ impl Member {
     pub fn new(client: Client) -> Self {
         let identity = age::x25519::Identity::generate();
         let record = DeviceRecord {
-            ml_dsa_key: None,
             id: Id::random(),
             user: client.user.expect("a person session"),
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
-            signing_key: Fixed(client.key.verifying_key().to_bytes()),
+            signing_key: client.key.public_key(),
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -842,6 +841,32 @@ impl Member {
             )
             .await
     }
+}
+
+/// A key no server signs with, for callers that pin no checkpoint key.
+pub fn unpinned_server_key() -> PublicKey {
+    static KEY: std::sync::OnceLock<PublicKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| CompositeKey::generate().public_key())
+        .clone()
+}
+
+/// Signing keys in JSON that a server must refuse: truncated, extended,
+/// one half alone, an ECDSA point off the curve, another algorithm, and
+/// the key's bytes without their algorithm.
+pub fn malformed_signing_keys() -> Vec<Value> {
+    use pasejo_protocol::composite::{ALGORITHM, ML_DSA_PUBLIC_KEY_LEN};
+    let key = unpinned_server_key();
+    let bytes = key.bytes();
+    let (ml_dsa, ecdsa) = bytes.split_at(ML_DSA_PUBLIC_KEY_LEN);
+    vec![
+        json!({"algorithm": ALGORITHM, "key": b64(&bytes[..bytes.len() - 1])}),
+        json!({"algorithm": ALGORITHM, "key": b64(&[bytes, &[0]].concat())}),
+        json!({"algorithm": ALGORITHM, "key": b64(ml_dsa)}),
+        json!({"algorithm": ALGORITHM, "key": b64(ecdsa)}),
+        json!({"algorithm": ALGORITHM, "key": b64(&[ml_dsa, &[4; 97]].concat())}),
+        json!({"algorithm": "ed25519", "key": b64(&[1; 32])}),
+        json!(b64(bytes)),
+    ]
 }
 
 /// Decodes RFC 4648 base32 without padding.

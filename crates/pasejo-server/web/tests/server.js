@@ -8,12 +8,12 @@
 // would refuse.
 
 import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
-import { Context, envelopeJson, open, parseEnvelope, sign, verify } from "../js/envelope.js";
+import { Context, envelopeJson, open, parseEnvelope, parsePublicKey, publicKeyJson, sign, verify } from "../js/envelope.js";
 import { importPrivate } from "../js/hpke.js";
 import { OrgLog } from "../js/log.js";
 import { proofMessage } from "../js/request.js";
 import { prove, root, treeDigest } from "../js/tree.js";
-import { errorResponse, fakeFetch, publicKey, signingKey, vectors } from "./helpers.js";
+import { deviceKeys, errorResponse, fakeFetch, signingKey, vectorKey, vectors } from "./helpers.js";
 
 export const ORG = vectors.store.log.state.org;
 export const STORE = vectors.store.store;
@@ -22,8 +22,8 @@ export const WRITER = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2";
 export const READER = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3";
 export const NOW = 1_800_000_000_000;
 
-/** The seed of the server key the audit vectors are signed with. */
-export const SERVER_SEED = new Uint8Array(32).fill(0x5e);
+/** The server key the audit vectors are signed with. */
+export const SERVER_SEED = vectorKey(0x5e);
 
 /** The tree leaf of a chain whose last event is `event`. */
 export function leafOf(chain, event) {
@@ -42,24 +42,26 @@ export async function browserDevice() {
   return {
     id: browser.id,
     label: "Firefox",
-    signingKey: await signingKey(browser.signing_seed),
-    signingPublic: await publicKey(browser.signing_seed),
+    ...(await deviceKeys(browser.id, browser.signing_seed)),
     hpkeKey: await importPrivate(unb64(browser.hpke_private)),
     hpkePublic: unb64(browser.hpke_public),
   };
 }
 
+/** The signing parts of device `id` with vector key `byte`, as devicekeys.js shapes them. */
+export async function keyedDevice(id, byte) {
+  return { id, ...(await deviceKeys(id, vectorKey(byte))) };
+}
+
 /** A device of `user` the log does not know, with its record. */
 export async function strangerDevice(seed = 30, user = ADMIN) {
-  const bytes = new Uint8Array(32).fill(seed);
   const id = seed.toString(16).padStart(2, "0").repeat(16);
   const hpke = await importPrivate(new Uint8Array(32).fill(seed + 1), true);
   const jwk = await globalThis.crypto.subtle.exportKey("jwk", hpke);
   const device = {
     id,
     label: "Chrome",
-    signingKey: await signingKey(bytes),
-    signingPublic: await publicKey(bytes),
+    ...(await deviceKeys(id, vectorKey(seed))),
     hpkeKey: hpke,
     hpkePublic: unb64(jwk.x),
   };
@@ -68,7 +70,7 @@ export async function strangerDevice(seed = 30, user = ADMIN) {
     user,
     kind: "hpke",
     recipient: b64(device.hpkePublic),
-    signing_key: b64(device.signingPublic),
+    signing_key: publicKeyJson(device.signingPublic),
     label: "Chrome",
   };
   return { device, record };
@@ -210,7 +212,7 @@ export async function fakeServer(options = {}) {
       }
       state.cookie = false;
       const claim = open(parseEnvelope(body.claim));
-      state.sessionKey = unb64(claim.signing_key);
+      state.sessionKey = parsePublicKey(claim.signing_key);
       state.token = `token-${state.sessionKey[0]}`;
       return { token: state.token, expires: NOW + 3_600_000, user: ADMIN };
     },
@@ -332,7 +334,7 @@ export async function fakeServer(options = {}) {
     if (body.password !== "correct horse" || body.totp !== "123456") {
       return errorResponse(401, "unauthorized", "invalid credentials");
     }
-    state.sessionKey = unb64(body.signing_key);
+    state.sessionKey = parsePublicKey(body.signing_key);
     state.token = "break-glass-token";
     return { token: state.token, expires: NOW + 900_000 };
   }, { anonymous: true });

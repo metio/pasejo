@@ -100,6 +100,8 @@ pub enum KeyAlgorithm {
     X25519,
     /// NIST P-256, the curve of age-plugin-yubikey identities.
     P256,
+    /// NIST P-384, the curve of the ECDSA half of a device's signing key.
+    P384,
     Other,
 }
 
@@ -110,7 +112,7 @@ pub struct Attested {
     pub security: SecurityLevel,
     pub algorithm: KeyAlgorithm,
     /// The leaf's public key: 32 bytes for Ed25519 and X25519, a SEC1
-    /// point for P-256.
+    /// point for P-256 and P-384.
     pub key: Vec<u8>,
     pub challenge: Vec<u8>,
     /// Present when the secure hardware enforces it.
@@ -376,6 +378,20 @@ fn algorithm(certificate: &Certificate) -> KeyAlgorithm {
                 .is_some_and(|curve| curve.to_string() == P256) =>
         {
             KeyAlgorithm::P256
+        }
+        EC_PUBLIC_KEY
+            if spki
+                .algorithm
+                .parameters
+                .as_ref()
+                .and_then(|parameters| {
+                    parameters
+                        .decode_as::<x509_cert::der::asn1::ObjectIdentifier>()
+                        .ok()
+                })
+                .is_some_and(|curve| curve.to_string() == P384) =>
+        {
+            KeyAlgorithm::P384
         }
         _ => KeyAlgorithm::Other,
     }

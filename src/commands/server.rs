@@ -14,11 +14,10 @@ use pasejo_client::session::{Poll, session_valid};
 use pasejo_protocol::Id;
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::org_fingerprint;
-use pasejo_protocol::encoding::b64;
 
 use crate::cli::i18n;
 use crate::models::cli::{ServerCommands, ServerKeysArgs, ServerLoginArgs, ServerLogoutArgs};
-use crate::models::configuration::{Configuration, ServerRegistration};
+use crate::models::configuration::{CheckpointPin, Configuration, ServerRegistration};
 use crate::remote::connect::{
     self, Remote, normalize_url, parse_hash, split_workload_token_command,
 };
@@ -192,8 +191,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             device: device.to_string(),
             label: args.label.clone().unwrap_or_else(default_label),
             recipient,
-            checkpoint_key: String::new(),
-            checkpoint_ml_dsa_key: None,
+            checkpoint_key: None,
             workload_token,
             workload_token_command,
             orgs: Vec::new(),
@@ -203,14 +201,12 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     };
     let mut remote = Remote::offline(&configuration.servers[index])?;
     let info = remote.client.server_info().localized()?;
-    let key = b64(&info.checkpoint_key.0);
     let registration = &mut configuration.servers[index];
-    if registration.checkpoint_key.is_empty() {
-        registration.checkpoint_key = key;
-    } else if registration.checkpoint_key != key {
-        anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url));
+    match registration.pinned_checkpoint_key()? {
+        None => registration.checkpoint_key = Some(CheckpointPin::Key(info.checkpoint_key)),
+        Some(pinned) if *pinned == info.checkpoint_key => {}
+        Some(_) => anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url)),
     }
-    pin_checkpoint_ml_dsa_key(registration, &info, &url)?;
     if let Some(source) = registration.workload_token_source()? {
         remote.workload_login(source)?;
     } else {
@@ -219,35 +215,6 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     let me = remote.client.me().localized()?;
     configuration.save_configuration()?;
     i18n::remote_logged_in(&url, &me.email);
-    Ok(())
-}
-
-/// Pins the ML-DSA-65 half of the server's checkpoint key once the pinned
-/// Ed25519 half endorsed it, and refuses a server whose endorsed half
-/// differs from the pinned one or that no longer offers one.
-///
-/// # Errors
-///
-/// Fails when the endorsement does not verify or the half changed.
-pub fn pin_checkpoint_ml_dsa_key(
-    registration: &mut ServerRegistration,
-    info: &pasejo_protocol::api::ServerInfo,
-    url: &str,
-) -> Result<()> {
-    let offered = match &info.checkpoint_endorsement {
-        Some(endorsement) => Some(
-            endorsement
-                .verify(&info.checkpoint_key.0)
-                .map_err(|_| anyhow::anyhow!(i18n::error_remote_checkpoint_key_changed(url)))?,
-        ),
-        None => None,
-    };
-    let offered = offered.and_then(|keys| keys.ml_dsa).map(|key| b64(&key.0));
-    match (&registration.checkpoint_ml_dsa_key, offered) {
-        (None, offered) => registration.checkpoint_ml_dsa_key = offered,
-        (Some(pinned), Some(offered)) if *pinned == offered => {}
-        (Some(_), _) => anyhow::bail!(i18n::error_remote_checkpoint_key_changed(url)),
-    }
     Ok(())
 }
 
@@ -263,10 +230,9 @@ fn emergency_login(configuration: &Configuration, url: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_emergency_unregistered(&url)))?;
     let mut remote = Remote::offline(server)?;
     let info = remote.client.server_info().localized()?;
-    if server.checkpoint_key != b64(&info.checkpoint_key.0) {
+    if server.pinned_checkpoint_key()? != Some(&info.checkpoint_key) {
         anyhow::bail!(i18n::error_remote_checkpoint_key_changed(&url));
     }
-    pin_checkpoint_ml_dsa_key(&mut server.clone(), &info, &url)?;
     let session = remote.client.emergency_login().localized()?;
     remote.files.save_session(&session)?;
     let me = remote.client.me().localized()?;
@@ -304,22 +270,30 @@ fn device_login(remote: &mut Remote) -> Result<()> {
 
 fn logout(configuration: &Configuration, args: &ServerLogoutArgs) -> Result<()> {
     let server = connect::server(configuration, args.url.as_deref())?.clone();
-    let mut remote = Remote::offline(&server)?;
-    if let Some(session) = remote.files.session()?
-        && session_valid(&session, remote.client.now())
-    {
-        remote.client.set_session(Some(session));
-        // The session ends locally whether or not the server answers.
-        let _ = remote.client.logout();
-    }
-    remote.files.clear_session()?;
+    let files = match Remote::offline(&server) {
+        Ok(mut remote) => {
+            if let Some(session) = remote.files.session()?
+                && session_valid(&session, remote.client.now())
+            {
+                remote.client.set_session(Some(session));
+                // The session ends locally whether or not the server answers.
+                let _ = remote.client.logout();
+            }
+            remote.files.clear_session()?;
+            remote.files
+        }
+        // A registration whose keys this release cannot use can still be
+        // forgotten, which is how such a device is registered again.
+        Err(_) if args.forget => DeviceFiles::new(connect::parse_id(&server.device)?)?,
+        Err(error) => return Err(error),
+    };
     if args.forget {
         let mut configuration = configuration.clone();
         configuration
             .servers
             .retain(|registered| registered.url != server.url);
         configuration.save_configuration()?;
-        remote.files.remove()?;
+        files.remove()?;
     }
     i18n::remote_logged_out(&server.url);
     Ok(())
@@ -343,10 +317,11 @@ fn status(configuration: &Configuration) -> Result<()> {
             if session.is_some() { "yes" } else { "no" },
         );
         for org in &server.orgs {
-            let pinned = org
-                .anchor_pin()
-                .map_or_else(|| org.genesis.clone(), |(_, hash)| hash);
-            i18n::remote_status_org(&org.name, &org.id, &org_fingerprint(&parse_hash(&pinned)?));
+            i18n::remote_status_org(
+                &org.name,
+                &org.id,
+                &org_fingerprint(&parse_hash(&org.genesis)?),
+            );
         }
     }
     Ok(())

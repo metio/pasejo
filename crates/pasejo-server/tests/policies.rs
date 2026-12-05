@@ -13,7 +13,7 @@ use pasejo_protocol::api::{
     Action, Actions, Append, Appended, Cosign, CreateOrg, ErrorBody, Proposal, ReplaceReason,
     ServerInfo,
 };
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::{Context, Signature, sign};
 use pasejo_protocol::log::{Approval, Body, PolicySetting, RoleChange, Settings, genesis};
 use pasejo_protocol::policy::{Protection, Scope};
@@ -148,13 +148,8 @@ async fn a_second_admin_is_never_asked_to_cosign_a_policy_the_server_refuses() {
         .await
         .ok();
     let signature = Signature {
-        ml_dsa: None,
         device: bob.record.id,
-        signature: Fixed(sign(
-            Context::LogEntry,
-            &two_admin.payload.0,
-            &bob.client.key,
-        )),
+        signature: Bytes(sign(Context::LogEntry, &two_admin.payload.0, &bob.client.key).unwrap()),
     };
     bob.client
         .post(
@@ -631,7 +626,7 @@ async fn a_sign_in_is_refused_where_no_organization_of_the_person_allows_it() {
             .unwrap()
     };
     harness.http = forwarding("10.1.2.3, 192.0.2.7");
-    let key = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let key = pasejo_protocol::composite::CompositeKey::generate();
     let (authorization, approval) = harness.device_grant(&key, "alice").await;
     harness.approve(&approval, "approve").await;
     refused_by(
@@ -698,7 +693,15 @@ mod attestation {
         DeviceAttestation {
             platform: "android".into(),
             signing: authority.chain(
-                LeafKey::Ed25519(member.record.signing_key.0),
+                LeafKey::P384(
+                    member
+                        .record
+                        .signing_key
+                        .ecdsa_half()
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                ),
                 description,
                 now - DAY,
                 now + DAY,

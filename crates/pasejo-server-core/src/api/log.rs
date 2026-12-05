@@ -49,7 +49,7 @@ async fn effects_of<S: MemberStorage>(
             if let Some(revoked) = log.state().devices.get(device) {
                 effects.push(Effect::RevokeSessions {
                     user: revoked.record.user,
-                    signing_keys: vec![revoked.record.signing_key],
+                    signing_keys: vec![revoked.record.signing_key.clone()],
                 });
             }
         }
@@ -60,7 +60,7 @@ async fn effects_of<S: MemberStorage>(
                     .devices
                     .values()
                     .filter(|device| device.record.user == *user)
-                    .map(|device| device.record.signing_key)
+                    .map(|device| device.record.signing_key.clone())
                     .collect();
                 effects.push(Effect::RevokeSessions {
                     user: *user,
@@ -345,7 +345,7 @@ pub async fn cosign<B: Backend>(
     verify_signature(
         Context::LogEntry,
         &envelope.payload.0,
-        &device.keys(),
+        &device.signing_key,
         &request.signature,
     )?;
     cosign_proposal(&mut envelope, request.signature);

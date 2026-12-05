@@ -95,14 +95,23 @@ pub const ORGANIZATION: &[Version] = &[
             "CREATE TABLE daily_allowances (org TEXT NOT NULL, day INTEGER NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (org, day))",
         ],
     ),
-    // The ML-DSA-65 halves of hybrid keys and signatures: the key of an
-    // enrolling hybrid device and the server's half of a hybrid checkpoint
-    // signature.
+    // Columns for the ML-DSA-65 halves of the hybrid keys and signatures
+    // of earlier builds, which version 11 drops again.
     (
         10,
         &[
             "ALTER TABLE enrollments ADD COLUMN ml_dsa_key BLOB",
             "ALTER TABLE checkpoints ADD COLUMN ml_dsa_signature BLOB",
+        ],
+    ),
+    // Signing keys and checkpoint signatures are composite
+    // ML-DSA-87 + ECDSA P-384 values held whole in `signing_key` and
+    // `signature`, so the separate ML-DSA-65 columns go.
+    (
+        11,
+        &[
+            "ALTER TABLE enrollments DROP COLUMN ml_dsa_key",
+            "ALTER TABLE checkpoints DROP COLUMN ml_dsa_signature",
         ],
     ),
 ];
@@ -137,8 +146,11 @@ pub const ACCOUNT: &[Version] = &[
             "CREATE TABLE memberships (org TEXT PRIMARY KEY, name TEXT NOT NULL, member INTEGER NOT NULL, since INTEGER NOT NULL)",
         ],
     ),
-    // The ML-DSA-65 half of the key of a session claimed by a hybrid device.
+    // A column for the ML-DSA-65 half of a hybrid session key of earlier
+    // builds, which version 11 drops again.
     (10, &["ALTER TABLE sessions ADD COLUMN ml_dsa_key BLOB"]),
+    // Session keys are composite public keys held whole in `signing_key`.
+    (11, &["ALTER TABLE sessions DROP COLUMN ml_dsa_key"]),
 ];
 
 /// Applies the versions of `schema` the database has not run yet, each in

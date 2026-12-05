@@ -10,7 +10,7 @@
 //! asks the account objects.
 
 use pasejo_protocol::Id;
-use pasejo_protocol::encoding::Fixed;
+use pasejo_protocol::envelope::PublicKey;
 
 /// Where an account stands in one organization.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,7 @@ pub enum Effect {
     /// devices holding them were revoked, or their user removed.
     RevokeSessions {
         user: Id,
-        signing_keys: Vec<Fixed<32>>,
+        signing_keys: Vec<PublicKey>,
     },
     /// The account's standing in an organization changed.
     Membership(MembershipChange),

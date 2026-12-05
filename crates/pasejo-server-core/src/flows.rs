@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::{ApiError, ApiResult};
@@ -56,10 +57,11 @@ pub fn normalize_user_code(text: &str) -> String {
 }
 
 /// The fingerprint shown for a signing key during a device grant: the
-/// first 20 bytes of its SHA-256 in five groups of eight hex digits.
+/// first 20 bytes of the SHA-256 of the composite public key in five
+/// groups of eight hex digits.
 #[must_use]
-pub fn key_fingerprint(key: &[u8; 32]) -> String {
-    let digest = sha256(key);
+pub fn key_fingerprint(key: &PublicKey) -> String {
+    let digest = sha256(key.bytes());
     let mut text = String::new();
     for (index, byte) in digest[..20].iter().enumerate() {
         if index > 0 && index % 4 == 0 {
@@ -128,7 +130,7 @@ impl GrantStatus {
 /// A device grant as a device polls it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceGrant {
-    pub signing_key: [u8; 32],
+    pub signing_key: PublicKey,
     pub expires: Millis,
     pub user: Option<Id>,
     pub status: GrantStatus,
@@ -163,7 +165,7 @@ impl Poll {
 ///
 /// Fails with `invalid_proof` for a claim by another key, `expired_token`
 /// for an expired or used grant, and `access_denied` for a denied one.
-pub fn poll(grant: &DeviceGrant, key: &[u8; 32], now: Millis) -> ApiResult<Poll> {
+pub fn poll(grant: &DeviceGrant, key: &PublicKey, now: Millis) -> ApiResult<Poll> {
     if grant.signing_key != *key {
         return Err(ApiError::new(
             ErrorCode::InvalidProof,
@@ -200,13 +202,20 @@ pub fn used() -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use pasejo_protocol::composite::CompositeKey;
+    use pasejo_protocol::envelope::Signer as _;
+
     use super::*;
+
+    static KEY: LazyLock<PublicKey> = LazyLock::new(|| CompositeKey::generate().public_key());
 
     const NOW: Millis = 1_000_000_000;
 
     fn grant(status: GrantStatus) -> DeviceGrant {
         DeviceGrant {
-            signing_key: [3; 32],
+            signing_key: KEY.clone(),
             expires: NOW + 1,
             user: Some(Id::random()),
             status,
@@ -237,7 +246,7 @@ mod tests {
 
     #[test]
     fn key_fingerprints_have_five_groups() {
-        let fingerprint = key_fingerprint(&[1; 32]);
+        let fingerprint = key_fingerprint(&KEY);
         assert_eq!(fingerprint.split(' ').count(), 5);
         assert!(fingerprint.split(' ').all(|group| group.len() == 8));
     }
@@ -286,7 +295,7 @@ mod tests {
     fn pending_grants_ask_fast_pollers_to_slow_down() {
         let fresh = grant(GrantStatus::Pending);
         assert_eq!(
-            poll(&fresh, &[3; 32], NOW),
+            poll(&fresh, &KEY, NOW),
             Ok(Poll::Pending { slow_down: false })
         );
         let recent = DeviceGrant {
@@ -294,7 +303,7 @@ mod tests {
             ..fresh
         };
         assert_eq!(
-            poll(&recent, &[3; 32], NOW),
+            poll(&recent, &KEY, NOW),
             Ok(Poll::Pending { slow_down: true })
         );
         assert_eq!(Poll::pending_error(true).code, ErrorCode::SlowDown);
@@ -308,7 +317,7 @@ mod tests {
     fn approved_grants_name_their_user() {
         let approved = grant(GrantStatus::Approved);
         assert_eq!(
-            poll(&approved, &[3; 32], NOW),
+            poll(&approved, &KEY, NOW),
             Ok(Poll::Approved(approved.user.unwrap()))
         );
         let without_user = DeviceGrant {
@@ -316,7 +325,7 @@ mod tests {
             ..approved
         };
         assert_eq!(
-            poll(&without_user, &[3; 32], NOW).unwrap_err().code,
+            poll(&without_user, &KEY, NOW).unwrap_err().code,
             ErrorCode::Internal
         );
     }
@@ -325,7 +334,9 @@ mod tests {
     fn polls_by_another_key_expired_denied_or_used_grants_fail() {
         let pending = grant(GrantStatus::Pending);
         assert_eq!(
-            poll(&pending, &[4; 32], NOW).unwrap_err().code,
+            poll(&pending, &CompositeKey::generate().public_key(), NOW)
+                .unwrap_err()
+                .code,
             ErrorCode::InvalidProof
         );
         let expired = DeviceGrant {
@@ -333,17 +344,17 @@ mod tests {
             ..pending
         };
         assert_eq!(
-            poll(&expired, &[3; 32], NOW).unwrap_err().code,
+            poll(&expired, &KEY, NOW).unwrap_err().code,
             ErrorCode::ExpiredToken
         );
         assert_eq!(
-            poll(&grant(GrantStatus::Denied), &[3; 32], NOW)
+            poll(&grant(GrantStatus::Denied), &KEY, NOW)
                 .unwrap_err()
                 .code,
             ErrorCode::AccessDenied
         );
         assert_eq!(
-            poll(&grant(GrantStatus::Consumed), &[3; 32], NOW).unwrap_err(),
+            poll(&grant(GrantStatus::Consumed), &KEY, NOW).unwrap_err(),
             used()
         );
     }

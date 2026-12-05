@@ -6,7 +6,7 @@
 //! positions of the sinks that export it.
 
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint};
-use pasejo_protocol::encoding::{Bytes, Fixed};
+use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::Signature;
 use pasejo_protocol::tree::{TreeHead, TreeHeadPayload, TreeLeaf};
 use pasejo_protocol::{Hash, Millis};
@@ -31,11 +31,7 @@ fn head(row: &Row) -> anyhow::Result<AuditHead> {
 fn tree_head(row: &Row) -> anyhow::Result<TreeHead> {
     Ok(TreeHead {
         payload: Bytes(row.blob("payload")?),
-        signature: Fixed(
-            row.blob("signature")?
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("malformed tree head signature"))?,
-        ),
+        signature: Bytes(row.blob("signature")?),
     })
 }
 
@@ -70,14 +66,13 @@ impl<C: Connection> OrganizationDatabase<C> {
 
     fn insert_checkpoint(&self, chain: &str, checkpoint: NewCheckpoint) -> anyhow::Result<()> {
         self.db.run(
-            "INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time, ml_dsa_signature) VALUES ($1, $2, $3, $4, '[]', $5, $6)",
+            "INSERT INTO checkpoints (chain, seq, payload, signature, cosignatures, time) VALUES ($1, $2, $3, $4, '[]', $5)",
             params![
                 chain,
                 checkpoint.seq,
                 checkpoint.payload,
-                checkpoint.signature.to_vec(),
-                checkpoint.time,
-                checkpoint.ml_dsa_signature
+                checkpoint.signature,
+                checkpoint.time
             ],
         )?;
         self.db.run(
@@ -186,7 +181,7 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
         Ok(self
             .db
             .query(
-                "SELECT seq, payload, signature, ml_dsa_signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq",
+                "SELECT seq, payload, signature, cosignatures FROM checkpoints WHERE chain = $1 AND seq > $2 ORDER BY seq",
                 params![chain, since],
             )?
             .iter()
@@ -195,12 +190,7 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
                     row.uint("seq")?,
                     Checkpoint {
                         payload: Bytes(row.blob("payload")?),
-                        server_signature: Fixed(
-                            row.blob("signature")?
-                                .try_into()
-                                .map_err(|_| anyhow::anyhow!("malformed checkpoint signature"))?,
-                        ),
-                        server_ml_dsa: row.optional_blob("ml_dsa_signature")?.map(Bytes),
+                        server_signature: Bytes(row.blob("signature")?),
                         cosignatures: row.json("cosignatures")?,
                     },
                 ))
@@ -301,7 +291,7 @@ impl<C: Connection> AuditStorage for OrganizationDatabase<C> {
                 params![
                     payload.seq,
                     head.payload.0.clone(),
-                    head.signature.0.to_vec(),
+                    head.signature.0,
                     payload.time
                 ],
             )?;

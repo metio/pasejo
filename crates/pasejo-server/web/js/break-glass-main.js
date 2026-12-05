@@ -14,6 +14,6 @@ document.documentElement.lang = t.language;
 document.title = t("bg-title");
 const root = document.getElementById("app");
 const key = await sessionKey();
-const api = new Api({ signingKey: key.privateKey });
+const api = new Api({ signingKey: key.signer });
 const kv = await openStore().catch(() => null);
 new BreakGlass({ t, api, key, kv, show: (tree) => mount(root, tree, document) }).start();

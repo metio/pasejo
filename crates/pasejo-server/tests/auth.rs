@@ -10,16 +10,16 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use common::{Harness, Options, Reply, between};
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::{Me, ServerInfo, TokenRequest, TokenResponse};
-use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::encoding::{b64, random, sha256, unb64};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, prove};
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 
-fn key() -> SigningKey {
-    SigningKey::generate(&mut OsRng)
+fn key() -> CompositeKey {
+    CompositeKey::generate()
 }
 
 #[tokio::test]
@@ -52,14 +52,8 @@ async fn the_server_describes_itself() {
     assert!(info.break_glass);
     assert_eq!(info.emergency_until, None);
     assert_eq!(
-        info.checkpoint_key.0,
-        harness
-            .state
-            .keys
-            .checkpoint
-            .ed25519
-            .verifying_key()
-            .to_bytes()
+        info.checkpoint_key,
+        harness.state.keys.checkpoint.public_key()
     );
 }
 
@@ -223,7 +217,7 @@ async fn user_codes_are_accepted_without_dash_and_in_lower_case() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"})),
+            Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
         )
         .await
         .ok();
@@ -245,7 +239,7 @@ async fn the_approval_page_escapes_the_device_label() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "<script>x</script>"})),
+            Some(json!({"signing_key": key.public_key(), "label": "<script>x</script>"})),
         )
         .await
         .ok();
@@ -260,7 +254,7 @@ async fn the_approval_page_escapes_the_device_label() {
 #[tokio::test]
 async fn device_requests_are_validated() {
     let harness = Harness::start().await;
-    let key = b64(key().verifying_key().as_bytes());
+    let key = key().public_key();
     for body in [
         json!({"signing_key": key, "label": ""}),
         json!({"signing_key": key, "label": "a\nb"}),
@@ -273,6 +267,51 @@ async fn device_requests_are_validated() {
             .await
             .expect(StatusCode::BAD_REQUEST, "bad_request");
     }
+}
+
+#[tokio::test]
+async fn malformed_composite_keys_are_refused() {
+    let harness = Harness::start().await;
+    let key = key();
+    let (authorization, approval) = harness.device_grant(&key, "alice").await;
+    harness.approve(&approval, "approve").await;
+    let claim = harness.claim(&key, "device", &authorization.device_code);
+    for malformed in common::malformed_signing_keys() {
+        harness
+            .raw(
+                Method::POST,
+                "/v1/auth/device",
+                Some(json!({"signing_key": malformed, "label": "laptop"})),
+            )
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+        // A claim naming the key: the envelope still carries the signature
+        // of the real key, so only the key's shape is refused.
+        let mut payload: serde_json::Value = serde_json::from_slice(&claim.payload.0).unwrap();
+        payload["signing_key"] = malformed;
+        let mut forged = claim.clone();
+        forged.payload = pasejo_protocol::Bytes(serde_json::to_vec(&payload).unwrap());
+        let reply = harness
+            .raw(
+                Method::POST,
+                "/v1/auth/token",
+                Some(
+                    serde_json::to_value(TokenRequest {
+                        claim: forged,
+                        jwt: None,
+                        verifier: None,
+                    })
+                    .unwrap(),
+                ),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.text());
+    }
+    // The grant still redeems for the real key.
+    harness
+        .poll(&key, &authorization.device_code)
+        .await
+        .ok::<TokenResponse>();
 }
 
 #[tokio::test]
@@ -289,9 +328,7 @@ async fn provider_failures_end_the_sign_in() {
             .raw(
                 Method::POST,
                 "/v1/auth/device",
-                Some(
-                    json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"}),
-                ),
+                Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
             )
             .await
             .ok();
@@ -313,7 +350,7 @@ async fn a_callback_state_cannot_be_replayed() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"})),
+            Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
         )
         .await
         .ok();
@@ -350,7 +387,7 @@ async fn unverified_emails_are_not_recorded() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"})),
+            Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
         )
         .await
         .ok();
@@ -383,7 +420,7 @@ async fn without_an_identity_provider_people_cannot_sign_in() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key().verifying_key().as_bytes()), "label": "laptop"})),
+            Some(json!({"signing_key": key().public_key(), "label": "laptop"})),
         )
         .await
         .expect(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
@@ -398,7 +435,7 @@ async fn authentication_endpoints_are_rate_limited_per_address() {
         ..Options::default()
     })
     .await;
-    let body = json!({"signing_key": b64(key().verifying_key().as_bytes()), "label": "laptop"});
+    let body = json!({"signing_key": key().public_key(), "label": "laptop"});
     for _ in 0..3 {
         harness
             .raw(Method::POST, "/v1/auth/device", Some(body.clone()))
@@ -563,7 +600,7 @@ async fn workload_tokens_are_checked_thoroughly() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
     let forged = common::sign_jwt(
-        &self::key(),
+        &ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng),
         "w-1",
         &json!({"iss": common::WORKLOAD_ISSUER, "sub": "system:serviceaccount:ci:x", "aud": "pasejo-server", "exp": 4_102_444_800u64}),
     );
@@ -686,12 +723,12 @@ async fn request_proofs_bind_method_path_body_time_nonce_and_token() {
         ]
     };
     // A proof for another path, method or body does not verify.
-    let proof = prove("GET", "/v1/orgs", now, b"", &alice.token, &alice.key);
+    let proof = prove("GET", "/v1/orgs", now, b"", &alice.token, &alice.key).unwrap();
     alice
         .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
-    let proof = prove("POST", "/v1/me", now, b"", &alice.token, &alice.key);
+    let proof = prove("POST", "/v1/me", now, b"", &alice.token, &alice.key).unwrap();
     alice
         .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
         .await
@@ -703,7 +740,8 @@ async fn request_proofs_bind_method_path_body_time_nonce_and_token() {
         b"{}",
         &alice.token,
         &alice.key,
-    );
+    )
+    .unwrap();
     alice
         .send_with(
             Method::POST,
@@ -714,28 +752,31 @@ async fn request_proofs_bind_method_path_body_time_nonce_and_token() {
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
     // A proof by another key does not verify.
-    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &key());
+    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &key()).unwrap();
     alice
         .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
-    // Stale and future timestamps are refused.
-    for skew in [-61_000i64, 61_000] {
+    // Stale and future timestamps are refused. The margin past the 60 s
+    // window covers the time composite signing takes in debug builds,
+    // since the harness clock follows the wall clock.
+    for skew in [-70_000i64, 70_000] {
         let proof = prove(
             "GET",
             "/v1/me",
-            now.saturating_add_signed(skew),
+            harness.now().saturating_add_signed(skew),
             b"",
             &alice.token,
             &alice.key,
-        );
+        )
+        .unwrap();
         alice
             .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
             .await
             .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
     }
     // A nonce works once.
-    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &alice.key);
+    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &alice.key).unwrap();
     alice
         .send_with(Method::GET, "/v1/me", vec![], &headers(proof.clone()))
         .await
@@ -745,7 +786,7 @@ async fn request_proofs_bind_method_path_body_time_nonce_and_token() {
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
     // Missing proof headers are refused.
-    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &alice.key);
+    let proof = prove("GET", "/v1/me", now, b"", &alice.token, &alice.key).unwrap();
     alice
         .send_with(
             Method::GET,
@@ -756,11 +797,97 @@ async fn request_proofs_bind_method_path_body_time_nonce_and_token() {
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
     // The query string is covered.
-    let proof = prove("GET", "/v1/me?x=1", now, b"", &alice.token, &alice.key);
+    let proof = prove("GET", "/v1/me?x=1", now, b"", &alice.token, &alice.key).unwrap();
     alice
         .send_with(Method::GET, "/v1/me?x=2", vec![], &headers(proof))
         .await
         .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
+}
+
+#[tokio::test]
+async fn proofs_need_both_halves_of_the_composite_signature() {
+    let harness = Harness::start().await;
+    let alice = harness.sign_in("alice").await;
+    let headers = |proof: pasejo_protocol::request::Proof| {
+        vec![
+            ("authorization", proof.authorization),
+            (TIMESTAMP_HEADER, proof.timestamp),
+            (NONCE_HEADER, proof.nonce),
+            (PROOF_HEADER, proof.proof),
+        ]
+    };
+    // A proof missing either half of the composite signature, or with a
+    // half from another request's proof, does not verify. Each proof reads
+    // the clock afresh, so none is refused as stale.
+    let ml_dsa_len = pasejo_protocol::composite::ML_DSA_SIGNATURE_LEN;
+    let halves = |proof: &pasejo_protocol::request::Proof| {
+        let bytes = unb64(&proof.proof).unwrap();
+        (bytes[..ml_dsa_len].to_vec(), bytes[ml_dsa_len..].to_vec())
+    };
+    let (_, other_ecdsa) = halves(
+        &prove(
+            "GET",
+            "/v1/me",
+            harness.now(),
+            b"",
+            &alice.token,
+            &alice.key,
+        )
+        .unwrap(),
+    );
+    let (other_ml_dsa, _) = halves(
+        &prove(
+            "GET",
+            "/v1/me",
+            harness.now(),
+            b"",
+            &alice.token,
+            &alice.key,
+        )
+        .unwrap(),
+    );
+    for change in 0..4 {
+        let mut proof = prove(
+            "GET",
+            "/v1/me",
+            harness.now(),
+            b"",
+            &alice.token,
+            &alice.key,
+        )
+        .unwrap();
+        let (ml_dsa, ecdsa) = halves(&proof);
+        let changed = match change {
+            0 => ml_dsa,
+            1 => ecdsa,
+            2 => ml_dsa
+                .into_iter()
+                .chain(other_ecdsa.iter().copied())
+                .collect(),
+            _ => other_ml_dsa.iter().copied().chain(ecdsa).collect(),
+        };
+        proof.proof = b64(&changed);
+        alice
+            .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
+            .await
+            .expect(StatusCode::UNAUTHORIZED, "invalid_proof");
+    }
+    // The halves joined again are the proof the server accepts.
+    let mut proof = prove(
+        "GET",
+        "/v1/me",
+        harness.now(),
+        b"",
+        &alice.token,
+        &alice.key,
+    )
+    .unwrap();
+    let (ml_dsa, ecdsa) = halves(&proof);
+    proof.proof = b64(&ml_dsa.into_iter().chain(ecdsa).collect::<Vec<u8>>());
+    alice
+        .send_with(Method::GET, "/v1/me", vec![], &headers(proof))
+        .await
+        .ok::<Me>();
 }
 
 #[tokio::test]
@@ -836,7 +963,7 @@ fn code_of(location: &str) -> String {
 
 async fn exchange_app(
     harness: &Harness,
-    key: &SigningKey,
+    key: &CompositeKey,
     purpose: &str,
     code: &str,
     verifier: &str,

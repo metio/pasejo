@@ -11,18 +11,18 @@ mod common;
 
 use common::passkeys::{self, Algorithm, Authenticator};
 use common::{Harness, Options, Reply, between};
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Me, ServerInfo, TokenRequest, TokenResponse};
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_server_core::passkeys::verify_chain;
 use pasejo_server_core::storage::passkeys::PasskeyStorage;
-use rand_core::OsRng;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-fn key() -> SigningKey {
-    SigningKey::generate(&mut OsRng)
+fn key() -> CompositeKey {
+    CompositeKey::generate()
 }
 
 async fn start() -> Harness {
@@ -158,7 +158,7 @@ async fn the_app_flow_returns_a_code_after_a_passkey_sign_in() {
     assert_eq!(me.name, "Alice");
 }
 
-async fn console_exchange(harness: &Harness, cookie: &str, key: &SigningKey) -> Reply {
+async fn console_exchange(harness: &Harness, cookie: &str, key: &CompositeKey) -> Reply {
     Reply::from(
         harness
             .http
@@ -432,7 +432,7 @@ async fn a_recovery_code_signs_in_once_and_requires_a_new_passkey() {
         .raw(
             Method::POST,
             "/v1/auth/device",
-            Some(json!({"signing_key": b64(key.verifying_key().as_bytes()), "label": "laptop"})),
+            Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
         )
         .await
         .ok();

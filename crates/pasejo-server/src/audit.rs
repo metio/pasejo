@@ -60,7 +60,7 @@ async fn log_head(state: &AppState, org: Option<Id>) -> Option<pasejo_protocol::
 fn sealer(
     state: &AppState,
     log_head: Option<pasejo_protocol::Hash>,
-) -> Sealer<'_, pasejo_protocol::envelope::HybridKey> {
+) -> Sealer<'_, pasejo_protocol::composite::CompositeKey> {
     Sealer {
         now: state.now(),
         log_head,
@@ -243,7 +243,7 @@ pub async fn cosign(
     chain: &str,
     seq: u64,
     signature: Signature,
-    key: &pasejo_protocol::envelope::PublicKeys,
+    key: &pasejo_protocol::envelope::PublicKey,
 ) -> ApiResult<()> {
     let _guard = state.audit.lock.lock().await;
     let found = state

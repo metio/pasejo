@@ -279,9 +279,6 @@ pub enum OrgCommands {
     /// List changes waiting for a second admin
     Proposals(OrgSelectionArgs),
 
-    /// Require hybrid Ed25519 and ML-DSA-65 signatures from every device
-    RequireHybrid(OrgSelectionArgs),
-
     /// Decrypt every store with the organization's recovery identity
     Recover(OrgRecoverArgs),
 
@@ -314,9 +311,6 @@ pub enum OrgCommands {
 
     /// List the organization's stores
     Stores(OrgSelectionArgs),
-
-    /// Add an ML-DSA-65 key to this device's signing key
-    UpgradeKey(OrgSelectionArgs),
 
     /// Manage teams
     Team {

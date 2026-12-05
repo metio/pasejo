@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::encoding::{Bytes, Fixed, Id, unb64};
-use crate::envelope::PublicKeys;
+use crate::encoding::{Id, unb64};
+use crate::envelope::PublicKey;
 use crate::policy::Protection;
 
 /// How a device receives wrapped epoch keys.
@@ -45,12 +45,7 @@ pub struct DeviceRecord {
     /// The age recipient string, or the base64url X25519 or X-Wing public
     /// key of an HPKE device.
     pub recipient: String,
-    pub signing_key: Fixed<32>,
-    /// The ML-DSA-65 half of a hybrid device's signing key. A device with
-    /// one signs only hybrid signatures, and only such devices sign once
-    /// the organization has switched to hybrid signatures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ml_dsa_key: Option<Bytes>,
+    pub signing_key: PublicKey,
     pub label: String,
     /// How the device protects its identity, as it declared when it
     /// enrolled. Records from releases that did not declare it have none,
@@ -113,32 +108,11 @@ const POST_QUANTUM_AGE_PREFIXES: [&str; 2] = ["age1pq", "age1tagpq"];
 
 impl DeviceRecord {
     /// The fingerprint approvers compare: the first 20 bytes of
-    /// `SHA-256(kind ‖ 0x00 ‖ recipient ‖ 0x00 ‖ signing key)`, with
-    /// `‖ 0x00 ‖ ML-DSA key` appended for a hybrid device, as five groups of
-    /// eight hexadecimal characters.
+    /// `SHA-256(kind ‖ 0x00 ‖ recipient ‖ 0x00 ‖ algorithm ‖ 0x00 ‖ signing
+    /// key)`, as five groups of eight hexadecimal characters.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        fingerprint(
-            self.kind,
-            &self.recipient,
-            &self.signing_key.0,
-            self.ml_dsa_key.as_ref().map(|key| key.0.as_slice()),
-        )
-    }
-
-    /// The public keys the device signs with.
-    #[must_use]
-    pub fn keys(&self) -> PublicKeys {
-        PublicKeys {
-            ed25519: self.signing_key,
-            ml_dsa: self.ml_dsa_key.clone(),
-        }
-    }
-
-    /// Whether the device signs hybrid signatures.
-    #[must_use]
-    pub const fn hybrid(&self) -> bool {
-        self.ml_dsa_key.is_some()
+        fingerprint(self.kind, &self.recipient, &self.signing_key)
     }
 
     /// Checks the record's shape. Whether its author may add it is the
@@ -154,9 +128,7 @@ impl DeviceRecord {
         {
             return Err(Error::Invalid("device label"));
         }
-        if let Some(key) = &self.ml_dsa_key {
-            crate::hybrid::check_public_key(&key.0)?;
-        }
+        self.signing_key.check()?;
         validate_recipient(self.kind, &self.recipient)
     }
 }
@@ -249,22 +221,15 @@ pub fn yubikey_agreement_key(kind: DeviceKind, recipient: &str) -> Option<p256::
 
 /// See [`DeviceRecord::fingerprint`].
 #[must_use]
-pub fn fingerprint(
-    kind: DeviceKind,
-    recipient: &str,
-    signing_key: &[u8; 32],
-    ml_dsa_key: Option<&[u8]>,
-) -> String {
+pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> String {
     let mut digest = Sha256::new();
     digest.update(kind.label().as_bytes());
     digest.update([0]);
     digest.update(recipient.as_bytes());
     digest.update([0]);
-    digest.update(signing_key);
-    if let Some(key) = ml_dsa_key {
-        digest.update([0]);
-        digest.update(key);
-    }
+    digest.update(signing_key.algorithm().as_bytes());
+    digest.update([0]);
+    digest.update(signing_key.bytes());
     groups(&digest.finalize())
 }
 
@@ -307,7 +272,9 @@ pub fn recovery_id(recipient: &str) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encoding::b64;
+    use crate::composite::CompositeKey;
+    use crate::encoding::{Bytes, b64};
+    use crate::envelope::Signer;
 
     #[test]
     fn org_fingerprints_group_the_genesis_hash() {
@@ -326,8 +293,7 @@ mod tests {
             user: Id::random(),
             kind: DeviceKind::Age,
             recipient: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into(),
-            signing_key: Fixed([1; 32]),
-            ml_dsa_key: None,
+            signing_key: Signer::public_key(&CompositeKey::generate()),
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -342,7 +308,7 @@ mod tests {
         assert_eq!(print.split(' ').count(), 5);
         assert!(print.split(' ').all(|group| group.len() == 8));
         let mut other = device.clone();
-        other.signing_key = Fixed([2; 32]);
+        other.signing_key = Signer::public_key(&CompositeKey::generate());
         assert_ne!(other.fingerprint(), print);
         let mut other = device.clone();
         other.recipient.push('x');
@@ -350,20 +316,21 @@ mod tests {
         let mut other = device.clone();
         other.kind = DeviceKind::Hpke;
         assert_ne!(other.fingerprint(), print);
-        let mut other = device;
-        other.ml_dsa_key = Some(Bytes(vec![3; crate::hybrid::ML_DSA_PUBLIC_KEY_LEN]));
-        let hybrid = other.fingerprint();
-        assert_ne!(hybrid, print);
-        other.ml_dsa_key = Some(Bytes(vec![4; crate::hybrid::ML_DSA_PUBLIC_KEY_LEN]));
-        assert_ne!(other.fingerprint(), hybrid);
+        let mut digest = Sha256::new();
+        digest.update(b"age\0");
+        digest.update(device.recipient.as_bytes());
+        digest.update(b"\0mldsa87-p384\0");
+        digest.update(device.signing_key.bytes());
+        assert_eq!(print, groups(&digest.finalize()));
     }
 
     #[test]
-    fn an_ml_dsa_key_of_the_wrong_length_is_refused() {
+    fn a_malformed_signing_key_is_refused() {
         let mut device = record();
-        device.ml_dsa_key = Some(Bytes(vec![3; crate::hybrid::ML_DSA_PUBLIC_KEY_LEN]));
         device.validate().unwrap();
-        device.ml_dsa_key = Some(Bytes(vec![3; 32]));
+        let mut bytes = device.signing_key.bytes().to_vec();
+        bytes.pop();
+        device.signing_key = PublicKey::MlDsa87P384(Bytes(bytes));
         assert!(device.validate().is_err());
     }
 

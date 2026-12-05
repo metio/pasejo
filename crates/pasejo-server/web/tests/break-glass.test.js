@@ -6,9 +6,9 @@ import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
 import { BreakGlass, sessionKey } from "../js/break-glass.js";
 import { b64, utf8 } from "../js/encoding.js";
-import { Context, sign } from "../js/envelope.js";
+import { Context, publicKeyJson, sign, verify } from "../js/envelope.js";
 import { translator } from "../js/i18n.js";
-import { memoryStore, signingKey, vectors } from "./helpers.js";
+import { memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 import { NOW, OTHER_LEAVES, fakeServer, leafOf } from "./server.js";
 import { alerts, click, submit, text } from "./tree.js";
 
@@ -18,7 +18,7 @@ const HOUR = 3_600_000;
 async function setup(options = {}) {
   const server = await fakeServer(options);
   const key = await sessionKey();
-  const api = new Api({ signingKey: key.privateKey, fetch: server.fetch, now: () => NOW });
+  const api = new Api({ signingKey: key.signer, fetch: server.fetch, now: () => NOW });
   let tree = null;
   const page = new BreakGlass({ t, api, key, kv: options.kv ?? null, now: () => NOW, show: (next) => (tree = next) });
   page.start();
@@ -39,10 +39,13 @@ describe("break-glass sign-in", () => {
     assert.equal(page.api.session.user, null);
   });
 
-  test("the session key cannot be exported", async () => {
-    const { privateKey } = await sessionKey();
-    assert.equal(privateKey.extractable, false);
-    await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", privateKey));
+  test("the session key is composite and its P-384 half cannot be exported", async () => {
+    const { signer, publicKey: key } = await sessionKey();
+    assert.equal(signer.ecdsaKey.extractable, false);
+    await assert.rejects(globalThis.crypto.subtle.exportKey("pkcs8", signer.ecdsaKey));
+    assert.equal(key.length, 2689);
+    const payload = utf8("payload");
+    assert.equal(await verify(Context.Request, payload, key, await sign(Context.Request, payload, signer)), true);
   });
 
   test("wrong credentials stay on the form with the server's message", async () => {
@@ -104,7 +107,7 @@ describe("user actions", () => {
   });
 });
 
-const SERVER_SEED = new Uint8Array(32).fill(0x5e);
+const SERVER_SEED = vectorKey(0x5e);
 
 /** A checkpoint of the server chain at `seq`, signed with `seed`. */
 async function serverCheckpoint(seq, hash, { seed = SERVER_SEED, org = null, logHead = null } = {}) {
@@ -157,7 +160,7 @@ describe("the server audit log", () => {
   });
 
   test("refuses a checkpoint the server did not sign", async () => {
-    const forged = await serverCheckpoint(2, EVENTS[1].hash, { seed: new Uint8Array(32).fill(9) });
+    const forged = await serverCheckpoint(2, EVENTS[1].hash, { seed: vectorKey(9) });
     const { view } = await signedIn({ events: EVENTS, serverCheckpoints: [forged] });
     await click(view(), "Load and verify");
     assert.match(alerts(view()).join(), /Verification failed.*not signed by the server/);
@@ -181,16 +184,16 @@ describe("the server audit log", () => {
   test("shows the unpinned checkpoint key when the browser keeps no data", async () => {
     const { view } = await signedIn({ events: EVENTS });
     await click(view(), "Load and verify");
-    assert.ok(text(view()).includes(`keeps no data, so the server's checkpoint key is not pinned. Compare ${vectors.audit.server_key}`));
+    assert.ok(text(view()).includes(`keeps no data, so the server's checkpoint key is not pinned. Compare ${vectors.audit.server_key.key}`));
   });
 
   test("pins the checkpoint key on first use and refuses another key later", async () => {
     const kv = memoryStore();
     const first = await signedIn({ events: EVENTS, kv });
     await click(first.view(), "Load and verify");
-    assert.ok(text(first.view()).includes(`pinned in this browser: ${vectors.audit.server_key}`));
-    assert.equal(b64(await kv.get("server-key")), vectors.audit.server_key);
-    const second = await signedIn({ events: EVENTS, kv, serverKey: b64(new Uint8Array(32).fill(1)) });
+    assert.ok(text(first.view()).includes(`pinned in this browser: ${vectors.audit.server_key.key}`));
+    assert.equal(b64(await kv.get("server-key")), vectors.audit.server_key.key);
+    const second = await signedIn({ events: EVENTS, kv, serverKey: publicKeyJson(await publicKey(vectorKey(1))) });
     await click(second.view(), "Load and verify");
     assert.match(alerts(second.view()).join(), /Verification failed.*differs from the pinned one/);
   });

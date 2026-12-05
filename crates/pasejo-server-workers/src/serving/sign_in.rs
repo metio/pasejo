@@ -12,8 +12,8 @@ use std::net::IpAddr;
 
 use pasejo_protocol::api::{Me, OrgSummary, TokenResponse};
 use pasejo_protocol::attestation::Anchors;
-use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
-use pasejo_protocol::envelope::PublicKeys;
+use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::Backend;
 use pasejo_server_core::api::Reply;
@@ -67,7 +67,7 @@ pub const SIGN_IN_NETWORK_PATH: &str = "/_pasejo/sign-in-network";
 pub struct OpenGrant {
     pub user_code: String,
     pub device_code: String,
-    pub signing_key: Fixed<32>,
+    pub signing_key: PublicKey,
     pub label: String,
 }
 
@@ -75,7 +75,7 @@ pub struct OpenGrant {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redeem {
     pub device_code: String,
-    pub signing_key: Fixed<32>,
+    pub signing_key: PublicKey,
 }
 
 /// A person's decision on the grant under `user_code`.
@@ -86,14 +86,11 @@ pub struct Decide {
     pub approved: bool,
 }
 
-/// A person session to start for `user`, bound to `signing_key` and, for
-/// a hybrid key, its ML-DSA-65 half.
+/// A person session to start for `user`, bound to `signing_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonSession {
     pub user: Id,
-    pub signing_key: Fixed<32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ml_dsa_key: Option<Bytes>,
+    pub signing_key: PublicKey,
 }
 
 /// An organization of the account: one it is a member of, or one it is
@@ -110,7 +107,7 @@ pub struct Membership {
 /// organization revoked the devices or removed their user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokeSessions {
-    pub signing_keys: Vec<Fixed<32>>,
+    pub signing_keys: Vec<PublicKey>,
 }
 
 /// A question to an organization object: whether `user` is a member and
@@ -181,7 +178,7 @@ impl<C: Connection> GrantDatabase<C> {
 
     async fn redeem_call(&self, body: &[u8], now: Millis) -> ApiResult<Redeemed> {
         let request: Redeem = parse(body)?;
-        let user = grants::redeem(self, &request.device_code, &request.signing_key.0, now).await?;
+        let user = grants::redeem(self, &request.device_code, &request.signing_key, now).await?;
         Ok(Redeemed { user })
     }
 
@@ -193,7 +190,7 @@ impl<C: Connection> GrantDatabase<C> {
             .ok_or_else(|| ApiError::not_found("no pending sign-in has this code"))?;
         Ok(Pending {
             label: grant.label,
-            signing_key: Fixed(grant.signing_key),
+            signing_key: grant.signing_key,
         })
     }
 
@@ -291,13 +288,9 @@ impl<C: Connection> AccountDatabase<C> {
             Some(_) => {}
         }
         let token = account_token(request.user);
-        let keys = PublicKeys {
-            ed25519: request.signing_key,
-            ml_dsa: request.ml_dsa_key.clone(),
-        };
         let grant = SessionGrant {
             user: Some(request.user),
-            keys: &keys,
+            key: &request.signing_key,
             kind: SessionKind::Person,
             lifetime: PERSON_LIFETIME,
             ends_by: None,

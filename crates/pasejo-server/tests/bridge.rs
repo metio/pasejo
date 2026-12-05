@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::Harness;
-use ed25519_dalek::SigningKey;
 use pasejo_bridge::bridge::{Bridge, Failure, Part};
 use pasejo_bridge::config::Settings;
 use pasejo_bridge::device::Device as BridgeDevice;
@@ -27,13 +26,13 @@ use pasejo_client::store::Changes;
 use pasejo_client::{Client, Clock, DeviceIdentity};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{
     Body, OrgLog, Principal, RoleChange, Settings as OrgSettings, StoreRoleChange,
 };
 use pasejo_server::audit;
-use rand_core::OsRng;
 use reqwest::StatusCode;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -45,7 +44,6 @@ fn sync<T>(work: impl FnOnce() -> T) -> T {
 struct Admin {
     client: Client,
     identity: age::x25519::Identity,
-    key: SigningKey,
 }
 
 impl Admin {
@@ -61,10 +59,9 @@ fn clock(harness: &Harness) -> Clock {
 
 async fn admin(harness: &Harness) -> Admin {
     let identity = age::x25519::Identity::generate();
-    let key = SigningKey::generate(&mut OsRng);
     let device = DeviceIdentity {
         id: Id::random(),
-        signer: std::sync::Arc::new(key.clone()),
+        signer: std::sync::Arc::new(CompositeKey::generate()),
         kind: DeviceKind::Age,
         recipient: identity.to_public().to_string(),
         label: "laptop".into(),
@@ -92,11 +89,7 @@ async fn admin(harness: &Harness) -> Admin {
         Poll::Done(_) => {}
         other => panic!("{other:?}"),
     }
-    Admin {
-        client,
-        identity,
-        key,
-    }
+    Admin { client, identity }
 }
 
 /// Alice's organization with a store labelled `prod` holding three secrets,
@@ -267,7 +260,7 @@ impl World {
             .run_actions(
                 &mut self.log,
                 &self.alice.identities(),
-                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
+                &common::unpinned_server_key(),
             )
             .unwrap();
     }
@@ -530,20 +523,13 @@ async fn only_machine_sessions_name_a_tenant_and_labels_are_checked() {
     );
 }
 
-/// A device file as `keygen` wrote it before signing keys were hybrid.
-fn classic_device() -> BridgeDevice {
-    let mut file: Value =
-        serde_json::from_str(&BridgeDevice::generate().to_json().unwrap()).unwrap();
-    file.as_object_mut().unwrap().remove("ml_dsa_seed");
-    BridgeDevice::from_json(&file.to_string()).unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn new_bridge_devices_sign_hybrid() {
+async fn bridge_devices_sign_with_their_composite_key() {
     let mut world = world().await;
     world.get("/v1/secrets/prod/db", Some(&world.team_a)).await;
     sync(|| world.approve());
     assert_eq!(world.value("/v1/secrets/prod/db?line=1").await, "hunter2");
+    let device = BridgeDevice::load(&world.dir.path().join("device.json")).unwrap();
     let log = sync(|| {
         world
             .alice
@@ -551,76 +537,7 @@ async fn new_bridge_devices_sign_hybrid() {
             .fetch_log(world.log.state().org, None, None)
     })
     .unwrap();
-    assert!(log.state().active_device(world.device_id).unwrap().hybrid());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_upgraded_device_file_records_its_hybrid_key_and_reads_after_the_cutover() {
-    use pasejo_protocol::encoding::Bytes;
-    use pasejo_protocol::envelope::HybridKey;
-    use pasejo_protocol::hybrid::MlDsaKey;
-
-    let mut world = world_with(classic_device()).await;
-    world.get("/v1/secrets/prod/db", Some(&world.team_a)).await;
-    sync(|| world.approve());
-    assert_eq!(world.value("/v1/secrets/prod/db?line=1").await, "hunter2");
-    let org = world.log.state().org;
-    let record = |world: &World| {
-        sync(|| world.alice.client.fetch_log(org, None, None))
-            .unwrap()
-            .state()
-            .active_device(world.device_id)
-            .unwrap()
-            .clone()
-    };
-    assert!(!record(&world).hybrid());
-
-    // The operator writes an upgraded copy of the device file and restarts
-    // the bridge with it; its first read records the ML-DSA key.
-    let classic = world.dir.path().join("device.json");
-    let upgraded = world.dir.path().join("device-hybrid.json");
-    let device = BridgeDevice::load(&classic).unwrap().upgraded().unwrap();
-    device.create(&upgraded).unwrap();
-    let ml_dsa_key = device.signer().ml_dsa_key().unwrap();
-    let settings = Settings::parse(&world.settings_text).unwrap();
-    let mut bridge = Bridge::new(&settings, BridgeDevice::load(&upgraded).unwrap());
-    let read = |bridge: &mut Bridge| {
-        sync(|| bridge.read("prod", "db", &Part::Line(1), "team-a"))
-            .unwrap()
-            .to_string()
-    };
-    assert_eq!(read(&mut bridge), "hunter2");
-    assert_eq!(record(&world).ml_dsa_key.map(|key| key.0), Some(ml_dsa_key));
-    assert_eq!(read(&mut bridge), "hunter2");
-
-    // The admin moves to a hybrid key and records the cutover; the bridge
-    // keeps reading.
-    world.alice.client.device.signer = Arc::new(HybridKey {
-        ed25519: world.alice.key.clone(),
-        ml_dsa: MlDsaKey::generate(),
-    });
-    let admin_key = world.alice.client.device.signer.ml_dsa_key().unwrap();
-    let admin = world.alice.client.device.id;
-    sync(|| {
-        world.alice.client.upgrade_session().unwrap();
-        world
-            .alice
-            .client
-            .append_fresh(
-                &mut world.log,
-                Body::DeviceSigning {
-                    device: admin,
-                    ml_dsa_key: Bytes(admin_key),
-                },
-            )
-            .unwrap();
-        world
-            .alice
-            .client
-            .append_fresh(&mut world.log, Body::OrgHybrid {})
-            .unwrap();
-    });
-    let mut restarted = Bridge::new(&settings, BridgeDevice::load(&upgraded).unwrap());
-    assert_eq!(read(&mut restarted), "hunter2");
-    assert!(BridgeDevice::load(&upgraded).unwrap().upgraded().is_err());
+    let record = log.state().active_device(world.device_id).unwrap();
+    assert_eq!(record.signing_key, device.signer().public_key());
+    assert_eq!(record.signing_key.algorithm(), "mldsa87-p384");
 }

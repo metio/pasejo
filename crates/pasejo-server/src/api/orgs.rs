@@ -11,7 +11,8 @@ use pasejo_protocol::api::{
     Appended, Enrollment, EnrollmentStatus, Enrollments, LogPage, Me, OrgCreation, OrgSummary,
     Proposal, Proposals, ScimTokenCreated, ScimTokens, ServerInfo, Users,
 };
-use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::Role;
 use pasejo_server_core::api as core;
 use pasejo_server_core::api::{ServerFacts, server_info};
@@ -28,8 +29,7 @@ use crate::{founding, users};
 /// `GET /v1/server`
 pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>> {
     Ok(Json(server_info(ServerFacts {
-        checkpoint_key: Fixed(state.keys.checkpoint.ed25519.verifying_key().to_bytes()),
-        checkpoint_endorsement: Some(state.keys.endorsement.clone()),
+        checkpoint_key: state.keys.checkpoint.public_key(),
         oidc: state.oidc.is_some(),
         passkeys: state.passkeys.is_some(),
         break_glass: state.config.break_glass.enabled,

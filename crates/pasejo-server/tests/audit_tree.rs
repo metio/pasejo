@@ -15,6 +15,7 @@ use common::{Harness, Options};
 use pasejo_protocol::api::{AuditAnchor, AuditPage, ServerInfo, TreeHeads};
 use pasejo_protocol::checkpoint::verify_chain;
 use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::Settings;
 use pasejo_protocol::tree::{check_anchor, check_leaf, verify_inclusion};
 use pasejo_server::audit::{self, Event, SERVER_CHAIN, account_chain};
@@ -79,7 +80,7 @@ async fn tenants_prove_their_chains_leaf_in_the_signed_tree_head() {
     let bob = harness.member("bob").await;
     let org = harness.org(&alice, Settings::default()).await;
     let info: ServerInfo = harness.raw(Method::GET, "/v1/server", None).await.ok();
-    let key = info.checkpoint_key.0;
+    let key = info.checkpoint_key;
 
     let before: AuditAnchor = alice
         .client
@@ -160,13 +161,7 @@ async fn tree_heads_follow_the_interval_and_link_to_their_predecessor() {
     })
     .await;
     let alice = harness.member("alice").await;
-    let key = harness
-        .state
-        .keys
-        .checkpoint
-        .ed25519
-        .verifying_key()
-        .to_bytes();
+    let key = harness.state.keys.checkpoint.public_key();
     assert!(audit::sign_tree_due(&harness.state).await.unwrap());
     // Too early, then nothing moved.
     alice.client.get("/v1/me").await;
@@ -269,7 +264,7 @@ async fn an_upgraded_server_keeps_its_operator_history_and_anchors_it() {
         .head
         .clone()
         .unwrap()
-        .verify(&state.keys.checkpoint.ed25519.verifying_key().to_bytes())
+        .verify(&state.keys.checkpoint.public_key())
         .unwrap();
     assert_eq!(payload.seq, 1);
     let proof = anchor.proof.unwrap();

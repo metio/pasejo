@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::api::ChainLink;
 use pasejo_protocol::api::ClientKind;
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
@@ -26,8 +25,10 @@ use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
 };
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint, recovery_id};
-use pasejo_protocol::encoding::{Fixed, Hash, Id, b64, unb64};
-use pasejo_protocol::envelope::{Context, Envelope, Signature, TokenClaim, sign};
+use pasejo_protocol::encoding::{Hash, Id, b64, unb64};
+use pasejo_protocol::envelope::{
+    Context, Envelope, PublicKey, Signature, Signer, TokenClaim, sign,
+};
 use pasejo_protocol::log::{
     Approval, Body, OrgLog, OrgState, PolicySetting, Principal, Rejection, RoleChange, Settings,
     StoreRoleChange, genesis, next_entry, seal_entry,
@@ -79,7 +80,6 @@ fn the_committed_vectors_verify() {
     verify_hpke(&vectors["hpke"]);
     verify_xwing(&vectors["xwing"]);
     verify_fingerprints(&vectors["fingerprints"]);
-    verify_hybrid(&vectors["hybrid"]);
     verify_attestation(&vectors["attestation"]);
     verify_composite(&vectors["composite"]);
 }
@@ -112,6 +112,10 @@ fn bytes(value: &Value) -> Vec<u8> {
 
 fn key32(value: &Value) -> [u8; 32] {
     bytes(value).try_into().unwrap()
+}
+
+fn public_key(value: &Value) -> PublicKey {
+    serde_json::from_value(value.clone()).unwrap()
 }
 
 fn id(value: &Value) -> Id {
@@ -495,24 +499,23 @@ fn verify_policy_vectors(vectors: &Value) {
 #[derive(Clone)]
 struct Dev {
     record: DeviceRecord,
-    key: SigningKey,
+    key: Det,
 }
 
 impl Dev {
     fn new(seed: u8, user: Id, kind: DeviceKind) -> Self {
-        let key = SigningKey::from_bytes(&[seed; 32]);
+        let key = det(seed);
         let recipient = match kind {
             DeviceKind::Age => AGE.to_owned(),
             DeviceKind::Hpke => b64(&[seed; 32]),
         };
         Self {
             record: DeviceRecord {
-                ml_dsa_key: None,
                 id: Id([seed; 16]),
                 user,
                 kind,
                 recipient,
-                signing_key: Fixed(key.verifying_key().to_bytes()),
+                signing_key: key.public_key(),
                 label: format!("device {seed}"),
                 protection: None,
                 attestation: None,
@@ -567,7 +570,9 @@ impl Scenario {
         let entry = next_entry(&self.log, author.id(), self.time, body);
         let mut envelope = seal_entry(&entry, &author.key).unwrap();
         for cosigner in cosigners {
-            envelope.add_signature(Context::LogEntry, cosigner.id(), &cosigner.key);
+            envelope
+                .add_signature(Context::LogEntry, cosigner.id(), &cosigner.key)
+                .unwrap();
         }
         envelope
     }
@@ -983,25 +988,28 @@ fn signatures_scenario() -> Value {
     swapped.signatures.insert(
         0,
         Signature {
-            ml_dsa: None,
             device: member.id(),
-            signature: Fixed(sign(Context::LogEntry, &swapped.payload.0, &member.key)),
+            signature: Bytes(sign(Context::LogEntry, &swapped.payload.0, &member.key).unwrap()),
         },
     );
     s.raw("the author signs second", &swapped);
 
     let mut twice = seal_entry(&entry, &admin.key).unwrap();
-    twice.add_signature(Context::LogEntry, admin.id(), &admin.key);
+    twice
+        .add_signature(Context::LogEntry, admin.id(), &admin.key)
+        .unwrap();
     s.raw("a device signing twice", &twice);
 
     let stranger = Dev::new(40, user(1), DeviceKind::Age);
     let mut unknown = seal_entry(&entry, &admin.key).unwrap();
-    unknown.add_signature(Context::LogEntry, stranger.id(), &stranger.key);
+    unknown
+        .add_signature(Context::LogEntry, stranger.id(), &stranger.key)
+        .unwrap();
     s.raw("an unknown cosigner", &unknown);
 
     let mut wrong_context = seal_entry(&entry, &admin.key).unwrap();
     wrong_context.signatures[0].signature =
-        Fixed(sign(Context::Index, &wrong_context.payload.0, &admin.key));
+        Bytes(sign(Context::Index, &wrong_context.payload.0, &admin.key).unwrap());
     s.raw("a signature for another context", &wrong_context);
 
     let unsigned = Envelope {
@@ -1053,7 +1061,9 @@ fn signatures_scenario() -> Value {
             payload: Bytes(payload),
             signatures: Vec::new(),
         };
-        envelope.add_signature(Context::LogEntry, admin.id(), &admin.key);
+        envelope
+            .add_signature(Context::LogEntry, admin.id(), &admin.key)
+            .unwrap();
         s.record(note, &envelope, false);
     }
 
@@ -1161,7 +1171,9 @@ fn policies_scenario() -> Value {
             payload: Bytes(serde_json::to_vec(&value).unwrap()),
             signatures: Vec::new(),
         };
-        envelope.add_signature(Context::LogEntry, admin.id(), &admin.key);
+        envelope
+            .add_signature(Context::LogEntry, admin.id(), &admin.key)
+            .unwrap();
         s.time += 10;
         s.record(note, &envelope, false)
     };
@@ -1951,10 +1963,13 @@ fn geneses() -> Value {
     ];
     let other = Dev::new(2, user(2), DeviceKind::Age);
     let mut forged = good("Example", Settings::default());
-    forged.signatures[0].signature = Fixed(sign(Context::LogEntry, &forged.payload.0, &other.key));
+    forged.signatures[0].signature =
+        Bytes(sign(Context::LogEntry, &forged.payload.0, &other.key).unwrap());
     cases.push(("signed by another key", forged));
     let mut cosigned = good("Example", Settings::default());
-    cosigned.add_signature(Context::LogEntry, other.id(), &other.key);
+    cosigned
+        .add_signature(Context::LogEntry, other.id(), &other.key)
+        .unwrap();
     cases.push(("a second signature", cosigned));
     let mut stranger = admin.record.clone();
     stranger.user = user(2);
@@ -2060,7 +2075,7 @@ fn browser_genesis() -> Value {
     )
     .unwrap();
     json!({
-        "seed": b64(&[21; 32]),
+        "seed": key_json(21),
         "device": browser.record,
         "org": org,
         "name": "Example",
@@ -2077,14 +2092,13 @@ fn store() -> Value {
     let writer = s.member(&admin, 2, RoleChange::Member);
     let reader = s.member(&admin, 3, RoleChange::Member);
     let (hpke_private, hpke_public) = hpke_keypair();
-    let browser_key = SigningKey::from_bytes(&[21; 32]);
+    let browser_key = det(21);
     let browser = DeviceRecord {
-        ml_dsa_key: None,
         id: Id([21; 16]),
         user: admin.user(),
         kind: DeviceKind::Hpke,
         recipient: b64(&hpke_public),
-        signing_key: Fixed(browser_key.verifying_key().to_bytes()),
+        signing_key: browser_key.public_key(),
         label: "Firefox".into(),
         protection: None,
         attestation: None,
@@ -2255,7 +2269,7 @@ fn store() -> Value {
         "store": store,
         "browser": {
             "id": browser.id,
-            "signing_seed": b64(&[21; 32]),
+            "signing_seed": key_json(21),
             "hpke_private": b64(&hpke_private),
             "hpke_public": b64(&hpke_public),
         },
@@ -2297,7 +2311,7 @@ fn audit_event(seq: u64, prev: Hash, detail: Option<&str>, org: Option<Id>) -> A
 }
 
 fn audit() -> Value {
-    let server = SigningKey::from_bytes(&[0x5e; 32]);
+    let server = det(0x5e);
     let founder = founder();
     let org = Some(Id([0x0f; 16]));
     let start = Hash([0; 32]);
@@ -2326,20 +2340,18 @@ fn audit() -> Value {
     };
     let payload_bytes = serde_json::to_vec(&payload).unwrap();
     let checkpoint = Checkpoint {
-        server_ml_dsa: None,
         payload: Bytes(payload_bytes.clone()),
-        server_signature: Fixed(sign(Context::Checkpoint, &payload_bytes, &server)),
+        server_signature: Bytes(sign(Context::Checkpoint, &payload_bytes, &server).unwrap()),
         cosignatures: vec![Signature {
-            ml_dsa: None,
             device: founder.id(),
-            signature: Fixed(sign(Context::Checkpoint, &payload_bytes, &founder.key)),
+            signature: Bytes(sign(Context::Checkpoint, &payload_bytes, &founder.key).unwrap()),
         }],
     };
     json!({
         "start": start,
         "first_seq": 1,
         "events": events,
-        "server_key": b64(server.verifying_key().as_bytes()),
+        "server_key": json!(server.public_key()),
         "checkpoint": checkpoint,
         "checkpoint_payload": payload,
         "cosigner": {"device": founder.id(), "key": founder.record.signing_key},
@@ -2378,10 +2390,10 @@ fn tree_leaves() -> Vec<TreeLeaf> {
     leaves
 }
 
-fn tree_head(server: &SigningKey, payload: &TreeHeadPayload) -> TreeHead {
+fn tree_head(server: &Det, payload: &TreeHeadPayload) -> TreeHead {
     let bytes = serde_json::to_vec(payload).unwrap();
     TreeHead {
-        signature: Fixed(sign(Context::TreeHead, &bytes, server)),
+        signature: Bytes(sign(Context::TreeHead, &bytes, server).unwrap()),
         payload: Bytes(bytes),
     }
 }
@@ -2389,7 +2401,7 @@ fn tree_head(server: &SigningKey, payload: &TreeHeadPayload) -> TreeHead {
 /// Merkle roots and inclusion proofs over chain heads, signed tree heads
 /// linked by `prev`, and anchor checks with their verdicts.
 fn tree() -> Value {
-    let server = SigningKey::from_bytes(&[0x7e; 32]);
+    let server = det(0x7e);
     let leaves = tree_leaves();
     let roots: Vec<Value> = (1..=leaves.len())
         .map(|size| json!({"size": size, "root": root(&leaves[..size])}))
@@ -2499,21 +2511,16 @@ fn tree() -> Value {
     let anchors: Vec<Value> = cases
         .into_iter()
         .map(|(name, pin, heads, proof)| {
-            let verdict = match check_anchor(
-                &chain,
-                server.verifying_key().as_bytes(),
-                pin,
-                &heads,
-                proof.as_ref(),
-            ) {
-                Ok(anchor) => json!({"ok": anchor.pin}),
-                Err(error) => json!({"error": error_code(&error)}),
-            };
+            let verdict =
+                match check_anchor(&chain, &server.public_key(), pin, &heads, proof.as_ref()) {
+                    Ok(anchor) => json!({"ok": anchor.pin}),
+                    Err(error) => json!({"error": error_code(&error)}),
+                };
             json!({"name": name, "pin": pin, "heads": heads, "proof": proof, "verdict": verdict})
         })
         .collect();
     json!({
-        "server_key": b64(server.verifying_key().as_bytes()),
+        "server_key": json!(server.public_key()),
         "chain": chain,
         "leaves": leaves,
         "leaf_hashes": leaves.iter().map(TreeLeaf::hash).collect::<Vec<_>>(),
@@ -2524,7 +2531,7 @@ fn tree() -> Value {
 }
 
 fn request() -> Value {
-    let key = SigningKey::from_bytes(&[21; 32]);
+    let key = det(21);
     let body = br#"{"objects":[]}"#;
     let token = "token-value";
     let nonce = b64(&[7; 16]);
@@ -2537,7 +2544,7 @@ fn request() -> Value {
         token,
     );
     json!({
-        "seed": b64(&[21; 32]),
+        "seed": key_json(21),
         "method": "post",
         "path": "/v1/orgs/0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f/log?since=3",
         "timestamp": 1_700_000_000_000_u64,
@@ -2545,21 +2552,20 @@ fn request() -> Value {
         "body": b64(body),
         "token": token,
         "message": b64(&message),
-        "signature": b64(&sign(Context::Request, &message, &key)),
+        "signature": b64(&sign(Context::Request, &message, &key).unwrap()),
     })
 }
 
 fn claim() -> Value {
-    let key = SigningKey::from_bytes(&[21; 32]);
+    let key = det(21);
     let claim = TokenClaim {
-        ml_dsa_key: None,
         purpose: "web".into(),
         value: String::new(),
-        signing_key: Fixed(key.verifying_key().to_bytes()),
+        signing_key: key.public_key(),
         time: 1_700_000_000_000,
     };
     json!({
-        "seed": b64(&[21; 32]),
+        "seed": key_json(21),
         "device": Id([21; 16]),
         "claim": claim,
         "envelope": Envelope::seal(Context::Token, &claim, Id([21; 16]), &key).unwrap(),
@@ -2826,172 +2832,6 @@ fn fingerprints() -> Value {
     })
 }
 
-/// A deterministic hybrid signature: Ed25519 and the deterministic variant
-/// of ML-DSA-65 (all-zero `rnd`) over the composite message.
-fn hybrid_signature(
-    context: Context,
-    payload: &[u8],
-    device: Id,
-    ed25519: &SigningKey,
-    ml_dsa: &pasejo_protocol::hybrid::MlDsaKey,
-) -> Signature {
-    use ed25519_dalek::Signer as _;
-
-    let message = context.hybrid_message(payload);
-    Signature {
-        device,
-        signature: Fixed(ed25519.sign(&message).to_bytes()),
-        ml_dsa: Some(pasejo_protocol::encoding::Bytes(
-            ml_dsa.sign_with(&message, &[0; 32]),
-        )),
-    }
-}
-
-/// A hybrid genesis, the same genesis with its ML-DSA half stripped, a
-/// hybrid device's fingerprint, and a hybrid checkpoint with the
-/// endorsement of the server's ML-DSA key.
-fn hybrid_vectors() -> Value {
-    use pasejo_protocol::checkpoint::KeyEndorsement;
-    use pasejo_protocol::encoding::Bytes;
-    use pasejo_protocol::hybrid::MlDsaKey;
-
-    let mut founder = founder();
-    let ml_dsa = MlDsaKey::from_seed(&[0x41; 32]);
-    founder.record.ml_dsa_key = Some(Bytes(ml_dsa.public_key()));
-    let classic = genesis(
-        Id([0x0e; 16]),
-        "Hybrid",
-        founder.record.clone(),
-        Settings::default(),
-        1_000,
-        &founder.key,
-    )
-    .unwrap();
-    let signature = hybrid_signature(
-        Context::LogEntry,
-        &classic.payload.0,
-        founder.id(),
-        &founder.key,
-        &ml_dsa,
-    );
-    let hybrid = Envelope {
-        payload: classic.payload.clone(),
-        signatures: vec![signature.clone()],
-    };
-    let stripped = Envelope {
-        payload: classic.payload,
-        signatures: vec![Signature {
-            ml_dsa: None,
-            ..signature
-        }],
-    };
-    let log = OrgLog::genesis(hybrid.clone()).unwrap();
-
-    let server = SigningKey::from_bytes(&[0x51; 32]);
-    let server_ml_dsa = MlDsaKey::from_seed(&[0x52; 32]);
-    let endorsement = KeyEndorsement::sign(&server_ml_dsa.public_key(), &server);
-    let payload = serde_json::to_vec(&CheckpointPayload {
-        chain: None,
-        org: None,
-        seq: 1,
-        hash: Hash([0x61; 32]),
-        time: 1_000,
-        log_head: None,
-    })
-    .unwrap();
-    let server_signature = hybrid_signature(
-        Context::Checkpoint,
-        &payload,
-        Id([0; 16]),
-        &server,
-        &server_ml_dsa,
-    );
-    let checkpoint = Checkpoint {
-        payload: Bytes(payload),
-        server_signature: server_signature.signature,
-        server_ml_dsa: server_signature.ml_dsa,
-        cosignatures: vec![hybrid_signature(
-            Context::Checkpoint,
-            &serde_json::to_vec(&CheckpointPayload {
-                chain: None,
-                org: None,
-                seq: 1,
-                hash: Hash([0x61; 32]),
-                time: 1_000,
-                log_head: None,
-            })
-            .unwrap(),
-            founder.id(),
-            &founder.key,
-            &ml_dsa,
-        )],
-    };
-    let seed = ml_dsa.seed();
-    let signing = json!({
-        "seed": b64(&*seed),
-        "ml_dsa_key": b64(&ml_dsa.public_key()),
-        "context": Context::LogEntry.label(),
-        "payload": hybrid.payload,
-        "ml_dsa": signature.ml_dsa,
-    });
-    json!({
-        "genesis": hybrid,
-        "stripped": stripped,
-        "signing": signing,
-        "anchor": log.anchor().map(|(seq, hash)| json!({ "seq": seq, "hash": hash })),
-        "device": founder.record,
-        "fingerprint": founder.record.fingerprint(),
-        "server_key": b64(&server.verifying_key().to_bytes()),
-        "endorsement": endorsement,
-        "checkpoint": checkpoint,
-    })
-}
-
-fn verify_hybrid(vectors: &Value) {
-    use pasejo_protocol::checkpoint::KeyEndorsement;
-
-    let log = OrgLog::genesis(envelope(&vectors["genesis"])).unwrap();
-    let (seq, hash) = log.anchor().unwrap();
-    assert_eq!(seq, vectors["anchor"]["seq"].as_u64().unwrap());
-    assert_eq!(
-        hash,
-        serde_json::from_value(vectors["anchor"]["hash"].clone()).unwrap()
-    );
-    assert_eq!(
-        OrgLog::genesis(envelope(&vectors["stripped"])).unwrap_err(),
-        Rejection::BadSignature
-    );
-    let device: DeviceRecord = serde_json::from_value(vectors["device"].clone()).unwrap();
-    assert_eq!(
-        device.fingerprint(),
-        vectors["fingerprint"].as_str().unwrap()
-    );
-    let endorsement: KeyEndorsement =
-        serde_json::from_value(vectors["endorsement"].clone()).unwrap();
-    let keys = endorsement.verify(&key32(&vectors["server_key"])).unwrap();
-    let checkpoint: Checkpoint = serde_json::from_value(vectors["checkpoint"].clone()).unwrap();
-    checkpoint.verify_server_keys(&keys).unwrap();
-    assert!(checkpoint.verify_server(&keys.ed25519.0).is_err());
-    checkpoint
-        .verify_cosignature_keys(device.id, &device.keys())
-        .unwrap();
-
-    // The browser signs with the ML-DSA half in xwing.wasm; all-zero `rnd`
-    // makes its signature comparable.
-    let signing = &vectors["signing"];
-    let key = pasejo_protocol::hybrid::MlDsaKey::from_seed(&key32(&signing["seed"]));
-    assert_eq!(
-        b64(&key.public_key()),
-        signing["ml_dsa_key"].as_str().unwrap()
-    );
-    let payload: Bytes = serde_json::from_value(signing["payload"].clone()).unwrap();
-    assert_eq!(
-        b64(&key.sign_with(&Context::LogEntry.hybrid_message(&payload.0), &[0; 32])),
-        signing["ml_dsa"].as_str().unwrap()
-    );
-    assert_eq!(signing["context"], Context::LogEntry.label());
-}
-
 fn generate() -> Value {
     json!({
         "scenarios": [
@@ -3020,7 +2860,6 @@ fn generate() -> Value {
         "hpke": hpke_vectors(),
         "xwing": xwing_vectors(),
         "fingerprints": fingerprints(),
-        "hybrid": hybrid_vectors(),
         "attestation": attestation_vectors(),
         "composite": composite_vectors(),
     })
@@ -3044,10 +2883,9 @@ fn attestation_vectors() -> Value {
     let mut seed = 40u8;
     let mut person = |protection: Option<Protection>| {
         seed += 1;
-        let signing = SigningKey::from_bytes(&[seed; 32]);
+        let signing = det(seed);
         let agreement = [seed.wrapping_add(100); 32];
         DeviceRecord {
-            ml_dsa_key: None,
             id: Id([seed; 16]),
             user: Id([1; 16]),
             kind: DeviceKind::Age,
@@ -3056,7 +2894,7 @@ fn attestation_vectors() -> Value {
                 &agreement,
             )
             .unwrap(),
-            signing_key: Fixed(signing.verifying_key().to_bytes()),
+            signing_key: signing.public_key(),
             label: format!("device {seed}"),
             protection,
             attestation: None,
@@ -3068,7 +2906,7 @@ fn attestation_vectors() -> Value {
         DeviceAttestation {
             platform: "android".into(),
             signing: authority.chain(
-                LeafKey::Ed25519(record.signing_key.0),
+                LeafKey::P384(record.signing_key.ecdsa_half().unwrap().try_into().unwrap()),
                 description,
                 from,
                 until,
@@ -3324,7 +3162,7 @@ fn verify_geneses(cases: &Value) {
 }
 
 fn verify_browser_genesis(vectors: &Value) {
-    let key = SigningKey::from_bytes(&key32(&vectors["seed"]));
+    let key = key_from(&vectors["seed"]);
     let device: DeviceRecord = serde_json::from_value(vectors["device"].clone()).unwrap();
     assert_eq!(device.kind, DeviceKind::Hpke);
     let sealed = genesis(
@@ -3409,7 +3247,7 @@ fn verify_audit(vectors: &Value) {
     let end = verify_chain(start, 1, &events).unwrap();
     let checkpoint: Checkpoint = serde_json::from_value(vectors["checkpoint"].clone()).unwrap();
     let payload = checkpoint
-        .verify_server(&key32(&vectors["server_key"]))
+        .verify_server(&public_key(&vectors["server_key"]))
         .unwrap();
     assert_eq!(payload.hash, end);
     assert_eq!(
@@ -3419,7 +3257,7 @@ fn verify_audit(vectors: &Value) {
     checkpoint
         .verify_cosignature(
             id(&vectors["cosigner"]["device"]),
-            &key32(&vectors["cosigner"]["key"]),
+            &public_key(&vectors["cosigner"]["key"]),
         )
         .unwrap();
 }
@@ -3444,7 +3282,7 @@ fn verify_tree(vectors: &Value) {
         assert_eq!(proof, &prove(&leaves, index).unwrap());
         verify_inclusion(proof, leaves.len() as u64, &top).unwrap();
     }
-    let key = key32(&vectors["server_key"]);
+    let key = public_key(&vectors["server_key"]);
     let chain = vectors["chain"].as_str().unwrap();
     for case in vectors["anchors"].as_array().unwrap() {
         let pin: Option<TreePin> = serde_json::from_value(case["pin"].clone()).unwrap();
@@ -3480,15 +3318,15 @@ fn verify_request(vectors: &Value) {
         vectors["token"].as_str().unwrap(),
     );
     assert_eq!(b64(&built), vectors["message"].as_str().unwrap());
-    let key = SigningKey::from_bytes(&key32(&vectors["seed"]));
+    let key = key_from(&vectors["seed"]);
     assert_eq!(
-        b64(&sign(Context::Request, &built, &key)),
+        b64(&sign(Context::Request, &built, &key).unwrap()),
         vectors["signature"].as_str().unwrap()
     );
 }
 
 fn verify_claim(vectors: &Value) {
-    let key = SigningKey::from_bytes(&key32(&vectors["seed"]));
+    let key = key_from(&vectors["seed"]);
     let claim: TokenClaim = serde_json::from_value(vectors["claim"].clone()).unwrap();
     let sealed = Envelope::seal(Context::Token, &claim, id(&vectors["device"]), &key).unwrap();
     assert_eq!(serde_json::to_value(&sealed).unwrap(), vectors["envelope"]);
@@ -3623,6 +3461,45 @@ fn verify_attestation(vectors: &Value) {
 // ---------------------------------------------------------------------------
 // Composite signatures (RFC 10073, id-MLDSA87-ECDSA-P384-SHA512)
 
+/// A signer whose ML-DSA half signs with `rnd` all zeros, so generated
+/// vectors stay the same from one run to the next.
+#[derive(Debug, Clone)]
+struct Det(pasejo_protocol::composite::CompositeKey);
+
+impl Signer for Det {
+    fn public_key(&self) -> PublicKey {
+        Signer::public_key(&self.0)
+    }
+
+    fn sign_ecdsa(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(self.0.ecdsa.sign(message))
+    }
+
+    fn sign_ml_dsa(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(self.0.ml_dsa.sign_with(message, &[0; 32]))
+    }
+}
+
+/// The deterministic signer of `byte`'s composite key.
+fn det(byte: u8) -> Det {
+    Det(composite_key(byte))
+}
+
+/// The private halves of `byte`'s composite key, as the console imports
+/// them.
+fn key_json(byte: u8) -> Value {
+    json!({"ml_dsa_seed": b64(&[byte; 32]), "ecdsa_scalar": b64(&[byte; 48])})
+}
+
+fn key_from(value: &Value) -> Det {
+    use pasejo_protocol::composite::{CompositeKey, EcdsaKey, MlDsaKey};
+
+    Det(CompositeKey {
+        ml_dsa: MlDsaKey::from_seed(&key32(&value["ml_dsa_seed"])),
+        ecdsa: EcdsaKey::from_scalar(&bytes(&value["ecdsa_scalar"]).try_into().unwrap()).unwrap(),
+    })
+}
+
 /// A composite key from a fixed ML-DSA seed and a fixed P-384 scalar.
 fn composite_key(byte: u8) -> pasejo_protocol::composite::CompositeKey {
     use pasejo_protocol::composite::{CompositeKey, EcdsaKey, MlDsaKey};
@@ -3666,7 +3543,7 @@ fn composite_case(byte: u8, ctx: &[u8], payload: &[u8]) -> Value {
     json!({
         "ctx": b64(ctx),
         "payload": b64(payload),
-        "public_key": b64(&key.public_key()),
+        "public_key": b64(&key.encoded_public_key()),
         "ml_dsa_seed": b64(&key.ml_dsa.seed()[..]),
         "ecdsa_scalar": b64(&key.ecdsa.scalar()[..]),
         "message": b64(&pasejo_protocol::composite::message(ctx, payload)),
@@ -3721,7 +3598,7 @@ fn composite_vectors() -> Value {
     json!({
         "cases": cases,
         "invalid": {
-            "public_key": b64(&first.public_key()),
+            "public_key": b64(&first.encoded_public_key()),
             "cases": [
                 invalid("ml_dsa_half_only", ctx, payload, ml_dsa),
                 invalid("ecdsa_half_only", ctx, payload, der),
@@ -3758,7 +3635,7 @@ fn verify_composite(vectors: &Value) {
             ecdsa: EcdsaKey::from_scalar(&bytes(&case["ecdsa_scalar"]).try_into().unwrap())
                 .unwrap(),
         };
-        assert_eq!(key.public_key(), public);
+        assert_eq!(key.encoded_public_key(), public);
         assert_eq!(composite::message(&ctx, &payload), bytes(&case["message"]));
         composite::verify(&public, &ctx, &payload, &signature).unwrap();
         let ecdsa = EcdsaSignature::from_der(&signature[ML_DSA_SIGNATURE_LEN..]).unwrap();

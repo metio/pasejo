@@ -2721,14 +2721,8 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
     let file = alice.path().join("acme.json");
     let path = file.to_str().unwrap();
     let run = alice.ok(&["org", "export", "--output", path]);
-    let source_key = harness
-        .state
-        .keys
-        .checkpoint
-        .ed25519
-        .verifying_key()
-        .to_bytes();
-    assert_eq!(run.stdout, format!("{}\n", b64(&source_key)));
+    let source_key = pasejo_protocol::envelope::Signer::public_key(&harness.state.keys.checkpoint);
+    assert_eq!(run.stdout, format!("{}\n", b64(source_key.bytes())));
     assert!(
         run.stderr
             .contains(&format!("Exported the organization acme to {path}")),
@@ -2753,7 +2747,11 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
         ..Options::default()
     })
     .await;
-    let printed: [u8; 32] = unb64(run.stdout.trim()).unwrap().try_into().unwrap();
+    let printed = pasejo_protocol::envelope::PublicKey::from_parts(
+        pasejo_protocol::composite::ALGORITHM,
+        &unb64(run.stdout.trim()).unwrap(),
+    )
+    .unwrap();
     let imported = pasejo_server::import::import(&target.state, &bytes, &printed)
         .await
         .unwrap();
@@ -2763,7 +2761,7 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
     // The organization's log, stores and objects arrived as exported.
     let signed: Value = serde_json::from_slice(&bytes).unwrap();
     let archived: OrgArchive = serde_json::from_value(signed["archive"].clone()).unwrap();
-    let target_key = target.state.keys.checkpoint.public();
+    let target_key = pasejo_protocol::envelope::Signer::public_key(&target.state.keys.checkpoint);
     let moved = export::export(
         &target.state.db,
         imported.org,

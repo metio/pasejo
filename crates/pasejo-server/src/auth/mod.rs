@@ -14,8 +14,8 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, Request};
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::{Fixed, b64, random, sha256};
-use pasejo_protocol::envelope::PublicKeys;
+use pasejo_protocol::encoding::{b64, random, sha256};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::request::{
     Digested, NONCE_HEADER, PROOF_HEADER, Received, TIMESTAMP_HEADER, token_from_header,
 };
@@ -31,7 +31,7 @@ use pasejo_server_core::storage::{AccountStorage, ScimStorage};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
 
-/// Creates a session bound to `keys` and returns its token. The
+/// Creates a session bound to `key` and returns its token. The
 /// session lasts `lifetime`, and never past `ends_by`.
 ///
 /// # Errors
@@ -40,7 +40,7 @@ use crate::state::{AppState, RequestCtx};
 pub async fn create_session(
     state: &AppState,
     user: Option<Id>,
-    keys: &PublicKeys,
+    key: &PublicKey,
     kind: SessionKind,
     lifetime: Millis,
     ends_by: Option<Millis>,
@@ -48,7 +48,7 @@ pub async fn create_session(
     let token = b64(&random::<32>());
     let grant = SessionGrant {
         user,
-        keys,
+        key,
         kind,
         lifetime,
         ends_by,
@@ -71,7 +71,7 @@ pub async fn revoke_sessions_of(state: &AppState, user: Id) -> ApiResult<u64> {
 /// # Errors
 ///
 /// Fails when the database does.
-pub async fn revoke_sessions_of_key(state: &AppState, signing_key: &Fixed<32>) -> ApiResult<u64> {
+pub async fn revoke_sessions_of_key(state: &AppState, signing_key: &PublicKey) -> ApiResult<u64> {
     Ok(state.db.revoke_sessions_of_key(signing_key).await?)
 }
 

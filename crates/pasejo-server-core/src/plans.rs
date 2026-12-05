@@ -519,23 +519,31 @@ impl ApiError {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::composite::{CompositeKey, EcdsaKey, MlDsaKey};
     use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-    use pasejo_protocol::encoding::{Bytes, Fixed, Hash};
+    use pasejo_protocol::encoding::{Bytes, Hash};
+    use pasejo_protocol::envelope::Signer as _;
     use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, genesis};
 
     use super::*;
 
     const NOW: Millis = 1_800_000_000_000;
 
+    fn key() -> CompositeKey {
+        CompositeKey {
+            ml_dsa: MlDsaKey::from_seed(&[3; 32]),
+            ecdsa: EcdsaKey::from_scalar(&[3; 48]).unwrap(),
+        }
+    }
+
     fn record(user: Id) -> DeviceRecord {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let key = key();
         DeviceRecord {
             id: Id::random(),
             user,
             kind: DeviceKind::Age,
             recipient: "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq".into(),
-            signing_key: Fixed(key.verifying_key().to_bytes()),
-            ml_dsa_key: None,
+            signing_key: key.public_key(),
             label: "laptop".into(),
             protection: None,
             attestation: None,
@@ -544,7 +552,7 @@ mod tests {
 
     fn state() -> (OrgState, Id) {
         let founder = Id::random();
-        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let key = key();
         let envelope = genesis(
             Id::random(),
             "Acme",

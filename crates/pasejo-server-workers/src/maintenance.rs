@@ -398,16 +398,14 @@ pub const fn next_cursor(page: &[Id], limit: u64) -> Option<Id> {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use ed25519_dalek::SigningKey;
     use pasejo_protocol::checkpoint::Checkpoint;
+    use pasejo_protocol::composite::CompositeKey;
     use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-    use pasejo_protocol::encoding::Fixed;
     use pasejo_protocol::log::{Settings as LogSettings, genesis};
     use pasejo_server_core::audit::{Event, Origin};
     use pasejo_server_core::auth::SessionKind;
     use pasejo_server_core::storage::{NewOrg, NewSession};
     use pasejo_server_core::webhook::{Delivery, signature};
-    use rand_core::OsRng;
 
     use super::*;
     use crate::memory::{Memory, ready};
@@ -475,7 +473,7 @@ mod tests {
     }
 
     /// An organization object with a genesis that replays.
-    fn founded(key: &SigningKey) -> (OrganizationDatabase<Memory>, Id) {
+    fn founded(key: &CompositeKey) -> (OrganizationDatabase<Memory>, Id) {
         let db = OrganizationDatabase::open(Memory::new()).unwrap();
         let org = Id::random();
         let device = Id::random();
@@ -487,8 +485,7 @@ mod tests {
                 user: Id::random(),
                 kind: DeviceKind::Age,
                 recipient: "age1test".into(),
-                signing_key: Fixed(key.verifying_key().to_bytes()),
-                ml_dsa_key: None,
+                signing_key: key.public_key(),
                 label: "laptop".into(),
                 protection: None,
                 attestation: None,
@@ -511,7 +508,7 @@ mod tests {
         (db, org)
     }
 
-    fn record(db: &OrganizationDatabase<Memory>, org: Id, key: &SigningKey, now: Millis) {
+    fn record(db: &OrganizationDatabase<Memory>, org: Id, key: &CompositeKey, now: Millis) {
         let sealer = Sealer {
             now,
             log_head: None,
@@ -532,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_log_head_is_the_replayed_head() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         let head = ready(db.log_head(org)).unwrap().unwrap();
         let entries = ready(db.log_after(org, None)).unwrap();
@@ -542,7 +539,7 @@ mod tests {
 
     #[test]
     fn alarms_checkpoint_a_chain_once_its_interval_passed() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         let settings = Settings::default();
         record(&db, org, &key, T0);
@@ -601,7 +598,7 @@ mod tests {
 
     #[test]
     fn without_a_key_no_checkpoint_is_written_and_no_alarm_is_wanted() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         record(&db, org, &key, T0);
         let (report, next) =
@@ -617,7 +614,7 @@ mod tests {
 
     #[test]
     fn alarms_prune_events_past_retention_and_keep_the_chain_verifiable() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         let settings = Settings {
             retention_days: Some(1),
@@ -658,7 +655,7 @@ mod tests {
 
     #[test]
     fn a_failing_task_backs_off_and_the_alarm_still_answers_a_next_time() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         record(&db, org, &key, T0);
         // A log that no longer replays makes the checkpoint fail.
@@ -713,8 +710,7 @@ mod tests {
         ready(db.insert_session(NewSession {
             token_hash: &[1; 32],
             user: None,
-            signing_key: &Fixed([2; 32]),
-            ml_dsa_key: None,
+            signing_key: &crate::memory::test_key(2),
             kind: SessionKind::Person,
             created: T0,
             expires: T0 + MINUTE,
@@ -733,7 +729,7 @@ mod tests {
 
     #[test]
     fn alarms_deliver_the_organization_chain_and_run_again_while_a_batch_is_full() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         record(&db, org, &key, T0);
         let secret = configure(&db, org);
@@ -763,7 +759,7 @@ mod tests {
 
     #[test]
     fn a_refused_batch_backs_off_and_is_sent_again_with_the_same_ids() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         let secret = configure(&db, org);
         record(&db, org, &key, T0);
@@ -800,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_removed_or_local_webhook_sends_nothing() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         configure(&db, org);
         let mut stored = ready(db.org_webhook(org)).unwrap().unwrap();
@@ -831,7 +827,7 @@ mod tests {
 
     #[test]
     fn a_webhook_wants_an_alarm_only_with_the_keys_to_sign() {
-        let key = SigningKey::generate(&mut OsRng);
+        let key = CompositeKey::generate();
         let (db, org) = founded(&key);
         let settings = Settings::default();
         configure(&db, org);

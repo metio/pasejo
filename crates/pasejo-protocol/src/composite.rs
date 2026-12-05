@@ -86,14 +86,24 @@ pub fn message(ctx: &[u8], payload: &[u8]) -> Vec<u8> {
     message
 }
 
-/// An ML-DSA-87 signing key, kept with its seed.
-pub struct MlDsaKey(MlDsaSigningKey<MlDsa87>);
+/// An ML-DSA-87 signing key, kept as its 32-byte seed.
+///
+/// The expanded key is derived for each use instead of being held. It is
+/// many times the seed's size, and every value holding it (the server's
+/// keys, a future awaiting across a signature) would grow by that much;
+/// the Worker's wasm32 stack cannot afford several such copies.
+#[derive(Clone)]
+pub struct MlDsaKey(Zeroizing<[u8; ML_DSA_SEED_LEN]>);
 
 impl MlDsaKey {
-    /// Derives the key from its 32-byte seed (FIPS 204, algorithm 6).
+    /// The key of a 32-byte seed (FIPS 204, algorithm 6).
     #[must_use]
     pub fn from_seed(seed: &[u8; ML_DSA_SEED_LEN]) -> Self {
-        Self(MlDsaSigningKey::from_seed(&Seed::from(*seed)))
+        Self(Zeroizing::new(*seed))
+    }
+
+    fn expanded(&self) -> MlDsaSigningKey<MlDsa87> {
+        MlDsaSigningKey::from_seed(&Seed::from(*self.0))
     }
 
     /// A key from a fresh random seed.
@@ -106,13 +116,17 @@ impl MlDsaKey {
     /// The seed, which is the key's only serialization.
     #[must_use]
     pub fn seed(&self) -> Zeroizing<[u8; ML_DSA_SEED_LEN]> {
-        Zeroizing::new(self.0.to_seed().into())
+        self.0.clone()
     }
 
     /// The encoded public key.
     #[must_use]
     pub fn public_key(&self) -> Vec<u8> {
-        self.0.expanded_key().verifying_key().encode().to_vec()
+        self.expanded()
+            .expanded_key()
+            .verifying_key()
+            .encode()
+            .to_vec()
     }
 
     /// Signs a message representative with [`LABEL`] as context string,
@@ -129,7 +143,7 @@ impl MlDsaKey {
         // ML-DSA.Sign builds 0x00 ‖ len(ctx) ‖ ctx ‖ M before
         // ML-DSA.Sign_internal (FIPS 204, algorithm 2, line 10).
         let header = [0, u8::try_from(LABEL.len()).unwrap_or(u8::MAX)];
-        self.0
+        self.expanded()
             .expanded_key()
             .sign_internal(&[&header, LABEL, message], &(*rnd).into())
             .encode()
@@ -144,6 +158,7 @@ impl std::fmt::Debug for MlDsaKey {
 }
 
 /// An ECDSA P-384 signing key.
+#[derive(Clone)]
 pub struct EcdsaKey(EcdsaSigningKey);
 
 impl EcdsaKey {
@@ -208,13 +223,56 @@ impl std::fmt::Debug for EcdsaKey {
 }
 
 /// A composite signing key held in memory: both halves.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CompositeKey {
     pub ml_dsa: MlDsaKey,
     pub ecdsa: EcdsaKey,
 }
 
+/// The version tag of a composite key's text form.
+const TEXT_VERSION: &str = "v1";
+
 impl CompositeKey {
+    /// The key's text form, one line:
+    /// `v1:mldsa87-p384:<base64url(ML-DSA-87 seed (32 bytes) ‖ P-384 scalar
+    /// (48 bytes))>`, unpadded base64url as everywhere in the protocol. The
+    /// CLI's `signing.key`, paper device files and the bridge's device file
+    /// hold keys in this form.
+    #[must_use]
+    pub fn to_text(&self) -> Zeroizing<String> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(ML_DSA_SEED_LEN + ECDSA_SCALAR_LEN));
+        bytes.extend_from_slice(&*self.ml_dsa.seed());
+        bytes.extend_from_slice(&*self.ecdsa.scalar());
+        Zeroizing::new(format!(
+            "{TEXT_VERSION}:{ALGORITHM}:{}",
+            crate::encoding::b64(&bytes)
+        ))
+    }
+
+    /// Parses the text form of [`CompositeKey::to_text`], surrounding
+    /// whitespace allowed; `None` for anything else, including keys of
+    /// other versions or algorithms.
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        let rest = text
+            .trim()
+            .strip_prefix(TEXT_VERSION)?
+            .strip_prefix(':')?
+            .strip_prefix(ALGORITHM)?
+            .strip_prefix(':')?;
+        let bytes = Zeroizing::new(crate::encoding::unb64(rest).ok()?);
+        if bytes.len() != ML_DSA_SEED_LEN + ECDSA_SCALAR_LEN {
+            return None;
+        }
+        let (seed, scalar) = bytes.split_at(ML_DSA_SEED_LEN);
+        let seed: Zeroizing<[u8; ML_DSA_SEED_LEN]> = Zeroizing::new(seed.try_into().ok()?);
+        let scalar: Zeroizing<[u8; ECDSA_SCALAR_LEN]> = Zeroizing::new(scalar.try_into().ok()?);
+        Some(Self {
+            ml_dsa: MlDsaKey::from_seed(&seed),
+            ecdsa: EcdsaKey::from_scalar(&scalar).ok()?,
+        })
+    }
+
     /// A key from fresh random halves.
     #[must_use]
     pub fn generate() -> Self {
@@ -246,7 +304,7 @@ impl CompositeKey {
 
     /// The composite public key `mldsaPK ‖ Q`.
     #[must_use]
-    pub fn public_key(&self) -> Vec<u8> {
+    pub fn encoded_public_key(&self) -> Vec<u8> {
         let mut key = self.ml_dsa.public_key();
         key.extend_from_slice(&self.ecdsa.public_key());
         key
@@ -381,7 +439,7 @@ mod tests {
     #[test]
     fn keys_and_signatures_have_the_rfc_sizes() {
         let key = CompositeKey::generate();
-        assert_eq!(key.public_key().len(), PUBLIC_KEY_LEN);
+        assert_eq!(key.encoded_public_key().len(), PUBLIC_KEY_LEN);
         assert_eq!(key.ml_dsa.public_key().len(), ML_DSA_PUBLIC_KEY_LEN);
         assert_eq!(key.ecdsa.public_key().len(), ECDSA_PUBLIC_KEY_LEN);
         let signature = key.sign(b"ctx", b"m");
@@ -396,7 +454,7 @@ mod tests {
             ml_dsa: MlDsaKey::from_seed(&key.ml_dsa.seed()),
             ecdsa: EcdsaKey::from_scalar(&key.ecdsa.scalar()).unwrap(),
         };
-        assert_eq!(again.public_key(), key.public_key());
+        assert_eq!(again.encoded_public_key(), key.encoded_public_key());
     }
 
     #[test]
@@ -427,7 +485,7 @@ mod tests {
     #[test]
     fn compressed_points_and_wrong_lengths_are_not_public_keys() {
         let key = CompositeKey::generate();
-        let public = key.public_key();
+        let public = key.encoded_public_key();
         check_public_key(&public).unwrap();
         assert!(check_public_key(&public[1..]).is_err());
         let mut longer = public.clone();
@@ -441,5 +499,22 @@ mod tests {
         let mut off_curve = public;
         off_curve[PUBLIC_KEY_LEN - 1] ^= 1;
         assert!(check_public_key(&off_curve).is_err());
+    }
+
+    #[test]
+    fn the_text_form_round_trips_and_refuses_other_forms() {
+        let key = CompositeKey::generate();
+        let text = key.to_text();
+        assert!(text.starts_with("v1:mldsa87-p384:"));
+        let again = CompositeKey::from_text(&format!(" {}\n", *text)).unwrap();
+        assert_eq!(again.encoded_public_key(), key.encoded_public_key());
+        for other in [
+            text.replacen("v1:", "v2:", 1),
+            text.replacen("mldsa87-p384", "mldsa65-ed25519", 1),
+            text[..text.len() - 2].to_owned(),
+            crate::encoding::b64(&[1; 32]),
+        ] {
+            assert!(CompositeKey::from_text(&other).is_none(), "{other}");
+        }
     }
 }

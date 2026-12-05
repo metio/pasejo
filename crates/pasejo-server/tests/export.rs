@@ -21,7 +21,7 @@ use pasejo_client::{Client, Clock, DeviceIdentity};
 use pasejo_protocol::api::{Action, ErrorCode};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
-use pasejo_protocol::envelope::PublicKeys;
+use pasejo_protocol::envelope::{PublicKey, Signer as _};
 use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::store::ObjectPlain;
 use pasejo_protocol::{Hash, Id};
@@ -99,7 +99,7 @@ async fn signed_in(harness: &Harness, subject: &str) -> Device {
     let identity = age::x25519::Identity::generate();
     let device = DeviceIdentity {
         id: Id::random(),
-        signer: Arc::new(ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng)),
+        signer: Arc::new(pasejo_protocol::composite::CompositeKey::generate()),
         kind: DeviceKind::Age,
         recipient: identity.to_public().to_string(),
         label: "laptop".into(),
@@ -165,7 +165,7 @@ fn grant(admin: &Device, log: &mut OrgLog, store: Id, user: Id, role: StoreRoleC
         .unwrap();
     admin
         .client
-        .run_actions(log, &admin.identities(), &PublicKeys::classic([0; 32]))
+        .run_actions(log, &admin.identities(), &common::unpinned_server_key())
         .unwrap();
 }
 
@@ -248,9 +248,11 @@ async fn source() -> Source {
     })
     .unwrap();
     let outcomes = sync(|| {
-        alice
-            .client
-            .run_actions(&mut log, &alice.identities(), &PublicKeys::classic([0; 32]))
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &common::unpinned_server_key(),
+        )
     })
     .unwrap();
     assert!(
@@ -263,7 +265,7 @@ async fn source() -> Source {
     let bob_log = sync(|| bob.client.fetch_log(org, None, Some(genesis))).unwrap();
     let bob_ring = sync(|| bob.client.keys(&bob_log, shared, &bob.identities())).unwrap();
     let bob_view = sync(|| bob.client.index(&bob_log, &bob_ring, None)).unwrap();
-    let key = harness.state.keys.checkpoint.public();
+    let key = harness.state.keys.checkpoint.public_key();
     while sync(|| alice.client.cosign_checkpoints(&log, &key)).unwrap() > 0 {}
     let verified = sync(|| alice.client.verify_audit(org, &key, Some(&log), None, None)).unwrap();
     assert!(verified.cosignatures > 0, "{verified:?}");
@@ -289,18 +291,8 @@ async fn target(source: &Harness) -> Harness {
     .await
 }
 
-fn key_of(harness: &Harness) -> [u8; 32] {
-    harness
-        .state
-        .keys
-        .checkpoint
-        .ed25519
-        .verifying_key()
-        .to_bytes()
-}
-
-fn public_keys_of(harness: &Harness) -> PublicKeys {
-    harness.state.keys.checkpoint.public()
+fn key_of(harness: &Harness) -> PublicKey {
+    harness.state.keys.checkpoint.public_key()
 }
 
 fn values(
@@ -429,7 +421,7 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     let continued = sync(|| {
         alice.client.verify_audit(
             org,
-            &public_keys_of(&target),
+            &key_of(&target),
             Some(&log),
             Some(source.trusted),
             None,
@@ -440,18 +432,14 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     let full = sync(|| {
         alice
             .client
-            .verify_audit(org, &public_keys_of(&target), Some(&log), None, None)
+            .verify_audit(org, &key_of(&target), Some(&log), None, None)
     })
     .unwrap();
     assert!(full.cosignatures > 0 && full.checkpoints > 0, "{full:?}");
     assert!(
-        sync(|| alice.client.verify_audit(
-            org,
-            &public_keys_of(&source.harness),
-            Some(&log),
-            None,
-            None,
-        ))
+        sync(|| alice
+            .client
+            .verify_audit(org, &key_of(&source.harness), Some(&log), None, None,))
         .is_err()
     );
     let events = sync(|| alice.client.audit_events(org, 0)).unwrap();
@@ -467,7 +455,7 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
         Some(
             format!(
                 "source key {}, archive {}",
-                b64(&source_key),
+                b64(source_key.bytes()),
                 b64(&digest.0)
             )
             .as_str()
@@ -510,6 +498,7 @@ async fn signed_archives_with_inconsistent_content_are_refused() {
     let refused = |archive: OrgArchive, expected: &'static str| {
         let bytes = resealed(&source, &archive);
         let state = target.state.clone();
+        let source_key = source_key.clone();
         async move {
             let error = pasejo_server::import::import(&state, &bytes, &source_key)
                 .await
@@ -562,7 +551,7 @@ async fn signed_archives_with_inconsistent_content_are_refused() {
 
     let mut forged = archive.clone();
     forged.checkpoints[0].checkpoint.cosignatures[0].signature =
-        pasejo_protocol::encoding::Fixed([7; 64]);
+        pasejo_protocol::Bytes(vec![7; 64]);
     refused(forged, "co-signature").await;
 
     let mut duplicated = archive.clone();

@@ -16,7 +16,7 @@ use pasejo_protocol::{Hash, Millis};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{atomic_write, i18n};
-use crate::commands::org::{OrgContext, server_keys};
+use crate::commands::org::{OrgContext, server_key};
 use crate::commands::store_op::require_store;
 use crate::models::cli::{AuditAccountArgs, AuditCommands, AuditLogArgs};
 use crate::models::configuration::{Configuration, ServerRegistration};
@@ -189,7 +189,7 @@ fn verify(configuration: &Configuration, org: Option<&str>) -> Result<()> {
 fn account(configuration: &Configuration, args: &AuditAccountArgs) -> Result<()> {
     let server = connect::server(configuration, args.server.as_deref())?;
     let remote = Remote::connect(server)?;
-    let key = server_keys(&remote)?;
+    let key = server_key(&remote)?;
     let me = remote.client.me().localized()?;
     let events = remote.client.account_audit_events(args.since).localized()?;
     for event in &events {

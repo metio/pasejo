@@ -1464,23 +1464,6 @@ fl_string!(
     source_store
 );
 fl_string!(
-    error_remote_anchor_mismatch,
-    "error-remote-anchor-mismatch",
-    org
-);
-fl_string!(
-    error_remote_classic_devices,
-    "error-remote-classic-devices",
-    devices
-);
-fl_log!(info, remote_anchor_pinned, "remote-anchor-pinned", name);
-fl_log!(
-    info,
-    remote_device_key_upgraded,
-    "remote-device-key-upgraded",
-    fingerprint
-);
-fl_string!(
     error_remote_attestation_file,
     "error-remote-attestation-file",
     file,
@@ -1572,6 +1555,16 @@ fl_string!(
     error_remote_signing_key_unreadable,
     "error-remote-signing-key-unreadable",
     path
+);
+fl_string!(
+    error_remote_signing_key_outdated,
+    "error-remote-signing-key-outdated",
+    path
+);
+fl_string!(
+    error_remote_checkpoint_key_outdated,
+    "error-remote-checkpoint-key-outdated",
+    url
 );
 fl_string!(
     error_remote_store_command_not_applicable,

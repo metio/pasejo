@@ -7,26 +7,44 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
-import { parseEnvelope, Context, envelopeJson, hybridMessage, seal, sign } from "../js/envelope.js";
+import { parseEnvelope, parsePublicKey, Context, envelopeJson, seal, sign, verify } from "../js/envelope.js";
 import { OrgLog, defaultSettings, entitled, entryJson, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
 import { importPrivate, publicOf } from "../js/hpke.js";
 import { DecryptionError } from "../js/crypto.js";
-import { XWingError, decapsulate, mlDsaPublicKey, publicKey as xwingPublicKey, signMlDsa } from "../js/xwing.js";
+import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwing.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
 import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
-import { endorsedKeys, eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
-import { recordKeys } from "../js/device.js";
+import { eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { proofMessage } from "../js/request.js";
 import { checkAnchor, leafHash, prove, root, verifyInclusion } from "../js/tree.js";
-import { vectors, publicKey, signingKey } from "./helpers.js";
-import { claim } from "../js/devicekeys.js";
+import { deviceKeys, vectors, publicKey, signingKey } from "./helpers.js";
+import { claim, signerOf } from "../js/devicekeys.js";
 import { decide, fromEntries, fromLog, merge, parseVersion, policySummary } from "../js/policy.js";
 
 const sorted = (set) => [...set].sort();
+
+/**
+ * Asserts that `ours` (envelope JSON) carries the payload and signers of
+ * `theirs` and that both signatures verify under `key`. WebCrypto's ECDSA
+ * draws a fresh nonce, so the signatures themselves differ from the Rust
+ * implementation's RFC 6979 ones.
+ */
+async function assertSameEnvelope(ours, theirs, context, key) {
+  assert.equal(ours.payload, theirs.payload);
+  assert.deepEqual(
+    ours.signatures.map((signature) => signature.device),
+    theirs.signatures.map((signature) => signature.device),
+  );
+  for (const envelope of [ours, theirs]) {
+    for (const signature of envelope.signatures) {
+      assert.equal(await verify(context, unb64(envelope.payload), key, unb64(signature.signature)), true);
+    }
+  }
+}
 
 /** The state summary of crates/pasejo-protocol/tests/vectors.rs. */
 function summary(state) {
@@ -175,10 +193,11 @@ describe("audit", () => {
 
   test("the chain verifies and ends at the checkpoint's hash", async () => {
     const end = await verifyChain(audit.start, audit.first_seq, audit.events);
-    const payload = await verifyCheckpoint(audit.checkpoint, unb64(audit.server_key));
+    const payload = await verifyCheckpoint(audit.checkpoint, parsePublicKey(audit.server_key));
     assert.deepEqual(payload, audit.checkpoint_payload);
     assert.equal(payload.hash, end);
-    assert.ok(await verifyCosignature(audit.checkpoint, audit.cosigner.device, unb64(audit.cosigner.key)));
+    assert.ok(await verifyCosignature(audit.checkpoint, audit.cosigner.device, parsePublicKey(audit.cosigner.key)));
+    assert.equal(await verifyCosignature(audit.checkpoint, audit.cosigner.device, parsePublicKey(audit.server_key)), false);
   });
 });
 
@@ -205,7 +224,7 @@ describe("tree", () => {
     test(`anchor: ${vector.name}`, async () => {
       let verdict;
       try {
-        const anchor = await checkAnchor(tree.chain, unb64(tree.server_key), vector.pin, vector.heads, vector.proof);
+        const anchor = await checkAnchor(tree.chain, parsePublicKey(tree.server_key), vector.pin, vector.heads, vector.proof);
         verdict = { ok: anchor.pin };
       } catch (error) {
         verdict = { error: error.message };
@@ -215,31 +234,36 @@ describe("tree", () => {
   }
 });
 
-test("request proofs: the message and signature match", async () => {
+test("request proofs: the message matches and both signatures verify", async () => {
   const request = vectors.request;
   const message = await proofMessage(request.method, request.path, request.timestamp, request.nonce, unb64(request.body), request.token);
   assert.equal(b64(message), request.message);
-  assert.equal(b64(await sign(Context.Request, message, await signingKey(request.seed))), request.signature);
+  const key = await publicKey(request.seed);
+  assert.equal(await verify(Context.Request, message, key, unb64(request.signature)), true);
+  const ours = await sign(Context.Request, message, await signingKey(request.seed));
+  assert.equal(await verify(Context.Request, message, key, ours), true);
+  assert.equal(await verify(Context.Token, message, key, unb64(request.signature)), false);
 });
 
-test("session claims: the sealed envelope matches byte for byte", async () => {
+/** A browser device of a vector key. */
+async function vectorDevice(id, seed, extra = {}) {
+  return { id, ...(await deviceKeys(id, seed)), ...extra };
+}
+
+test("session claims: the sealed claim matches the Rust one", async () => {
   const { claim: fields, device, seed, envelope } = vectors.claim;
-  const browser = { id: device, signingKey: await signingKey(seed), signingPublic: await publicKey(seed) };
-  assert.deepEqual(await claim(browser, fields.purpose, fields.value, fields.time), envelope);
+  const browser = await vectorDevice(device, seed);
+  const ours = await claim(browser, fields.purpose, fields.value, fields.time);
+  await assertSameEnvelope(ours, envelope, Context.Token, browser.signingPublic);
 });
 
-test("browser genesis: the console's genesis matches byte for byte and founds the log", async () => {
+test("browser genesis: the console's genesis matches the Rust one and founds the log", async () => {
   const { seed, device, org, name, time, envelope } = vectors.browser_genesis;
-  const browser = {
-    id: device.id,
-    label: device.label,
-    signingKey: await signingKey(seed),
-    signingPublic: await publicKey(seed),
-    hpkePublic: unb64(device.recipient),
-  };
+  const browser = await vectorDevice(device.id, seed, { label: device.label, hpkePublic: unb64(device.recipient) });
+  assert.deepEqual(parsePublicKey(device.signing_key), browser.signingPublic);
   const entry = genesisEntry(org, name, deviceRecord(browser, device.user), defaultSettings(), time);
-  const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, browser.signingKey);
-  assert.deepEqual(envelopeJson(sealed), envelope);
+  const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, signerOf(browser));
+  await assertSameEnvelope(envelopeJson(sealed), envelope, Context.LogEntry, browser.signingPublic);
   const log = await OrgLog.genesis(sealed);
   assert.equal(log.state.members.get(device.user), "admin");
   assert.equal(log.state.devices.get(device.id).record.protection, "browser");
@@ -323,47 +347,6 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
-});
-
-describe("hybrid signatures", () => {
-  const vector = vectors.hybrid;
-
-  test("a hybrid genesis verifies and anchors the organization", async () => {
-    const log = await OrgLog.genesis(parseEnvelope(vector.genesis));
-    assert.deepEqual(log.anchor, vector.anchor);
-    assert.equal(log.fingerprintHash, vector.anchor.hash);
-    await assert.rejects(OrgLog.genesis(parseEnvelope(vector.stripped)), { code: "BadSignature" });
-    assert.deepEqual(envelopeJson(parseEnvelope(vector.genesis)), vector.genesis);
-  });
-
-  test("a hybrid device's fingerprint covers its ML-DSA key", async () => {
-    const record = parseRecord(vector.device);
-    assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey, record.mlDsaKey), vector.fingerprint);
-  });
-
-  test("a hybrid checkpoint verifies under the endorsed keys only", async () => {
-    const serverKey = unb64(vector.server_key);
-    const keys = await endorsedKeys(serverKey, vector.endorsement);
-    await verifyCheckpoint(vector.checkpoint, keys);
-    await assert.rejects(verifyCheckpoint({ ...vector.checkpoint, server_ml_dsa: undefined }, keys));
-    const record = parseRecord(vector.device);
-    assert.equal(await verifyCosignature(vector.checkpoint, record.id, recordKeys(record)), true);
-    assert.equal(await verifyCosignature(vector.checkpoint, record.id, record.signingKey), false);
-    const forged = { ...vector.endorsement, ml_dsa_key: vector.device.ml_dsa_key };
-    await assert.rejects(endorsedKeys(serverKey, forged));
-  });
-
-  test("the module's ML-DSA-65 key and deterministic signature match the protocol's", async () => {
-    const signing = vector.signing;
-    const seed = unb64(signing.seed);
-    assert.equal(b64(await mlDsaPublicKey(seed)), signing.ml_dsa_key);
-    assert.equal(signing.ml_dsa_key, vector.device.ml_dsa_key);
-    const representative = await hybridMessage(signing.context, unb64(signing.payload));
-    assert.equal(b64(await signMlDsa(seed, representative, new Uint8Array(32))), signing.ml_dsa);
-    assert.equal(signing.ml_dsa, vector.genesis.signatures[0].ml_dsa);
-    const hedged = await signMlDsa(seed, representative);
-    assert.notEqual(b64(hedged), signing.ml_dsa);
-  });
 });
 
 describe("policies", () => {

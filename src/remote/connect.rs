@@ -131,7 +131,8 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// Fails when the device's signing key cannot be read.
+    /// Fails when the device's signing key cannot be read, and when the
+    /// key or the pinned checkpoint key is not a composite key.
     pub fn offline(server: &ServerRegistration) -> Result<Self> {
         Self::offline_as(server, ClientKind::Cli)
     }
@@ -143,6 +144,7 @@ impl Remote {
     /// Fails like [`Self::offline`].
     pub fn offline_as(server: &ServerRegistration, kind: ClientKind) -> Result<Self> {
         let id = parse_id(&server.device)?;
+        server.pinned_checkpoint_key()?;
         let files = DeviceFiles::new(id)?;
         let device = DeviceIdentity {
             id,
@@ -223,38 +225,8 @@ impl Remote {
             .and_then(|entries| OrgLog::replay(entries).ok())
             .filter(|log| log.genesis_hash() == pinned);
         let log = self.client.fetch_log(id, known, Some(pinned)).localized()?;
-        if let Some((seq, hash)) = org.anchor_pin() {
-            log.check_pin(seq, &parse_hash(&hash)?)
-                .map_err(|_| anyhow::anyhow!(i18n::error_remote_anchor_mismatch(&org.id)))?;
-        } else if log.anchor().is_some() {
-            record_anchor(&self.server.url, org, &log);
-        }
         self.files.save_log(id, &log)?;
         Ok(log)
-    }
-}
-
-/// Pins the anchor of an organization this device already belongs to the
-/// first time its log shows one. The device verified the entries before
-/// the anchor when they arrived, so the anchor adds no trust in them. A
-/// configuration that cannot be saved leaves the anchor unpinned, and the
-/// next command tries again.
-fn record_anchor(url: &str, org: &OrgRegistration, log: &OrgLog) {
-    let Ok(mut configuration) = Configuration::load_configuration() else {
-        return;
-    };
-    let Some(registered) = configuration
-        .servers
-        .iter_mut()
-        .filter(|server| server.url == url)
-        .flat_map(|server| server.orgs.iter_mut())
-        .find(|registered| registered.id == org.id)
-    else {
-        return;
-    };
-    registered.anchor = crate::models::configuration::anchor_text(log);
-    if configuration.save_configuration().is_ok() {
-        i18n::remote_anchor_pinned(&org.name);
     }
 }
 
@@ -335,7 +307,6 @@ mod tests {
                     id: (*id).into(),
                     name: (*name).into(),
                     genesis: String::new(),
-                    anchor: None,
                 })
                 .collect(),
             ..ServerRegistration::default()

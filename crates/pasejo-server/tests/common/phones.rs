@@ -10,18 +10,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ed25519_dalek::SigningKey;
 use pasejo_client::session::Poll;
 use pasejo_client::transport::Clock;
 use pasejo_client::{Client, DeviceIdentity};
 use pasejo_mobile::{
-    DecryptionIdentity, Device, DeviceSigner, KeyAgreement, generate_mlkem_seed, generate_secret,
-    software_agreement, software_signer, split_xwing,
+    DecryptionIdentity, Device, DeviceSigner, KeyAgreement, generate_ecdsa_scalar,
+    generate_mlkem_seed, generate_secret, software_agreement, software_ecdsa_signer, split_xwing,
 };
 use pasejo_protocol::Id;
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::log::{Body, OrgLog};
-use rand_core::OsRng;
 use reqwest::StatusCode;
 
 use super::Harness;
@@ -40,9 +39,8 @@ pub fn clock(harness: &Harness) -> Clock {
 pub struct Laptop {
     pub client: Client,
     pub identity: age::x25519::Identity,
-    /// The Ed25519 key the laptop signs with, so a test can give it an
-    /// ML-DSA half.
-    pub key: SigningKey,
+    /// The key the laptop signs with.
+    pub key: CompositeKey,
 }
 
 impl Laptop {
@@ -53,7 +51,7 @@ impl Laptop {
 
 pub async fn laptop(harness: &Harness, subject: &str) -> Laptop {
     let identity = age::x25519::Identity::generate();
-    let key = SigningKey::generate(&mut OsRng);
+    let key = CompositeKey::generate();
     let mut client = Client::new(
         &harness.url,
         DeviceIdentity {
@@ -99,7 +97,7 @@ pub async fn laptop(harness: &Harness, subject: &str) -> Laptop {
 /// ML-KEM-768 half from `mlkem_seed` (sealed by the app).
 pub struct Phone {
     pub device: Arc<Device>,
-    pub signer: Arc<dyn DeviceSigner>,
+    pub signer: Arc<DeviceSigner>,
     pub agreement: Arc<dyn KeyAgreement>,
     pub mlkem_seed: Vec<u8>,
     pub identity: Arc<DecryptionIdentity>,
@@ -142,7 +140,11 @@ fn phone_with(
     mlkem_seed: Vec<u8>,
     identity: Arc<DecryptionIdentity>,
 ) -> Phone {
-    let signer = software_signer(generate_secret()).unwrap();
+    let signer = DeviceSigner::new(
+        software_ecdsa_signer(generate_ecdsa_scalar()).unwrap(),
+        generate_secret(),
+    )
+    .unwrap();
     let device = Device::create(
         harness.url.clone(),
         "phone".into(),
@@ -196,11 +198,7 @@ pub fn approve(alice: &Laptop, log: &mut OrgLog, phone: &Phone) {
             .unwrap();
         alice
             .client
-            .run_actions(
-                log,
-                &alice.identities(),
-                &pasejo_protocol::envelope::PublicKeys::classic([0; 32]),
-            )
+            .run_actions(log, &alice.identities(), &super::unpinned_server_key())
             .unwrap();
     });
 }

@@ -9,15 +9,14 @@
 
 use std::sync::Arc;
 
-use ed25519_dalek::SigningKey;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{ChainLink, Keys, Wrapping};
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment, seal_chain};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::log::{Body, OrgLog, Settings, genesis, next_entry, seal_entry};
 use pasejo_protocol::wrapping::wrap_age;
-use rand_core::OsRng;
 
 use crate::transport::DeviceIdentity;
 
@@ -37,7 +36,7 @@ impl Fixture {
         let identity = age::x25519::Identity::generate();
         let device = DeviceIdentity {
             id: Id::random(),
-            signer: Arc::new(SigningKey::generate(&mut OsRng)),
+            signer: Arc::new(CompositeKey::generate()),
             kind: DeviceKind::Age,
             recipient: identity.to_public().to_string(),
             label: "test".into(),
