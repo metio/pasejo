@@ -266,9 +266,9 @@ try {
 
         $replies = Invoke-NativeHost -Wrapper $manifest.path -BrowserArguments $arguments -Requests @(
             [ordered] @{ request_id = 1; action = 'list_stores' },
-            [ordered] @{ request_id = 2; action = 'query'; domain = 'example.com' },
-            [ordered] @{ request_id = 3; action = 'reveal'; store = 'personal'; name = 'alice'; domain = 'example.com' },
-            [ordered] @{ request_id = 4; action = 'reveal'; store = 'personal'; name = 'alice'; domain = 'example.org' }
+            [ordered] @{ request_id = 2; action = 'query'; origin = 'https://example.com' },
+            [ordered] @{ request_id = 3; action = 'reveal'; store = 'personal'; name = 'alice'; origin = 'https://example.com' },
+            [ordered] @{ request_id = 4; action = 'reveal'; store = 'personal'; name = 'alice'; origin = 'https://example.org' }
         )
         Assert-Equal $replies.Count 4 "$browser host answered every request"
         Assert-Equal $replies[0].request_id 1 "$browser list_stores echoes request_id"

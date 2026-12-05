@@ -1404,9 +1404,9 @@ async fn the_browser_host_queries_the_lookup_object_and_reveals_one_secret() {
     alice.add_secret("web/other", "nope\nurl: https://other.example\n");
 
     let messages = [
-        json!({"request_id": 1, "action": "query", "domain": "github.com"}),
-        json!({"request_id": 2, "action": "reveal", "store": "team", "name": "web/github", "domain": "github.com"}),
-        json!({"request_id": 3, "action": "reveal", "store": "team", "name": "web/other", "domain": "github.com"}),
+        json!({"request_id": 1, "action": "query", "origin": "https://github.com"}),
+        json!({"request_id": 2, "action": "reveal", "store": "team", "name": "web/github", "origin": "https://github.com"}),
+        json!({"request_id": 3, "action": "reveal", "store": "team", "name": "web/other", "origin": "https://github.com"}),
     ];
     let mut replies = Vec::new();
     for message in messages {
@@ -2079,8 +2079,8 @@ async fn the_browser_host_names_the_policy_that_refuses_it() {
     alice.add_secret("web/github", "hunter2\nurl: https://github.com\n");
     alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
     for message in [
-        json!({"request_id": 1, "action": "query", "domain": "github.com"}),
-        json!({"request_id": 2, "action": "reveal", "store": "team", "name": "web/github", "domain": "github.com"}),
+        json!({"request_id": 1, "action": "query", "origin": "https://github.com"}),
+        json!({"request_id": 2, "action": "reveal", "store": "team", "name": "web/github", "origin": "https://github.com"}),
     ] {
         let reply = sync(|| exchange(&alice, &message));
         assert_eq!(reply["error"], "policy_forbidden", "{reply}");
