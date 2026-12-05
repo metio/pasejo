@@ -2423,6 +2423,7 @@ mod tests {
         let created = device("https://pasejo.example.com").unwrap();
         let request = FillRequest {
             domains: vec!["example.com".into()],
+            web_scheme: Some("https".into()),
             app: None,
         };
         assert_eq!(

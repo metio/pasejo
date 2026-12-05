@@ -116,6 +116,7 @@ async fn world_with(options: common::Options) -> World {
 fn web(domain: &str) -> FillRequest {
     FillRequest {
         domains: vec![domain.into()],
+        web_scheme: Some("https".into()),
         app: None,
     }
 }
@@ -123,6 +124,7 @@ fn web(domain: &str) -> FillRequest {
 fn app(package: &str, certificate: &str) -> FillRequest {
     FillRequest {
         domains: vec![],
+        web_scheme: None,
         app: Some(AppRequest {
             package: package.into(),
             certificates: vec![certificate.into()],
@@ -240,6 +242,22 @@ async fn autofill_queries_without_reading_values_and_fills_one_match() {
     let lookalike = sync(|| phone.query(web("examp1e.com"), None)).unwrap();
     assert!(lookalike.matches.is_empty());
     assert_eq!(lookalike.lookalikes, ["example.com"]);
+
+    // A page reached over plain text receives none of the credentials
+    // stored for https, neither listed nor filled.
+    let plain = FillRequest {
+        web_scheme: Some("http".into()),
+        ..web("example.com")
+    };
+    let refused = sync(|| phone.query(plain.clone(), None)).unwrap();
+    assert!(refused.matches.is_empty(), "{:?}", refused.matches);
+    for name in ["example", "login"] {
+        assert_eq!(
+            sync(|| phone.fill(plain.clone(), w.store.to_string(), name.into())).err(),
+            Some(MobileError::NotFound),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
