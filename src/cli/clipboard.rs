@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: 0BSD
 
 use std::mem::DropGuard;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,7 +17,7 @@ use arboard::SetExtWindows;
 use notify_rust::{Notification, Timeout};
 use zeroize::Zeroizing;
 
-use crate::cli::i18n;
+use crate::cli::{i18n, interrupt};
 
 const POLL_TICK: Duration = Duration::from_millis(100);
 
@@ -108,20 +106,13 @@ fn clear_on_drop<C: ClipboardBackend>(secret: PlacedSecret<C>) {
     }
 }
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-static HANDLER_INSTALLED: OnceLock<()> = OnceLock::new();
-
-/// Installs a process-wide handler for Ctrl-C, SIGTERM and SIGHUP on first
-/// call. `ctrlc::set_handler` only allows one handler per process, so we
-/// install it lazily once and reuse the same `INTERRUPTED` flag for every
-/// call. If installation fails, the wait loop will only exit when the
-/// configured timeout elapses.
+/// Installs the shared handler for Ctrl-C, SIGTERM and SIGHUP. If
+/// installation fails, the wait loop only exits when the configured timeout
+/// elapses.
 fn install_interrupt_handler() {
-    HANDLER_INSTALLED.get_or_init(|| {
-        if let Err(error) = ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::Relaxed)) {
-            i18n::clipboard_ctrlc_handler_install_failed(&error);
-        }
-    });
+    if let Err(error) = interrupt::install() {
+        i18n::clipboard_ctrlc_handler_install_failed(&error);
+    }
 }
 
 /// A secret that has already been placed in the clipboard, paired with
@@ -171,7 +162,7 @@ pub fn place_secret_in_clipboard(text: &str) -> anyhow::Result<ClipboardSession>
     // Reset the flag so a Ctrl-C from a prior invocation in the same process
     // doesn't make us skip the wait. The handler itself is `'static` and
     // remains installed across calls.
-    INTERRUPTED.store(false, Ordering::Relaxed);
+    interrupt::reset();
 
     // Set the clipboard first so a failed `text(...)` doesn't construct a
     // guard whose Drop would then try to clear something we never wrote.
@@ -205,7 +196,7 @@ impl ClipboardSession {
         // timeouts.
         let deadline = Instant::now() + duration.min(MAX_DEADLINE);
         let cancelled = loop {
-            if INTERRUPTED.load(Ordering::Relaxed) {
+            if interrupt::interrupted() {
                 break true;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -269,7 +260,7 @@ mod tests {
 
     /// Raise `signal` in a forked child after installing the interrupt
     /// handler and report whether the child observed it through
-    /// `INTERRUPTED` instead of dying from the default disposition.
+    /// the shared interrupt flag instead of dying from the default disposition.
     #[cfg(target_os = "linux")]
     fn signal_sets_interrupted_flag(signal: libc::c_int) -> bool {
         // SAFETY: the child installs the handler, raises one signal, polls
@@ -278,14 +269,14 @@ mod tests {
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
             install_interrupt_handler();
-            INTERRUPTED.store(false, Ordering::Relaxed);
+            interrupt::reset();
             // SAFETY: raising a signal in the current process.
             unsafe { libc::raise(signal) };
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !INTERRUPTED.load(Ordering::Relaxed) && Instant::now() < deadline {
+            while !interrupt::interrupted() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
-            let code = i32::from(!INTERRUPTED.load(Ordering::Relaxed));
+            let code = i32::from(!interrupt::interrupted());
             // SAFETY: terminate the child without running destructors.
             unsafe { libc::_exit(code) }
         }

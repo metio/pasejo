@@ -10,6 +10,7 @@ pub mod editor;
 pub mod environment_variables;
 pub mod errors;
 pub mod i18n;
+pub mod interrupt;
 pub mod merger;
 pub mod parser;
 pub mod prompts;

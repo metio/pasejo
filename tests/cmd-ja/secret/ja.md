@@ -30,6 +30,6 @@ $ pasejo secret edit edited
 Error: edited のシークレットを読み込めませんでした
 
 Caused by:
-    エディター 'false' が正常に終了しなかったため、シークレットは変更されていません
+    エディター 'false' がステータス 1 で終了したため、シークレットは変更されていません
 
 ```

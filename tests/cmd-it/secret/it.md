@@ -30,6 +30,6 @@ $ pasejo secret edit edited
 Error: Impossibile leggere il segreto per edited
 
 Caused by:
-    L'editor 'false' non è terminato correttamente, quindi il segreto non è stato modificato
+    L'editor 'false' è terminato con lo stato 1, quindi il segreto non è stato modificato
 
 ```

@@ -18,7 +18,7 @@ $ pasejo secret edit some-secret
 Error: Could not read secret for some-secret
 
 Caused by:
-    The editor 'false' did not exit successfully, so the secret was left unchanged
+    The editor 'false' exited with status 1, so the secret was left unchanged
 
 $ pasejo secret edit missing
 ? 1
