@@ -149,6 +149,58 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Every signature and request proof is a composite of ML-DSA-87 and ECDSA
+# P-384, and the suites that replay model traces against the server sign
+# and verify many of them. The curve and lattice crates are generic,
+# so their instances are compiled in pasejo-protocol, which needs the
+# override as much as they do: with the dependencies optimized alone, a
+# debug build takes about 16 ms per composite signature and 14 ms per
+# verification, and with pasejo-protocol optimized too, 3 ms and 2 ms.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.ctutils]
+opt-level = 3
+
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.rfc6979]
+opt-level = 3
+
+[profile.dev.package.ecdsa]
+opt-level = 3
+
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.module-lattice]
+opt-level = 3
+
+[profile.dev.package.p384]
+opt-level = 3
+
+[profile.dev.package.pasejo-protocol]
+opt-level = 3
+
+[profile.dev.package.primeorder]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.shake]
+opt-level = 3
+
 # webauthn_rp 0.3.0 reads `SystemTime::now`, which panics on
 # wasm32-unknown-unknown. The vendored copy reads no clock: `start_ceremony`
 # and `verify` take the time as `request::Now`, which the caller reads from
