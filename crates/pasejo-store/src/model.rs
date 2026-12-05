@@ -9,10 +9,23 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::Error;
+use crate::integrity::StoreKey;
 use crate::secret_service::ItemMeta;
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct PasswordStore {
+    /// The random key that lets a device tell this store from one written by
+    /// somebody who knows only the recipients' public keys (see
+    /// [`crate::integrity`]). Read and kept, never created here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_key: Option<StoreKey>,
+
+    /// How many writes the store has seen, so a device can tell an older
+    /// version of the store from the one it saw last. Read and kept, never
+    /// incremented here.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
+
     /// Recipients used in this store
     pub recipients: Vec<Recipient>,
 
@@ -65,8 +78,16 @@ const FORMAT_2: &str = "pasejo-store v2\n";
 /// The start of any format line.
 const FORMAT_PREFIX: &str = "pasejo-store v";
 
+// serde's skip_serializing_if passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 impl Zeroize for PasswordStore {
     fn zeroize(&mut self) {
+        self.store_key.zeroize();
+        self.generation = 0;
         self.recipients.zeroize();
 
         self.secrets
@@ -146,7 +167,12 @@ impl PasswordStore {
             None => (1, plaintext),
         };
         let store: Self = toml::from_str(toml)?;
-        if store.format() != format {
+        // Format 2 may also announce a store whose only format-2 content is
+        // its integrity fields, so a later writer can keep clients that
+        // predate those fields from rewriting it without them.
+        let consistent = store.format() == format
+            || (format == 2 && (store.store_key.is_some() || store.generation != 0));
+        if !consistent {
             return Err(Error::Format);
         }
         Ok(store)
@@ -612,6 +638,83 @@ mod tests {
             PasswordStore::from_toml(without_line),
             Err(Error::Format)
         ));
+    }
+
+    fn with_integrity_fields() -> PasswordStore {
+        let mut store = populated_store();
+        store.store_key = Some(StoreKey::from_bytes([9; crate::integrity::STORE_KEY_LEN]));
+        store.generation = 42;
+        store
+    }
+
+    #[test]
+    fn integrity_fields_round_trip_in_format_1() {
+        let store = with_integrity_fields();
+        assert_eq!(store.format(), 1);
+        let plaintext = store.to_toml().unwrap();
+        assert!(plaintext.starts_with(
+            "store_key = \"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\"\ngeneration = 42\n"
+        ));
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert_eq!(parsed.store_key, store.store_key);
+        assert_eq!(parsed.generation, 42);
+        assert_eq!(parsed.secrets, store.secrets);
+        assert_eq!(parsed.recipients, store.recipients);
+    }
+
+    #[test]
+    fn integrity_fields_round_trip_beside_format_2_content() {
+        let mut store = with_integrity_fields();
+        store.passkeys.insert(String::from("example"), passkey());
+        let plaintext = store.to_toml().unwrap();
+        assert!(plaintext.starts_with("pasejo-store v2\n"));
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert_eq!(parsed.store_key, store.store_key);
+        assert_eq!(parsed.generation, 42);
+        assert_eq!(parsed.passkeys, store.passkeys);
+    }
+
+    #[test]
+    fn a_format_2_header_may_announce_only_integrity_fields() {
+        let store = with_integrity_fields();
+        let plaintext = format!("pasejo-store v2\n{}", store.to_toml().unwrap().as_str());
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert_eq!(parsed.store_key, store.store_key);
+        assert_eq!(parsed.generation, 42);
+        let generation_only =
+            "pasejo-store v2\ngeneration = 1\nsecrets = {}\notp = {}\nrecipients = []\n";
+        assert_eq!(
+            PasswordStore::from_toml(generation_only)
+                .unwrap()
+                .generation,
+            1
+        );
+    }
+
+    #[test]
+    fn stores_without_integrity_fields_write_neither() {
+        let plaintext = populated_store().to_toml().unwrap();
+        assert!(!plaintext.contains("store_key") && !plaintext.contains("generation"));
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert!(parsed.store_key.is_none());
+        assert_eq!(parsed.generation, 0);
+    }
+
+    #[test]
+    fn a_malformed_store_key_is_refused() {
+        let plaintext = "store_key = \"AQID\"\nsecrets = {}\notp = {}\nrecipients = []\n";
+        assert!(matches!(
+            PasswordStore::from_toml(plaintext),
+            Err(Error::Deserialize(_))
+        ));
+    }
+
+    #[test]
+    fn zeroize_clears_the_integrity_fields() {
+        let mut store = with_integrity_fields();
+        store.zeroize();
+        assert!(store.store_key.is_none());
+        assert_eq!(store.generation, 0);
     }
 
     #[test]

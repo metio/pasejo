@@ -10,7 +10,9 @@
 //! Settings never conflict: where both versions changed one, the more
 //! restrictive value wins. Secret Service metadata never conflicts either;
 //! it follows the merged secrets (see
-//! [`crate::secret_service::merge_item_meta`]).
+//! [`crate::secret_service::merge_item_meta`]). The integrity fields never
+//! conflict: see [`crate::integrity::merge_store_key`] and
+//! [`crate::integrity::merge_generation`].
 
 use std::collections::BTreeMap;
 
@@ -134,6 +136,13 @@ pub fn merge_stores(
         current_version.settings,
         other_version.settings,
     );
+    merged.store_key = crate::integrity::merge_store_key(
+        common_ancestor.store_key.as_ref(),
+        current_version.store_key.as_ref(),
+        other_version.store_key.as_ref(),
+    );
+    merged.generation =
+        crate::integrity::merge_generation(current_version.generation, other_version.generation);
     if conflicts.is_empty() {
         Ok(merged)
     } else {
@@ -1185,6 +1194,8 @@ mod tests {
                 passkeys: BTreeMap::new(),
                 secret_service: BTreeMap::new(),
                 settings: StoreSettings::default(),
+                store_key: None,
+                generation: 0,
             }
         }
 
@@ -1286,6 +1297,51 @@ mod tests {
                     reason: ConflictReason::AddedOnBothSides,
                 }]
             );
+        }
+
+        fn keyed(byte: u8, generation: u64, secrets: &[(&str, &str)]) -> PasswordStore {
+            let mut keyed = store(&[recipient("", "age1a")], secrets);
+            keyed.store_key = Some(crate::StoreKey::from_bytes([byte; 32]));
+            keyed.generation = generation;
+            keyed
+        }
+
+        #[test]
+        fn merge_keeps_the_store_key_and_the_larger_generation() {
+            let ancestor = keyed(1, 4, &[("mail", "1")]);
+            let current = keyed(1, 5, &[("mail", "1"), ("bank", "2")]);
+            let other = keyed(1, 7, &[("mail", "3")]);
+            let merged = merge_stores(&ancestor, &current, &other).unwrap();
+            assert_eq!(merged.store_key, ancestor.store_key);
+            assert_eq!(merged.generation, 7);
+            assert_eq!(merged.secrets["mail"], "3");
+            assert_eq!(merged.secrets["bank"], "2");
+        }
+
+        #[test]
+        fn merge_takes_the_store_key_one_side_rotated() {
+            let ancestor = keyed(1, 4, &[]);
+            let rotated = keyed(2, 5, &[]);
+            let merged = merge_stores(&ancestor, &ancestor, &rotated).unwrap();
+            assert_eq!(merged.store_key, rotated.store_key);
+            let merged = merge_stores(&ancestor, &rotated, &ancestor).unwrap();
+            assert_eq!(merged.store_key, rotated.store_key);
+        }
+
+        #[test]
+        fn merge_of_two_different_rotations_carries_no_store_key() {
+            let ancestor = keyed(1, 4, &[]);
+            let merged = merge_stores(&ancestor, &keyed(2, 5, &[]), &keyed(3, 5, &[])).unwrap();
+            assert!(merged.store_key.is_none());
+            assert_eq!(merged.generation, 5);
+        }
+
+        #[test]
+        fn merge_of_stores_without_integrity_fields_adds_none() {
+            let ancestor = store(&[], &[("mail", "1")]);
+            let merged = merge_stores(&ancestor, &ancestor, &store(&[], &[])).unwrap();
+            assert!(merged.store_key.is_none());
+            assert_eq!(merged.generation, 0);
         }
     }
 
