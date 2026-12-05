@@ -30,6 +30,6 @@ $ pasejo secret edit edited
 Error: 无法读取 edited 的密钥
 
 Caused by:
-    编辑器 'false' 未成功退出，因此密钥保持不变
+    编辑器 'false' 以状态 1 退出，因此密钥保持不变
 
 ```

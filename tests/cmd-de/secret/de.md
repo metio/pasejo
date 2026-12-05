@@ -30,6 +30,6 @@ $ pasejo secret edit edited
 Error: Konnte Geheimnis für edited nicht lesen
 
 Caused by:
-    Der Editor 'false' wurde nicht erfolgreich beendet, daher bleibt das Geheimnis unverändert
+    Der Editor 'false' wurde mit Status 1 beendet, daher bleibt das Geheimnis unverändert
 
 ```
