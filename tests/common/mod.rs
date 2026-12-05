@@ -130,6 +130,31 @@ impl StoreScaffold {
     }
 }
 
+/// Writes an executable script through a child process. A file the test
+/// process held open for writing could still be open in a child that another
+/// test forked and has not yet exec'd, and executing it then fails with
+/// `ETXTBSY`.
+#[cfg(unix)]
+#[allow(clippy::unwrap_used)]
+pub fn write_executable(path: &Path, content: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(content.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 impl Default for StoreScaffold {
     fn default() -> Self {
         Self::new()

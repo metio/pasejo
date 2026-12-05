@@ -30,6 +30,6 @@ $ pasejo secret edit edited
 Error: edited의 비밀을 읽을 수 없습니다
 
 Caused by:
-    편집기 'false'이(가) 정상적으로 종료되지 않아 비밀이 변경되지 않았습니다
+    편집기 'false'이(가) 상태 1(으)로 종료되어 비밀이 변경되지 않았습니다
 
 ```

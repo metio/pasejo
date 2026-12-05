@@ -533,8 +533,11 @@ mod interactive_tests {
             .success();
 
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("markers/dir"))?.trim_end(),
-            runtime.display().to_string()
+            std::path::Path::new(
+                std::fs::read_to_string(temp.path().join("markers/dir"))?.trim_end()
+            )
+            .parent(),
+            Some(runtime.as_path())
         );
         assert_eq!(
             std::fs::read_to_string(temp.path().join("markers/before"))?,
@@ -575,7 +578,7 @@ mod interactive_tests {
             .env("XDG_RUNTIME_DIR", &runtime)
             .assert()
             .failure()
-            .stderr(predicate::str::contains("did not exit successfully"));
+            .stderr(predicate::str::contains("exited with status 3"));
 
         assert_editor_file_scrubbed(&temp, &runtime)?;
 
@@ -608,8 +611,11 @@ mod interactive_tests {
         process.exp_eof()?;
 
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("markers/dir"))?.trim_end(),
-            runtime.display().to_string()
+            std::path::Path::new(
+                std::fs::read_to_string(temp.path().join("markers/dir"))?.trim_end()
+            )
+            .parent(),
+            Some(runtime.as_path())
         );
         assert_eq!(
             std::fs::read_to_string(temp.path().join("markers/before"))?,

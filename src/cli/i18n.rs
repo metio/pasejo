@@ -253,6 +253,7 @@ fl_log!(
 );
 fl_log!(info, secret_added, "secret-added", secret_path);
 fl_log!(info, secret_edited, "secret-edited", secret_path);
+fl_log!(info, secret_unchanged, "secret-unchanged", secret_path);
 fl_log!(info, secret_generated, "secret-generated", secret_path);
 fl_log!(info, secret_removed, "secret-removed", secret_path);
 fl_log!(
@@ -534,6 +535,11 @@ fl_log_error!(
 );
 fl_log_error!(warn, clipboard_clear_failed, "clipboard-clear-failed");
 fl_log_error!(
+    warn,
+    editor_ctrlc_handler_install_failed,
+    "editor-ctrlc-handler-install-failed"
+);
+fl_log_error!(
     debug,
     clipboard_notification_dispatch_failed,
     "clipboard-notification-dispatch-failed"
@@ -629,6 +635,31 @@ fl_string!(
     editor
 );
 fl_string!(error_editor_file_not_utf8, "error-editor-file-not-utf8");
+fl_string!(
+    error_editor_exited_with_status,
+    "error-editor-exited-with-status",
+    editor,
+    code
+);
+fl_string!(
+    error_editor_killed_by_signal,
+    "error-editor-killed-by-signal",
+    editor,
+    signal
+);
+fl_string!(error_editor_interrupted, "error-editor-interrupted", editor);
+fl_string!(error_editor_file_missing, "error-editor-file-missing");
+fl_string!(error_editor_file_replaced, "error-editor-file-replaced");
+fl_string!(error_editor_secret_empty, "error-editor-secret-empty");
+
+pub fn error_editor_file_read_failed(path: &Path) -> String {
+    let path = path_string(path);
+    fl!(
+        LANGUAGE_LOADER,
+        "error-editor-file-read-failed",
+        path = path.as_str()
+    )
+}
 
 pub fn error_editor_file_create_failed(path: &Path) -> String {
     let path = path_string(path);

@@ -519,7 +519,10 @@ fn edit(
             let Some(current_value) = store.secrets.get(secret_path) else {
                 anyhow::bail!(i18n::error_secret_does_not_exist_for_edit(secret_path));
             };
-            let secret = prompts::edit_secret(secret_path, current_value)?;
+            let Some(secret) = prompts::edit_secret(secret_path, current_value)? else {
+                i18n::secret_unchanged(secret_path);
+                return Ok(((), StoreMutation::Unchanged));
+            };
             scrub_displaced(store.secrets.insert(secret_path.to_owned(), secret));
             i18n::secret_edited(secret_path);
             Ok(((), StoreMutation::Modified))
