@@ -316,6 +316,45 @@ describe("the organization", () => {
     assert.ok(text(view()).includes(STORE));
   });
 
+  test("a store without a readable label shows its identifier as wrapping code and copies it", async () => {
+    const kv = memoryStore();
+    await kv.put(`pin:${ORG}:${STORE}`, { version: 2, hash: b64(new Uint8Array(32)) });
+    const context = await opened({}, { kv });
+    const copied = [];
+    context.app.copy = async (value) => {
+      copied.push(value);
+    };
+    await click(context.view(), "Stores");
+    const [card] = findAll(context.view(), (node) => node.tag === "section" && node.attributes.class === "card");
+    const [heading] = findAll(card, (node) => node.tag === "h3");
+    const [identifier] = heading.children;
+    assert.equal(identifier.tag, "code");
+    assert.equal(identifier.attributes.class, "code");
+    assert.equal(text(identifier), STORE);
+    await click(context.view(), "Copy identifier");
+    assert.deepEqual(copied, [STORE]);
+    assert.match(text(context.view()), /Copied the store identifier/);
+
+    context.app.copy = () => Promise.reject(new Error("denied"));
+    await click(context.view(), "Copy identifier");
+    assert.match(alerts(context.view()).join(), /did not allow copying/);
+  });
+
+  test("a store with a readable label offers no identifier to copy", async () => {
+    const { view } = await opened();
+    await click(view(), "Stores");
+    assert.ok(!buttons(view()).some((node) => text(node) === "Copy identifier"));
+  });
+
+  test("device fingerprints render as wrapping code", async () => {
+    const { app, view, device } = await opened();
+    await click(view(), "Devices");
+    const fingerprint = await recordFingerprint(app.model.log.state.devices.get(device.id).record);
+    const cells = findAll(view(), (node) => node.tag === "code" && text(node) === fingerprint);
+    assert.equal(cells.length, 1);
+    assert.equal(cells[0].attributes.class, "code");
+  });
+
   test("lists members with names from the directory and their roles", async () => {
     const { view } = await opened();
     const body = text(view());

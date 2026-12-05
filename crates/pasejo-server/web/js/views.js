@@ -309,6 +309,7 @@ function storesTab(t, model, handlers) {
         "section",
         { class: row.deleted ? "card inactive" : "card" },
         h("h3", {}, row.label ?? code(row.id)),
+        row.label === null ? h("p", {}, button(t("store-copy-id"), () => handlers.copyStoreId(row.id), { class: "link" })) : null,
         h(
           "p",
           { class: "muted" },
@@ -586,8 +587,8 @@ function auditTab(t, model, handlers) {
                     h("td", {}, t.date(row.time)),
                     h("td", {}, row.actor),
                     h("td", {}, code(row.action)),
-                    h("td", {}, row.store),
-                    h("td", {}, row.object),
+                    h("td", {}, row.storeNamed ? row.store : code(row.store)),
+                    h("td", {}, row.objectNamed ? row.object : code(row.object)),
                     h("td", {}, row.outcome),
                     h("td", {}, row.detail),
                   ),

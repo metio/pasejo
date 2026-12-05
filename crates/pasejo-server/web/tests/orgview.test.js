@@ -129,6 +129,13 @@ describe("rows", () => {
     assert.deepEqual(rows.map((row) => row.seq), [2, 1]);
     assert.deepEqual([rows[1].actor, rows[1].store, rows[1].object], ["Ada", "prod", "db/password"]);
     assert.deepEqual([rows[0].actor, rows[0].store, rows[0].object, rows[0].detail], ["", "", "", "bad"]);
+    assert.deepEqual([rows[0].storeNamed, rows[0].objectNamed, rows[1].storeNamed, rows[1].objectNamed], [true, true, true, true]);
+  });
+
+  test("audit rows mark a store or object this browser cannot name", () => {
+    const events = [{ seq: 1, time: 1, actor_user: ADMIN, action: "object.read", store: STORE, object: "o1", outcome: "ok", detail: null }];
+    const [row] = auditRows(events, directory(USERS), new Map(), new Map());
+    assert.deepEqual([row.store, row.storeNamed, row.object, row.objectNamed], [STORE, false, "o1", false]);
   });
 });
 

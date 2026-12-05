@@ -192,7 +192,9 @@ export function auditRows(events, names, labels, objects) {
     actor: event.actor_user ? nameOf(names, event.actor_user) : "",
     action: event.action,
     store: event.store ? storeName(event.store, labels) : "",
+    storeNamed: !event.store || labels.has(event.store),
     object: event.object ? (objects.get(event.object)?.name ?? event.object) : "",
+    objectNamed: !event.object || objects.get(event.object)?.name !== undefined,
     outcome: event.outcome,
     detail: event.detail ?? "",
   }));

@@ -47,10 +47,17 @@ h1 {
   margin-top: 0;
 }
 
+/*
+ * Identifiers and fingerprints are long runs without a break opportunity.
+ * `anywhere` also lowers their min-content width, so a card in the grid or
+ * a table cell shrinks to its track instead of overflowing it, and the
+ * wrapped value still selects and copies whole.
+ */
 code, .code {
   font-family: ui-monospace, monospace;
   font-size: 1.1em;
   letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
 }
 
 .muted {
@@ -204,6 +211,7 @@ td {
 }
 
 .list > li {
+  overflow-wrap: anywhere;
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--border);
 }
@@ -215,6 +223,8 @@ td {
 }
 
 .card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   padding: 1rem;
