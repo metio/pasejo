@@ -202,6 +202,8 @@ fn split_windows(value: &str) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn no_files(_: &Path) -> bool {
@@ -330,7 +332,10 @@ mod tests {
             Some(caller),
             no_files,
         );
-        assert_eq!(command.launch, program("/home/user/project/./bin/ed", &[]));
+        assert_eq!(
+            command.launch,
+            program(caller.join("./bin/ed").to_str().unwrap(), &[])
+        );
 
         let command = EditorCommand::resolve(
             None,
@@ -339,7 +344,10 @@ mod tests {
             Some(caller),
             no_files,
         );
-        assert_eq!(command.launch, program("/home/user/project/bin/ed", &[]));
+        assert_eq!(
+            command.launch,
+            program(caller.join("bin/ed").to_str().unwrap(), &[])
+        );
     }
 
     #[test]
@@ -368,7 +376,7 @@ mod tests {
             Some("my editor".into()),
             Platform::Unix,
             Some(Path::new("/work")),
-            |path| path == Path::new("my editor") || path == Path::new("/work/my editor"),
+            |path| path == Path::new("my editor") || path == Path::new("/work").join("my editor"),
         );
         // A bare name is left to the `PATH` lookup, which a file in some
         // directory says nothing about, so it runs through the shell like
@@ -380,9 +388,15 @@ mod tests {
             Some("./my editor".into()),
             Platform::Unix,
             Some(Path::new("/work")),
-            |path| path == Path::new("/work/./my editor"),
+            |path| path == Path::new("/work").join("./my editor"),
         );
-        assert_eq!(command.launch, program("/work/./my editor", &[]));
+        assert_eq!(
+            command.launch,
+            program(
+                Path::new("/work").join("./my editor").to_str().unwrap(),
+                &[]
+            )
+        );
     }
 
     #[cfg(unix)]

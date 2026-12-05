@@ -12,6 +12,8 @@ use zeroize::Zeroizing;
 pub enum Exit {
     Success,
     Code(i32),
+    /// Only Unix reports a signal; Windows always has an exit code.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Signal(i32),
     /// Neither an exit code nor a signal, which no supported platform reports.
     Unknown,

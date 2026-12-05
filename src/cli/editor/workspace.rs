@@ -65,12 +65,15 @@ impl Workspace {
         let directory = location
             .path()
             .join(format!("pasejo-{}", uuid::Uuid::now_v7().simple()));
-        let mut builder = DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = DirBuilder::new();
             builder.mode(0o700);
-        }
+            builder
+        };
+        #[cfg(not(unix))]
+        let builder = DirBuilder::new();
         builder.create(&directory)?;
         let mut workspace = Self {
             file: directory.join(FILE_NAME),

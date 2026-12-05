@@ -59,16 +59,22 @@ mod tests {
         PathBuf::from("/tmp")
     }
 
+    /// An absolute path on every platform; `/run/user/1000` has no drive
+    /// letter, so Windows counts it as relative.
+    fn runtime() -> PathBuf {
+        std::env::temp_dir().join("runtime")
+    }
+
     #[test]
     fn runtime_dir_comes_first_then_shared_memory_then_temp() {
         assert_eq!(
             candidates(
-                Some("/run/user/1000".into()),
+                Some(runtime().into_os_string()),
                 Some(Path::new("/dev/shm")),
                 temp()
             ),
             vec![
-                Location::Private("/run/user/1000".into()),
+                Location::Private(runtime()),
                 Location::Private("/dev/shm".into()),
                 Location::Temporary(temp()),
             ]
