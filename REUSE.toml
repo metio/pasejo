@@ -87,3 +87,9 @@ path = "crates/pasejo-secret-service/tests/dh-vector.txt"
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
+
+[[annotations]]
+path = "crates/pasejo-protocol/tests/rfc10073/*.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 IETF Trust and the persons identified as the document authors of RFC 10073"
+SPDX-License-Identifier = "BSD-3-Clause"
