@@ -41,6 +41,7 @@ class Paths(unittest.TestCase):
                 "docs/intro/quickstart.md",
                 "design/server.md",
                 "vhs/demo.tape",
+                "dev/systemd/pasejo-credentials.socket",
                 "REUSE.toml",
             ),
             set(),
@@ -62,6 +63,7 @@ class Paths(unittest.TestCase):
             ".github/workflows/verify.yml",
             ".github/workflows/release.yml",
             "dev/build-static.sh",
+            "vendor/webauthn_rp/src/lib.rs",
             "dev/ci_changes.py",
             "dev/ci_changes_test.py",
         ):
@@ -113,6 +115,24 @@ class Paths(unittest.TestCase):
     def test_the_release_build_runs_only_for_build_inputs(self):
         self.assertNotIn("build", running("src/main.rs", "crates/pasejo-server/src/app.rs"))
         self.assertEqual(running("dev/verify-windows-e2e.ps1"), {"check", "build"})
+
+    def test_the_static_build_container_runs_the_release_build(self):
+        self.assertEqual(running("dev/static.Containerfile"), {"check", "build"})
+
+    def test_the_worker_runs_the_wasm_job(self):
+        self.assertEqual(
+            running("crates/pasejo-server-workers/src/lib.rs"), {"check", "wasm"}
+        )
+
+    def test_the_console_module_runs_the_wasm_job(self):
+        self.assertEqual(
+            running("crates/pasejo-console-wasm/src/lib.rs"), {"check", "wasm"}
+        )
+        self.assertEqual(running("dev/build-console-wasm.sh"), {"wasm"})
+        self.assertEqual(
+            running("crates/pasejo-server/web/js/xwing.wasm"),
+            {"check", "server", "wasm", "model", "container"},
+        )
 
     def test_container_inputs(self):
         self.assertEqual(running(".dockerignore"), {"container"})

@@ -58,7 +58,15 @@ JOBS = (
 # jobs that only build binaries do not compile them.
 JOB_PACKAGES = {
     "server": ({"pasejo-server", "pasejo"}, True),
-    "wasm": ({"pasejo-server-core", "pasejo-protocol"}, False),
+    "wasm": (
+        {
+            "pasejo-server-core",
+            "pasejo-protocol",
+            "pasejo-server-workers",
+            "pasejo-console-wasm",
+        },
+        False,
+    ),
     "model": ({"pasejo-mobile", "pasejo-server"}, True),
     "container": ({"pasejo-server", "pasejo-bridge"}, False),
     "web-extension-e2e": ({"pasejo"}, False),
@@ -77,6 +85,9 @@ EVERYTHING_PATHS = (
     ".breto.edn",
     "breto.lock",
     "dev/build-static.sh",
+    # Patched copies of crates.io releases, which [patch.crates-io] puts in
+    # place of the release for every package that depends on it.
+    "vendor/*",
     "dev/ci_changes.py",
     "dev/ci_changes_test.py",
 )
@@ -95,9 +106,22 @@ JOB_PATHS = (
     ("LICENSES/AGPL-3.0-or-later.txt", {"container"}),
     ("dev/verify-windows-install-manifest.ps1", {"check"}),
     ("dev/verify-windows-e2e.ps1", {"build"}),
+    # The container the build job builds the CLI's musl binaries in.
+    ("dev/static.Containerfile", {"build"}),
+    # Rebuilds the console's WebAssembly module and compares it with the
+    # committed one.
+    ("dev/build-console-wasm.sh", {"wasm"}),
     # Snapshot tests of the CLI, run by the check job only.
     ("tests/*", {"check"}),
     ("docs/commands/*", {"check"}),
+)
+
+# Files of a workspace package that a job outside the package's dependents
+# reads as well.
+PACKAGE_FILE_JOBS = (
+    # The committed console module, which the wasm job compares with a
+    # rebuild of crates/pasejo-console-wasm.
+    ("crates/pasejo-server/web/js/xwing.wasm", {"wasm"}),
 )
 
 # Source of the CLI outside src/.
@@ -128,6 +152,8 @@ NO_JOB_PATHS = (
     "dev/sbom.sh",
     "dev/set-version.sh",
     "dev/winget/*",
+    # Example units for `pasejo systemd-credential serve`.
+    "dev/systemd/*",
 )
 
 
@@ -234,6 +260,9 @@ def classify(path: str, packages: dict[str, Package]) -> tuple[str, set[str], se
     if owner:
         # A manifest also carries the licence and the sources cargo-deny checks.
         jobs = {"dependencies"} if path.endswith("/Cargo.toml") else set()
+        for pattern, extra in PACKAGE_FILE_JOBS:
+            if matches(path, pattern):
+                jobs |= extra
         return "package", jobs, {owner}
     if any(matches(path, p) for p in NO_JOB_PATHS):
         return "none", set(), set()
