@@ -3,7 +3,7 @@
 
 //! The age-encrypted store file of pasejo: a TOML document holding the
 //! store's recipients, secrets, one-time passwords, passkeys, Secret Service
-//! metadata and settings,
+//! metadata, settings and the integrity fields (store key and generation),
 //! encrypted to every recipient. The CLI and the apps read and write it through
 //! this crate, so both produce the same bytes and merge concurrent edits the
 //! same way. The password generator that fills a secret's first line lives here
@@ -15,6 +15,7 @@
 mod crypto;
 mod error;
 pub mod generator;
+pub mod integrity;
 pub mod merge;
 mod model;
 pub mod recipient;
@@ -26,6 +27,7 @@ pub use pasejo_protocol::passkey::Passkey;
 
 pub use crate::crypto::{decrypt_bytes, decrypt_store, encrypt, encrypt_store};
 pub use crate::error::Error;
+pub use crate::integrity::StoreKey;
 pub use crate::model::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
     StoreSettings,

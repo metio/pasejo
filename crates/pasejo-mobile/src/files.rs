@@ -1375,6 +1375,8 @@ mod tests {
             passkeys: BTreeMap::new(),
             secret_service: BTreeMap::new(),
             settings: pasejo_store::StoreSettings::default(),
+            store_key: None,
+            generation: 0,
         }
     }
 
@@ -1526,6 +1528,48 @@ mod tests {
                 .unwrap(),
         );
         let merged = decrypted(&phone, &next);
+        assert_eq!(
+            merged.secrets.keys().collect::<Vec<_>>(),
+            vec!["bank", "mail", "shop"]
+        );
+    }
+
+    fn with_integrity_fields(mut store: PasswordStore, byte: u8, generation: u64) -> PasswordStore {
+        store.store_key = Some(pasejo_store::StoreKey::from_bytes([byte; 32]));
+        store.generation = generation;
+        store
+    }
+
+    #[test]
+    fn saves_keep_the_store_key_and_the_generation() {
+        let phone = phone();
+        let base = with_integrity_fields(store(&[&phone.recipient], &[("mail", "x")]), 1, 4);
+        let (files, bytes) = opened(&phone, &base);
+        files
+            .set_secret("f".into(), "shop".into(), "from the phone".into())
+            .unwrap();
+        let next = decrypted(
+            &phone,
+            &written(files.save("f".into(), bytes, None).unwrap()),
+        );
+        assert_eq!(next.store_key, base.store_key);
+        assert_eq!(next.generation, 4);
+
+        let mut theirs = base.clone();
+        theirs
+            .secrets
+            .insert("bank".into(), "from the laptop".into());
+        theirs.generation = 6;
+        let merged = decrypted(
+            &phone,
+            &written(
+                files
+                    .save("f".into(), encrypt(&theirs), Some(Arc::clone(&phone.key)))
+                    .unwrap(),
+            ),
+        );
+        assert_eq!(merged.store_key, base.store_key);
+        assert_eq!(merged.generation, 6);
         assert_eq!(
             merged.secrets.keys().collect::<Vec<_>>(),
             vec!["bank", "mail", "shop"]

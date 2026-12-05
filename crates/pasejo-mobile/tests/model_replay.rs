@@ -137,6 +137,8 @@ impl Replay {
             passkeys: BTreeMap::new(),
             secret_service: BTreeMap::new(),
             settings: pasejo_store::StoreSettings::default(),
+            store_key: None,
+            generation: 0,
         }
     }
 
