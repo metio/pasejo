@@ -106,6 +106,7 @@ export default {
   "action-run": "실행",
   "action-done": "완료했습니다.",
   "action-proposed": "제안했습니다. 다른 관리자가 공동 서명합니다.",
+  "action-approved-keys-waiting": "승인했습니다. 키를 가진 장치가 pasejo org actions --run을 실행하거나, 그 키를 가진 관리자가 pasejo org approve로 승인하면 이 장치가 저장소 키를 받습니다.",
   "action-needs-keys": "저장소의 키가 필요합니다. 전체 키가 있는 기기에서 pasejo org actions --run을 실행하세요.",
   "action-skip-not-member": "기기의 사용자가 구성원이 아닙니다.",
   "action-skip-done": "이미 완료되었습니다.",

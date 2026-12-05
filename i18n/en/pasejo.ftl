@@ -482,6 +482,7 @@ remote-emergency-logged-in = Signed in to { $url } as { $email } through the eme
 remote-paper-device-created = Wrote the paper device { $device } with fingerprint { $fingerprint } to { $path } and wrapped the keys of { $count } stores for it. Print the file, keep it offline and delete it from this computer.
 remote-paper-device-approved = Approved { $device } with the paper device and wrapped the keys of { $count } stores for it.
 remote-paper-device-revoked = Revoked { $device } with the paper device.
+remote-device-keys-waiting = { $count } stores have not handed { $device } their keys yet; run 'pasejo org actions --run' on a device that holds them.
 remote-paper-keys-not-wrapped = The keys of store { $store } were not wrapped for { $device }; run 'pasejo org actions --run' on a device that holds them.
 error-remote-paper-key-exists = { $path } already exists; a paper key is never written over another file.
 error-remote-paper-key-unwritable = Could not write the paper key file { $path }.

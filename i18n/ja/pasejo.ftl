@@ -482,6 +482,7 @@ remote-emergency-logged-in = 緊急ウィンドウを通じて { $email } とし
 remote-paper-device-created = 指紋 { $fingerprint } の紙デバイス { $device } を { $path } に書き込み、{ $count } 個のストアの鍵をラップしました。ファイルを印刷してオフラインで保管し、このコンピューターから削除してください。
 remote-paper-device-approved = 紙デバイスで { $device } を承認し、{ $count } 個のストアの鍵をラップしました。
 remote-paper-device-revoked = 紙デバイスで { $device } を失効させました。
+remote-device-keys-waiting = { $count } 個のストアがまだ { $device } に鍵を渡していません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
 remote-paper-keys-not-wrapped = ストア { $store } の鍵は { $device } 向けにラップされていません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
 error-remote-paper-key-exists = { $path } は既に存在します。紙の鍵が他のファイルを上書きすることはありません。
 error-remote-paper-key-unwritable = 紙の鍵ファイル { $path } を書き込めませんでした。

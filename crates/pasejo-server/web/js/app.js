@@ -450,7 +450,13 @@ export class Console {
       }
       this.set({ log, fingerprints: await this.fingerprints(log) });
       await this.loadActions();
-      return this.t(proposed ? "action-proposed" : "action-done");
+      if (proposed) {
+        return this.t("action-proposed");
+      }
+      // The console holds names keys only, so a device it approves gets its
+      // store keys from a device that holds them.
+      const waiting = planned.type === "approve" && this.model.actions.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
+      return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
     });
   }
 

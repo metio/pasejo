@@ -424,6 +424,30 @@ describe("pending actions", () => {
     assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
   });
 
+  test("an approval tells that the device still waits for its store keys", async () => {
+    const { record } = await strangerDevice(42, WRITER);
+    const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+    const { server, view } = await opened({ actions: [{ action: "approve-device", enrollment }] });
+    await click(view(), "Pending actions");
+    server.state.actions = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: [record.id] }];
+    const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
+    await submit(view(), { fingerprint });
+    assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
+    assert.match(text(view()), /gets its store keys once a device holding them runs pasejo org actions --run/);
+  });
+
+  test("an approval with no keys waiting reports it done", async () => {
+    const { record } = await strangerDevice(43, WRITER);
+    const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+    const { server, view } = await opened({ actions: [{ action: "approve-device", enrollment }] });
+    await click(view(), "Pending actions");
+    server.state.actions = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: ["b".repeat(32)] }];
+    const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
+    await submit(view(), { fingerprint });
+    assert.ok(text(view()).includes("Done."));
+    assert.ok(!text(view()).includes("gets its store keys"));
+  });
+
   test("refuses to approve a device short of the attestation the organization requires", async () => {
     const { record } = await strangerDevice(41, WRITER);
     const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };

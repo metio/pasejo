@@ -759,6 +759,108 @@ async fn a_member_reads_after_a_grant_and_loses_access_when_it_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_a_device_hands_it_the_keys_of_the_approvers_stores() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("db", "s3cret\n");
+    let store = alice.store_id("team");
+
+    let laptop = Installation::new(&harness);
+    laptop.login(&harness, "alice").await;
+    let (device, device_fingerprint) = laptop.join(&org, &fingerprint);
+    let approved = alice
+        .ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &device_fingerprint,
+        ])
+        .all();
+    // The device reads before anyone runs org actions --run.
+    laptop.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(laptop.ok(&["secret", "show", "db"]).stdout, "s3cret\n\n");
+    assert!(approved.contains("Recorded device.add"), "{approved}");
+    assert!(
+        approved.contains("done: give 1 devices the keys"),
+        "{approved}"
+    );
+    assert!(!approved.contains("have not handed"), "{approved}");
+    assert!(
+        alice
+            .ok(&["org", "actions"])
+            .all()
+            .contains("No pending actions")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admin_without_a_role_on_a_store_says_its_keys_still_wait() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("db", "s3cret\n");
+    let store = alice.store_id("team");
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["store", "grant", "bob@example.com", "reader"]);
+    let carol = person(&harness, &alice, &org, &fingerprint, "carol").await;
+    alice.ok(&["org", "role", "carol@example.com", "admin"]);
+
+    let phone = Installation::new(&harness);
+    phone.login(&harness, "bob").await;
+    let (device, device_fingerprint) = phone.join(&org, &fingerprint);
+    let approved = carol
+        .ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &device_fingerprint,
+        ])
+        .all();
+    assert!(approved.contains("Recorded device.add"), "{approved}");
+    assert!(!approved.contains("done: give"), "{approved}");
+    assert!(
+        approved.contains(&format!(
+            "1 stores have not handed {device} their keys yet; run 'pasejo org actions --run'"
+        )),
+        "{approved}"
+    );
+
+    let tablet = Installation::new(&harness);
+    tablet.login(&harness, "bob").await;
+    let (device, device_fingerprint) = tablet.join(&org, &fingerprint);
+    let german = sync(|| {
+        Run::from(
+            &carol
+                .command(&[
+                    "org",
+                    "approve",
+                    &device,
+                    "--fingerprint",
+                    &device_fingerprint,
+                ])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german.all().contains(&format!(
+            "1 Speicher haben {device} ihre Schlüssel noch nicht übergeben"
+        )),
+        "{}",
+        german.all()
+    );
+
+    // A device holding the keys hands them over.
+    bob.ok(&["org", "actions", "--run"]);
+    phone.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(phone.ok(&["secret", "show", "db"]).stdout, "s3cret\n\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn teams_grant_their_members_access() {
     let harness = Harness::start().await;
     let (alice, org, fingerprint) = founder(&harness).await;

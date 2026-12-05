@@ -106,6 +106,7 @@ export default {
   "action-run": "Ausführen",
   "action-done": "Erledigt.",
   "action-proposed": "Vorgeschlagen; ein anderer Admin signiert mit.",
+  "action-approved-keys-waiting": "Genehmigt. Das Gerät erhält seine Speicherschlüssel, sobald ein Gerät, das sie hält, pasejo org actions --run ausführt, oder wenn ein Admin mit diesen Schlüsseln es mit pasejo org approve genehmigt.",
   "action-needs-keys": "Benötigt die Schlüssel des Speichers: Führe pasejo org actions --run auf einem Gerät mit vollen Schlüsseln aus.",
   "action-skip-not-member": "Der Benutzer des Geräts ist kein Mitglied.",
   "action-skip-done": "Bereits erledigt.",

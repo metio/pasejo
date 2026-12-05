@@ -106,6 +106,7 @@ export default {
   "action-run": "Run",
   "action-done": "Done.",
   "action-proposed": "Proposed; another admin co-signs it.",
+  "action-approved-keys-waiting": "Approved. The device gets its store keys once a device holding them runs pasejo org actions --run, or when an admin with those keys approves it with pasejo org approve.",
   "action-needs-keys": "Needs the store's keys: run pasejo org actions --run on a device with full keys.",
   "action-skip-not-member": "The device's user is no member.",
   "action-skip-done": "Already done.",
