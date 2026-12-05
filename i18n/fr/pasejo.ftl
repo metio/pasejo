@@ -286,6 +286,7 @@ error-provider-register-no-directory = Impossible de déterminer le répertoire 
 error-provider-register-write-failed = Impossible d'écrire l'enregistrement de fournisseur secretspec { $path }
 provider-registered = pasejo est enregistré auprès de secretspec pour les URI de fournisseur { $scheme }:// dans { $path }
 error-identity-passphrase-needs-terminal = Toutes les identités de ce magasin sont protégées par une phrase secrète, et rien ici ne peut la demander. Utilisez une identité non chiffrée ou fournie par un plugin pour ce magasin.
+error-identity-passphrase-needs-pinentry = Toutes les identités de ce magasin sont protégées par une phrase secrète. Sans terminal sur stderr, pasejo la demande via pinentry, et aucun pinentry n'a été trouvé. Installez pinentry, définissez PINENTRY_PROGRAM ou exécutez la commande dans un terminal.
 error-browser-release-log-lock = Impossible de verrouiller le journal des transmissions au navigateur : { $path }
 error-browser-release-log-no-data-dir = Impossible de déterminer le répertoire de données du journal des transmissions au navigateur.
 error-browser-release-log-failed = La transmission n'a pas pu être consignée dans le journal des transmissions au navigateur ; les identifiants n'ont donc pas été envoyés.

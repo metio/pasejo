@@ -286,6 +286,7 @@ error-provider-register-no-directory = Could not determine the directory secrets
 error-provider-register-write-failed = Could not write the secretspec provider registration { $path }
 provider-registered = Registered pasejo with secretspec for { $scheme }:// provider URIs in { $path }
 error-identity-passphrase-needs-terminal = Every identity of this store is protected by a passphrase, and nothing can ask for it here. Use an unencrypted or plugin-backed identity for this store.
+error-identity-passphrase-needs-pinentry = Every identity of this store is protected by a passphrase. Without a terminal on stderr, pasejo asks for it through pinentry, and no pinentry was found. Install pinentry, set PINENTRY_PROGRAM, or run the command in a terminal.
 error-browser-release-log-lock = Could not lock the browser release log: { $path }
 error-browser-release-log-no-data-dir = Could not determine the data directory for the browser release log.
 error-browser-release-log-failed = The release could not be recorded in the browser release log, so the credential was not sent.

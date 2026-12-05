@@ -13,6 +13,7 @@ use pasejo_protocol::policy::Action;
 
 use crate::cli::i18n;
 use crate::hooks::executor::HookExecutor;
+use crate::identities;
 use crate::models::configuration::{
     Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, decrypt_store_with,
     encrypt_store,
@@ -30,6 +31,13 @@ pub enum Prompts {
     /// protected by a passphrase are left out, and plugins ask for a PIN or
     /// a confirmation through pinentry alone.
     PinentryOnly,
+    /// For a command run without a terminal, such as `secret resolve` started
+    /// by another program: plugins ask for a PIN or a confirmation, and
+    /// passphrase-protected identities for their passphrase, through pinentry
+    /// alone. Without a pinentry the passphrase-protected identities are left
+    /// out and plugin requests are refused, so nothing waits on a terminal
+    /// nobody watches.
+    PinentryWithPassphrases,
 }
 
 /// Every identity of the store is protected by a passphrase, and a flow
@@ -45,6 +53,20 @@ impl fmt::Display for PassphraseRequired {
 
 impl std::error::Error for PassphraseRequired {}
 
+/// Every identity of the store is protected by a passphrase, and a flow
+/// reading with [`Prompts::PinentryWithPassphrases`] found no pinentry to ask
+/// for it.
+#[derive(Debug)]
+pub struct PinentryRequired;
+
+impl fmt::Display for PinentryRequired {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&i18n::error_identity_passphrase_needs_pinentry())
+    }
+}
+
+impl std::error::Error for PinentryRequired {}
+
 /// The identities that may decrypt the store of `registration`, read as
 /// `prompts` allows.
 pub fn read_identities(
@@ -58,6 +80,18 @@ pub fn read_identities(
             let (usable, protected) = configuration.identity_files_without_passphrase(registration);
             if usable.is_empty() && protected {
                 return Err(PassphraseRequired.into());
+            }
+            configuration.read_identity_files_without_terminal(usable)
+        }
+        Prompts::PinentryWithPassphrases if identities::callbacks::pinentry_available() => {
+            configuration.read_identity_files_without_terminal(
+                configuration.all_identity_files(registration),
+            )
+        }
+        Prompts::PinentryWithPassphrases => {
+            let (usable, protected) = configuration.identity_files_without_passphrase(registration);
+            if usable.is_empty() && protected {
+                return Err(PinentryRequired.into());
             }
             configuration.read_identity_files_without_terminal(usable)
         }

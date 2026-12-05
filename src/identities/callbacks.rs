@@ -12,12 +12,14 @@ use crate::cli::i18n;
 /// limit age's own prompts use.
 const PINENTRY_TIMEOUT_SECONDS: u16 = 30;
 
-/// Answers the requests of age plugins through pinentry alone, for processes
-/// whose standard streams belong to somebody else, such as the browser host.
-/// A plugin asking for a PIN or a confirmation gets a pinentry dialog when
-/// `PINENTRY_PROGRAM` or a `pinentry` on `PATH` names one, and a refusal
-/// otherwise, so a request can neither wait on a terminal nobody watches
-/// nor read from the host's stdin.
+/// Answers the requests of age identities through pinentry alone, for
+/// processes whose standard streams belong to somebody else, such as the
+/// browser host or `secret resolve` started by another program. A plugin
+/// asking for a PIN or a confirmation, or an encrypted identity asking for
+/// its passphrase, gets a pinentry dialog when `PINENTRY_PROGRAM` or a
+/// `pinentry` on `PATH` names one, and a refusal otherwise, so a request can
+/// neither wait on a terminal nobody watches nor read from the process's
+/// stdin.
 #[derive(Clone, Copy)]
 pub struct PinentryCallbacks;
 
@@ -25,6 +27,11 @@ pub struct PinentryCallbacks;
 /// `pinentry` looked up on `PATH`.
 fn pinentry_binary() -> OsString {
     std::env::var_os("PINENTRY_PROGRAM").unwrap_or_else(|| OsString::from("pinentry"))
+}
+
+/// Whether [`PinentryCallbacks`] finds a pinentry to start.
+pub fn pinentry_available() -> bool {
+    PassphraseInput::with_binary(pinentry_binary()).is_some()
 }
 
 impl age::Callbacks for PinentryCallbacks {

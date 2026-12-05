@@ -5,7 +5,7 @@
 //! variable names.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 
@@ -39,11 +39,28 @@ pub enum Missing {
     Field,
 }
 
+/// How `secret resolve` and `exec` read identities that need the user. age
+/// writes its prompts to stderr and reads the answers from the terminal, so
+/// the terminal prompts apply only while stderr is one. stdin does not
+/// decide: `secret resolve` reads its references from it, and age never
+/// reads an answer from it. Without a terminal on stderr every request goes
+/// to pinentry, which keeps a program that started pasejo with captured
+/// streams from waiting on a prompt nobody sees, or on the controlling
+/// terminal it shares with pasejo.
+fn prompts_for_standard_streams() -> Prompts {
+    if io::stderr().is_terminal() {
+        Prompts::Terminal
+    } else {
+        Prompts::PinentryWithPassphrases
+    }
+}
+
 /// Resolves every reference, decrypting each store once and running its
 /// pull hooks as any read does. References without a store use
 /// `default_store`, else the store `--store` would select by default. Stores
 /// are opened one after another, each under its own lock, so the result is
 /// all values or an error naming the first reference that failed.
+/// Identities are read as [`prompts_for_standard_streams`] decides.
 pub fn resolve(
     configuration: &Configuration,
     references: &BTreeMap<String, SecretReference>,
@@ -56,7 +73,7 @@ pub fn resolve(
         references,
         default_store,
         offline,
-        Prompts::Terminal,
+        prompts_for_standard_streams(),
         |variable, reference, value| {
             let value = value.map_err(|missing| {
                 missing_error(reference, missing).context(i18n::error_value_unresolved(variable))

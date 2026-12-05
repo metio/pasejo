@@ -286,6 +286,7 @@ error-provider-register-no-directory = 无法确定 secretspec 读取提供程�
 error-provider-register-write-failed = 无法写入 secretspec 提供程序注册文件 { $path }
 provider-registered = 已在 secretspec 中为 { $scheme }:// 提供程序 URI 注册 pasejo：{ $path }
 error-identity-passphrase-needs-terminal = 此存储的所有身份都受密码短语保护，而此处无法询问密码短语。请为此存储使用未加密或基于插件的身份。
+error-identity-passphrase-needs-pinentry = 此存储的所有身份都受密码短语保护。stderr 不是终端时，pasejo 通过 pinentry 询问密码短语，但未找到 pinentry。请安装 pinentry、设置 PINENTRY_PROGRAM，或在终端中运行该命令。
 error-browser-release-log-lock = 无法锁定浏览器发放日志：{ $path }
 error-browser-release-log-no-data-dir = 无法确定浏览器发放日志的数据目录。
 error-browser-release-log-failed = 无法在浏览器发放日志中记录本次发放，因此未发送凭据。

@@ -286,6 +286,7 @@ error-provider-register-no-directory = secretspec이 공급자 등록을 읽는 
 error-provider-register-write-failed = secretspec 공급자 등록 { $path }을(를) 쓸 수 없습니다
 provider-registered = { $scheme }:// 공급자 URI용으로 pasejo를 secretspec에 등록했습니다: { $path }
 error-identity-passphrase-needs-terminal = 이 저장소의 모든 ID가 암호 문구로 보호되어 있으며 여기서는 이를 요청할 수 없습니다. 이 저장소에는 암호화되지 않았거나 플러그인 기반인 ID를 사용하세요.
+error-identity-passphrase-needs-pinentry = 이 저장소의 모든 ID가 암호 문구로 보호되어 있습니다. stderr가 터미널이 아니면 pasejo는 pinentry로 암호 문구를 요청하지만 pinentry를 찾을 수 없습니다. pinentry를 설치하거나 PINENTRY_PROGRAM을 설정하거나 터미널에서 명령을 실행하세요.
 error-browser-release-log-lock = 브라우저 제공 기록을 잠글 수 없습니다: { $path }
 error-browser-release-log-no-data-dir = 브라우저 제공 기록의 데이터 디렉터리를 확인할 수 없습니다.
 error-browser-release-log-failed = 브라우저 제공 기록에 남길 수 없어 자격 증명을 보내지 않았습니다.
