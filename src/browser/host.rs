@@ -138,14 +138,25 @@ pub fn handle_request(
     offline: bool,
 ) -> ResponsePayload {
     match request {
-        Request::Query { domain, store } => {
-            handle_query(configuration, context, store.as_deref(), domain, offline)
-        }
+        Request::Query { origin, store } => handle_query(
+            configuration,
+            context,
+            store.as_deref(),
+            origin.as_str(),
+            offline,
+        ),
         Request::Reveal {
             store,
             name,
-            domain,
-        } => handle_reveal(configuration, context, store, name, domain, offline),
+            origin,
+        } => handle_reveal(
+            configuration,
+            context,
+            store,
+            name,
+            origin.as_str(),
+            offline,
+        ),
         Request::ListStores => ResponsePayload::ListStores(list_stores_response(configuration)),
         Request::PasskeyQuery {
             origin,
@@ -540,7 +551,7 @@ fn handle_query(
     configuration: &Configuration,
     context: &HostContext,
     requested_store: Option<&str>,
-    domain: &str,
+    origin: &str,
     offline: bool,
 ) -> ResponsePayload {
     let registration = match resolve_store(configuration, requested_store) {
@@ -557,14 +568,14 @@ fn handle_query(
     ResponsePayload::Query(QueryResponse::search(
         &store,
         &store_name,
-        domain,
+        origin,
         &context.uri_keys,
         &context.username_keys,
     ))
 }
 
 /// Decrypts the store again rather than trusting an earlier query, so the
-/// domain check runs against the store as it is at the moment of the reveal.
+/// origin check runs against the store as it is at the moment of the reveal.
 /// A credential is sent only after its release is recorded in the release
 /// log; when that fails, the reply is `release_log_failed` instead.
 fn handle_reveal(
@@ -572,7 +583,7 @@ fn handle_reveal(
     context: &HostContext,
     requested_store: &str,
     secret_name: &str,
-    domain: &str,
+    origin: &str,
     offline: bool,
 ) -> ResponsePayload {
     let registration = match resolve_store(configuration, Some(requested_store)) {
@@ -589,7 +600,7 @@ fn handle_reveal(
     reveal(
         &store,
         &registration.name,
-        domain,
+        origin,
         secret_name,
         &context.uri_keys,
         &context.username_keys,
@@ -605,8 +616,8 @@ fn handle_reveal(
         },
         |credential| {
             if let Some(log) = &context.release_log {
-                let release = Release::now(
-                    domain,
+                let release = Release::password_now(
+                    origin,
                     &credential.store,
                     &credential.name,
                     context.caller.as_deref(),
@@ -1164,6 +1175,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::browser::protocol::PageOrigin;
     use crate::cli::environment_variables::PASEJO_DEFAULT_STORE;
 
     fn registration(name: &str) -> StoreRegistration {
@@ -1423,11 +1435,11 @@ mod tests {
         for (bytes, expected_id) in [
             (&br#"{"request_id":3,"action":"list_stores"}"#[..], Some(3)),
             (
-                &br#"{"request_id":4,"action":"query","domain":"example.com"}"#[..],
+                &br#"{"request_id":4,"action":"query","origin":"https://example.com"}"#[..],
                 Some(4),
             ),
             (
-                &br#"{"request_id":5,"action":"reveal","store":"personal","name":"a","domain":"example.com"}"#[..],
+                &br#"{"request_id":5,"action":"reveal","store":"personal","name":"a","origin":"https://example.com"}"#[..],
                 Some(5),
             ),
             (&b"not json"[..], None),
@@ -1654,7 +1666,7 @@ mod tests {
         let cfg = configuration_with(&["personal"], None);
         let response = list_stores_response(&cfg);
         assert_eq!(response.protocol_version, PROTOCOL_VERSION);
-        assert_eq!(PROTOCOL_VERSION, 3);
+        assert_eq!(PROTOCOL_VERSION, 4);
     }
 
     // --- serialize_capped (review8 item D) --------------------------------
@@ -2010,8 +2022,13 @@ mod tests {
         Request::Reveal {
             store: store.to_owned(),
             name: name.to_owned(),
-            domain: domain.to_owned(),
+            origin: https(domain),
         }
+    }
+
+    fn https(domain: &str) -> PageOrigin {
+        serde_json::from_value(serde_json::Value::String(format!("https://{domain}")))
+            .expect("an https origin")
     }
 
     #[test]
@@ -2168,7 +2185,7 @@ mod tests {
         );
         let response = handle_request(
             &Request::Query {
-                domain: "example.com".into(),
+                origin: https("example.com"),
                 store: None,
             },
             &cfg,
@@ -2215,6 +2232,7 @@ mod tests {
         assert_eq!(entries.releases.len(), 1);
         let release = &entries.releases[0];
         assert_eq!(release.domain, "example.com");
+        assert_eq!(release.origin.as_deref(), Some("https://example.com"));
         assert_eq!(release.store, "personal");
         assert_eq!(release.name, "alice");
         assert_eq!(
@@ -2236,7 +2254,7 @@ mod tests {
         let context = logging_context(&temp);
         handle_request(
             &Request::Query {
-                domain: "example.com".into(),
+                origin: https("example.com"),
                 store: None,
             },
             &cfg,
@@ -2292,7 +2310,7 @@ mod tests {
             &[("alice", "hunter2\nurl: https://example.com")],
         );
         let (_, response) = process_message(
-            br#"{"action":"query","domain":"example.com"}"#,
+            br#"{"action":"query","origin":"https://example.com"}"#,
             &cfg,
             &uri_and_username_context(),
             true,

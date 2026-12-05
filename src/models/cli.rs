@@ -1001,7 +1001,8 @@ pub struct QueryArgs {
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,
 
-    /// Domain to search for matching credentials
+    /// Page origin or domain to search for matching credentials; a page on
+    /// http matches only URLs stored for http
     pub domain: String,
 
     #[arg(long, default_values_t = default_username_keys())]

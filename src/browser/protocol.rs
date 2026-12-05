@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
+use pasejo_match::matcher::has_url_scheme;
 use pasejo_match::passkey::PasskeyMatch;
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +15,14 @@ use crate::models::password_store::PasswordStore;
 /// shapes. Version 2 is the two-phase shape: `query`
 /// answers with metadata only and `reveal` releases one credential.
 /// Version 3 adds the `policy_forbidden` error, which an extension of
-/// version 2 would not know.
+/// version 2 would not know. Version 4 replaces the bare host of `query`
+/// and `reveal` with the page's origin, so the matcher can refuse a
+/// credential stored for `https` on a page served over `http`.
 ///
 /// Actions and error kinds that only answer a new action leave the version
 /// alone, because an extension that never sends the action never sees them;
 /// such additions are announced in [`FEATURES`] instead.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Optional parts of the protocol this host serves, listed in
 /// `ListStoresResponse::features`. `passkeys` stands for the
@@ -31,18 +34,18 @@ pub const FEATURES: &[&str] = &["passkeys"];
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
     Query {
-        domain: String,
+        origin: PageOrigin,
         #[serde(default)]
         store: Option<String>,
     },
     /// Releases the credential of one secret, after the host re-runs the
-    /// matcher and finds `name` among the matches for `domain`. `store` is
+    /// matcher and finds `name` among the matches for `origin`. `store` is
     /// mandatory so a default store that changed since the query cannot
     /// redirect the reveal to a different secret of the same name.
     Reveal {
         store: String,
         name: String,
-        domain: String,
+        origin: PageOrigin,
     },
     ListStores,
     /// Lists the passkeys of `rp_id` a page on `origin` may use, as
@@ -91,6 +94,32 @@ pub struct PasskeyCreateRequest {
     /// Credential identifiers from `excludeCredentials`.
     #[serde(default)]
     pub exclude_credentials: Vec<String>,
+}
+
+/// The origin of the page a `query` or `reveal` is for
+/// (`https://example.com`). It must name its scheme: the matcher reads a
+/// bare host as a page whose scheme nobody knows and applies no downgrade
+/// check to it, which the browser, knowing the scheme, never needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageOrigin(String);
+
+impl PageOrigin {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PageOrigin {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if has_url_scheme(text.trim()) {
+            Ok(Self(text))
+        } else {
+            Err(serde::de::Error::custom(
+                "origin does not start with a URL scheme",
+            ))
+        }
+    }
 }
 
 /// The SHA-256 of the client data JSON the extension built, sent as
@@ -241,7 +270,8 @@ pub struct QueryResponse {
 }
 
 impl QueryResponse {
-    /// The answer to a query for `domain` against one decrypted store.
+    /// The answer to a query for `domain` (a page origin or a bare host,
+    /// see [`find_matches`]) against one decrypted store.
     pub fn search(
         store: &PasswordStore,
         store_name: &str,
@@ -593,28 +623,27 @@ mod tests {
 
     #[test]
     fn request_reveal_round_trips() {
-        let raw =
-            r#"{"action": "reveal", "store": "work", "name": "alice", "domain": "example.com"}"#;
+        let raw = r#"{"action": "reveal", "store": "work", "name": "alice", "origin": "https://example.com"}"#;
         let request: Request = serde_json::from_str(raw).unwrap();
         match request {
             Request::Reveal {
                 store,
                 name,
-                domain,
+                origin,
             } => {
                 assert_eq!(store, "work");
                 assert_eq!(name, "alice");
-                assert_eq!(domain, "example.com");
+                assert_eq!(origin.as_str(), "https://example.com");
             }
             other => panic!("expected Reveal variant, got {other:?}"),
         }
     }
 
     #[test]
-    fn request_reveal_requires_store_name_and_domain() {
+    fn request_reveal_requires_store_name_and_origin() {
         for raw in [
-            r#"{"action": "reveal", "name": "alice", "domain": "example.com"}"#,
-            r#"{"action": "reveal", "store": "work", "domain": "example.com"}"#,
+            r#"{"action": "reveal", "name": "alice", "origin": "https://example.com"}"#,
+            r#"{"action": "reveal", "store": "work", "origin": "https://example.com"}"#,
             r#"{"action": "reveal", "store": "work", "name": "alice"}"#,
         ] {
             assert!(serde_json::from_str::<Request>(raw).is_err(), "{raw}");
@@ -695,11 +724,11 @@ mod tests {
 
     #[test]
     fn request_query_with_store_field_round_trips() {
-        let raw = r#"{"action": "query", "domain": "example.com", "store": "work"}"#;
+        let raw = r#"{"action": "query", "origin": "https://example.com", "store": "work"}"#;
         let request: Request = serde_json::from_str(raw).unwrap();
         match request {
-            Request::Query { domain, store } => {
-                assert_eq!(domain, "example.com");
+            Request::Query { origin, store } => {
+                assert_eq!(origin.as_str(), "https://example.com");
                 assert_eq!(store.as_deref(), Some("work"));
             }
             other => panic!("expected Query variant, got {other:?}"),
@@ -708,11 +737,23 @@ mod tests {
 
     #[test]
     fn request_query_without_store_field_defaults_to_none() {
-        let raw = r#"{"action": "query", "domain": "example.com"}"#;
+        let raw = r#"{"action": "query", "origin": "https://example.com"}"#;
         let request: Request = serde_json::from_str(raw).unwrap();
         match request {
             Request::Query { store, .. } => assert!(store.is_none()),
             other => panic!("expected Query variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn query_and_reveal_refuse_a_page_without_a_scheme() {
+        for raw in [
+            r#"{"action": "query", "origin": "example.com"}"#,
+            r#"{"action": "query", "domain": "example.com"}"#,
+            r#"{"action": "reveal", "store": "work", "name": "alice", "origin": "example.com"}"#,
+            r#"{"action": "reveal", "store": "work", "name": "alice", "domain": "example.com"}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(raw).is_err(), "{raw}");
         }
     }
 

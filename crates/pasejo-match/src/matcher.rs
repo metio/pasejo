@@ -62,16 +62,32 @@ pub struct Credential {
     pub otp: Option<String>,
 }
 
-/// The canonical query host and its registrable domain. `parse` yields
-/// `None` when the query has no host to compare against.
+/// The canonical query host, its registrable domain and whether the page
+/// was reached over a secure scheme. `parse` yields `None` when the query
+/// has no host to compare against.
 struct Query {
     domain: String,
     registrable: Option<String>,
+    /// The page is not known to be served over plain text. A query that
+    /// names a scheme is secure only for `https`; a bare host names no
+    /// scheme, so its caller vouches for the page.
+    secure: bool,
 }
 
 impl Query {
-    fn parse(domain: &str) -> Option<Self> {
-        let domain = canonical_host(domain);
+    /// Reads a page origin or URL (`https://example.com`), whose scheme
+    /// decides `secure`, or a bare host (`example.com`).
+    fn parse(page: &str) -> Option<Self> {
+        let page = page.trim();
+        let (domain, secure) = if has_url_scheme(page) {
+            let url = url::Url::parse(page).ok()?;
+            (
+                host_string(&url.host()?),
+                url.scheme().eq_ignore_ascii_case("https"),
+            )
+        } else {
+            (canonical_host(page), true)
+        };
         if domain.is_empty() {
             return None;
         }
@@ -79,10 +95,37 @@ impl Query {
         Some(Self {
             domain,
             registrable,
+            secure,
         })
+    }
+
+    /// Whether a URL field may be offered on this page. A page reached
+    /// over plain text receives only credentials stored for `http://`:
+    /// one stored for `https://`, or without a scheme, would let anyone
+    /// on the network path serve a login form and collect it.
+    fn admits(&self, field_value: &str) -> bool {
+        self.secure || stored_scheme(field_value).is_some_and(|s| s.eq_ignore_ascii_case("http"))
     }
 }
 
+/// The scheme a stored URL field names, if it names one.
+fn stored_scheme(field_value: &str) -> Option<&str> {
+    let value = field_value.trim();
+    if has_url_scheme(value) {
+        value.split_once("://").map(|(scheme, _)| scheme)
+    } else {
+        None
+    }
+}
+
+/// The secrets matching the page `domain` names, best first.
+///
+/// `domain` is the page's origin or URL (`https://example.com`) or a bare
+/// host. With a scheme other than `https`, only URL fields stored for
+/// `http://` match, so a credential stored for `https://` or without a
+/// scheme is never offered to a page served over plain text. A bare host
+/// names no scheme and applies no such check; a caller that knows the
+/// page's scheme passes the origin.
 #[must_use]
 pub fn find_matches(
     secrets: &BTreeMap<String, String>,
@@ -202,6 +245,7 @@ fn match_secret(
     // of them; the first line with the best score is reported.
     for (key, field_value) in &parsed.uris {
         if !username_keys.contains(key)
+            && query.admits(field_value)
             && let Some((score, url)) =
                 score_url_field(field_value, &query.domain, query.registrable.as_deref())
             && best_url
@@ -229,7 +273,10 @@ fn match_secret(
         });
     }
 
+    // A name carries no scheme, so it is read as `https` and never matches
+    // a page reached over plain text.
     if policy.fill == FillPolicy::AnyMatch
+        && query.secure
         && name_matches_domain(name, &query.domain, query.registrable.as_deref())
     {
         return Some(Match {
@@ -368,6 +415,88 @@ mod tests {
 
     fn keys(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn matched(stored: &BTreeMap<String, String>, page: &str) -> Vec<String> {
+        let (uri, user) = (keys(&["url"]), keys(&["user"]));
+        let mut names: Vec<String> = find_matches(stored, "s", page, &uri, &user)
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn revealed(stored: &BTreeMap<String, String>, page: &str) -> Vec<String> {
+        let (uri, user) = (keys(&["url"]), keys(&["user"]));
+        stored
+            .keys()
+            .filter(|name| reveal(stored, "s", page, name, &uri, &user, || None).is_some())
+            .cloned()
+            .collect()
+    }
+
+    fn by_scheme() -> BTreeMap<String, String> {
+        secrets(&[
+            ("https-exact", "pw\nurl: https://example.com/login"),
+            ("https-sub", "pw\nurl: https://login.example.com"),
+            ("http-exact", "pw\nurl: http://example.com"),
+            ("http-sub", "pw\nurl: HTTP://login.example.com"),
+            ("bare", "pw\nurl: example.com"),
+            ("example.com/by-name", "pw"),
+            ("example.com/https-and-name", "pw\nurl: https://example.com"),
+        ])
+    }
+
+    #[test]
+    fn a_page_on_http_matches_only_urls_stored_for_http() {
+        let stored = by_scheme();
+        let expected = ["http-exact", "http-sub"];
+        assert_eq!(matched(&stored, "http://example.com"), expected);
+        assert_eq!(
+            matched(&stored, "http://example.com:8080/login?x=1"),
+            expected
+        );
+        assert_eq!(revealed(&stored, "http://example.com"), expected);
+    }
+
+    #[test]
+    fn a_page_on_https_matches_every_scheme() {
+        let stored = by_scheme();
+        let mut all: Vec<String> = stored.keys().cloned().collect();
+        all.sort();
+        assert_eq!(matched(&stored, "https://example.com"), all);
+        assert_eq!(revealed(&stored, "https://example.com"), all);
+    }
+
+    #[test]
+    fn a_bare_host_names_no_scheme_and_matches_every_scheme() {
+        let stored = by_scheme();
+        assert_eq!(matched(&stored, "example.com").len(), stored.len());
+    }
+
+    #[test]
+    fn any_scheme_but_https_counts_as_plain_text() {
+        let stored = by_scheme();
+        assert_eq!(
+            matched(&stored, "ftp://example.com"),
+            ["http-exact", "http-sub"]
+        );
+    }
+
+    #[test]
+    fn a_refused_https_url_leaves_no_name_match_on_http() {
+        let stored = secrets(&[("example.com", "pw\nurl: https://example.com")]);
+        assert!(matched(&stored, "http://example.com").is_empty());
+        assert!(revealed(&stored, "http://example.com").is_empty());
+    }
+
+    #[test]
+    fn an_https_page_keeps_the_exact_host_of_an_https_origin() {
+        let stored = secrets(&[("exact", "pw\nurl: https://example.com")]);
+        let (uri, user) = (keys(&["url"]), keys(&["user"]));
+        let found = find_matches(&stored, "s", "https://EXAMPLE.com.", &uri, &user);
+        assert!(found.first().is_some_and(|m| m.exact_host), "{found:?}");
     }
 
     #[test]
