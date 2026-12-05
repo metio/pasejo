@@ -31,9 +31,10 @@ pub fn read(
 }
 
 /// Reads identity files like [`read`], except that a plugin's requests for a
-/// PIN or a confirmation go to pinentry and never to the terminal or stdin
-/// (see [`PinentryCallbacks`]). Passphrase-protected age identity files are
-/// not supported; callers filter them out with [`is_passphrase_protected`].
+/// PIN or a confirmation, and an encrypted identity's request for its
+/// passphrase, go to pinentry and never to the terminal or stdin (see
+/// [`PinentryCallbacks`]). Callers that must not ask for a passphrase at all
+/// filter the protected files out first with [`is_passphrase_protected`].
 pub fn read_without_terminal(
     identity_files: Vec<PathBuf>,
     ignore_missing_identities: bool,
@@ -63,13 +64,24 @@ pub fn read_with_callbacks<C: age::Callbacks>(
     Ok(identities)
 }
 
-/// Parses one identity file as an SSH private key or, failing that, as a
-/// list of age identities, in the order age's own reader tries them.
+/// Parses one identity file as a passphrase-encrypted age identity file, an
+/// SSH private key or, failing those, as a list of age identities, in the
+/// order age's own reader tries them. An encrypted file asks `callbacks` for
+/// its passphrase the first time it unwraps a file key, so reading it asks
+/// nothing yet.
 fn parse_with_callbacks<C: age::Callbacks>(
     bytes: &[u8],
     filename: &str,
     callbacks: &C,
 ) -> anyhow::Result<Vec<Box<dyn age::Identity>>> {
+    if let Ok(Some(encrypted)) = age::encrypted::Identity::from_buffer(
+        age::armor::ArmoredReader::new(io::Cursor::new(bytes.to_vec())),
+        Some(filename.to_owned()),
+        callbacks.clone(),
+        None,
+    ) {
+        return Ok(vec![Box::new(encrypted)]);
+    }
     match age::ssh::Identity::from_buffer(bytes, Some(filename.to_owned())) {
         Ok(age::ssh::Identity::Unsupported(key)) => {
             return Err(ReadError::UnsupportedKey(filename.to_owned(), key).into());
@@ -292,6 +304,82 @@ mod tests {
 
         assert_eq!(identities.len(), 1);
         assert!(decrypts(&identities, &identity.to_public()));
+    }
+
+    /// Answers a passphrase request with `passphrase` and counts the
+    /// requests.
+    #[derive(Clone)]
+    struct PassphraseCallbacks {
+        passphrase: Option<&'static str>,
+        requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl age::Callbacks for PassphraseCallbacks {
+        fn display_message(&self, _message: &str) {}
+
+        fn confirm(&self, _message: &str, _yes: &str, _no: Option<&str>) -> Option<bool> {
+            None
+        }
+
+        fn request_public_string(&self, _description: &str) -> Option<String> {
+            None
+        }
+
+        fn request_passphrase(&self, _description: &str) -> Option<SecretString> {
+            self.requests
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.passphrase
+                .map(|passphrase| SecretString::from(String::from(passphrase)))
+        }
+    }
+
+    fn encrypted_identity_file(temp: &TempDir) -> (PathBuf, age::x25519::Identity) {
+        let identity = age::x25519::Identity::generate();
+        let plaintext = age::secrecy::ExposeSecret::expose_secret(&identity.to_string()).to_owned();
+        let armored =
+            age::encrypt_and_armor(&passphrase_recipient(), plaintext.as_bytes()).unwrap();
+        (write(temp, "identity.age", armored.as_bytes()), identity)
+    }
+
+    #[test]
+    fn read_with_callbacks_asks_for_the_passphrase_of_an_encrypted_identity_once() {
+        let temp = TempDir::new().unwrap();
+        let (file, identity) = encrypted_identity_file(&temp);
+        let callbacks = PassphraseCallbacks {
+            passphrase: Some("correct horse"),
+            requests: std::sync::Arc::default(),
+        };
+
+        let identities = read_with_callbacks(vec![file], false, &callbacks).unwrap();
+        assert_eq!(
+            callbacks.requests.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        assert!(decrypts(&identities, &identity.to_public()));
+        assert!(decrypts(&identities, &identity.to_public()));
+        assert_eq!(
+            callbacks.requests.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[test]
+    fn read_with_callbacks_fails_to_decrypt_when_the_passphrase_request_is_refused() {
+        let temp = TempDir::new().unwrap();
+        let (file, identity) = encrypted_identity_file(&temp);
+        let callbacks = PassphraseCallbacks {
+            passphrase: None,
+            requests: std::sync::Arc::default(),
+        };
+
+        let identities = read_with_callbacks(vec![file], false, &callbacks).unwrap();
+
+        assert!(!decrypts(&identities, &identity.to_public()));
+        assert_eq!(
+            callbacks.requests.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[test]

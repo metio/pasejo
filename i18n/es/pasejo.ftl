@@ -286,6 +286,7 @@ error-provider-register-no-directory = No se pudo determinar el directorio del q
 error-provider-register-write-failed = No se pudo escribir el registro de proveedor de secretspec { $path }
 provider-registered = pasejo se registró en secretspec para los URI de proveedor { $scheme }:// en { $path }
 error-identity-passphrase-needs-terminal = Todas las identidades de este almacén están protegidas por una frase de contraseña, y aquí nada puede pedirla. Use una identidad sin cifrar o basada en un plugin para este almacén.
+error-identity-passphrase-needs-pinentry = Todas las identidades de este almacén están protegidas por una frase de contraseña. Sin un terminal en stderr, pasejo la pide a través de pinentry, y no se encontró ningún pinentry. Instale pinentry, defina PINENTRY_PROGRAM o ejecute el comando en un terminal.
 error-browser-release-log-lock = No se pudo bloquear el registro de entregas al navegador: { $path }
 error-browser-release-log-no-data-dir = No se pudo determinar el directorio de datos del registro de entregas al navegador.
 error-browser-release-log-failed = No se pudo anotar la entrega en el registro de entregas al navegador, así que no se enviaron las credenciales.

@@ -1392,6 +1392,10 @@ fl_string!(
     error_identity_passphrase_needs_terminal,
     "error-identity-passphrase-needs-terminal"
 );
+fl_string!(
+    error_identity_passphrase_needs_pinentry,
+    "error-identity-passphrase-needs-pinentry"
+);
 
 // Remote stores
 fl_string!(error_invalid_date, "error-invalid-date", value);

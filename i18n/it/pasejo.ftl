@@ -286,6 +286,7 @@ error-provider-register-no-directory = Impossibile determinare la directory da c
 error-provider-register-write-failed = Impossibile scrivere la registrazione del provider secretspec { $path }
 provider-registered = pasejo è stato registrato in secretspec per gli URI di provider { $scheme }:// in { $path }
 error-identity-passphrase-needs-terminal = Ogni identità di questo archivio è protetta da una passphrase, e qui nulla può richiederla. Usare un'identità non cifrata o basata su un plugin per questo archivio.
+error-identity-passphrase-needs-pinentry = Ogni identità di questo archivio è protetta da una passphrase. Senza un terminale su stderr, pasejo la richiede tramite pinentry, e non è stato trovato alcun pinentry. Installare pinentry, impostare PINENTRY_PROGRAM o eseguire il comando in un terminale.
 error-browser-release-log-lock = Impossibile bloccare il registro dei rilasci al browser: { $path }
 error-browser-release-log-no-data-dir = Impossibile determinare la directory dati del registro dei rilasci al browser.
 error-browser-release-log-failed = Il rilascio non è stato annotato nel registro dei rilasci al browser, quindi le credenziali non sono state inviate.

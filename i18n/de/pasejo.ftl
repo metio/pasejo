@@ -286,6 +286,7 @@ error-provider-register-no-directory = Das Verzeichnis, aus dem secretspec Provi
 error-provider-register-write-failed = Die secretspec-Provider-Registrierung { $path } konnte nicht geschrieben werden
 provider-registered = pasejo wurde bei secretspec für { $scheme }://-Provider-URIs in { $path } registriert
 error-identity-passphrase-needs-terminal = Jede Identität dieses Stores ist durch eine Passphrase geschützt, und hier kann niemand danach fragen. Verwenden Sie für diesen Store eine unverschlüsselte oder Plugin-basierte Identität.
+error-identity-passphrase-needs-pinentry = Jede Identität dieses Stores ist durch eine Passphrase geschützt. Ohne Terminal an stderr fragt pasejo über pinentry danach, und es wurde kein pinentry gefunden. Installieren Sie pinentry, setzen Sie PINENTRY_PROGRAM oder führen Sie den Befehl in einem Terminal aus.
 error-browser-release-log-lock = Das Browser-Freigabeprotokoll konnte nicht gesperrt werden: { $path }
 error-browser-release-log-no-data-dir = Das Daten-Verzeichnis für das Browser-Freigabeprotokoll konnte nicht ermittelt werden.
 error-browser-release-log-failed = Die Freigabe konnte nicht im Browser-Freigabeprotokoll vermerkt werden, daher wurden die Zugangsdaten nicht gesendet.

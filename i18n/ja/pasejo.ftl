@@ -286,6 +286,7 @@ error-provider-register-no-directory = secretspec がプロバイダー登録を
 error-provider-register-write-failed = secretspec プロバイダー登録 { $path } を書き込めませんでした
 provider-registered = { $scheme }:// プロバイダー URI 用に pasejo を secretspec に登録しました: { $path }
 error-identity-passphrase-needs-terminal = このストアのすべての ID はパスフレーズで保護されており、ここではそれを尋ねることができません。このストアには暗号化されていない ID またはプラグインベースの ID を使用してください。
+error-identity-passphrase-needs-pinentry = このストアのすべての ID はパスフレーズで保護されています。stderr が端末でない場合、pasejo は pinentry でパスフレーズを尋ねますが、pinentry が見つかりませんでした。pinentry をインストールするか、PINENTRY_PROGRAM を設定するか、端末でコマンドを実行してください。
 error-browser-release-log-lock = ブラウザー提供ログをロックできませんでした: { $path }
 error-browser-release-log-no-data-dir = ブラウザー提供ログのデータディレクトリを特定できませんでした。
 error-browser-release-log-failed = ブラウザー提供ログに記録できなかったため、認証情報は送信されませんでした。
