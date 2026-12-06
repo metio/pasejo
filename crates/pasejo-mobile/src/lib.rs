@@ -17,6 +17,7 @@ mod device;
 mod error;
 mod files;
 mod fill;
+mod founding;
 mod generator;
 mod google;
 mod keys;
@@ -41,6 +42,7 @@ pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
     autofill_secret, package_domains,
 };
+pub use founding::{Founding, FoundingRefusal, FoundingRequestState, max_founding_note};
 pub use generator::{PasswordOptions, generate_password, password_defaults};
 pub use google::{
     CsvExport, CsvImportOutcome, CsvImportPreview, LeftOutEntry, LeftOutReason, RenamedEntry,

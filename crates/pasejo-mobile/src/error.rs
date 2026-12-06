@@ -61,6 +61,12 @@ pub enum MobileError {
     /// left the entry in both stores; the app words the reason.
     #[error("the transfer was refused: {refusal:?}")]
     Transfer { refusal: TransferRefusal },
+    /// A founding request the core or the server refused; the app words
+    /// the reason.
+    #[error("the founding request was refused: {refusal:?}")]
+    Founding {
+        refusal: crate::founding::FoundingRefusal,
+    },
 }
 
 /// Why the account passkey could not be created or used.

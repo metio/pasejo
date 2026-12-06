@@ -12,7 +12,10 @@
 //! (`Directory::founding_granted`): passkey accounts have no email address a
 //! list could name.
 
-use pasejo_protocol::api::{ErrorCode, FoundingRequestStatus, OrgCreation};
+use pasejo_protocol::api::{
+    ErrorCode, FoundingRequestStatus, MAX_FOUNDING_NOTE_CHARS, NoteProblem, OrgCreation,
+    founding_note,
+};
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::{ApiError, ApiResult};
@@ -84,7 +87,7 @@ impl Admission {
 }
 
 /// The most characters a founding request's note holds.
-pub const MAX_NOTE_CHARS: usize = 280;
+pub const MAX_NOTE_CHARS: usize = MAX_FOUNDING_NOTE_CHARS;
 
 /// The operator's decision on a founding request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,18 +151,14 @@ pub fn request_status(request: Option<&FoundingRequest>, granted: bool) -> Found
 /// Fails with `bad_request` for a note longer than [`MAX_NOTE_CHARS`] or
 /// holding a control character.
 pub fn check_note(note: Option<&str>) -> ApiResult<Option<String>> {
-    let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) else {
-        return Ok(None);
-    };
-    if note.chars().count() > MAX_NOTE_CHARS {
-        return Err(ApiError::bad_request(format!(
-            "a note holds at most {MAX_NOTE_CHARS} characters"
-        )));
-    }
-    if note.chars().any(char::is_control) {
-        return Err(ApiError::bad_request("a note holds no control characters"));
-    }
-    Ok(Some(note.to_owned()))
+    founding_note(note).map_err(|problem| match problem {
+        NoteProblem::TooLong => {
+            ApiError::bad_request(format!("a note holds at most {MAX_NOTE_CHARS} characters"))
+        }
+        NoteProblem::ControlCharacter => {
+            ApiError::bad_request("a note holds no control characters")
+        }
+    })
 }
 
 /// Refuses a founding request from an account that may found already or

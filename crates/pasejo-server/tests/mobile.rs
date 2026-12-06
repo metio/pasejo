@@ -23,10 +23,10 @@ use common::phones::{
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
-    InvalidReason, KeyAgreement, MobileError, PasskeyClient, PasskeyRefusal, PasskeySignUp,
-    PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
-    PolicyValue, SaveOutcome, StoreRef, TransferEntry, TransferMode, TransferOutcome,
-    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
+    Founding, FoundingRefusal, FoundingRequestState, InvalidReason, KeyAgreement, MobileError,
+    PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal, PolicyDenial,
+    PolicyEntry, PolicyReason, PolicySource, PolicyValue, SaveOutcome, StoreRef, TransferEntry,
+    TransferMode, TransferOutcome, TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -2771,4 +2771,129 @@ async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
     })
     .unwrap();
     assert_eq!(stores.len(), 2);
+}
+
+fn nobody_founds() -> common::Options {
+    common::Options {
+        extra: "[orgs]\ncreation = \"nobody\"\n".into(),
+        ..common::Options::default()
+    }
+}
+
+/// A self-hosted server says whether the account may found an organization
+/// and takes no founding requests: its configuration alone decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_self_hosted_server_says_whether_the_account_may_found_and_takes_no_requests() {
+    let harness = Harness::start_with(nobody_founds()).await;
+    let phone = phone(&harness);
+    assert_eq!(
+        sync(|| phone.device.founding()),
+        Err(MobileError::NotSignedIn)
+    );
+    sign_in(&harness, &phone, "bob").await;
+    assert_eq!(
+        sync(|| phone.device.founding()).unwrap(),
+        Founding {
+            may_found: Some(false),
+            request: None,
+            invite_only: false,
+            may_request: false,
+        }
+    );
+    assert_eq!(
+        sync(|| phone.device.request_founding(None)),
+        Err(MobileError::Founding {
+            refusal: FoundingRefusal::NoRequests
+        })
+    );
+
+    let open = Harness::start().await;
+    let phone = common::phones::phone(&open);
+    sign_in(&open, &phone, "carol").await;
+    let founding = sync(|| phone.device.founding()).unwrap();
+    assert_eq!(founding.may_found, Some(true));
+    assert_eq!(founding.request, None);
+    assert!(!founding.may_request);
+}
+
+/// Against the hosted service's founding by invitation, a refused account
+/// asks for early access with an optional note, sees its request wait, be
+/// declined, asked again and granted, and asking twice answers the state.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_account_requests_early_access_and_follows_its_request() {
+    let front = Arc::new(common::hosted::Front::default());
+    let harness = Harness::start_with(common::Options {
+        wrap: Some(front.wrap()),
+        ..nobody_founds()
+    })
+    .await;
+    let phone = phone(&harness);
+    sign_in(&harness, &phone, "bob").await;
+    let founding = sync(|| phone.device.founding()).unwrap();
+    assert_eq!(
+        founding,
+        Founding {
+            may_found: Some(false),
+            request: Some(FoundingRequestState::None),
+            invite_only: true,
+            may_request: true,
+        }
+    );
+
+    // Notes the server would refuse never leave the phone.
+    let long = "é".repeat(pasejo_mobile::max_founding_note() as usize + 1);
+    assert_eq!(
+        sync(|| phone.device.request_founding(Some(long))),
+        Err(MobileError::Founding {
+            refusal: FoundingRefusal::NoteTooLong
+        })
+    );
+    assert_eq!(
+        sync(|| phone.device.request_founding(Some("line\nbreak".into()))),
+        Err(MobileError::Founding {
+            refusal: FoundingRefusal::NoteControlCharacter
+        })
+    );
+    assert_eq!(front.notes(), Vec::<Option<String>>::new());
+
+    let longest = "é".repeat(pasejo_mobile::max_founding_note() as usize);
+    assert_eq!(
+        sync(|| phone
+            .device
+            .request_founding(Some(format!("  {longest}  ")))),
+        Ok(FoundingRequestState::Pending)
+    );
+    assert_eq!(front.notes(), [Some(longest.clone())]);
+    let founding = sync(|| phone.device.founding()).unwrap();
+    assert_eq!(founding.request, Some(FoundingRequestState::Pending));
+    assert!(!founding.may_request);
+    // Asking again while the request waits answers its state and stores
+    // nothing.
+    assert_eq!(
+        sync(|| phone.device.request_founding(None)),
+        Ok(FoundingRequestState::Pending)
+    );
+    assert_eq!(front.notes().len(), 1);
+
+    front.decide(false);
+    let founding = sync(|| phone.device.founding()).unwrap();
+    assert_eq!(founding.request, Some(FoundingRequestState::Declined));
+    assert_eq!(founding.may_found, Some(false));
+    assert!(founding.may_request);
+    assert_eq!(
+        sync(|| phone.device.request_founding(Some("   ".into()))),
+        Ok(FoundingRequestState::Pending)
+    );
+    assert_eq!(front.notes(), [Some(longest), None]);
+
+    front.decide(true);
+    let founding = sync(|| phone.device.founding()).unwrap();
+    assert_eq!(founding.request, Some(FoundingRequestState::Granted));
+    assert_eq!(founding.may_found, Some(true));
+    assert!(!founding.may_request);
+    assert_eq!(
+        sync(|| phone.device.request_founding(None)),
+        Ok(FoundingRequestState::Granted)
+    );
+    assert_eq!(front.notes().len(), 2);
 }

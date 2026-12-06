@@ -40,6 +40,7 @@ use crate::authenticator::{self, covers};
 use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
+use crate::founding::{Founding, FoundingRefusal, FoundingRequestState};
 use crate::keys::{DecryptionIdentity, DeviceSigner, Shared};
 use crate::offline::{self, Record};
 use crate::otp::{TotpCode, now_seconds, totp_at};
@@ -1535,6 +1536,56 @@ impl Device {
         };
         inner.log = Some(log);
         Ok(info)
+    }
+
+    /// What the server says about the signed-in account founding an
+    /// organization: whether it may now, and where its request to the
+    /// operator stands on servers that take requests.
+    ///
+    /// # Errors
+    ///
+    /// `NotSignedIn` without a session the server accepts.
+    pub fn founding(&self) -> Result<Founding, MobileError> {
+        let mut inner = self.lock_inner();
+        let me = inner.client.me();
+        let me = inner.checked(me)?;
+        Ok(Founding::from(&me))
+    }
+
+    /// Asks the operator to let the signed-in account found organizations,
+    /// with an optional short note, and answers where the request stands.
+    /// A request that waits already, or an account granted founding since,
+    /// answers its state rather than an error, so asking twice is harmless.
+    ///
+    /// # Errors
+    ///
+    /// `Founding` with `NoteTooLong` or `NoteControlCharacter` for a note
+    /// the server would refuse, before anything is sent, and with
+    /// `NoRequests` from a server that takes no requests.
+    pub fn request_founding(
+        &self,
+        note: Option<String>,
+    ) -> Result<FoundingRequestState, MobileError> {
+        let note = api::founding_note(note.as_deref()).map_err(FoundingRefusal::from)?;
+        let mut inner = self.lock_inner();
+        match inner.client.request_founding(note.as_deref()) {
+            Ok(status) => Ok(status.into()),
+            Err(pasejo_client::Error::Api {
+                code: Some(ErrorCode::Conflict),
+                ..
+            }) => {
+                let me = inner.client.me();
+                let founding = Founding::from(&inner.checked(me)?);
+                founding
+                    .request
+                    .ok_or_else(|| FoundingRefusal::NoRequests.into())
+            }
+            // A server without the route answers 404 with no error body.
+            Err(pasejo_client::Error::Api { status: 404, .. }) => {
+                Err(FoundingRefusal::NoRequests.into())
+            }
+            Err(error) => inner.checked(Err(error)),
+        }
     }
 
     #[must_use]
