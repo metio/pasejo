@@ -38,6 +38,7 @@ use super::pages::{
 };
 use super::{AUTHENTICATE_PATH, Check, LogCache, ObjectBackend, unavailable};
 use crate::grant::GrantDatabase;
+use crate::plans::Catalog;
 use crate::sql::Connection;
 use crate::{AccountDatabase, OrganizationDatabase, params};
 
@@ -555,6 +556,7 @@ impl<C: Connection> OrganizationDatabase<C> {
             now,
             keys: None,
             anchors,
+            catalog: &Catalog::default(),
         };
         let log = backend.log(query.org).await?;
         Ok(NetworkVerdict {

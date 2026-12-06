@@ -14,6 +14,7 @@ use pasejo_protocol::api::{
 use pasejo_protocol::envelope::{Context, Envelope, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, next_entry, seal_entry};
 use pasejo_server_core::analytics::Metric;
+use pasejo_server_core::plans::{DAY, PlanRecord, Status};
 use pasejo_server_core::storage::OrgStorage;
 
 use super::*;
@@ -791,4 +792,170 @@ fn classic_devices_and_recovery_recipients_are_refused_whatever_the_settings_say
         .filter(|entry| **entry == action("log.append", "denied"))
         .count();
     assert_eq!(denied, 3);
+}
+
+/// A plan record of `plan` that lapsed `days_ago` days before `NOW`.
+fn lapsed(plan: &str, days_ago: u64) -> PlanRecord {
+    let at = NOW - days_ago * DAY;
+    PlanRecord::active(plan, at - DAY).with_status(Status::Lapsed, at)
+}
+
+impl Founded {
+    fn plan(&self, record: &PlanRecord) {
+        assert!(self.object.db.put_plan_record(self.org, record).unwrap());
+    }
+
+    fn store(&self, founder: &Person) -> Reply {
+        let entry = self.entry(
+            founder,
+            self.device,
+            Body::StoreCreate {
+                store: Id::random(),
+            },
+        );
+        self.append(founder, entry)
+    }
+
+    fn add_member(&self, founder: &Person, user: Id) -> Reply {
+        let entry = self.entry(
+            founder,
+            self.device,
+            Body::MemberRole {
+                user,
+                role: RoleChange::Member,
+            },
+        );
+        self.append(founder, entry)
+    }
+}
+
+#[test]
+fn a_lapsed_organization_reads_and_protects_but_does_not_grow() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let newcomer = Person::new();
+    let founded = Founded::new(&founder);
+    let device = Id::random();
+    founded.admit(&founder, &joiner, device, RoleChange::Member);
+    founded.plan(&lapsed("team", 1));
+
+    assert_eq!(founded.get(&founder, "log").status, 200);
+    assert_eq!(founded.get(&joiner, "users").status, 200);
+    assert_eq!(founded.get(&founder, "enrollments").status, 200);
+    let refused = founded.enroll(&newcomer, Id::random());
+    assert_eq!(
+        (refused.status, refused.code),
+        (402, Some(ErrorCode::PlanLapsed))
+    );
+    assert_eq!(founded.store(&founder).code, Some(ErrorCode::PlanLapsed));
+    assert_eq!(
+        founded.add_member(&founder, newcomer.user).code,
+        Some(ErrorCode::PlanLapsed)
+    );
+
+    let revoke = founded.entry(&founder, founded.device, Body::DeviceRevoke { device });
+    assert_eq!(founded.append(&founder, revoke).status, 200);
+    let remove = founded.entry(
+        &founder,
+        founded.device,
+        Body::MemberRole {
+            user: joiner.user,
+            role: RoleChange::None,
+        },
+    );
+    assert_eq!(founded.append(&founder, remove).status, 200);
+}
+
+#[test]
+fn a_disabled_organization_keeps_only_the_reads_of_its_export() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let founded = Founded::new(&founder);
+    let device = Id::random();
+    founded.admit(&founder, &joiner, device, RoleChange::Member);
+    founded.plan(&lapsed("team", 7));
+
+    assert_eq!(founded.get(&founder, "log").status, 200);
+    for path in ["users", "enrollments", "log/proposals"] {
+        let refused = founded.get(&founder, path);
+        assert_eq!(
+            (refused.status, refused.code),
+            (402, Some(ErrorCode::PlanDisabled)),
+            "{path}"
+        );
+    }
+    let revoke = founded.entry(&founder, founded.device, Body::DeviceRevoke { device });
+    assert_eq!(
+        founded.append(&founder, revoke).code,
+        Some(ErrorCode::PlanDisabled)
+    );
+    assert_eq!(
+        founded.enroll(&Person::new(), Id::random()).code,
+        Some(ErrorCode::PlanDisabled)
+    );
+
+    // A record that lapsed six days ago leaves the organization read-only.
+    founded.plan(&lapsed("team", 6).with_status(Status::Lapsed, NOW));
+    assert_eq!(founded.get(&founder, "users").status, 200);
+}
+
+#[test]
+fn an_active_or_past_due_organization_is_held_to_its_plan_limits() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let mut founded = Founded::new(&founder);
+    founded.object.catalog = Catalog::parse(Some(
+        r#"{"team": {"seats": 2, "devices_per_person": 1, "stores": 1}}"#,
+    ))
+    .unwrap();
+    founded.plan(&PlanRecord::active("team", NOW - DAY));
+
+    let device = Id::random();
+    founded.admit(&founder, &joiner, device, RoleChange::Member);
+    let refused = founded.add_member(&founder, Id::random());
+    assert_eq!(
+        (refused.status, refused.code),
+        (402, Some(ErrorCode::PlanLimit))
+    );
+    let second_device = founded.entry(
+        &founder,
+        founded.device,
+        Body::DeviceAdd {
+            device: record(Id::random(), joiner.user, &joiner.key),
+        },
+    );
+    assert_eq!(
+        founded.append(&founder, second_device).code,
+        Some(ErrorCode::PlanLimit)
+    );
+    assert_eq!(founded.store(&founder).status, 200);
+    assert_eq!(founded.store(&founder).code, Some(ErrorCode::PlanLimit));
+
+    founded.plan(&PlanRecord::active("team", NOW - DAY).with_status(Status::PastDue, NOW));
+    assert_eq!(founded.get(&joiner, "users").status, 200);
+    assert_eq!(founded.store(&founder).code, Some(ErrorCode::PlanLimit));
+    assert_eq!(
+        founded.add_member(&founder, Id::random()).code,
+        Some(ErrorCode::PlanLimit)
+    );
+
+    // Bought seats replace the catalog's.
+    let mut bought = PlanRecord::active("team", NOW);
+    bought.seats = Some(3);
+    founded.plan(&bought);
+    assert_eq!(founded.add_member(&founder, Id::random()).status, 200);
+}
+
+#[test]
+fn a_plan_the_catalog_does_not_name_lets_nothing_grow() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    assert_eq!(founded.add_member(&founder, Id::random()).status, 200);
+    founded.plan(&PlanRecord::active("unknown", NOW));
+    assert_eq!(founded.get(&founder, "log").status, 200);
+    assert_eq!(
+        founded.add_member(&founder, Id::random()).code,
+        Some(ErrorCode::PlanLimit)
+    );
+    assert_eq!(founded.store(&founder).code, Some(ErrorCode::PlanLimit));
 }

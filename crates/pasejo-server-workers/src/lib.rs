@@ -29,6 +29,7 @@ pub mod maintenance;
 mod memory;
 pub mod operator;
 pub mod organization;
+pub mod plans;
 pub mod routing;
 pub mod schema;
 pub mod serving;
