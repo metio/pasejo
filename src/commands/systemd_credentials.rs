@@ -2,14 +2,10 @@
 // SPDX-License-Identifier: 0BSD
 
 use crate::models::cli::SystemdCredentialCommands;
-use crate::models::configuration::Configuration;
 
-pub fn dispatch(
-    command: &SystemdCredentialCommands,
-    configuration: &Configuration,
-) -> anyhow::Result<()> {
+pub fn dispatch(command: &SystemdCredentialCommands) -> anyhow::Result<()> {
     match command {
-        SystemdCredentialCommands::Serve => serve(configuration),
+        SystemdCredentialCommands::Serve => serve(),
     }
 }
 
@@ -19,7 +15,7 @@ pub fn dispatch(
 /// its credential; a connection shared with either receives the refusal
 /// before anything is logged, so the unit fails to start.
 #[cfg(target_os = "linux")]
-fn serve(configuration: &Configuration) -> anyhow::Result<()> {
+fn serve() -> anyhow::Result<()> {
     use std::io;
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -27,6 +23,7 @@ fn serve(configuration: &Configuration) -> anyhow::Result<()> {
     use anyhow::Context;
 
     use crate::cli::i18n;
+    use crate::models::configuration::Configuration;
     use crate::systemd_credentials::peer::Kernel;
     use crate::systemd_credentials::serve::{answer, refuse};
 
@@ -42,6 +39,15 @@ fn serve(configuration: &Configuration) -> anyhow::Result<()> {
         let _ = refuse(&stream);
         anyhow::bail!(i18n::error_systemd_credential_output_is_connection());
     }
+    // A configuration that cannot be read, parsed or migrated still refuses
+    // the request; exiting first would leave systemd with an empty credential.
+    let configuration = match Configuration::cached() {
+        Ok(configuration) => configuration,
+        Err(error) => {
+            let _ = refuse(&stream);
+            return Err(error);
+        }
+    };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
     answer(&stream, configuration, &Kernel, uid)
@@ -68,6 +74,6 @@ fn same_file(stream: &std::os::unix::net::UnixStream, fd: std::os::fd::BorrowedF
 }
 
 #[cfg(not(target_os = "linux"))]
-fn serve(_configuration: &Configuration) -> anyhow::Result<()> {
+fn serve() -> anyhow::Result<()> {
     anyhow::bail!(crate::cli::i18n::error_systemd_credential_unsupported_os())
 }
