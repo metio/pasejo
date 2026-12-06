@@ -464,8 +464,14 @@ pub fn wrapping_for(
     device: Id,
     full: bool,
 ) -> Result<WrappingUpload> {
-    if state.is_recovery(device) {
-        let recipient = state.recovery.as_deref().unwrap_or_default();
+    let recipient = if state.is_recovery(device) {
+        state.recovery.as_deref()
+    } else {
+        state
+            .keyholder(store, device)
+            .map(|keyholder| keyholder.recipient.as_str())
+    };
+    if let Some(recipient) = recipient {
         let parsed = crate::recipient::parse(recipient)?;
         let ciphertext = wrap_age(store, epoch, keys, parsed.as_ref())?;
         refuse_classic(state, &ciphertext)?;
@@ -1431,6 +1437,32 @@ mod tests {
         .unwrap();
         assert!(opened.data().is_err());
         assert!(wrapping_for(state, fixture.store, 0, keys, Id::random(), true).is_err());
+    }
+
+    #[test]
+    fn keyholders_receive_full_wrappings_to_their_recipient() {
+        let mut fixture = Fixture::new(1);
+        let holder = age::x25519::Identity::generate();
+        let recipient = holder.to_public().to_string();
+        fixture.append(Body::KeyholderAdd {
+            store: fixture.store,
+            recipient: recipient.clone(),
+            label: "safe".into(),
+        });
+        let state = fixture.log.state();
+        let keys = &fixture.epochs[0];
+        let id = pasejo_protocol::device::keyholder_id(fixture.store, &recipient);
+        let wrapping = wrapping_for(state, fixture.store, 0, keys, id, false).unwrap();
+        assert!(wrapping.full);
+        let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(holder)];
+        let opened = pasejo_protocol::wrapping::unwrap_age(
+            fixture.store,
+            0,
+            &wrapping.ciphertext.0,
+            &identities,
+        )
+        .unwrap();
+        assert_eq!(&opened, keys);
     }
 
     #[test]

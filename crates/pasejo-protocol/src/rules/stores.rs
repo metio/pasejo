@@ -248,6 +248,38 @@ pub fn check_commit(
     }
     let payload = log.check_index(&commit.index)?;
     require_fresh(payload.time, now)?;
+    check_placed(log, store, head, commit, payload)
+}
+
+/// Checks a commit against the log and the head of a store that a
+/// serializing caller holds, such as a client of a file store whose git
+/// remote refuses a push that is not a fast-forward.
+///
+/// Unlike [`check_commit`] there is no session and no clock: the index is
+/// attributed to its signing device by [`OrgLog::check_index`], which checks
+/// that device's grant at the index's own time and log head, and the time
+/// is not compared with the checker's clock, because a commit authored
+/// offline reaches others later. A [`Refusal::conflict`] tells the caller to
+/// rebase the commit onto the head it reports.
+pub fn check_serialized_commit(
+    log: &OrgLog,
+    store: Id,
+    head: &StoreHead,
+    commit: &Commit,
+) -> RuleResult<IndexPayload> {
+    let payload = log.check_index(&commit.index)?;
+    check_placed(log, store, head, commit, payload)
+}
+
+/// The rules both commit checks share once the index is attributed: store,
+/// epoch, position after `head`, uploaded objects and the lookup object.
+fn check_placed(
+    log: &OrgLog,
+    store: Id,
+    head: &StoreHead,
+    commit: &Commit,
+    payload: IndexPayload,
+) -> RuleResult<IndexPayload> {
     if payload.store != store {
         return Err(Refusal::bad_request("the index names another store"));
     }
@@ -818,6 +850,62 @@ mod tests {
             org.check(&commit, &EMPTY).unwrap_err().code,
             ErrorCode::BadRequest
         );
+    }
+
+    #[test]
+    fn a_serialized_commit_takes_no_clock_and_conflicts_when_the_head_moved() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let mut payload = org.payload(1, &objects);
+        payload.time = TIME + 30 * 24 * HOUR;
+        let commit = org.commit(&payload, objects);
+        assert_eq!(
+            check_serialized_commit(&org.log, org.store, &EMPTY, &commit).unwrap(),
+            payload
+        );
+        let moved = StoreHead {
+            version: 1,
+            index_hash: Some(Hash([3; 32])),
+        };
+        let error = check_serialized_commit(&org.log, org.store, &moved, &commit).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.current_version, Some(1));
+        let elsewhere = check_serialized_commit(&org.log, Id::random(), &EMPTY, &commit);
+        assert_eq!(elsewhere.unwrap_err().code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_serialized_commit_needs_a_writer_at_the_index_time() {
+        let mut org = Org::new(Settings::default());
+        let reader = org.add_member(TIME);
+        org.grant(TIME, reader, StoreRoleChange::Reader, None);
+        let reader_key = CompositeKey::generate();
+        let reader_device = Id::random();
+        org.append(
+            TIME,
+            Body::DeviceAdd {
+                device: DeviceRecord {
+                    id: reader_device,
+                    user: reader,
+                    kind: DeviceKind::Age,
+                    recipient: "age1reader".into(),
+                    signing_key: reader_key.public_key(),
+                    label: "reader".into(),
+                    protection: None,
+                    attestation: None,
+                },
+            },
+        );
+        let objects = vec![object(1)];
+        let payload = org.payload(1, &objects);
+        let commit = Commit {
+            index: Envelope::seal(Context::Index, &payload, reader_device, &reader_key).unwrap(),
+            lookup: None,
+            objects,
+        };
+        let error = check_serialized_commit(&org.log, org.store, &EMPTY, &commit).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(error.message.contains("may not write"), "{}", error.message);
     }
 
     #[test]

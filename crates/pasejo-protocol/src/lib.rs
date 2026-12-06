@@ -15,6 +15,7 @@ pub mod crypto;
 pub mod device;
 pub mod encoding;
 pub mod envelope;
+pub mod filestore;
 pub mod log;
 pub mod padding;
 pub mod passkey;

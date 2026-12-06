@@ -267,11 +267,11 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
 }
 
 /// Whether an entry protects what the organization holds: it revokes a
-/// device, removes a member, takes access to a store or a team away, or
-/// rotates a store's keys.
+/// device, removes a member or a keyholder, takes access to a store or a
+/// team away, or rotates a store's keys.
 const fn protects(body: &Body) -> bool {
     match body {
-        Body::DeviceRevoke { .. } | Body::StoreEpoch { .. } => true,
+        Body::DeviceRevoke { .. } | Body::StoreEpoch { .. } | Body::KeyholderRemove { .. } => true,
         Body::MemberRole { role, .. } => role.role().is_none(),
         Body::StoreGrant { role, .. } => matches!(role, StoreRoleChange::None),
         Body::TeamMember { member, .. } => !*member,
