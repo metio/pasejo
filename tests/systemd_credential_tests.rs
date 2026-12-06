@@ -10,8 +10,9 @@
 #![cfg(target_os = "linux")]
 
 use std::fmt::Write;
+use std::io::Read;
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -145,4 +146,39 @@ fn a_unit_whose_secret_is_empty_fails_to_start() {
     let stderr = String::from_utf8_lossy(&pasejo.stderr);
     assert!(stderr.contains("is empty"), "{stderr}");
     assert_eq!(service.status.code(), Some(243), "{service:?}");
+}
+
+/// A configuration that does not load still refuses on the connection: the
+/// process would otherwise exit without answering and systemd would start
+/// the unit with an empty credential. Needs no service manager, only a
+/// connected socket as standard input.
+#[test]
+fn a_configuration_that_does_not_load_still_refuses() {
+    let scaffold = scaffold("any.service");
+    let mut config = std::fs::read_to_string(&scaffold.config).unwrap();
+    config.push_str("unknown_field = true\n");
+    std::fs::write(&scaffold.config, config).unwrap();
+
+    let (server, mut client) = UnixStream::pair().unwrap();
+    let reader = thread::spawn(move || {
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        received
+    });
+    let output = Command::new(cargo_bin("pasejo"))
+        .args(["systemd-credential", "serve"])
+        .env("PASEJO_CONFIG", &scaffold.config)
+        .env_remove("LANGUAGE")
+        .env("LANG", "en")
+        .env("LC_ALL", "en")
+        .stdin(Stdio::from(OwnedFd::from(server)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let received = reader.join().unwrap();
+
+    assert!(!output.status.success());
+    assert!(received.len() > 1024 * 1024, "{} bytes", received.len());
+    assert!(received.iter().all(|byte| *byte == b'!'));
 }

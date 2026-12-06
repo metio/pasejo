@@ -56,6 +56,11 @@ fn main() -> Result<()> {
         .format_source_path(false)
         .format_target(false)
         .init();
+    // The credential server loads its configuration itself: a failure must
+    // reach the connection as a refusal, before the process exits.
+    if let Commands::SystemdCredential { command } = &cli.command {
+        return commands::systemd_credentials::dispatch(command);
+    }
     let configuration = Configuration::cached()?;
 
     match &cli.command {
@@ -92,8 +97,6 @@ fn main() -> Result<()> {
         }
         Commands::Server { command } => commands::server::dispatch(command, configuration),
         Commands::Store { command } => stores::dispatch(command, configuration, cli.offline),
-        Commands::SystemdCredential { command } => {
-            commands::systemd_credentials::dispatch(command, configuration)
-        }
+        Commands::SystemdCredential { .. } => unreachable!("dispatched before loading"),
     }
 }
