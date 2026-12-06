@@ -25,12 +25,16 @@ fn keys() -> ServerKeys {
     ServerKeys::parse(&b64(&[9; 32])).unwrap()
 }
 
+/// A post-quantum age recipient, as every device of a hosted organization
+/// needs.
+const PQ_RECIPIENT: &str = "age1pq1test";
+
 fn record(id: Id, user: Id, key: &CompositeKey) -> DeviceRecord {
     DeviceRecord {
         id,
         user,
         kind: DeviceKind::Age,
-        recipient: "age1test".into(),
+        recipient: PQ_RECIPIENT.into(),
         signing_key: key.public_key(),
         label: "laptop".into(),
         protection: None,

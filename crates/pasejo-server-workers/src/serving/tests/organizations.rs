@@ -169,13 +169,17 @@ impl Founded {
     }
 
     fn enroll(&self, person: &Person, device: Id) -> Reply {
+        self.enroll_to(person, device, PQ_RECIPIENT)
+    }
+
+    fn enroll_to(&self, person: &Person, device: Id, recipient: &str) -> Reply {
         self.post(
             person,
             "enrollments",
             &EnrollmentRequest {
                 id: device,
                 kind: DeviceKind::Age,
-                recipient: "age1test".into(),
+                recipient: recipient.into(),
                 label: "phone".into(),
                 protection: None,
                 attestation: None,
@@ -698,4 +702,93 @@ fn a_call_failing_again_and_again_is_reported_every_ten_attempts_and_kept() {
         })
     );
     assert_eq!(founded.object.db.effects_waiting().unwrap(), 1);
+}
+
+/// An age recipient whose wrappings a classic X25519 key opens.
+const CLASSIC_RECIPIENT: &str = "age1classic";
+
+#[test]
+fn a_classic_founder_device_is_refused_whatever_the_settings_say() {
+    let founder = Person::new();
+    let object = Object::new(OrganizationDatabase::open(Memory::new()).unwrap());
+    let org = Id::random();
+    let mut device = record(Id::random(), founder.user, &founder.key);
+    device.recipient = CLASSIC_RECIPIENT.into();
+    let genesis = genesis(org, "Acme", device, Settings::default(), NOW, &founder.key).unwrap();
+    let reply = object.serve_body(
+        "POST",
+        FOUND_PATH,
+        None,
+        &create(&genesis),
+        &founder.forwarded("POST", "/v1/orgs"),
+    );
+    assert_eq!(reply.code, Some(ErrorCode::Rejected));
+    assert!(ready(object.db.log_last_seq(org)).unwrap().is_none());
+    assert_eq!(object.db.effects_waiting().unwrap(), 0);
+}
+
+#[test]
+fn classic_devices_and_recovery_recipients_are_refused_whatever_the_settings_say() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let founded = Founded::new(&founder);
+    assert!(!founded.log().state().settings.pq_wrappings);
+    let rejected = Some(ErrorCode::Rejected);
+
+    assert_eq!(
+        founded
+            .enroll_to(&joiner, Id::random(), CLASSIC_RECIPIENT)
+            .code,
+        rejected
+    );
+
+    let mut classic = record(Id::random(), founder.user, &joiner.key);
+    classic.recipient = CLASSIC_RECIPIENT.into();
+    let entry = founded.entry(
+        &founder,
+        founded.device,
+        Body::DeviceAdd { device: classic },
+    );
+    assert_eq!(founded.append(&founder, entry).code, rejected);
+    let entry = founded.entry(
+        &founder,
+        founded.device,
+        Body::DeviceAdd {
+            device: record(Id::random(), founder.user, &joiner.key),
+        },
+    );
+    assert_eq!(founded.append(&founder, entry).status, 200);
+
+    let keys = |recipient: &str| Body::DeviceKeys {
+        device: founded.device,
+        recipient: recipient.into(),
+        attestation: None,
+    };
+    let entry = founded.entry(&founder, founded.device, keys(CLASSIC_RECIPIENT));
+    assert_eq!(founded.append(&founder, entry).code, rejected);
+    let entry = founded.entry(&founder, founded.device, keys("age1pq1rotated"));
+    assert_eq!(founded.append(&founder, entry).status, 200);
+
+    let recovery = |recipient: &str| Body::RecoverySet {
+        recipient: Some(recipient.into()),
+    };
+    let entry = founded.entry(&founder, founded.device, recovery(CLASSIC_RECIPIENT));
+    assert_eq!(founded.append(&founder, entry).code, rejected);
+    let entry = founded.entry(&founder, founded.device, recovery("age1pq1recovery"));
+    assert_eq!(founded.append(&founder, entry).status, 200);
+
+    let state = founded.log().state().clone();
+    assert!(
+        state
+            .devices
+            .values()
+            .all(|device| device.record.post_quantum())
+    );
+    assert_eq!(state.recovery.as_deref(), Some("age1pq1recovery"));
+    let denied = founded
+        .actions()
+        .iter()
+        .filter(|entry| **entry == action("log.append", "denied"))
+        .count();
+    assert_eq!(denied, 3);
 }

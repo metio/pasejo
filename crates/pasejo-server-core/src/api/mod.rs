@@ -89,6 +89,18 @@ pub trait Backend {
 
     fn now(&self) -> Millis;
 
+    /// Whether every organization of this backend takes post-quantum
+    /// recipients only, whatever its own `pq_wrappings` setting says: its
+    /// handlers then refuse an entry or enrollment that brings in a device
+    /// or recovery recipient whose wrappings a classic key opens (see
+    /// [`crate::admission::admit_post_quantum`]), and its wrapping uploads
+    /// pass [`crate::stores::check_post_quantum`] as required. The
+    /// self-hosted server leaves this to its `require_pq_wrappings` setting
+    /// at wrapping uploads and to each organization's log.
+    fn post_quantum_only(&self) -> bool {
+        false
+    }
+
     /// The roots and revocations device attestations are checked against.
     fn anchors(&self) -> &Anchors;
 
