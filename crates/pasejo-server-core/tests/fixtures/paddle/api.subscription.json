@@ -1,0 +1,169 @@
+{
+  "source": "https://developer.paddle.com/api-reference/subscriptions/get-subscription",
+  "retrieved": "2026-12-06",
+  "note": "The answer of GET /subscriptions/{subscription_id}: the subscription entity under data, with meta.request_id, as that page documents the response. The entity is the one of subscription.updated.json, so the two read alike; it is a documentation sample, not a recorded answer.",
+  "answer": {
+    "data": {
+      "id": "sub_01hv8x29kz0t586xy6zn1a62ny",
+      "status": "active",
+      "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
+      "address_id": "add_01hv8gq3318ktkfengj2r75gfx",
+      "business_id": null,
+      "currency_code": "USD",
+      "created_at": "2024-04-12T10:38:00.761Z",
+      "updated_at": "2024-04-12T10:49:38.771Z",
+      "started_at": "2024-04-12T10:37:59.556997Z",
+      "first_billed_at": "2024-04-12T10:37:59.556997Z",
+      "next_billed_at": "2024-05-12T10:37:59.556997Z",
+      "paused_at": null,
+      "canceled_at": null,
+      "discount": null,
+      "collection_mode": "automatic",
+      "billing_details": null,
+      "current_billing_period": {
+        "ends_at": "2024-05-12T10:37:59.556997Z",
+        "starts_at": "2024-04-12T10:37:59.556997Z"
+      },
+      "billing_cycle": {
+        "interval": "month",
+        "frequency": 1
+      },
+      "scheduled_change": null,
+      "custom_data": null,
+      "import_meta": null,
+      "consent_requirements": [
+        {
+          "id": "subconreq_01hv8z8vpk6z4r6ea5f6g2q8yz",
+          "requirement": "introductory_discount_ending",
+          "status": "pending",
+          "created_at": "2024-04-12T10:38:00.761Z",
+          "consent_period": {
+            "starts_at": "2024-05-05T10:37:59.556997Z",
+            "ends_at": "2024-05-12T10:37:59.556997Z"
+          },
+          "granted_at": null,
+          "voided_at": null
+        }
+      ],
+      "items": [
+        {
+          "status": "active",
+          "quantity": 20,
+          "recurring": true,
+          "created_at": "2024-04-12T10:38:00.761Z",
+          "updated_at": "2024-04-12T10:49:38.76Z",
+          "next_billed_at": "2024-05-12T10:37:59.556997Z",
+          "previously_billed_at": "2024-04-12T10:37:59.556997Z",
+          "trial_dates": null,
+          "price": {
+            "id": "pri_01gsz8x8sawmvhz1pv30nge1ke",
+            "product_id": "pro_01gsz4t5hdjse780zja8vvr7jg",
+            "type": "standard",
+            "status": "active",
+            "billing_cycle": {
+              "interval": "month",
+              "frequency": 1
+            },
+            "unit_price": {
+              "amount": "3000",
+              "currency_code": "USD"
+            },
+            "quantity": {
+              "maximum": 999,
+              "minimum": 1
+            },
+            "tax_mode": "account_setting",
+            "trial_period": null,
+            "custom_data": null,
+            "import_meta": null
+          },
+          "product": {
+            "id": "pro_01gsz4t5hdjse780zja8vvr7jg",
+            "type": "standard",
+            "status": "active",
+            "tax_category": "standard"
+          }
+        },
+        {
+          "status": "active",
+          "quantity": 1,
+          "recurring": true,
+          "created_at": "2024-04-12T10:38:00.761Z",
+          "updated_at": "2024-04-12T10:38:00.761Z",
+          "next_billed_at": "2024-05-12T10:37:59.556997Z",
+          "previously_billed_at": "2024-04-12T10:37:59.556997Z",
+          "trial_dates": null,
+          "price": {
+            "id": "pri_01h1vjfevh5etwq3rb416a23h2",
+            "product_id": "pro_01h1vjes1y163xfj1rh1tkfb65",
+            "type": "standard",
+            "status": "active",
+            "billing_cycle": {
+              "interval": "month",
+              "frequency": 1
+            },
+            "unit_price": {
+              "amount": "10000",
+              "currency_code": "USD"
+            },
+            "quantity": {
+              "maximum": 100,
+              "minimum": 1
+            },
+            "tax_mode": "account_setting",
+            "trial_period": null,
+            "custom_data": null,
+            "import_meta": null
+          },
+          "product": {
+            "id": "pro_01h1vjes1y163xfj1rh1tkfb65",
+            "type": "standard",
+            "status": "active",
+            "tax_category": "standard"
+          }
+        },
+        {
+          "status": "active",
+          "quantity": 1,
+          "recurring": true,
+          "created_at": "2024-04-12T10:49:38.765Z",
+          "updated_at": "2024-04-12T10:49:38.765Z",
+          "next_billed_at": "2024-05-12T10:37:59.556997Z",
+          "previously_billed_at": "2024-04-12T10:49:38.765Z",
+          "trial_dates": null,
+          "price": {
+            "id": "pri_01gsz95g2zrkagg294kpstx54r",
+            "product_id": "pro_01gsz92krfzy3hcx5h5rtgnfwz",
+            "type": "standard",
+            "status": "active",
+            "billing_cycle": {
+              "interval": "month",
+              "frequency": 1
+            },
+            "unit_price": {
+              "amount": "25000",
+              "currency_code": "USD"
+            },
+            "quantity": {
+              "maximum": 1,
+              "minimum": 1
+            },
+            "tax_mode": "account_setting",
+            "trial_period": null,
+            "custom_data": null,
+            "import_meta": null
+          },
+          "product": {
+            "id": "pro_01gsz92krfzy3hcx5h5rtgnfwz",
+            "type": "standard",
+            "status": "active",
+            "tax_category": "standard"
+          }
+        }
+      ]
+    },
+    "meta": {
+      "request_id": "7b1e3f0c-5a2d-4c8e-9f61-2d4b8a7c9e10"
+    }
+  }
+}

@@ -10,12 +10,17 @@
 //! stored the genesis. A failed directory write therefore leaves a fact
 //! missing from the listing, never a fact the organization does not hold.
 //! The operator's founding grants and the accounts' requests for one live
-//! here too, since they belong to no organization. The schema is the files in
+//! here too, since they belong to no organization, and so do the
+//! subscriptions bought from payment providers with the plan records they
+//! give organizations. The schema is the files in
 //! `migrations/`, applied in order with `wrangler d1 migrations apply`.
 
 use pasejo_protocol::api::OrgSummary;
 use pasejo_protocol::{Id, Millis};
+use pasejo_server_core::billing::{EventStamp, Subscription};
 use pasejo_server_core::founding::{Decision, FoundingRequest};
+use pasejo_server_core::plans::PlanRecord;
+use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{
     Directory, FoundingGrant, FoundingRequestStorage, StorageResult,
 };
@@ -261,6 +266,151 @@ impl<C: AsyncConnection> FoundingRequestStorage for DirectoryDatabase<C> {
     }
 }
 
+impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
+    async fn subscription(&self, provider: &str, id: &str) -> StorageResult<Option<Subscription>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT record FROM subscriptions WHERE provider = $1 AND id = $2",
+            params![provider, id],
+        )
+        .await?
+        .first()
+        .map(subscription)
+        .transpose()?)
+    }
+
+    async fn subscriptions_of(&self, account: Id) -> StorageResult<Vec<Subscription>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT record FROM subscriptions WHERE account = $1 ORDER BY occurred_at, event",
+            params![account],
+        )
+        .await?
+        .iter()
+        .map(subscription)
+        .collect::<anyhow::Result<_>>()?)
+    }
+
+    /// D1 runs one statement at a time, so the plan record is written after
+    /// the subscription: should that write fail, the subscription is newer
+    /// than its organization's record, which the daily reconciliation
+    /// ([`crate::billing::reconcile_due`]) writes again.
+    async fn put_subscription(
+        &self,
+        subscription: &Subscription,
+        replaces: Option<&EventStamp>,
+        plan: Option<&PlanRecord>,
+    ) -> StorageResult<bool> {
+        let record = serde_json::to_string(subscription).map_err(anyhow::Error::from)?;
+        let written = match replaces {
+            None => query_async(
+                &self.db,
+                "INSERT INTO subscriptions (provider, id, account, org, occurred_at, event, record) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (provider, id) DO NOTHING RETURNING id",
+                params![
+                    subscription.provider.as_str(),
+                    subscription.id.as_str(),
+                    subscription.account,
+                    subscription.org,
+                    subscription.stamp.occurred_at,
+                    subscription.stamp.event.as_str(),
+                    record
+                ],
+            )
+            .await?,
+            Some(stamp) => query_async(
+                &self.db,
+                "UPDATE subscriptions SET account = $3, org = $4, occurred_at = $5, event = $6, record = $7 \
+                 WHERE provider = $1 AND id = $2 AND occurred_at = $8 AND event = $9 RETURNING id",
+                params![
+                    subscription.provider.as_str(),
+                    subscription.id.as_str(),
+                    subscription.account,
+                    subscription.org,
+                    subscription.stamp.occurred_at,
+                    subscription.stamp.event.as_str(),
+                    record,
+                    stamp.occurred_at,
+                    stamp.event.as_str()
+                ],
+            )
+            .await?,
+        };
+        if written.is_empty() {
+            return Ok(false);
+        }
+        if let (Some(org), Some(plan)) = (subscription.org, plan) {
+            self.put_org_plan(org, plan).await?;
+        }
+        Ok(true)
+    }
+}
+
+impl<C: AsyncConnection> DirectoryDatabase<C> {
+    /// The plan record `org`'s subscription gives it.
+    pub async fn org_plan(&self, org: Id) -> StorageResult<Option<PlanRecord>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT record FROM org_plans WHERE org = $1",
+            params![org],
+        )
+        .await?
+        .first()
+        .map(|row| -> anyhow::Result<PlanRecord> {
+            Ok(serde_json::from_str(&row.text("record")?)?)
+        })
+        .transpose()?)
+    }
+
+    /// Stores `record` as `org`'s plan record unless the stored one was
+    /// updated later.
+    pub async fn put_org_plan(&self, org: Id, record: &PlanRecord) -> StorageResult<()> {
+        let text = serde_json::to_string(record).map_err(anyhow::Error::from)?;
+        query_async(
+            &self.db,
+            "INSERT INTO org_plans (org, record, updated) VALUES ($1, $2, $3) \
+             ON CONFLICT (org) DO UPDATE SET record = excluded.record, updated = excluded.updated \
+             WHERE excluded.updated >= org_plans.updated",
+            params![org, text, record.updated],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Up to `limit` subscriptions the reconciliation last checked before
+    /// `before`, least recently checked first.
+    pub async fn subscriptions_due(
+        &self,
+        before: Millis,
+        limit: u64,
+    ) -> StorageResult<Vec<Subscription>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT record FROM subscriptions WHERE checked < $1 ORDER BY checked, provider, id LIMIT $2",
+            params![before, limit],
+        )
+        .await?
+        .iter()
+        .map(subscription)
+        .collect::<anyhow::Result<_>>()?)
+    }
+
+    /// Records that the reconciliation checked a subscription at `now`.
+    pub async fn mark_checked(&self, provider: &str, id: &str, now: Millis) -> StorageResult<()> {
+        query_async(
+            &self.db,
+            "UPDATE subscriptions SET checked = $3 WHERE provider = $1 AND id = $2",
+            params![provider, id, now],
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn subscription(row: &Row) -> anyhow::Result<Subscription> {
+    Ok(serde_json::from_str(&row.text("record")?)?)
+}
+
 fn founding_request(row: &Row) -> anyhow::Result<FoundingRequest> {
     let decision = match (
         row.optional_text("decision")?,
@@ -293,6 +443,7 @@ pub(crate) mod tests {
         include_str!("../migrations/0002_founding_grants.sql"),
         include_str!("../migrations/0003_drop_enrolling.sql"),
         include_str!("../migrations/0004_founding_requests.sql"),
+        include_str!("../migrations/0005_billing.sql"),
     ];
 
     pub(crate) fn open() -> DirectoryDatabase<Memory> {

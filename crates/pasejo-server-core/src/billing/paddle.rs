@@ -24,6 +24,13 @@
 //! (<https://developer.paddle.com/build/transactions/custom-data>, read
 //! 2026-12-02); a checkout names the buying account there under
 //! [`ACCOUNT_KEY`].
+//!
+//! Paddle's API answers `GET /subscriptions/{subscription_id}` with the
+//! same entity under `data`, authenticated by `Authorization: Bearer
+//! <API key>`
+//! (<https://developer.paddle.com/api-reference/subscriptions/get-subscription>,
+//! <https://developer.paddle.com/api-reference/about/authentication>, read
+//! 2026-12-06); [`Paddle::entity`] reads it for the daily reconciliation.
 
 use std::collections::BTreeMap;
 
@@ -198,6 +205,11 @@ struct Envelope {
 }
 
 #[derive(Deserialize)]
+struct Answer {
+    data: serde_json::Value,
+}
+
+#[derive(Deserialize)]
 struct SubscriptionData {
     id: String,
     status: String,
@@ -261,25 +273,66 @@ impl Paddle {
                 kind: envelope.event_type,
             });
         }
-        let data: SubscriptionData = serde_json::from_value(envelope.data).map_err(|error| {
-            ApiError::bad_request(format!("not a Paddle subscription: {error}"))
-        })?;
+        let data = subscription_data(envelope.data)?;
+        self.event(
+            data,
+            EventStamp {
+                occurred_at,
+                event: envelope.event_id,
+            },
+        )
+        .map(Notification::Subscription)
+    }
+
+    /// Reads the subscription entity of Paddle's answer to
+    /// `GET /subscriptions/{subscription_id}`, stamped with the entity's
+    /// `updated_at` and an event identifier derived from it.
+    ///
+    /// The stamp orders the answer among the notifications: one Paddle
+    /// sent for a later change is newer and wins, and a repeated answer is
+    /// a repeat. The derived identifier sorts before Paddle's `evt_`
+    /// identifiers, so a notification that occurred at the same instant
+    /// keeps its state.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `bad_request` for an answer that is not a subscription,
+    /// lacks a field read here, or names an unknown status.
+    pub fn entity(&self, body: &[u8]) -> ApiResult<SubscriptionEvent> {
+        let answer: Answer = serde_json::from_slice(body)
+            .map_err(|error| ApiError::bad_request(format!("not a Paddle answer: {error}")))?;
+        let updated_at = answer
+            .data
+            .get("updated_at")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| ApiError::bad_request("the subscription has no updated_at"))?
+            .to_owned();
+        let occurred_at = parse_rfc3339_micros(&updated_at)
+            .ok_or_else(|| ApiError::bad_request("updated_at is not an RFC 3339 time"))?;
+        let data = subscription_data(answer.data)?;
+        self.event(
+            data,
+            EventStamp {
+                occurred_at,
+                event: format!("api:{updated_at}"),
+            },
+        )
+    }
+
+    fn event(&self, data: SubscriptionData, stamp: EventStamp) -> ApiResult<SubscriptionEvent> {
         let status = SubscriptionStatus::parse(&data.status).ok_or_else(|| {
             ApiError::bad_request(format!("unknown subscription status {}", data.status))
         })?;
         let (plan, seats) = self.plan(&data.items);
-        Ok(Notification::Subscription(SubscriptionEvent {
-            stamp: EventStamp {
-                occurred_at,
-                event: envelope.event_id,
-            },
+        Ok(SubscriptionEvent {
+            stamp,
             subscription: data.id,
             customer: data.customer_id,
             account: account(data.custom_data.as_ref()),
             status,
             plan,
             seats,
-        }))
+        })
     }
 
     /// The plan and seats `items` stand for: the first item still billed
@@ -304,6 +357,11 @@ impl Paddle {
             })
             .unwrap_or_default()
     }
+}
+
+fn subscription_data(value: serde_json::Value) -> ApiResult<SubscriptionData> {
+    serde_json::from_value(value)
+        .map_err(|error| ApiError::bad_request(format!("not a Paddle subscription: {error}")))
 }
 
 /// The account the custom data names; anything else names none.
@@ -665,6 +723,35 @@ mod tests {
         ];
         for body in bodies {
             assert_eq!(paddle.parse(&body).unwrap_err().code, ErrorCode::BadRequest);
+        }
+    }
+
+    #[test]
+    fn an_answer_of_the_api_reads_as_the_subscription_stamped_by_its_update() {
+        let text = include_str!("../../tests/fixtures/paddle/api.subscription.json");
+        let recorded: serde_json::Value = serde_json::from_str(text).unwrap();
+        let answer = serde_json::to_vec(&recorded["answer"]).unwrap();
+        let event = paddle().entity(&answer).unwrap();
+        let notified = subscription(paddle().parse(&fixture("subscription.updated")).unwrap());
+        assert_eq!(event.stamp.event, "api:2024-04-12T10:49:38.771Z");
+        assert_eq!(event.stamp.occurred_at, 1_712_918_978_771_000);
+        assert!(event.stamp < notified.stamp);
+        assert_eq!(
+            SubscriptionEvent {
+                stamp: notified.stamp.clone(),
+                ..event
+            },
+            notified
+        );
+        for broken in [
+            br#"{"meta":{}}"#.to_vec(),
+            br#"{"data":{"id":"sub_1"}}"#.to_vec(),
+            br#"{"data":{"id":"sub_1","updated_at":"yesterday"}}"#.to_vec(),
+        ] {
+            assert_eq!(
+                paddle().entity(&broken).unwrap_err().code,
+                ErrorCode::BadRequest
+            );
         }
     }
 }

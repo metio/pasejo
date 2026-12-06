@@ -39,8 +39,9 @@ pub const GRANT: &[Version] = &[(
 /// It holds the membership log and proposals, enrollments and join
 /// requests, stores, objects, wrappings and chain links, the organization's
 /// audit chain and webhook, reviews and SCIM provisioning, the users who
-/// act in the organization as the account objects describe them, and the
-/// calls to account objects still to be delivered.
+/// act in the organization as the account objects describe them, the
+/// calls to account objects still to be delivered, and the plan record its
+/// subscription gives it.
 pub const ORGANIZATION: &[Version] = &[
     (
         1,
@@ -112,6 +113,13 @@ pub const ORGANIZATION: &[Version] = &[
         &[
             "ALTER TABLE enrollments DROP COLUMN ml_dsa_key",
             "ALTER TABLE checkpoints DROP COLUMN ml_dsa_signature",
+        ],
+    ),
+    // The plan record the directory pushes (`crate::billing`), as JSON.
+    (
+        12,
+        &[
+            "CREATE TABLE plan_records (org TEXT PRIMARY KEY, record TEXT NOT NULL, updated INTEGER NOT NULL)",
         ],
     ),
 ];

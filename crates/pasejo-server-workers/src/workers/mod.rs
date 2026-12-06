@@ -45,6 +45,7 @@
 
 mod abuse;
 mod analytics;
+mod billing;
 mod snapshots;
 mod sql;
 mod webhook;
@@ -352,6 +353,9 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Get, "/v1/me") => me(request, env).await,
         (Method::Post, "/v1/orgs") => create_org(request, env).await,
         (Method::Post, founding::REQUEST_PATH) => request_founding(request, env).await,
+        (Method::Post, path) if path.starts_with(crate::billing::PREFIX) => {
+            billing::notify(request, env).await
+        }
         (Method::Get, "/auth/verify") => verify(request, env).await,
         (Method::Post, "/auth/verify/approve") => approve(request, env).await,
         (Method::Post, "/auth/passkey/sign-in/options") => sign_in_options(request, env).await,
@@ -1119,7 +1123,7 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     }
     let authenticated: Authenticated = answer.json().await?;
     let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
-    match may_found(&directory, account).await {
+    match may_found(&directory, account, admission(env)).await {
         Ok(OrgCreation::Allowed) => {}
         Ok(OrgCreation::Forbidden) => {
             let error = ApiError::forbidden("you may not create organizations");
@@ -1151,6 +1155,16 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
         console_error!("cannot list organization {}: {error:#}", summary.id);
         return respond(Reply::error(ApiError::internal()));
     }
+    if let Err(error) =
+        crate::billing::attach_founded(&directory, &billing::Objects(env), account, summary.id)
+            .await
+    {
+        console_error!(
+            "cannot attach a subscription to organization {}: {}",
+            summary.id,
+            error.message
+        );
+    }
     respond(Reply::json(201, &summary))
 }
 
@@ -1160,6 +1174,9 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
 async fn scheduled(_event: ScheduledEvent, env: Env, _context: ScheduleContext) {
     if let Err(error) = watchdog(&env).await {
         console_error!("watchdog: {error:#}");
+    }
+    if let Err(error) = billing::reconcile(&env).await {
+        console_error!("billing reconciliation: {error:#}");
     }
 }
 
@@ -1314,6 +1331,17 @@ impl DurableObject for Organization {
         let path = request.path();
         if let Some(answer) = snapshots::object_call(self, &path, &mut request).await {
             return answer;
+        }
+        if request.path() == crate::billing::PLAN_PATH {
+            let Ok(push) = request.json::<crate::billing::PlanPush>().await else {
+                return respond(Reply::error(ApiError::bad_request("malformed plan record")));
+            };
+            return respond(Reply::from_result(
+                self.storage
+                    .put_plan_record(push.org, &push.record)
+                    .map(|current| serde_json::json!({ "current": current }))
+                    .map_err(ApiError::from),
+            ));
         }
         if request.path() == SIGN_IN_NETWORK_PATH {
             let Ok(query) = request.json::<NetworkQuery>().await else {
