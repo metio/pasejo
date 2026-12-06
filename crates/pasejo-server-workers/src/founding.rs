@@ -26,6 +26,7 @@ use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::founding::{
     Admission, Decision, FoundingRequest, check_note, may_request, request_status,
 };
+use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{Directory, FoundingRequestStorage};
 use serde::Serialize;
 
@@ -76,12 +77,12 @@ pub fn route(method: &str, path: &str) -> Option<Call> {
 /// # Errors
 ///
 /// Fails when the directory does.
-pub async fn answer_me<D: Directory + FoundingRequestStorage>(
+pub async fn answer_me<D: Directory + FoundingRequestStorage + BillingStorage>(
     directory: &D,
     me: Me,
     admission: Admission,
 ) -> ApiResult<Me> {
-    let verdict = may_found(directory, me.user).await?;
+    let verdict = may_found(directory, me.user, admission).await?;
     let granted = directory.founding_granted(me.user).await?;
     let request = directory.founding_request(me.user).await?;
     Ok(Me {

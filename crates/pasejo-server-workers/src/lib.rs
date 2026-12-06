@@ -20,6 +20,7 @@
 
 pub mod access;
 pub mod account;
+pub mod billing;
 pub mod directory;
 pub mod founding;
 pub mod grant;

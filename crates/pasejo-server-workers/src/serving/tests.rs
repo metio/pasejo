@@ -459,7 +459,7 @@ fn only_organizations_the_directory_lists_are_forwarded() {
 fn only_accounts_with_a_founding_grant_may_found_organizations() {
     let directory = crate::directory::tests::open();
     let (granted, other) = (Id::random(), Id::random());
-    let verdict = |account| ready(may_found(&directory, account)).unwrap();
+    let verdict = |account| ready(may_found(&directory, account, Admission::InviteOnly)).unwrap();
     assert_eq!(verdict(granted), OrgCreation::Forbidden);
     assert!(ready(directory.grant_founding(granted, NOW)).unwrap());
     assert_eq!(verdict(granted), OrgCreation::Allowed);

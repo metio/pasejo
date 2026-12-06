@@ -35,10 +35,11 @@ use pasejo_server_core::audit::{Event, Origin, Sealer, chain};
 use pasejo_server_core::auth::{Session, SessionKind, load_session, verify_proof};
 use pasejo_server_core::context::RequestCtx;
 use pasejo_server_core::error::{ApiError, ApiResult};
-use pasejo_server_core::founding::{Founder, Grant, may_create_org};
+use pasejo_server_core::founding::{Admission, Founder, Grant, may_create_org};
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::{catch_up, is_current, last_seq};
 use pasejo_server_core::policy::OperatorTable;
+use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{
     AuditStorage, Directory, LogStorage, NewOrg, NewUser, StorageError,
 };
@@ -458,15 +459,21 @@ pub fn founded_org(body: &[u8]) -> ApiResult<Id> {
 ///
 /// Hosted accounts carry no email address and the hosted service has no
 /// `[orgs]` list, so the self-hosted server's verdict is asked under
-/// [`Grant::Nobody`]: only an operator's founding grant by account, kept
-/// in the directory, admits one. Subscriptions do not reach this backend
-/// yet.
+/// [`Grant::Nobody`]: an operator's founding grant by account, kept in the
+/// directory, admits one, and when founding is open to buyers
+/// ([`Admission::Open`]) so does a paid subscription that pays for no
+/// organization yet ([`crate::billing::may_found_by_subscription`]).
 ///
 /// # Errors
 ///
 /// Fails when the directory does.
-pub async fn may_found<D: Directory>(directory: &D, account: Id) -> ApiResult<OrgCreation> {
-    let granted = directory.founding_granted(account).await?;
+pub async fn may_found<D: Directory + BillingStorage>(
+    directory: &D,
+    account: Id,
+    admission: Admission,
+) -> ApiResult<OrgCreation> {
+    let granted = directory.founding_granted(account).await?
+        || crate::billing::may_found_by_subscription(directory, account, admission).await?;
     Ok(may_create_org(
         Founder { email: "", granted },
         Grant::Nobody,
