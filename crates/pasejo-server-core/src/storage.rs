@@ -25,8 +25,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use pasejo_protocol::api::{ChainLink, Commit, OrgSummary, UserSummary, Wrapping, WrappingUpload};
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::envelope::PublicKey;
+pub use pasejo_protocol::rules::stores::{IndexVersion, StoreHead};
 use pasejo_protocol::store::SealedObject;
-use pasejo_protocol::{Hash, Id, Millis};
+use pasejo_protocol::{Id, Millis};
 
 pub use self::archive::{
     ArchiveStorage, ImportOutcome, ImportPlan, ImportedCheckpoint, StoredObject, StoredWrapping,
@@ -63,26 +64,11 @@ impl From<sqlx::Error> for StorageError {
     }
 }
 
-/// A store's current version and the hash of its current index, which a
-/// commit must name as its predecessor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoreHead {
-    pub version: u64,
-    pub index_hash: Option<Hash>,
-}
-
 /// A store's current version and lookup object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreLookup {
     pub version: u64,
     pub lookup: Option<Vec<u8>>,
-}
-
-/// An index version as it was committed.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct IndexVersion {
-    pub envelope: Envelope,
-    pub time: Millis,
 }
 
 /// A checked commit, ready to be written.

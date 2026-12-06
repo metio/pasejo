@@ -7,6 +7,7 @@
 //! does no I/O.
 
 pub mod api;
+pub mod archive;
 pub mod attestation;
 pub mod checkpoint;
 pub mod composite;
@@ -19,6 +20,7 @@ pub mod padding;
 pub mod passkey;
 pub mod policy;
 pub mod request;
+pub mod rules;
 pub mod secret;
 pub mod store;
 pub mod tree;
