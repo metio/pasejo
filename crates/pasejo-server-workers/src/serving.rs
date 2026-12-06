@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use pasejo_protocol::api::{CreateOrg, ErrorCode, OrgSummary, ServerInfo};
+use pasejo_protocol::api::{CreateOrg, ErrorCode, Me, OrgCreation, OrgSummary, ServerInfo};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
 use pasejo_protocol::envelope::{Envelope, PublicKey, Signer as _};
@@ -35,6 +35,7 @@ use pasejo_server_core::audit::{Event, Origin, Sealer, chain};
 use pasejo_server_core::auth::{Session, SessionKind, load_session, verify_proof};
 use pasejo_server_core::context::RequestCtx;
 use pasejo_server_core::error::{ApiError, ApiResult};
+use pasejo_server_core::founding::{Founder, Grant, may_create_org};
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::{catch_up, is_current, last_seq};
 use pasejo_server_core::policy::OperatorTable;
@@ -452,16 +453,38 @@ pub fn founded_org(body: &[u8]) -> ApiResult<Id> {
     Ok(entry.org)
 }
 
-/// Whether a hosted account may found an organization.
+/// Whether a hosted account may found an organization, as `POST /v1/orgs`
+/// and `GET /v1/me` both ask.
 ///
 /// Hosted accounts carry no email address and the hosted service has no
-/// `[orgs]` list, so the self-hosted grants admit none of them. What will
-/// admit one, an operator's founding grant by account or a subscription,
-/// is not stored by this backend yet; until it is, every account is
-/// refused.
-#[must_use]
-pub const fn may_found(_account: Id) -> bool {
-    false
+/// `[orgs]` list, so the self-hosted server's verdict is asked under
+/// [`Grant::Nobody`]: only an operator's founding grant by account, kept
+/// in the directory, admits one. Subscriptions do not reach this backend
+/// yet.
+///
+/// # Errors
+///
+/// Fails when the directory does.
+pub async fn may_found<D: Directory>(directory: &D, account: Id) -> ApiResult<OrgCreation> {
+    let granted = directory.founding_granted(account).await?;
+    Ok(may_create_org(
+        Founder { email: "", granted },
+        Grant::Nobody,
+    ))
+}
+
+/// `me` with the founding verdict of its account, as `GET /v1/me` answers
+/// it.
+///
+/// # Errors
+///
+/// Fails when the directory does.
+pub async fn with_org_creation<D: Directory>(directory: &D, me: Me) -> ApiResult<Me> {
+    let verdict = may_found(directory, me.user).await?;
+    Ok(Me {
+        org_creation: Some(verdict),
+        ..me
+    })
 }
 
 /// A request as an organization object receives it from the front.
