@@ -121,6 +121,8 @@ export async function fakeServer(options = {}) {
     users: structuredClone(USERS),
     orgs: [{ id: ORG, name: "store" }],
     orgCreation: "allowed",
+    foundingRequest: undefined,
+    foundingNotes: [],
     founded: new Map(),
     trees: [],
     tamperProof: (proof) => proof,
@@ -229,7 +231,18 @@ export async function fakeServer(options = {}) {
     machine: false,
     orgs: state.orgs,
     org_creation: state.orgCreation,
+    founding_request: state.foundingRequest,
+    invite_only: state.foundingRequest !== undefined,
   }));
+  // One waiting request per account, as the hosted Worker keeps it.
+  route("POST /v1/founding/request", (request, body) => {
+    if (state.foundingRequest === "pending" || state.foundingRequest === "granted") {
+      return errorResponse(409, "conflict", "your request is waiting for the operator");
+    }
+    state.foundingRequest = "pending";
+    state.foundingNotes.push(body.note ?? null);
+    return { status: "pending" };
+  });
   // Founding checks what the real server checks: the seam's verdict, a
   // genesis that replays, naming the session's user and device key.
   route("POST /v1/orgs", async (request, body) => {

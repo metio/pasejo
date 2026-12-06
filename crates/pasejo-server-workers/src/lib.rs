@@ -21,6 +21,7 @@
 pub mod access;
 pub mod account;
 pub mod directory;
+pub mod founding;
 pub mod grant;
 pub mod maintenance;
 #[cfg(test)]

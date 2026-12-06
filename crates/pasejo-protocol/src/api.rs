@@ -196,6 +196,35 @@ pub struct Me {
     /// servers that do not answer it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_creation: Option<OrgCreation>,
+    /// Where the account's request to found organizations stands. Absent
+    /// from servers that take no such requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub founding_request: Option<FoundingRequestStatus>,
+    /// Whether founding is by invitation only: the operator admits only the
+    /// accounts it granted founding, and sells no organization.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invite_only: bool,
+}
+
+/// Where an account's request to found organizations stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FoundingRequestStatus {
+    /// The account asked nothing.
+    None,
+    /// The operator has not decided yet.
+    Pending,
+    Declined,
+    /// The operator granted the account founding.
+    Granted,
+}
+
+/// `POST /v1/founding/request`: an account asks the operator to let it
+/// found organizations, with an optional short note.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundingRequestBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The server's answer to whether an account may found an organization.

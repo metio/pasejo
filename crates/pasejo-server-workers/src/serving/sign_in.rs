@@ -527,6 +527,8 @@ impl<C: Connection> AccountDatabase<C> {
                 })
                 .collect(),
             org_creation: None,
+            founding_request: None,
+            invite_only: false,
         })
     }
 }

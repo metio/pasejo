@@ -512,6 +512,39 @@ pub trait Directory {
     async fn founding_grants(&self) -> StorageResult<Vec<FoundingGrant>>;
 }
 
+/// Accounts' requests to found organizations. A backend that takes such
+/// requests keeps them beside the founding grants.
+#[allow(async_fn_in_trait)]
+pub trait FoundingRequestStorage {
+    /// The request of `account`, decided or not.
+    async fn founding_request(
+        &self,
+        account: Id,
+    ) -> StorageResult<Option<crate::founding::FoundingRequest>>;
+
+    /// Stores a waiting request of `account`, replacing a decided one.
+    /// Answers `false`, storing nothing, when a request of the account
+    /// still waits.
+    async fn put_founding_request(
+        &self,
+        account: Id,
+        note: Option<&str>,
+        now: Millis,
+    ) -> StorageResult<bool>;
+
+    /// Every request, oldest first.
+    async fn founding_requests(&self) -> StorageResult<Vec<crate::founding::FoundingRequest>>;
+
+    /// Records `decision` on the waiting request of `account`. Answers
+    /// `false`, recording nothing, when the account has no waiting request.
+    async fn decide_founding_request(
+        &self,
+        account: Id,
+        decision: crate::founding::Decision,
+        now: Millis,
+    ) -> StorageResult<bool>;
+}
+
 /// An account the operator let found organizations, and since when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FoundingGrant {

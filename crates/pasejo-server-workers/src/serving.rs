@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
-use pasejo_protocol::api::{CreateOrg, ErrorCode, Me, OrgCreation, OrgSummary, ServerInfo};
+use pasejo_protocol::api::{CreateOrg, ErrorCode, OrgCreation, OrgSummary, ServerInfo};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Bytes, Fixed, b64, unb64};
 use pasejo_protocol::envelope::{Envelope, PublicKey, Signer as _};
@@ -471,20 +471,6 @@ pub async fn may_found<D: Directory>(directory: &D, account: Id) -> ApiResult<Or
         Founder { email: "", granted },
         Grant::Nobody,
     ))
-}
-
-/// `me` with the founding verdict of its account, as `GET /v1/me` answers
-/// it.
-///
-/// # Errors
-///
-/// Fails when the directory does.
-pub async fn with_org_creation<D: Directory>(directory: &D, me: Me) -> ApiResult<Me> {
-    let verdict = may_found(directory, me.user).await?;
-    Ok(Me {
-        org_creation: Some(verdict),
-        ..me
-    })
 }
 
 /// A request as an organization object receives it from the front.

@@ -65,6 +65,8 @@ pub async fn me(State(state): State<AppState>, authed: Authed) -> ApiResult<Json
         machine: summary.machine,
         orgs: orgs_of(&state, user).await?,
         org_creation: Some(org_creation),
+        founding_request: None,
+        invite_only: false,
     }))
 }
 
