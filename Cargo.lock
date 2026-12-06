@@ -4401,6 +4401,7 @@ dependencies = [
  "otp-std",
  "p256 0.13.2",
  "p384 0.13.1",
+ "pasejo-admin",
  "pasejo-client",
  "pasejo-match",
  "pasejo-protocol",

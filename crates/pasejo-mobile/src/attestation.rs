@@ -70,7 +70,13 @@ pub fn attestation_report(
         signing: encode(&signing_chain),
         agreement: encode(&agreement_chain),
     };
-    match verify(&attestation, &Anchors::bundled(), now_seconds) {
+    report_of(&attestation, now_seconds)
+}
+
+/// What `attestation`, as a device record carries it, proves at
+/// `now_seconds`.
+pub fn report_of(attestation: &DeviceAttestation, now_seconds: u64) -> AttestationReport {
+    match verify(attestation, &Anchors::bundled(), now_seconds) {
         Ok(Verified {
             signing: Some(signing),
             agreement,
