@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: The pasejo Authors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# The Worker, its three Durable Object classes and the D1 directory, for
-# `wrangler dev` on one machine. Deploying needs a Cloudflare account, the
-# directory's database_id, a route on the service's domain and the
-# server's secrets, none of which this file holds.
+# The Worker, its three Durable Object classes and the D1 directory. The
+# top level is for `wrangler dev` on one machine; [env.staging] and
+# [env.production] below describe the deployments. No section holds the
+# account, which comes from CLOUDFLARE_ACCOUNT_ID, or the server's
+# secrets, which are set with `wrangler secret put`.
 
 name = "pasejo"
 main = "build/worker/shim.mjs"
@@ -177,4 +178,101 @@ simple = { limit = 5, period = 60 }
 [[env.staging.ratelimits]]
 name = "RATE_LIMIT_REDEEM"
 namespace_id = "1004"
+simple = { limit = 10, period = 60 }
+
+# Production at app.pasejo.org, deployed with `wrangler deploy --env
+# production`. Bindings do not inherit into an environment, so each is
+# repeated here. The D1 database, the R2 bucket, the Access application on
+# app.pasejo.org/_operator/* and the custom domain app.pasejo.org belong to
+# OpenTofu (metio/infrastructure, stacks/projects/pasejo-hosted), so this
+# section declares no route: the custom domain is attached by OpenTofu once
+# the Worker exists. Until then the Worker answers on no hostname, since
+# workers_dev is off and app.pasejo.org is the passkeys' relying party.
+#
+# The first deployment, run by the maintainer from this directory with
+# CLOUDFLARE_ACCOUNT_ID and an API token for the metio account:
+#   1. wrangler d1 migrations apply pasejo-directory --env production --remote
+#   2. wrangler secret put --env production <NAME> for each secret:
+#        OPERATOR_TOKEN_SHA256, MASTER_KEY, SNAPSHOT_KEY, TURNSTILE_SECRET
+#      (their meaning is listed above [env.staging]; TURNSTILE_SECRET is
+#      the secret of the production Turnstile widget)
+#   3. ACCESS_TEAM_DOMAIN and ACCESS_AUDIENCE below, filled in
+#   4. wrangler deploy --env production
+#   5. an infra-change that turns on the custom domain in OpenTofu
+# Paddle stays unset: /v1/billing/paddle answers 404 and no subscription
+# is reconciled.
+[env.production]
+name = "pasejo"
+workers_dev = false
+
+[env.production.assets]
+directory = "build/assets"
+
+[env.production.vars]
+CHECKPOINT_INTERVAL_SECONDS = "3600"
+# AUDIT_RETENTION_DAYS is unset, so organization objects keep every audit
+# event; set it to prune events older than that many days.
+TURNSTILE_HOSTNAME = "app.pasejo.org"
+PASSKEY_RP_ID = "app.pasejo.org"
+PASSKEY_ORIGINS = "https://app.pasejo.org"
+APP_REDIRECT_URIS = "wtf.metio.pasejo:/auth"
+SNAPSHOT_TIME = "02:00"
+FOUNDING = "invite-only"
+# FILL IN before the first deploy. The Zero Trust team domain of the metio
+# account (<team>.cloudflareaccess.com) and the audience tag of the Access
+# application, which the pasejo-hosted stack outputs as access_audience.
+# While either is unset the operator's routes answer 404. The Worker reads
+# both with env.var, which also returns a secret of the same name, so
+# `wrangler secret put --env production` works in place of these lines.
+# ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
+# ACCESS_AUDIENCE = "<audience tag>"
+
+[[env.production.durable_objects.bindings]]
+name = "ORGANIZATIONS"
+class_name = "Organization"
+
+[[env.production.durable_objects.bindings]]
+name = "ACCOUNTS"
+class_name = "Account"
+
+[[env.production.durable_objects.bindings]]
+name = "GRANTS"
+class_name = "Grant"
+
+[[env.production.r2_buckets]]
+binding = "SNAPSHOTS"
+bucket_name = "pasejo-snapshots"
+jurisdiction = "eu"
+
+# OpenTofu created the database in the EU jurisdiction, as the bucket.
+[[env.production.d1_databases]]
+binding = "DIRECTORY"
+database_name = "pasejo-directory"
+database_id = "a648a04e-1b70-433e-be26-bd06a41626d9"
+migrations_dir = "migrations"
+
+[[env.production.analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "pasejo"
+
+# namespace_id is unique per account, so production uses its own range
+# beside staging's 1001 to 1004.
+[[env.production.ratelimits]]
+name = "RATE_LIMIT_SIGNUP"
+namespace_id = "2001"
+simple = { limit = 5, period = 60 }
+
+[[env.production.ratelimits]]
+name = "RATE_LIMIT_SIGNIN"
+namespace_id = "2002"
+simple = { limit = 30, period = 60 }
+
+[[env.production.ratelimits]]
+name = "RATE_LIMIT_RECOVERY"
+namespace_id = "2003"
+simple = { limit = 5, period = 60 }
+
+[[env.production.ratelimits]]
+name = "RATE_LIMIT_REDEEM"
+namespace_id = "2004"
 simple = { limit = 10, period = 60 }
