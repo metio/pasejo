@@ -17,8 +17,8 @@
 //! A checkout names the buying account in its custom data. When founding
 //! is open to buyers ([`Admission::Open`]), an account holding a paid
 //! subscription that pays for no organization may found one, and the
-//! subscription is attached to the organization it founds
-//! ([`attach_founded`]).
+//! subscription is attached to the organization before its genesis is
+//! stored ([`claim_founding`]), so two foundings never share one.
 //!
 //! Notifications can be lost, and a push or the directory's second write
 //! can fail after the subscription was stored. Every hour the cron trigger
@@ -281,45 +281,138 @@ pub async fn may_found_by_subscription<D: BillingStorage>(
         .any(Subscription::may_found))
 }
 
-/// Attaches a subscription of `account` to `org`, which `account` just
-/// founded.
+/// The subscription a founding holds while its organization is founded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// This founding attached the subscription to the organization; a
+    /// founding the organization's object refuses releases it again.
+    Claimed(Subscription),
+    /// An earlier attempt of the same founding attached the subscription,
+    /// and it stays attached whatever this attempt's outcome.
+    Held(Subscription),
+    /// The account founds by the operator's grant and holds no subscription
+    /// free to pay for the organization.
+    Unpaid,
+}
+
+/// Attaches a subscription of `account` to `org` before `org`'s genesis is
+/// stored, so two foundings never share one subscription.
 ///
-/// The oldest subscription that pays for no organization yet is attached,
-/// and the plan record it gives `org` is pushed. Answers that record, or `None`
-/// when the account holds no such subscription, as an account founding by the
-/// operator's grant may.
+/// A subscription already attached to `org` is held again, so a repeated
+/// founding keeps it. Otherwise the oldest subscription that pays for no
+/// organization yet is claimed in one conditional write
+/// ([`DirectoryDatabase::claim_subscription`]); when a concurrent founding
+/// or a notification wins that write, the subscriptions are read again.
+/// An account founding by the operator's grant (`granted`) claims a free
+/// subscription too, and founds without one when it holds none; under
+/// [`Admission::Open`] a claimed subscription alone admits a founding.
 ///
 /// # Errors
 ///
-/// Fails with `conflict` when the subscription changed meanwhile, and when
-/// the directory does.
-pub async fn attach_founded<C: AsyncConnection, P: Pusher>(
+/// Fails with `forbidden` when the account may found only by a
+/// subscription and none is free to pay for `org`, which is the answer the
+/// losing one of two concurrent foundings on one subscription gets, and
+/// when the directory fails.
+pub async fn claim_founding<C: AsyncConnection>(
     directory: &DirectoryDatabase<C>,
-    pusher: &P,
     account: Id,
     org: Id,
+    admission: Admission,
+    granted: bool,
+) -> ApiResult<Claim> {
+    if granted || admission == Admission::Open {
+        for _ in 0..ATTEMPTS {
+            let subscriptions = directory.subscriptions_of(account).await?;
+            if let Some(held) = subscriptions
+                .iter()
+                .find(|subscription| subscription.org == Some(org))
+            {
+                return Ok(Claim::Held(held.clone()));
+            }
+            let Some(free) = subscriptions.into_iter().find(Subscription::may_found) else {
+                break;
+            };
+            if directory.claim_subscription(&free, org).await? {
+                return Ok(Claim::Claimed(Subscription {
+                    org: Some(org),
+                    ..free
+                }));
+            }
+        }
+    }
+    if granted {
+        Ok(Claim::Unpaid)
+    } else {
+        Err(ApiError::forbidden(
+            "no paid subscription of yours is free to pay for another organization",
+        ))
+    }
+}
+
+/// Releases the subscription a founding claimed, after the organization's
+/// object refused to store the genesis; a held subscription stays.
+///
+/// # Errors
+///
+/// Fails with `conflict` when notifications about the subscription kept
+/// arriving in between, and when the directory does.
+pub async fn release_claim<C: AsyncConnection>(
+    directory: &DirectoryDatabase<C>,
+    claim: &Claim,
+) -> ApiResult<()> {
+    let Claim::Claimed(claimed) = claim else {
+        return Ok(());
+    };
+    for _ in 0..ATTEMPTS {
+        let Some(stored) = directory
+            .subscription(&claimed.provider, &claimed.id)
+            .await?
+        else {
+            return Ok(());
+        };
+        if stored.org != claimed.org || directory.release_subscription(&stored).await? {
+            return Ok(());
+        }
+    }
+    Err(ApiError::new(
+        ErrorCode::Conflict,
+        "the subscription changed while its claim was released",
+    ))
+}
+
+/// Writes and pushes the plan record `claim` gives `org` once `org`'s
+/// genesis is stored.
+///
+/// Answers that record, or `None` for a founding by the operator's grant
+/// without a subscription.
+///
+/// The subscription is read again, so a notification folded in since the
+/// claim sets the record. Should the write or the push fail, the daily
+/// reconciliation writes and pushes the record of every attached
+/// subscription again.
+///
+/// # Errors
+///
+/// Fails when the directory does.
+pub async fn settle_founded<C: AsyncConnection, P: Pusher>(
+    directory: &DirectoryDatabase<C>,
+    pusher: &P,
+    claim: &Claim,
+    org: Id,
 ) -> ApiResult<Option<PlanRecord>> {
-    let Some(stored) = directory
-        .subscriptions_of(account)
-        .await?
-        .into_iter()
-        .find(Subscription::may_found)
-    else {
+    let (Claim::Claimed(claimed) | Claim::Held(claimed)) = claim else {
         return Ok(None);
     };
-    let current = directory.org_plan(org).await?;
-    let (attached, plan) = stored.attach(org, current.as_ref())?;
-    if !directory
-        .put_subscription(&attached, Some(&stored.stamp), Some(&plan))
+    let stored = directory
+        .subscription(&claimed.provider, &claimed.id)
         .await?
-    {
-        return Err(ApiError::new(
-            ErrorCode::Conflict,
-            "the subscription changed meanwhile",
-        ));
-    }
-    push(pusher, org, &plan).await;
-    Ok(Some(plan))
+        .filter(|stored| stored.org == Some(org))
+        .unwrap_or_else(|| claimed.clone());
+    let current = directory.org_plan(org).await?;
+    let record = stored.plan_record(current.as_ref());
+    directory.put_org_plan(org, &record).await?;
+    push(pusher, org, &record).await;
+    Ok(Some(record))
 }
 
 /// What one reconciliation run did.
