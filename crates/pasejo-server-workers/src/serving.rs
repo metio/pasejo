@@ -367,6 +367,13 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
         self.now
     }
 
+    // The hosted service takes post-quantum recipients only, so no
+    // organization on it can let a classic key open a store key, whatever
+    // its settings say.
+    fn post_quantum_only(&self) -> bool {
+        true
+    }
+
     fn anchors(&self) -> &Anchors {
         self.anchors
     }

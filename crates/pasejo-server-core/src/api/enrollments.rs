@@ -6,11 +6,11 @@
 
 use std::collections::BTreeSet;
 
-use pasejo_protocol::Id;
 use pasejo_protocol::api::{Enrollment, EnrollmentRequest, Enrollments, ErrorCode, Users};
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{OrgLog, Role};
 use pasejo_protocol::policy::Protection;
+use pasejo_protocol::{Id, Rejection};
 
 use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, MembershipChange, OrgAccess};
@@ -20,6 +20,7 @@ use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::effective;
 use crate::storage::{MemberStorage, ScimStorage};
+use crate::stores::post_quantum_required;
 
 /// Where `user` stands in `org` once `log` holds the organization's
 /// state: a member, somebody with an enrollment waiting, or neither.
@@ -86,6 +87,12 @@ fn enrollment_record<B: Backend>(
         attestation: request.attestation,
     };
     record.validate()?;
+    // A classic device enrolled here could never be added to the log, so
+    // it is refused now rather than left waiting for an approval that
+    // replay would refuse.
+    if post_quantum_required(log, backend.post_quantum_only()) && !record.post_quantum() {
+        return Err(Rejection::ClassicRecipient.into());
+    }
     let effective = effective(backend.operator(), log);
     if !effective.admits(&record) {
         return Err(ApiError::policy(
@@ -112,8 +119,9 @@ fn enrollment_record<B: Backend>(
 ///
 /// Fails with `bad_request` for a device already active, `forbidden` for a
 /// user SCIM deactivated, `conflict` for a key that belonged to a revoked
-/// device or a taken identifier, and `policy` for a device the
-/// organization's policies refuse.
+/// device or a taken identifier, `policy` for a device the organization's
+/// policies refuse, and `rejected` for a classic device where post-quantum
+/// recipients are required.
 pub async fn enroll<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiResult<Enrollment> {
     let user = authed.user()?;
     let access = OrgAccess::load(backend, authed, org).await?;

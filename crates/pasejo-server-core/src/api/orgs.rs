@@ -10,7 +10,7 @@ use pasejo_protocol::api::{
 use pasejo_protocol::log::{Body, Entry, OrgLog};
 
 use super::{Authed, Backend, Effect, MembershipChange, OrgAccess};
-use crate::admission::admit_genesis;
+use crate::admission::{admit_genesis, admit_post_quantum};
 use crate::audit::Event;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::operator;
@@ -28,8 +28,9 @@ use crate::storage::{MemberStorage, NewOrg, ScimStorage};
 ///
 /// Fails with `bad_request` for a first entry that is no genesis,
 /// `forbidden` for a genesis naming another user or device, `policy` for
-/// settings looser than the operator allows, and `conflict` when the
-/// organization exists.
+/// settings looser than the operator allows, `rejected` for a classic
+/// founder device on a backend that requires post-quantum recipients, and
+/// `conflict` when the organization exists.
 pub async fn found<B: Backend>(backend: &B, authed: &Authed) -> ApiResult<OrgSummary> {
     let user = authed.user()?;
     let request: CreateOrg = authed.json()?;
@@ -46,6 +47,9 @@ pub async fn found<B: Backend>(backend: &B, authed: &Authed) -> ApiResult<OrgSum
         ));
     }
     admit_genesis(&entry, &operator(backend.operator()))?;
+    if backend.post_quantum_only() {
+        admit_post_quantum(&entry.body, None)?;
+    }
     let log = OrgLog::genesis(request.genesis.clone())?;
     let state = log.state();
     let membership = Effect::Membership(MembershipChange {

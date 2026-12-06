@@ -7,12 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
+use pasejo_protocol::Rejection;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{
     self, Level, Requirement, Shortfall, parse_boot_keys,
 };
-use pasejo_protocol::device::DeviceRecord;
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
 use pasejo_protocol::log::{Approval, Body, Entry, OrgLog, Settings};
 use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Protection, Scope, Source};
 
@@ -321,6 +322,42 @@ pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     Ok(())
 }
 
+/// Refuses an entry that would give an organization a recipient whose
+/// wrappings a classic key opens: a founder or added device with a classic
+/// recipient, a device changing to one, or a classic recovery recipient.
+/// A backend that requires post-quantum recipients of every organization
+/// applies it to every entry and enrollment, whatever the organization's
+/// own `pq_wrappings` setting says, so no device or recovery recipient it
+/// would have to refuse wrappings for ever enters the log. `log` is the log
+/// the entry extends, and is ignored for a genesis.
+///
+/// # Errors
+///
+/// Fails with `rejected` for such an entry.
+pub fn admit_post_quantum(body: &Body, log: Option<&OrgLog>) -> ApiResult<()> {
+    let classic = match body {
+        Body::Genesis { device, .. } | Body::DeviceAdd { device } => !device.post_quantum(),
+        Body::DeviceKeys {
+            device, recipient, ..
+        } => {
+            // A device the log does not hold is refused by replay; its kind
+            // decides how the recipient is read.
+            let kind = log
+                .and_then(|log| log.state().active_device(*device))
+                .map(|record| record.kind);
+            kind.is_some_and(|kind| !post_quantum(kind, recipient))
+        }
+        Body::RecoverySet {
+            recipient: Some(recipient),
+        } => !post_quantum(DeviceKind::Age, recipient),
+        _ => false,
+    };
+    if classic {
+        return Err(Rejection::ClassicRecipient.into());
+    }
+    Ok(())
+}
+
 /// The audit detail of an entry: its kind, and for `org.policy` the keys it
 /// sets and unsets.
 #[must_use]
@@ -369,6 +406,51 @@ mod tests {
                 })
                 .collect(),
             unset: unset.iter().map(|key| (*key).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn only_entries_bringing_in_a_classic_recipient_are_refused_as_classic() {
+        let org = crate::fixtures::Org::new();
+        let key = pasejo_protocol::composite::CompositeKey::generate();
+        let device = |recipient: &str| DeviceRecord {
+            recipient: recipient.into(),
+            ..crate::fixtures::record(Id::random(), org.founder, &key)
+        };
+        let keys = |device, recipient: &str| Body::DeviceKeys {
+            device,
+            recipient: recipient.into(),
+            attestation: None,
+        };
+        let recovery = |recipient: Option<&str>| Body::RecoverySet {
+            recipient: recipient.map(Into::into),
+        };
+        let log = Some(&org.log);
+        for body in [
+            Body::DeviceAdd {
+                device: device("age1classic"),
+            },
+            keys(org.device, "age1classic"),
+            recovery(Some("age1classic")),
+        ] {
+            assert_eq!(
+                admit_post_quantum(&body, log).unwrap_err().code,
+                ErrorCode::Rejected
+            );
+        }
+        for body in [
+            Body::DeviceAdd {
+                device: device("age1pq1new"),
+            },
+            keys(org.device, "age1pq1new"),
+            keys(Id::random(), "age1classic"),
+            recovery(Some("age1pq1recovery")),
+            recovery(None),
+            Body::StoreCreate {
+                store: Id::random(),
+            },
+        ] {
+            assert!(admit_post_quantum(&body, log).is_ok());
         }
     }
 

@@ -12,7 +12,9 @@ use pasejo_protocol::{Hash, Id};
 use super::enrollments::membership_of;
 use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, OrgAccess};
-use crate::admission::{admit, admit_attestation, admit_machine, admit_network, describe};
+use crate::admission::{
+    admit, admit_attestation, admit_machine, admit_network, admit_post_quantum, describe,
+};
 use crate::audit::Event;
 use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
@@ -75,6 +77,17 @@ async fn effects_of<S: MemberStorage>(
     Ok(effects)
 }
 
+/// Refuses an entry bringing a classic recipient into `log`'s organization
+/// on a backend that requires post-quantum recipients of every
+/// organization.
+fn admit_recipients<B: Backend>(backend: &B, entry: &Entry, log: &OrgLog) -> ApiResult<()> {
+    if backend.post_quantum_only() {
+        admit_post_quantum(&entry.body, Some(log))
+    } else {
+        Ok(())
+    }
+}
+
 /// Replays `envelope` against the current log, checks what replay does not
 /// and stores it with the effects it asks for, holding the backend's append
 /// guard throughout.
@@ -84,6 +97,7 @@ async fn store_entry<B: Backend>(backend: &B, org: Id, envelope: &Envelope) -> A
     let mut after = (*before).clone();
     let entry = after.append(envelope.clone())?;
     admit(&entry, &before, &operator(backend.operator()))?;
+    admit_recipients(backend, &entry, &before)?;
     let effects = effects_of(backend.storage(), org, &entry, &after).await?;
     if !backend
         .commit_entry(org, entry.seq, envelope, entry.time, effects)
@@ -274,6 +288,7 @@ pub async fn propose<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRe
         Err(rejection) => return Err(rejection.into()),
     }
     admit(&entry, &access.log, &operator(backend.operator()))?;
+    admit_recipients(backend, &entry, &access.log)?;
     admit_network(&entry, authed.ctx.ip)?;
     admit_machine(backend.storage(), &entry).await?;
     admit_attestation(
