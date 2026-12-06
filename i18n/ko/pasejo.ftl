@@ -435,6 +435,7 @@ remote-status-server = { $url }: 기기 { $device } ({ $label }), 지문 { $fing
     [yes] 로그인됨
    *[other] 로그인 안 됨
 }
+remote-status-account = 패스키와 복구 코드: { $url }
 remote-status-org = - 조직 { $name } ({ $org }), 지문 { $fingerprint }
 remote-audit-verified = 감사 이벤트 { $events }건과 체크포인트 { $checkpoints }건을 검증했습니다.
 remote-audit-anchored = 이벤트 { $seq }까지의 체인은 감사 트리 헤드 { $tree }에 포함되어 있습니다.

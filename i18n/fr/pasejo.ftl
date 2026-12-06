@@ -435,6 +435,7 @@ remote-status-server = { $url } : appareil { $device } ({ $label }), empreinte {
     [yes] connecté
    *[other] non connecté
 }
+remote-status-account = Clés d’accès et codes de récupération : { $url }
 remote-status-org = - organisation { $name } ({ $org }), empreinte { $fingerprint }
 remote-audit-verified = { $events } événements d'audit et { $checkpoints } checkpoints vérifiés.
 remote-audit-anchored = La chaîne jusqu'à l'événement { $seq } fait partie de la tête d'arbre d'audit { $tree }.

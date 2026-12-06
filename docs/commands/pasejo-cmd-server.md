@@ -55,7 +55,7 @@ The first sign-in pins the server's checkpoint key. A later sign-in that sees a 
 
 `server logout` ends the session on the server and removes it locally. `--forget` also removes the device's keys, cached logs and the server's registration; signing in again creates a new device, which needs approval again.
 
-`server status` lists each registered server with its device, fingerprint and whether a session exists, followed by the organizations registered for it.
+`server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it.
 
 `server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A recorded hardware attestation is dropped with the old recipient.
 

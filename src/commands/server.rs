@@ -299,6 +299,11 @@ fn logout(configuration: &Configuration, args: &ServerLogoutArgs) -> Result<()> 
     Ok(())
 }
 
+/// The server's account page, where passkeys and recovery codes are managed.
+fn account_page_url(server_url: &str) -> String {
+    format!("{}/auth/account", server_url.trim_end_matches('/'))
+}
+
 fn status(configuration: &Configuration) -> Result<()> {
     if configuration.servers.is_empty() {
         i18n::remote_no_servers();
@@ -316,6 +321,7 @@ fn status(configuration: &Configuration) -> Result<()> {
             &remote.client.device.fingerprint(),
             if session.is_some() { "yes" } else { "no" },
         );
+        i18n::remote_status_account(&account_page_url(&server.url));
         for org in &server.orgs {
             i18n::remote_status_org(
                 &org.name,
@@ -325,4 +331,21 @@ fn status(configuration: &Configuration) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod account_page_tests {
+    use super::account_page_url;
+
+    #[test]
+    fn account_page_url_ignores_a_trailing_slash() {
+        assert_eq!(
+            account_page_url("https://pasejo.example"),
+            "https://pasejo.example/auth/account"
+        );
+        assert_eq!(
+            account_page_url("https://pasejo.example/"),
+            "https://pasejo.example/auth/account"
+        );
+    }
 }

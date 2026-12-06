@@ -1939,6 +1939,7 @@ fl_println!(
     fingerprint,
     session
 );
+fl_println!(remote_status_account, "remote-status-account", url);
 fl_println!(
     remote_status_org,
     "remote-status-org",

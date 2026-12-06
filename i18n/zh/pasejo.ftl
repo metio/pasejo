@@ -435,6 +435,7 @@ remote-status-server = { $url }：设备 { $device }（{ $label }），指纹 { 
     [yes] 已登录
    *[other] 未登录
 }
+remote-status-account = 通行密钥和恢复码：{ $url }
 remote-status-org = - 组织 { $name }（{ $org }），指纹 { $fingerprint }
 remote-audit-verified = 已验证 { $events } 条审计事件和 { $checkpoints } 个检查点。
 remote-audit-anchored = 截至事件 { $seq } 的链包含在审计树头 { $tree } 中。

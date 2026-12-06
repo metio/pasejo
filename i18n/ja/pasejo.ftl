@@ -435,6 +435,7 @@ remote-status-server = { $url }: デバイス { $device } ({ $label })、フィ�
     [yes] サインイン済み
    *[other] 未サインイン
 }
+remote-status-account = パスキーとリカバリーコード: { $url }
 remote-status-org = - 組織 { $name } ({ $org })、フィンガープリント { $fingerprint }
 remote-audit-verified = { $events } 件の監査イベントと { $checkpoints } 件のチェックポイントを検証しました。
 remote-audit-anchored = イベント { $seq } までのチェーンは監査ツリーヘッド { $tree } に含まれています。
