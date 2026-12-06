@@ -98,6 +98,17 @@ impl From<pasejo_protocol::Error> for ApiError {
     }
 }
 
+impl From<pasejo_protocol::rules::Refusal> for ApiError {
+    fn from(refusal: pasejo_protocol::rules::Refusal) -> Self {
+        Self {
+            code: refusal.code,
+            message: refusal.message,
+            current_version: refusal.current_version,
+            policy: None,
+        }
+    }
+}
+
 impl From<pasejo_protocol::Rejection> for ApiError {
     fn from(rejection: pasejo_protocol::Rejection) -> Self {
         use pasejo_protocol::Rejection;

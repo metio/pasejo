@@ -526,7 +526,7 @@ pub async fn commit(
                     .detail(error.message.clone()),
             )
             .await?;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let current_epoch = current_index(&state, store, head.version)

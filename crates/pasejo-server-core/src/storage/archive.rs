@@ -4,42 +4,12 @@
 //! The storage an organization's export reads beyond the other traits, and
 //! the atomic write that imports an archive.
 
-use pasejo_protocol::api::Wrapping;
+pub use pasejo_protocol::archive::{StoredObject, StoredWrapping, UserRecord};
 use pasejo_protocol::envelope::Signature;
-use pasejo_protocol::store::SealedObject;
 use pasejo_protocol::{Id, Millis};
-use serde::{Deserialize, Serialize};
 
 use super::StorageResult;
 use crate::export::OrgArchive;
-
-/// One kept version of an object and when the server stored it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StoredObject {
-    pub object: SealedObject,
-    pub created: Millis,
-}
-
-/// One wrapping and the device that uploaded it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StoredWrapping {
-    pub wrapping: Wrapping,
-    pub uploaded_by: Id,
-}
-
-/// A user record with the identity it signs in as. Sessions, passkeys and
-/// recovery codes are not part of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserRecord {
-    pub id: Id,
-    pub issuer: String,
-    pub subject: String,
-    pub email: String,
-    pub name: String,
-    pub machine: bool,
-    pub active: bool,
-    pub created: Millis,
-}
 
 /// A checkpoint of an imported chain, signed again by the importing
 /// server. The payload and the co-signatures stay as exported.
