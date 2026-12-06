@@ -92,6 +92,7 @@ use crate::founding;
 use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::organization::outbox::AccountTransport;
+use crate::plans::{self, Catalog};
 use crate::routing::{self, Route};
 use crate::serving::pages::{
     self as sign_in_pages, APP_EXCHANGE_PATH, Continuation, DEVICE_DECISION_PATH, Decided,
@@ -463,6 +464,20 @@ async fn me(request: Request, env: &Env) -> Result<Response> {
             Err(error) => Reply::error(error),
         },
     )
+}
+
+/// The plan catalog from the `PLAN_CATALOG` variable. A value that does not
+/// parse is logged and replaced by an empty catalog, under which every plan
+/// record allows nothing to grow.
+fn catalog(env: &Env) -> Catalog {
+    let text = env
+        .var(plans::CATALOG_VAR)
+        .ok()
+        .map(|value| value.to_string());
+    Catalog::parse(text.as_deref()).unwrap_or_else(|error| {
+        console_error!("plan catalog ignored: {error:#}");
+        Catalog::default()
+    })
 }
 
 /// Who may found organizations, from the `FOUNDING` variable.
@@ -1230,6 +1245,7 @@ pub struct Organization {
     logs: LogCache,
     operator: OperatorTable,
     anchors: Anchors,
+    catalog: Catalog,
     /// Whether a delivery of account calls is running.
     delivering: Cell<bool>,
 }
@@ -1313,6 +1329,7 @@ impl DurableObject for Organization {
     fn new(state: State, env: Env) -> Self {
         let storage = OrganizationDatabase::open(ObjectSql::new(&state.storage()))
             .unwrap_or_else(|error| panic!("cannot open the organization's storage: {error:#}"));
+        let catalog = catalog(&env);
         Self {
             state,
             env,
@@ -1320,6 +1337,7 @@ impl DurableObject for Organization {
             logs: LogCache::default(),
             operator: OperatorTable::new(),
             anchors: Anchors::bundled(),
+            catalog,
             delivering: Cell::new(false),
         }
     }
@@ -1390,6 +1408,7 @@ impl DurableObject for Organization {
                     keys: &keys,
                     operator: &self.operator,
                     anchors: &self.anchors,
+                    catalog: &self.catalog,
                     now,
                 },
                 ForwardedRequest {

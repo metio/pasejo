@@ -16,6 +16,7 @@
 //! the Worker's binding; the object therefore trusts the actor it gets.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
@@ -41,7 +42,7 @@ use pasejo_server_core::log::{catch_up, is_current, last_seq};
 use pasejo_server_core::policy::OperatorTable;
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{
-    AuditStorage, Directory, LogStorage, NewOrg, NewUser, StorageError,
+    AuditStorage, Directory, LogStorage, MemberStorage, NewOrg, NewUser, StorageError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,7 @@ pub use self::sign_in::{
     SIGN_IN_NETWORK_PATH,
 };
 use crate::billing::Claim;
+use crate::plans::{self, Catalog, Standing};
 use crate::sql::{AsyncConnection, Connection};
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase, params};
 
@@ -316,6 +318,15 @@ struct ObjectBackend<'a, C> {
     /// run without them.
     keys: Option<&'a ServerKeys>,
     anchors: &'a Anchors,
+    catalog: &'a Catalog,
+}
+
+impl<C: Connection> ObjectBackend<'_, C> {
+    /// Where `org` stands under the plan record the directory pushed.
+    fn standing(&self, org: Id) -> ApiResult<Standing> {
+        let record = self.db.plan_record(org)?;
+        Ok(plans::standing(record.as_ref(), self.catalog, self.now))
+    }
 }
 
 impl<C: Connection> Backend for ObjectBackend<'_, C> {
@@ -356,14 +367,33 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
         self.operator
     }
 
-    // The organization object holds no plan record, so no plan refuses a
-    // route here.
-    async fn admit_route(&self, _: Id, _: &str, _: &str) -> ApiResult<()> {
-        Ok(())
+    async fn admit_route(&self, org: Id, method: &str, path: &str) -> ApiResult<()> {
+        plans::admit_route(&self.standing(org)?, method, path)
     }
 
-    async fn admit_entry(&self, _: &OrgLog, _: &Body) -> ApiResult<()> {
-        Ok(())
+    /// The seat limit leaves out machine users, which the object knows from
+    /// its copies of the users that made requests to it; a member it holds
+    /// no copy of counts as a person.
+    async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()> {
+        let state = log.state();
+        let standing = self.standing(state.org)?;
+        let mut machines = BTreeSet::new();
+        if let Body::MemberRole { user, .. } = body
+            && standing.limits.seats.is_some()
+        {
+            for candidate in state.members.keys().chain([user]) {
+                if self.db.machine_user(*candidate).await? {
+                    machines.insert(*candidate);
+                }
+            }
+        }
+        pasejo_server_core::plans::admit_entry(
+            standing.phase,
+            &standing.limits,
+            body,
+            state,
+            &machines,
+        )
     }
 
     fn now(&self) -> Millis {
@@ -520,6 +550,7 @@ pub struct ObjectContext<'a> {
     pub keys: &'a ServerKeys,
     pub operator: &'a OperatorTable,
     pub anchors: &'a Anchors,
+    pub catalog: &'a Catalog,
     pub now: Millis,
 }
 
@@ -568,6 +599,7 @@ impl<C: Connection> OrganizationDatabase<C> {
             now: context.now,
             keys: Some(context.keys),
             anchors: context.anchors,
+            catalog: context.catalog,
         };
         let reply = if request.method == "POST" && request.path == FOUND_PATH {
             self.found(&backend, &authed).await
