@@ -435,6 +435,7 @@ remote-status-server = { $url }: device { $device } ({ $label }), fingerprint { 
     [yes] signed in
    *[other] not signed in
 }
+remote-status-account = Passkeys and recovery codes: { $url }
 remote-status-org = - organization { $name } ({ $org }), fingerprint { $fingerprint }
 remote-audit-verified = Verified { $events } audit events and { $checkpoints } checkpoints.
 remote-audit-anchored = The chain up to event { $seq } is part of audit tree head { $tree }.
