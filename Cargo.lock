@@ -4271,6 +4271,7 @@ dependencies = [
  "notify-rust",
  "otp-std",
  "p256 0.13.2",
+ "pasejo-admin",
  "pasejo-client",
  "pasejo-match",
  "pasejo-protocol",
@@ -4310,6 +4311,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pasejo-admin"
+version = "1.0.0"
+dependencies = [
+ "age",
+ "getrandom 0.2.17",
+ "pasejo-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pasejo-bridge"
 version = "1.0.0"
 dependencies = [
@@ -4336,6 +4349,7 @@ name = "pasejo-client"
 version = "1.0.0"
 dependencies = [
  "age",
+ "pasejo-admin",
  "pasejo-protocol",
  "rustls",
  "serde",

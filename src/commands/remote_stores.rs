@@ -177,7 +177,7 @@ pub fn grant(configuration: &Configuration, args: &StoreGrantArgs) -> Result<()>
         StoreRoleArg::Admin => StoreRoleChange::Admin,
         StoreRoleArg::None => StoreRoleChange::None,
     };
-    context.change(pasejo_protocol::log::Body::StoreGrant {
+    context.change(&pasejo_admin::Operation::GrantStore {
         store,
         principal,
         role,

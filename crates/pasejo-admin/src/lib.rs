@@ -1,0 +1,32 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! Management operations on an organization's membership log, without I/O.
+//!
+//! An [`Operation`] names a change: approving or revoking a device, a role,
+//! a team, the settings, a policy, a store grant or the recovery recipient.
+//! [`draft`] checks it against the verified [`OrgLog`], the effective
+//! policy and the log's own rules, and returns a [`Draft`]: the unsigned
+//! entry, the payload it becomes and the message both halves of the
+//! composite signature cover. The caller signs that message with whatever
+//! holds its key (a file, a platform key store, `WebCrypto` and WASM) and
+//! hands the signature to [`finish`], which returns the envelope to append
+//! or to propose for a second admin.
+//!
+//! Nothing here fetches, sleeps, spawns or reads a clock: the caller passes
+//! the time in [`Actor`] and fresh identifiers in the operation, so the
+//! crate builds for `wasm32-unknown-unknown` and every client runs the same
+//! checks. After the server answers `conflict`, draft the same operation
+//! again against the refetched log, which re-runs every check.
+//!
+//! [`OrgLog`]: pasejo_protocol::log::OrgLog
+
+mod change;
+mod operation;
+mod rules;
+#[cfg(test)]
+mod tests;
+
+pub use change::{Actor, Draft, Refusal, Route, Signed, draft, finish, sign, signature};
+pub use operation::{Operation, SettingsPatch};
+pub use rules::{SettingsWarning, check_policy_setting, check_unset_key, settings_warnings};

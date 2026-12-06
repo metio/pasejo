@@ -61,7 +61,7 @@ pub fn message(error: &Error) -> String {
         Error::Unavailable(_) => i18n::error_remote_unavailable(),
         Error::Outdated(_) => i18n::error_remote_outdated(),
         Error::NeedsSecondAdmin => i18n::error_remote_needs_second_admin(),
-        Error::Refused(_) => i18n::error_remote_rejected(),
+        Error::Refused(_) | Error::Declined(_) => i18n::error_remote_rejected(),
     }
 }
 
@@ -115,6 +115,7 @@ mod tests {
             )),
             Error::Refused(pasejo_protocol::Rejection::ClassicRecipient),
             Error::Unavailable(pasejo_client::Unavailable::ClassicWrapping),
+            Error::Declined(pasejo_admin::Refusal::Unchanged),
         ];
         for error in errors {
             let text = message(&error);

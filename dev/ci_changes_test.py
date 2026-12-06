@@ -124,6 +124,11 @@ class Paths(unittest.TestCase):
             running("crates/pasejo-server-workers/src/lib.rs"), {"check", "wasm"}
         )
 
+    def test_the_admin_operations_run_the_wasm_job(self):
+        self.assertTrue(
+            {"check", "server", "wasm"} <= running("crates/pasejo-admin/src/lib.rs")
+        )
+
     def test_the_console_module_runs_the_wasm_job(self):
         self.assertEqual(
             running("crates/pasejo-console-wasm/src/lib.rs"), {"check", "wasm"}

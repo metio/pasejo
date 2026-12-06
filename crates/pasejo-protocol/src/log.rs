@@ -854,6 +854,57 @@ impl OrgLog {
     /// Returns the reason the entry was refused.
     pub fn append(&mut self, envelope: Envelope) -> Result<Entry, Rejection> {
         let entry = open_entry(&envelope)?;
+        self.check_position(&entry)?;
+        let signers = check_signatures(&self.state, &envelope, &entry)?;
+        let mut next = self.admit(&entry, &signers, envelope.payload.0.len())?;
+        let hash = envelope.hash();
+        next.next_seq += 1;
+        next.head = hash;
+        next.last_time = entry.time;
+        self.state = next;
+        self.entries.push(envelope);
+        self.hashes.push(hash);
+        Ok(entry)
+    }
+
+    /// Runs the rules [`Self::append`] applies to `entry` as if the active
+    /// devices `signers` had signed it, author first, and returns the state
+    /// the entry would lead to. No signature is checked or needed, so a
+    /// client asks before it signs: a change the log refuses never reaches
+    /// a key that may ask the person to authenticate, and
+    /// [`Rejection::SecondAdminRequired`] tells it to propose the entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason [`Self::append`] would refuse the entry signed by
+    /// exactly `signers`, signatures aside.
+    pub fn trial(&self, entry: &Entry, signers: &[Id]) -> Result<OrgState, Rejection> {
+        self.check_position(entry)?;
+        if signers.first() != Some(&entry.author) {
+            return Err(Rejection::AuthorNotFirstSigner);
+        }
+        let mut seen = BTreeSet::new();
+        let mut users = Vec::new();
+        for device in signers {
+            if !seen.insert(*device) {
+                return Err(Rejection::DuplicateSigner);
+            }
+            let record = self
+                .state
+                .active_device(*device)
+                .ok_or(Rejection::InactiveSigner)?;
+            users.push((*device, record.user));
+        }
+        let payload = serde_json::to_vec(entry).map_err(|_| Rejection::Malformed)?;
+        let mut next = self.admit(entry, &users, payload.len())?;
+        next.next_seq += 1;
+        next.head = Hash::of(&payload);
+        next.last_time = entry.time;
+        Ok(next)
+    }
+
+    /// Whether `entry` is the next entry of this organization.
+    fn check_position(&self, entry: &Entry) -> Result<(), Rejection> {
         let state = &self.state;
         if entry.org != state.org {
             return Err(Rejection::WrongOrganization);
@@ -870,21 +921,26 @@ impl OrgLog {
         if entry.time < state.last_time {
             return Err(Rejection::TimeWentBackwards);
         }
-        let signers = check_signatures(state, &envelope, &entry)?;
+        Ok(())
+    }
+
+    /// The rules of the entry's kind for its signers (device and user,
+    /// author first), and the state it leads to before the chain fields
+    /// move. [`Self::append`] and [`Self::trial`] share them, so a trial
+    /// never admits what an append refuses.
+    fn admit(
+        &self,
+        entry: &Entry,
+        signers: &[(Id, Id)],
+        payload_len: usize,
+    ) -> Result<OrgState, Rejection> {
         if let Body::OrgPolicy { set, unset } = &entry.body {
-            check_policy_patch(set, unset, envelope.payload.0.len())?;
+            check_policy_patch(set, unset, payload_len)?;
         }
-        check_paper(state, &entry.body, &signers)?;
-        let mut next = state.clone();
-        apply(&mut next, &entry, &signers)?;
-        let hash = envelope.hash();
-        next.next_seq += 1;
-        next.head = hash;
-        next.last_time = entry.time;
-        self.state = next;
-        self.entries.push(envelope);
-        self.hashes.push(hash);
-        Ok(entry)
+        check_paper(&self.state, &entry.body, signers)?;
+        let mut next = self.state.clone();
+        apply(&mut next, entry, signers)?;
+        Ok(next)
     }
 
     /// Checks an index version against the log: its signature by an author

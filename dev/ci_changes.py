@@ -64,6 +64,7 @@ JOB_PACKAGES = {
             "pasejo-protocol",
             "pasejo-server-workers",
             "pasejo-console-wasm",
+            "pasejo-admin",
         },
         False,
     ),

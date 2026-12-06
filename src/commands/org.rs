@@ -7,13 +7,14 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
+use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::Error;
 use pasejo_client::actions::Outcome;
+use pasejo_client::admin::Changed;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::envelope::PublicKey;
-use pasejo_protocol::log::{Approval, Body, OrgLog, Principal, RoleChange, Settings};
-use pasejo_protocol::policy::Action as PolicyAction;
+use pasejo_protocol::log::{Approval, OrgLog, Principal, RoleChange, Settings};
 use pasejo_protocol::{Id, Millis};
 
 use crate::cli::{i18n, prompts};
@@ -49,7 +50,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
             OrgRecoveryCommands::Set(args) => {
                 crate::remote::funnel::validate_recipient(&args.recipient)?;
                 let mut org = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-                org.change(Body::RecoverySet {
+                org.change(&Operation::SetRecovery {
                     recipient: Some(args.recipient.clone()),
                 })
             }
@@ -109,30 +110,52 @@ impl OrgContext {
         server_key(&self.remote)
     }
 
-    /// Appends `body`, or proposes it when it needs a second admin.
+    /// Makes `operation`: appends it, or proposes it when it needs a
+    /// second admin.
     ///
     /// # Errors
     ///
-    /// Fails when the log or the server refuses the change.
-    pub fn change(&mut self, body: Body) -> Result<()> {
-        policy::allow(
-            &policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?,
-            &policy::administrator(&self.remote.server),
-            &self.org.name,
-            PolicyAction::Administer,
-        )?;
-        let kind = body.kind();
-        match self.remote.client.append_fresh(&mut self.log, body.clone()) {
-            Ok(_) => {
+    /// Fails when the policy, the operation's checks, the log or the
+    /// server refuse the change.
+    pub fn change(&mut self, operation: &Operation) -> Result<()> {
+        self.change_with(operation, |refusal| Err(declined(refusal)))
+    }
+
+    /// Makes `operation` like [`Self::change`], handing the refusals of the
+    /// operation's own checks to `refused`, which words them for the
+    /// command or accepts them. Refusals of the policy and of the log
+    /// read the same for every command.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::change`], or with what `refused` returns.
+    pub fn change_with(
+        &mut self,
+        operation: &Operation,
+        refused: impl FnOnce(Refusal) -> Result<()>,
+    ) -> Result<()> {
+        let policy =
+            policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?;
+        let client = policy::administrator(&self.remote.server);
+        let kind = operation.kind();
+        match self
+            .remote
+            .client
+            .change(&mut self.log, &policy, client, operation)
+        {
+            Ok(Changed::Recorded(_)) => {
                 self.remote.files.save_log(self.id(), &self.log)?;
                 i18n::remote_change_recorded(kind);
                 Ok(())
             }
-            Err(Error::NeedsSecondAdmin) => {
-                let proposal = self.remote.client.propose(&self.log, body).localized()?;
+            Ok(Changed::Proposed(proposal)) => {
                 i18n::remote_change_proposed(kind, &proposal.id.to_string());
                 Ok(())
             }
+            Err(Error::Declined(Refusal::Policy(denial))) => {
+                Err(policy::refused(&self.org.name, denial))
+            }
+            Err(Error::Declined(refusal)) => refused(refusal),
             Err(error) => Err(error).localized(),
         }
     }
@@ -229,6 +252,14 @@ impl OrgContext {
                 .collect(),
         )
     }
+}
+
+/// A refusal of an operation's checks that the command does not word
+/// itself.
+pub fn declined(refusal: Refusal) -> anyhow::Error {
+    let error = Error::Declined(refusal);
+    let message = crate::remote::errors::message(&error);
+    anyhow::Error::new(error).context(message)
 }
 
 /// How the CLI names a machine user, which has no email address.
@@ -447,38 +478,30 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
         .find(|enrollment| enrollment.device.id == device)
         .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(&args.device)))?;
     confirm_fingerprint(&enrollment.fingerprint, args.fingerprint.as_deref())?;
-    if !context
-        .log
-        .state()
-        .members
-        .contains_key(&enrollment.device.user)
-    {
-        anyhow::bail!(i18n::error_remote_device_user_not_member(
-            &enrollment_display(&enrollment)
-        ));
-    }
-    if let Err(shortfall) = context
-        .remote
-        .client
-        .attestation_shortfall(context.log.state(), &enrollment.device)
-    {
-        use pasejo_protocol::attestation::requirement::Shortfall;
-        let reason = match shortfall {
-            Shortfall::Missing => "missing",
-            Shortfall::Invalid(_) => "invalid",
-            Shortfall::ForeignKeys => "foreign",
-            Shortfall::Software => "software",
-            Shortfall::Boot => "boot",
-        };
-        anyhow::bail!(i18n::error_remote_device_attestation(
-            &enrollment_display(&enrollment),
-            reason
-        ));
-    }
+    let owner = enrollment_display(&enrollment);
     let device = enrollment.device.id;
-    context.change(Body::DeviceAdd {
-        device: enrollment.device,
-    })?;
+    context.change_with(
+        &Operation::ApproveDevice {
+            device: enrollment.device,
+        },
+        |refusal| match refusal {
+            Refusal::NotMember(_) => {
+                anyhow::bail!(i18n::error_remote_device_user_not_member(&owner))
+            }
+            Refusal::Attestation(shortfall) => {
+                use pasejo_protocol::attestation::requirement::Shortfall;
+                let reason = match shortfall {
+                    Shortfall::Missing => "missing",
+                    Shortfall::Invalid(_) => "invalid",
+                    Shortfall::ForeignKeys => "foreign",
+                    Shortfall::Software => "software",
+                    Shortfall::Boot => "boot",
+                };
+                anyhow::bail!(i18n::error_remote_device_attestation(&owner, reason))
+            }
+            refusal => Err(declined(refusal)),
+        },
+    )?;
     hand_over_keys(configuration, &mut context, device)
 }
 
@@ -548,10 +571,15 @@ fn hand_over_keys(
 fn revoke(configuration: &Configuration, args: &OrgRevokeArgs) -> Result<()> {
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
     let device = parse_id(&args.device)?;
-    if context.log.state().active_device(device).is_none() {
-        anyhow::bail!(i18n::error_remote_unknown_device(&args.device));
-    }
-    context.change(Body::DeviceRevoke { device })
+    context.change_with(
+        &Operation::RevokeDevice { device },
+        |refusal| match refusal {
+            Refusal::UnknownDevice(_) => {
+                anyhow::bail!(i18n::error_remote_unknown_device(&args.device))
+            }
+            refusal => Err(declined(refusal)),
+        },
+    )
 }
 
 fn role(configuration: &Configuration, args: &OrgRoleArgs) -> Result<()> {
@@ -564,68 +592,66 @@ fn role(configuration: &Configuration, args: &OrgRoleArgs) -> Result<()> {
         OrgRoleArg::Member => RoleChange::Member,
         OrgRoleArg::None => RoleChange::None,
     };
-    context.change(Body::MemberRole { user, role })
+    context.change(&Operation::SetRole { user, role })
 }
 
 fn settings(configuration: &Configuration, args: &OrgSettingsArgs) -> Result<()> {
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-    let current = context.log.state().settings;
-    let settings = Settings {
-        device_approval: args
-            .device_approval
-            .map_or(current.device_approval, |approval| match approval {
-                ApprovalArg::Manual => Approval::Manual,
-                ApprovalArg::Automatic => Approval::Automatic,
-            }),
-        two_admin: args.two_admin.unwrap_or(current.two_admin),
-        auto_join: args.auto_join.unwrap_or(current.auto_join),
-        offline_reads: args.offline_reads.unwrap_or(current.offline_reads),
-        pq_wrappings: args.pq_wrappings.unwrap_or(current.pq_wrappings),
+    let patch = SettingsPatch {
+        device_approval: args.device_approval.map(|approval| match approval {
+            ApprovalArg::Manual => Approval::Manual,
+            ApprovalArg::Automatic => Approval::Automatic,
+        }),
+        two_admin: args.two_admin,
+        auto_join: args.auto_join,
+        offline_reads: args.offline_reads,
+        pq_wrappings: args.pq_wrappings,
     };
-    if settings == current {
-        i18n::remote_settings_unchanged();
-        return Ok(());
-    }
-    if settings.device_approval == Approval::Automatic
-        && current.device_approval != Approval::Automatic
-    {
-        i18n::remote_automatic_approval_warning();
-    }
-    if settings.offline_reads && !current.offline_reads {
-        i18n::remote_offline_reads_warning();
-    }
-    if settings.pq_wrappings && !current.pq_wrappings {
-        let state = context.log.state();
-        let classic = state
-            .devices
-            .values()
-            .filter(|device| device.active && !device.record.post_quantum())
-            .count();
-        if classic > 0 {
-            i18n::remote_pq_wrappings_classic_devices(&classic.to_string());
+    let state = context.log.state();
+    for warning in pasejo_admin::settings_warnings(state, &patch.apply(state.settings)) {
+        match warning {
+            SettingsWarning::AutomaticApproval => i18n::remote_automatic_approval_warning(),
+            SettingsWarning::OfflineReads => i18n::remote_offline_reads_warning(),
+            SettingsWarning::ClassicDevices { count } => {
+                i18n::remote_pq_wrappings_classic_devices(&count.to_string());
+            }
         }
     }
-    context.change(Body::OrgSettings { settings })
+    context.change_with(
+        &Operation::ChangeSettings { settings: patch },
+        |refusal| match refusal {
+            Refusal::Unchanged => {
+                i18n::remote_settings_unchanged();
+                Ok(())
+            }
+            refusal => Err(declined(refusal)),
+        },
+    )
 }
 
 fn team(configuration: &Configuration, command: &OrgTeamCommands) -> Result<()> {
     match command {
         OrgTeamCommands::Create(args) => {
             let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-            if context.team(&args.name).is_ok() {
-                anyhow::bail!(i18n::error_remote_team_exists(&args.name));
-            }
-            context.change(Body::TeamCreate {
-                team: Id::random(),
-                name: args.name.clone(),
-            })
+            context.change_with(
+                &Operation::CreateTeam {
+                    team: Id::random(),
+                    name: args.name.clone(),
+                },
+                |refusal| match refusal {
+                    Refusal::TeamExists(_) => {
+                        anyhow::bail!(i18n::error_remote_team_exists(&args.name))
+                    }
+                    refusal => Err(declined(refusal)),
+                },
+            )
         }
         OrgTeamCommands::Add(args) | OrgTeamCommands::Remove(args) => {
             let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
             let team = context.team(&args.team)?;
             let user = context.user(&args.user)?;
             let member = matches!(command, OrgTeamCommands::Add(_));
-            context.change(Body::TeamMember { team, user, member })
+            context.change(&Operation::SetTeamMember { team, user, member })
         }
     }
 }

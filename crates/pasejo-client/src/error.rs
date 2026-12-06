@@ -42,6 +42,10 @@ pub enum Error {
     /// The membership log does not allow this device's own change.
     #[error("the membership log does not allow this change: {0}")]
     Refused(pasejo_protocol::Rejection),
+    /// A check of a management operation refused it before it was signed:
+    /// the policy, or a rule the operation adds to the log's.
+    #[error(transparent)]
+    Declined(pasejo_admin::Refusal),
 }
 
 impl Error {

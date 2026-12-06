@@ -2665,3 +2665,103 @@ fn requiring_post_quantum_wrappings_leaves_classic_devices_without_keys() {
     assert!(!entitled.full.contains(&founder.id()));
     assert!(!entitled.names_only.contains(&founder.id()));
 }
+
+// Trials before signing
+
+#[test]
+fn a_trial_reaches_the_state_an_append_reaches() {
+    let alice = founder();
+    let mut org = Org::new(&alice);
+    let bob = org.member(&alice, RoleChange::Member);
+    org.time += 10;
+    let entry = next_entry(
+        &org.log,
+        alice.id(),
+        org.time,
+        Body::MemberRole {
+            user: bob.user(),
+            role: RoleChange::Approver,
+        },
+    );
+    let tried = org.log.trial(&entry, &[alice.id()]).unwrap();
+    org.log
+        .append(seal_entry(&entry, &alice.key).unwrap())
+        .unwrap();
+    assert_eq!(&tried, org.log.state());
+}
+
+#[test]
+fn a_trial_refuses_what_an_append_refuses() {
+    let (mut org, alice, carol) = two_admin_org();
+    let bob = org.member(&alice, RoleChange::Member);
+    org.time += 10;
+    let entry = |author: &Dev, body| next_entry(&org.log, author.id(), org.time, body);
+    let alice_only = entry(
+        &alice,
+        Body::MemberRole {
+            user: bob.user(),
+            role: RoleChange::Admin,
+        },
+    );
+    for (entry, signers, rejection) in [
+        (
+            entry(
+                &bob,
+                Body::MemberRole {
+                    user: bob.user(),
+                    role: RoleChange::Admin,
+                },
+            ),
+            vec![bob.id()],
+            Rejection::Unauthorized("change roles"),
+        ),
+        (
+            alice_only.clone(),
+            vec![alice.id()],
+            Rejection::SecondAdminRequired,
+        ),
+        (
+            alice_only.clone(),
+            vec![carol.id(), alice.id()],
+            Rejection::AuthorNotFirstSigner,
+        ),
+        (
+            alice_only.clone(),
+            vec![alice.id(), alice.id()],
+            Rejection::DuplicateSigner,
+        ),
+        (
+            alice_only.clone(),
+            vec![alice.id(), Id::random()],
+            Rejection::InactiveSigner,
+        ),
+        (
+            pasejo_protocol::log::Entry {
+                seq: alice_only.seq + 1,
+                ..alice_only.clone()
+            },
+            vec![alice.id()],
+            Rejection::WrongSequence,
+        ),
+    ] {
+        assert_eq!(org.log.trial(&entry, &signers), Err(rejection.clone()));
+        let mut log = org.log.clone();
+        let mut envelope = seal_entry(&entry, &alice.key).unwrap();
+        envelope.signatures.clear();
+        for signer in &signers {
+            let key = [&alice, &bob, &carol]
+                .into_iter()
+                .find(|dev| dev.id() == *signer)
+                .map_or_else(CompositeKey::generate, |dev| dev.key.clone());
+            envelope
+                .add_signature(Context::LogEntry, *signer, &key)
+                .unwrap();
+        }
+        assert_eq!(log.append(envelope).map(|_| ()), Err(rejection));
+    }
+    assert!(
+        org.log
+            .trial(&alice_only, &[alice.id(), carol.id()])
+            .is_ok()
+    );
+}
