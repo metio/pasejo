@@ -34,6 +34,7 @@ hpke = { version = "0.15.2", default-features = false, features = ["alloc", "cha
 ml-kem = { version = "0.3.4", features = ["zeroize"] }
 otp-std = { version = "0.2.3", features = ["sha2", "unsafe-length"] }
 p384 = { version = "0.13.1", default-features = false, features = ["ecdsa", "std"] }
+pasejo-admin = { path = "../pasejo-admin" }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-match = { path = "../pasejo-match" }
 pasejo-protocol = { path = "../pasejo-protocol" }

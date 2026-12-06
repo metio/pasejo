@@ -22,10 +22,11 @@ use common::phones::{
 };
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
-    AppRequest, Device, DeviceSigner, DeviceTier, DomainVerifier, FileStores, FillRequest,
-    Founding, FoundingRefusal, FoundingRequestState, InvalidReason, KeyAgreement, MobileError,
-    PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal, PolicyDenial,
-    PolicyEntry, PolicyReason, PolicySource, PolicyValue, SaveOutcome, StoreRef, TransferEntry,
+    AdminRefusal, AppRequest, ChangeOutcome, Device, DeviceSigner, DeviceTier, DomainVerifier,
+    FileStores, FillRequest, Founding, FoundingRefusal, FoundingRequestState, InvalidReason,
+    KeyAgreement, MobileError, OrgChange, OrgRole, PasskeyClient, PasskeyRefusal, PasskeySignUp,
+    PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
+    PolicyValue, RoleChoice, SaveOutcome, SettingsChange, SettingsNotice, StoreRef, TransferEntry,
     TransferMode, TransferOutcome, TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
@@ -2896,4 +2897,152 @@ async fn a_refused_account_requests_early_access_and_follows_its_request() {
         Ok(FoundingRequestState::Granted)
     );
     assert_eq!(front.notes().len(), 2);
+}
+
+/// Alice's phone, an admin's device, approves Bob's phone after comparing
+/// its fingerprint, manages a team and turns two-admin on, which Bob's
+/// phone co-signs once Bob is an admin.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_manages_the_organization() {
+    let w = world().await;
+    let alice = &w.phone.device;
+    let view = sync(|| alice.admin_view()).unwrap();
+    assert_eq!(view.name, "Acme");
+    assert_eq!(view.members.len(), 1);
+    assert_eq!(view.members[0].role, OrgRole::Admin);
+    assert_eq!(view.members[0].email, "alice@example.com");
+    assert_eq!(view.devices.len(), 2);
+    assert_eq!(view.pending, Vec::new());
+
+    let bob = phone(&w.harness);
+    sync(|| bob.device.connect(None)).unwrap();
+    sign_in(&w.harness, &bob, "bob").await;
+    let genesis = w.log.genesis_hash().to_string();
+    sync(|| bob.device.join(w.org.to_string(), genesis)).unwrap();
+    let pending = sync(|| alice.admin_view()).unwrap().pending;
+    assert_eq!(pending.len(), 1);
+    let pending = &pending[0];
+    assert_eq!(pending.device, bob.device.device_id());
+    assert_eq!(pending.email, "bob@example.com");
+    assert!(!pending.member);
+    assert_eq!(pending.fingerprint, bob.device.fingerprint());
+
+    let approve = |fingerprint: String| OrgChange::ApproveDevice {
+        device: pending.device.clone(),
+        fingerprint,
+    };
+    // Not a member yet, so the approval is refused before signing.
+    assert!(matches!(
+        sync(|| alice.administer_org(approve(pending.fingerprint.clone()))),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::NotMember { .. }
+        })
+    ));
+    let member = OrgChange::SetRole {
+        user: pending.user.clone(),
+        role: RoleChoice::Member,
+    };
+    assert_eq!(
+        sync(|| alice.administer_org(member)).unwrap(),
+        ChangeOutcome::Recorded
+    );
+    assert_eq!(
+        sync(|| alice.administer_org(approve("00".into()))),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::FingerprintMismatch
+        })
+    );
+    assert_eq!(
+        sync(|| alice.administer_org(approve(pending.fingerprint.clone()))).unwrap(),
+        ChangeOutcome::Recorded
+    );
+    assert!(sync(|| bob.device.enrollment()).unwrap().active);
+
+    // A member's phone changes nothing.
+    let refused = sync(|| {
+        bob.device
+            .administer_org(OrgChange::CreateTeam { name: "ops".into() })
+    });
+    assert!(
+        matches!(refused, Err(MobileError::Refused { .. })),
+        "{refused:?}"
+    );
+
+    sync(|| alice.administer_org(OrgChange::CreateTeam { name: "ops".into() })).unwrap();
+    let exists = sync(|| alice.administer_org(OrgChange::CreateTeam { name: "OPS".into() }));
+    assert_eq!(
+        exists,
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::TeamExists { name: "OPS".into() }
+        })
+    );
+    let team = sync(|| alice.admin_view()).unwrap().teams[0].team.clone();
+    sync(|| {
+        alice.administer_org(OrgChange::SetTeamMember {
+            team: team.clone(),
+            user: pending.user.clone(),
+            member: true,
+        })
+    })
+    .unwrap();
+    let view = sync(|| alice.admin_view()).unwrap();
+    let bob_view = view
+        .members
+        .iter()
+        .find(|member| member.user == pending.user)
+        .unwrap();
+    assert_eq!(bob_view.teams, vec!["ops".to_owned()]);
+    sync(|| alice.administer_org(OrgChange::DeleteTeam { team: team.clone() })).unwrap();
+    assert_eq!(sync(|| alice.admin_view()).unwrap().teams, Vec::new());
+
+    let unchanged = sync(|| {
+        alice.administer_org(OrgChange::ChangeSettings {
+            change: SettingsChange::default(),
+        })
+    });
+    assert_eq!(
+        unchanged,
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::Unchanged
+        })
+    );
+    let notices = sync(|| {
+        alice.settings_notices(SettingsChange {
+            offline_reads: Some(true),
+            ..SettingsChange::default()
+        })
+    })
+    .unwrap();
+    assert_eq!(notices, vec![SettingsNotice::OfflineReads]);
+
+    sync(|| {
+        alice.administer_org(OrgChange::SetRole {
+            user: pending.user.clone(),
+            role: RoleChoice::Admin,
+        })
+    })
+    .unwrap();
+    let two_admin = OrgChange::ChangeSettings {
+        change: SettingsChange {
+            two_admin: Some(true),
+            ..SettingsChange::default()
+        },
+    };
+    let ChangeOutcome::Proposed { proposal } = sync(|| alice.administer_org(two_admin)).unwrap()
+    else {
+        panic!("turning two-admin on was not proposed");
+    };
+    let proposals = sync(|| bob.device.proposals()).unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].proposal, proposal);
+    assert_eq!(proposals[0].kind, "org.settings");
+    let unknown = Id::random().to_string();
+    assert_eq!(
+        sync(|| bob.device.cosign(unknown.clone())),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::UnknownProposal { proposal: unknown }
+        })
+    );
+    sync(|| bob.device.cosign(proposal)).unwrap();
+    assert!(sync(|| alice.admin_view()).unwrap().settings.two_admin);
 }

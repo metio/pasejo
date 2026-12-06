@@ -11,6 +11,7 @@
 //! they keep the [`Device`] state encrypted at rest and contain no
 //! protocol logic.
 
+mod admin;
 mod attestation;
 mod authenticator;
 mod device;
@@ -28,6 +29,12 @@ mod policy;
 mod transfer;
 mod xwing;
 
+pub use admin::{
+    ActionOutcome, ActionResult, AdminRefusal, ChangeOutcome, DeviceApproval, DeviceView,
+    GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange, OrgRole, OrgSettings,
+    PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice, SettingsChange,
+    SettingsNotice, StoreGrants, StoreRoleKind, TeamView,
+};
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
     Device, Enrollment, OrgInfo, PasskeyClient, PasskeySignUp, PasskeySignUpStart,

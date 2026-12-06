@@ -67,6 +67,10 @@ pub enum MobileError {
     Founding {
         refusal: crate::founding::FoundingRefusal,
     },
+    /// A change of the organization that the core refused before signing
+    /// it; the app words the reason.
+    #[error("the change was refused: {refusal:?}")]
+    Admin { refusal: crate::admin::AdminRefusal },
 }
 
 /// Why the account passkey could not be created or used.
@@ -373,10 +377,13 @@ impl From<pasejo_client::Error> for MobileError {
             } => Self::Plan {
                 refusal: PlanRefusal::of(code),
             },
-            Error::Api { .. }
-            | Error::NeedsSecondAdmin
-            | Error::Refused(_)
-            | Error::Declined(_) => Self::Refused {
+            Error::Declined(pasejo_admin::Refusal::Policy(denial)) => Self::Policy {
+                denial: crate::policy::denial(denial),
+            },
+            Error::Declined(refusal) => Self::Admin {
+                refusal: refusal.into(),
+            },
+            Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
                 reason: error.to_string(),
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },

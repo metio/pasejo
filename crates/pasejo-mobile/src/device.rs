@@ -2302,6 +2302,38 @@ impl Device {
     }
 }
 
+impl Device {
+    /// The server's checkpoint key pinned at [`Device::connect`].
+    pub(crate) fn checkpoint_key(&self) -> Result<PublicKey, MobileError> {
+        let pinned = self.lock_inner().state.checkpoint_key.clone();
+        let pinned =
+            pinned.ok_or_else(|| MobileError::verification("no checkpoint key is pinned"))?;
+        pasejo_protocol::encoding::unb64(&pinned)
+            .ok()
+            .and_then(|bytes| {
+                PublicKey::from_parts(pasejo_protocol::composite::ALGORITHM, &bytes).ok()
+            })
+            .ok_or_else(|| MobileError::verification("the pinned checkpoint key is malformed"))
+    }
+
+    /// Runs `work` with the client, the freshly verified log, the policy in
+    /// force and this device's facts, and keeps the log `work` leaves, so
+    /// every entry the server accepted is remembered.
+    pub(crate) fn administer<T>(
+        &self,
+        work: impl FnOnce(&Client, &mut OrgLog, &Policy, ClientFacts) -> pasejo_client::Result<T>,
+    ) -> Result<T, MobileError> {
+        let mut inner = self.lock_inner();
+        let mut log = inner.fetch_log()?.clone();
+        let policy = inner.merged(&log);
+        let facts = inner.facts();
+        let result = work(&inner.client, &mut log, &policy, facts);
+        inner.state.log = log.entries().to_vec();
+        inner.log = Some(log);
+        inner.checked(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
