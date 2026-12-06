@@ -1753,6 +1753,16 @@ fl_string!(
 );
 fl_string!(error_remote_unknown_team, "error-remote-unknown-team", name);
 fl_string!(
+    error_remote_store_delete_needs_force,
+    "error-remote-store-delete-needs-force",
+    name
+);
+fl_string!(
+    error_remote_store_delete_not_confirmed,
+    "error-remote-store-delete-not-confirmed",
+    name
+);
+fl_string!(
     error_remote_unknown_user,
     "error-remote-unknown-user",
     email
@@ -1818,6 +1828,11 @@ fl_string!(
     prompt_remote_confirm_fingerprint,
     "prompt-remote-confirm-fingerprint",
     fingerprint
+);
+fl_string!(
+    prompt_remote_delete_store,
+    "prompt-remote-delete-store",
+    name
 );
 fl_string!(
     remote_action_approve_device,
@@ -1913,6 +1928,8 @@ fl_println!(
     local
 );
 fl_println!(remote_rotation_item, "remote-rotation-item", name);
+fl_println!(remote_member_line, "remote-member-line", user, role, teams);
+fl_println!(remote_team_line, "remote-team-line", team, members);
 fl_println!(
     remote_status_server,
     "remote-status-server",
@@ -1972,6 +1989,7 @@ fl_log!(info, remote_logged_out, "remote-logged-out", url);
 fl_log!(info, remote_login_visit, "remote-login-visit", url, code);
 fl_log!(info, remote_no_actions, "remote-no-actions");
 fl_log!(info, remote_no_proposals, "remote-no-proposals");
+fl_log!(info, remote_no_teams, "remote-no-teams");
 fl_log!(info, remote_no_servers, "remote-no-servers");
 fl_log!(info, remote_no_stores, "remote-no-stores");
 fl_log!(
@@ -2032,6 +2050,7 @@ fl_log!(
     name,
     store
 );
+fl_log!(info, remote_store_deleted, "remote-store-deleted", name);
 fl_log!(
     info,
     remote_store_migrated,

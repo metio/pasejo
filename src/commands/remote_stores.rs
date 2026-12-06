@@ -5,20 +5,22 @@
 //! rotation lists and migrating a file store to a server.
 
 use std::collections::BTreeMap;
+use std::io::IsTerminal;
 
 use anyhow::Result;
+use pasejo_admin::Refusal;
 use pasejo_client::store::{Changes, Snapshot};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::Action;
 use pasejo_protocol::log::StoreRoleChange;
 use pasejo_protocol::store::StoreSettings;
 
-use crate::cli::i18n;
-use crate::commands::org::{OrgContext, report};
+use crate::cli::{i18n, prompts};
+use crate::commands::org::{Applied, OrgContext, declined, report};
 use crate::commands::store_op::{open_store, require_file_store, require_store};
 use crate::models::cli::{
-    StoreAddRemoteArgs, StoreCreateRemoteArgs, StoreGrantArgs, StoreMigrateArgs, StoreRoleArg,
-    StoreRotationArgs,
+    StoreAddRemoteArgs, StoreCreateRemoteArgs, StoreDeleteRemoteArgs, StoreGrantArgs,
+    StoreMigrateArgs, StoreRoleArg, StoreRotationArgs,
 };
 use crate::models::configuration::{Configuration, RemoteLocation, StoreRegistration};
 use crate::remote::errors::Localize;
@@ -131,6 +133,50 @@ pub fn add(configuration: &Configuration, args: &StoreAddRemoteArgs) -> Result<(
             Err(error)
         }
     }
+}
+
+/// `pasejo store delete-remote`: deletes the selected remote store on its
+/// server, after a confirmation, then removes its registration and cache.
+/// A deletion that waits for a second admin keeps the registration.
+pub fn delete(configuration: &Configuration, args: &StoreDeleteRemoteArgs) -> Result<()> {
+    let registration = require_store(configuration, args.store_selection.store.as_ref())?;
+    let Some(location) = &registration.remote else {
+        anyhow::bail!(i18n::error_remote_store_required(&registration.name));
+    };
+    let name = registration.name.clone();
+    let cache = registration.path.clone();
+    let (_, org, store) = funnel::locate(configuration, location)?;
+    if !args.force {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(i18n::error_remote_store_delete_needs_force(&name));
+        }
+        if !prompts::get_confirmation_from_user(&i18n::prompt_remote_delete_store(&name))? {
+            anyhow::bail!(i18n::error_remote_store_delete_not_confirmed(&name));
+        }
+    }
+    let mut context = OrgContext::open(configuration, Some(&org.id))?;
+    let applied =
+        context.apply(
+            &pasejo_admin::Operation::DeleteStore { store },
+            |refusal| match refusal {
+                Refusal::UnknownStore(_) => {
+                    anyhow::bail!(i18n::error_remote_unknown_store(&location.store))
+                }
+                refusal => Err(declined(refusal)),
+            },
+        )?;
+    if applied == Applied::Recorded {
+        let mut configuration = configuration.clone();
+        configuration.remove_store(&name)?;
+        match std::fs::remove_dir_all(&cache) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.into());
+            }
+            _ => {}
+        }
+        i18n::remote_store_deleted(&name);
+    }
+    Ok(())
 }
 
 /// The remote store selected by `store_name`, connected.

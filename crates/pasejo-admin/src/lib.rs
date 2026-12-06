@@ -19,6 +19,9 @@
 //! checks. After the server answers `conflict`, draft the same operation
 //! again against the refetched log, which re-runs every check.
 //!
+//! [`view`] derives what an admin reads first, members and teams, from the
+//! same verified log.
+//!
 //! [`OrgLog`]: pasejo_protocol::log::OrgLog
 
 mod change;
@@ -26,6 +29,7 @@ mod operation;
 mod rules;
 #[cfg(test)]
 mod tests;
+pub mod view;
 
 pub use change::{Actor, Draft, Refusal, Route, Signed, draft, finish, sign, signature};
 pub use operation::{Operation, SettingsPatch};

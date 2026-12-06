@@ -17,6 +17,7 @@ Commands:
   export        Write the organization's signed archive for `pasejo-server import`
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
+  members       List the organization's members with their roles and teams
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -65,7 +66,9 @@ A server that holds organizations to plans refuses what a plan does not allow. p
 
 `org approve DEVICE --fingerprint F` admits a pending device. Compare the fingerprint its owner sees with `F` before approving; the device's owner must already be a member. `org revoke DEVICE` removes a device. A revoked device never returns; enrolling again creates a new one.
 
-`org team create NAME`, `org team add TEAM EMAIL` and `org team remove TEAM EMAIL` manage teams. Grants to a team (see `store grant`) apply to all its members.
+`org members` lists every member with their role and teams, admins first.
+
+`org team create NAME`, `org team add TEAM EMAIL` and `org team remove TEAM EMAIL` manage teams. Grants to a team (see `store grant`) apply to all its members. `org team list` lists the teams with their members, and `org team delete NAME` deletes a team together with every store role granted to it; only admins delete teams.
 
 ## Settings and second admins
 

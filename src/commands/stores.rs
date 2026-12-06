@@ -61,6 +61,7 @@ pub fn dispatch(
         ),
         StoreCommands::CreateRemote(args) => remote_stores::create(configuration, args),
         StoreCommands::AddRemote(args) => remote_stores::add(configuration, args),
+        StoreCommands::DeleteRemote(args) => remote_stores::delete(configuration, args),
         StoreCommands::Grant(args) => remote_stores::grant(configuration, args),
         StoreCommands::Rekey(args) => remote_stores::rekey(configuration, args.store.as_ref()),
         StoreCommands::Purge(args) => remote_stores::purge(configuration, args.store.as_ref()),

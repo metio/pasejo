@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
+use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
 use pasejo_protocol::policy::{self, KEYS, Scope, valid_key};
 use serde::{Deserialize, Serialize};
@@ -104,32 +105,8 @@ pub fn body(
     operation: &Operation,
 ) -> Result<Body, Refusal> {
     Ok(match operation {
-        Operation::ApproveDevice { device } => {
-            if !state.members.contains_key(&device.user) {
-                return Err(Refusal::NotMember(device.user));
-            }
-            requirement::check(
-                &Requirement::of_organization(state),
-                &Anchors::bundled(),
-                device,
-                now / 1000,
-            )
-            .map_err(Refusal::Attestation)?;
-            Body::DeviceAdd {
-                device: device.clone(),
-            }
-        }
-        Operation::AddPaperDevice { device } => {
-            if state.device_role(author) != Some(Role::Admin) {
-                return Err(Refusal::NotAdmin);
-            }
-            if !device.is_paper() {
-                return Err(Refusal::NotPaper);
-            }
-            Body::DeviceAdd {
-                device: device.clone(),
-            }
-        }
+        Operation::ApproveDevice { device } => approval(state, now, device)?,
+        Operation::AddPaperDevice { device } => paper(state, author, device)?,
         Operation::RevokeDevice { device } => {
             if state.active_device(*device).is_none() {
                 return Err(Refusal::UnknownDevice(*device));
@@ -156,19 +133,7 @@ pub fn body(
                 unset: Vec::new(),
             }
         }
-        Operation::UnsetPolicy { keys } => {
-            let mut seen = BTreeSet::new();
-            for key in keys {
-                check_unset_key(key)?;
-                if !seen.insert(key) {
-                    return Err(Refusal::RepeatedPolicyKey(key.clone()));
-                }
-            }
-            Body::OrgPolicy {
-                set: std::collections::BTreeMap::new(),
-                unset: keys.clone(),
-            }
-        }
+        Operation::UnsetPolicy { keys } => unset(keys)?,
         Operation::CreateTeam { team, name } => {
             if state
                 .teams
@@ -187,6 +152,18 @@ pub fn body(
             user: *user,
             member: *member,
         },
+        Operation::DeleteTeam { team } => {
+            if !state.teams.contains_key(team) {
+                return Err(Refusal::UnknownTeam(*team));
+            }
+            Body::TeamDelete { team: *team }
+        }
+        Operation::DeleteStore { store } => {
+            if state.stores.get(store).is_none_or(|state| state.deleted) {
+                return Err(Refusal::UnknownStore(*store));
+            }
+            Body::StoreDelete { store: *store }
+        }
         Operation::GrantStore {
             store,
             principal,
@@ -201,5 +178,55 @@ pub fn body(
         Operation::SetRecovery { recipient } => Body::RecoverySet {
             recipient: recipient.clone(),
         },
+    })
+}
+
+/// The entry approving `device`, whose user must be a member and which
+/// must meet the attestation the organization requires.
+fn approval(state: &OrgState, now: Millis, device: &DeviceRecord) -> Result<Body, Refusal> {
+    if !state.members.contains_key(&device.user) {
+        return Err(Refusal::NotMember(device.user));
+    }
+    requirement::check(
+        &Requirement::of_organization(state),
+        &Anchors::bundled(),
+        device,
+        now / 1000,
+    )
+    .map_err(Refusal::Attestation)?;
+    Ok(Body::DeviceAdd {
+        device: device.clone(),
+    })
+}
+
+/// The entry adding the paper device `device` of `author`, an admin.
+fn paper(
+    state: &OrgState,
+    author: pasejo_protocol::Id,
+    device: &DeviceRecord,
+) -> Result<Body, Refusal> {
+    if state.device_role(author) != Some(Role::Admin) {
+        return Err(Refusal::NotAdmin);
+    }
+    if !device.is_paper() {
+        return Err(Refusal::NotPaper);
+    }
+    Ok(Body::DeviceAdd {
+        device: device.clone(),
+    })
+}
+
+/// The entry removing the policy `keys`, each named once.
+fn unset(keys: &[String]) -> Result<Body, Refusal> {
+    let mut seen = BTreeSet::new();
+    for key in keys {
+        check_unset_key(key)?;
+        if !seen.insert(key) {
+            return Err(Refusal::RepeatedPolicyKey(key.clone()));
+        }
+    }
+    Ok(Body::OrgPolicy {
+        set: std::collections::BTreeMap::new(),
+        unset: keys.to_vec(),
     })
 }

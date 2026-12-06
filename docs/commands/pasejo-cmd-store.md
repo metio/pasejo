@@ -18,6 +18,7 @@ Commands:
   set-default    Mark a store as default
   create-remote  Create a store on a server and register it
   add-remote     Register a store that exists on a server
+  delete-remote  Delete a remote store on its server for every device, and remove its registration
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
   purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
@@ -45,6 +46,8 @@ Options:
 A remote store lives on a pasejo server instead of in a local file. Secret names, store labels and values are encrypted on the client, so the server sees opaque identifiers only. Commands read only what they need: `secret list` reads the encrypted index, `secret show` one object, and the browser host a lookup object holding the URL and username fields. Recipients, hooks and merges do not apply to remote stores; the commands for them refuse a remote store.
 
 `store create-remote LABEL` creates a store in an organization (see [`pasejo org`](./pasejo-cmd-org.md)) and registers it under `--name`, which defaults to the label. `store add-remote STORE --name NAME` registers a store that already exists, by the identifier `pasejo org stores` lists. It opens the store once and keeps the registration only when this device holds its keys.
+
+`store delete-remote` deletes the selected remote store on its server for every device and removes its registration and cache on this one. Only an admin of the store deletes it, and under `--two-admin true` the deletion waits for a second admin and the registration stays until then. It asks for confirmation, or takes `--force` when no terminal is attached.
 
 `store grant PRINCIPAL ROLE` gives a member (by email address) or a team (by name) the role `reader`, `writer` or `admin` on the selected remote store, optionally until the end of the UTC day `--expires YYYY-MM-DD`. `none` takes a grant away. The command then wraps the store's keys for newly entitled devices, or rotates them when someone lost access.
 

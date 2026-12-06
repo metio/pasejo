@@ -255,6 +255,7 @@ pub enum OrgCommands {
 
     /// Write the organization's signed archive for `pasejo-server import`
     Export(OrgExportArgs),
+
     /// Manage the invitations people join the organization through
     Invitation {
         #[command(subcommand)]
@@ -263,6 +264,9 @@ pub enum OrgCommands {
 
     /// Join an organization, or check whether this device was approved
     Join(OrgJoinArgs),
+
+    /// List the organization's members with their roles and teams
+    Members(OrgSelectionArgs),
 
     /// Show and change the organization's policies
     Policy {
@@ -692,6 +696,21 @@ pub enum OrgTeamCommands {
 
     /// Remove a member from a team
     Remove(OrgTeamMemberArgs),
+
+    /// List the teams with their members
+    List(OrgSelectionArgs),
+
+    /// Delete a team and every store role granted to it
+    Delete(OrgTeamDeleteArgs),
+}
+
+#[derive(Args)]
+pub struct OrgTeamDeleteArgs {
+    /// The team's name
+    pub name: String,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
 }
 
 #[derive(Args)]
@@ -2033,6 +2052,10 @@ pub enum StoreCommands {
     /// Register a store that exists on a server
     AddRemote(StoreAddRemoteArgs),
 
+    /// Delete a remote store on its server for every device, and remove
+    /// its registration
+    DeleteRemote(StoreDeleteRemoteArgs),
+
     /// Grant a user or team a role on a remote store
     Grant(StoreGrantArgs),
 
@@ -2104,6 +2127,16 @@ pub struct StoreGrantArgs {
     /// The day the grant ends, as YYYY-MM-DD in UTC
     #[arg(long, value_parser = parser::utc_date)]
     pub expires: Option<u64>,
+
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct StoreDeleteRemoteArgs {
+    /// Delete without asking for confirmation
+    #[arg(short, long)]
+    pub force: bool,
 
     #[command(flatten)]
     pub store_selection: StoreSelectionArgs,

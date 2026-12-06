@@ -14,7 +14,7 @@ use pasejo_client::admin::Changed;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::envelope::PublicKey;
-use pasejo_protocol::log::{Approval, OrgLog, Principal, RoleChange, Settings};
+use pasejo_protocol::log::{Approval, OrgLog, Principal, Role, RoleChange, Settings};
 use pasejo_protocol::{Id, Millis};
 
 use crate::cli::{i18n, prompts};
@@ -38,6 +38,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Devices(args) => devices(configuration, args.org.as_deref()),
         OrgCommands::Export(args) => crate::commands::org_export::export(configuration, args),
         OrgCommands::Join(args) => join(configuration, args),
+        OrgCommands::Members(args) => members(configuration, args.org.as_deref()),
         OrgCommands::Policy { command } => {
             crate::commands::policies::dispatch(command, configuration)
         }
@@ -134,6 +135,20 @@ impl OrgContext {
         operation: &Operation,
         refused: impl FnOnce(Refusal) -> Result<()>,
     ) -> Result<()> {
+        self.apply(operation, refused).map(|_| ())
+    }
+
+    /// Makes `operation` like [`Self::change_with`] and says what became
+    /// of it.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::change_with`].
+    pub fn apply(
+        &mut self,
+        operation: &Operation,
+        refused: impl FnOnce(Refusal) -> Result<()>,
+    ) -> Result<Applied> {
         let policy =
             policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?;
         let client = policy::administrator(&self.remote.server);
@@ -146,16 +161,16 @@ impl OrgContext {
             Ok(Changed::Recorded(_)) => {
                 self.remote.files.save_log(self.id(), &self.log)?;
                 i18n::remote_change_recorded(kind);
-                Ok(())
+                Ok(Applied::Recorded)
             }
             Ok(Changed::Proposed(proposal)) => {
                 i18n::remote_change_proposed(kind, &proposal.id.to_string());
-                Ok(())
+                Ok(Applied::Proposed)
             }
             Err(Error::Declined(Refusal::Policy(denial))) => {
                 Err(policy::refused(&self.org.name, denial))
             }
-            Err(Error::Declined(refusal)) => refused(refusal),
+            Err(Error::Declined(refusal)) => refused(refusal).map(|()| Applied::Accepted),
             Err(error) => Err(error).localized(),
         }
     }
@@ -252,6 +267,18 @@ impl OrgContext {
                 .collect(),
         )
     }
+}
+
+/// What became of a change a command made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// The log holds it.
+    Recorded,
+    /// It waits for a second admin.
+    Proposed,
+    /// The command accepted the refusal of the operation's own checks,
+    /// such as a change that changes nothing.
+    Accepted,
 }
 
 /// A refusal of an operation's checks that the command does not word
@@ -466,6 +493,57 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn members(configuration: &Configuration, org: Option<&str>) -> Result<()> {
+    let context = OrgContext::open(configuration, org)?;
+    let users = context.remote.client.users(context.id()).localized()?;
+    let state = context.log.state();
+    for member in pasejo_admin::view::members(state) {
+        let teams = member
+            .teams
+            .iter()
+            .filter_map(|team| state.teams.get(team))
+            .map(|team| team.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        i18n::remote_member_line(
+            &context.describe(&Principal::User(member.user), &users),
+            role_name(member.role),
+            &teams,
+        );
+    }
+    Ok(())
+}
+
+/// A role as `pasejo org role` takes it.
+const fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Admin => "admin",
+        Role::Approver => "approver",
+        Role::Auditor => "auditor",
+        Role::Member => "member",
+    }
+}
+
+fn teams(configuration: &Configuration, org: Option<&str>) -> Result<()> {
+    let context = OrgContext::open(configuration, org)?;
+    let teams = pasejo_admin::view::teams(context.log.state());
+    if teams.is_empty() {
+        i18n::remote_no_teams();
+        return Ok(());
+    }
+    let users = context.remote.client.users(context.id()).localized()?;
+    for team in teams {
+        let members = team
+            .members
+            .iter()
+            .map(|user| context.describe(&Principal::User(*user), &users))
+            .collect::<Vec<_>>()
+            .join(", ");
+        i18n::remote_team_line(&team.name, &members);
+    }
+    Ok(())
+}
+
 fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
     let device = parse_id(&args.device)?;
@@ -645,6 +723,17 @@ fn team(configuration: &Configuration, command: &OrgTeamCommands) -> Result<()> 
                     refusal => Err(declined(refusal)),
                 },
             )
+        }
+        OrgTeamCommands::List(args) => teams(configuration, args.org.as_deref()),
+        OrgTeamCommands::Delete(args) => {
+            let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
+            let team = context.team(&args.name)?;
+            context.change_with(&Operation::DeleteTeam { team }, |refusal| match refusal {
+                Refusal::UnknownTeam(_) => {
+                    anyhow::bail!(i18n::error_remote_unknown_team(&args.name))
+                }
+                refusal => Err(declined(refusal)),
+            })
         }
         OrgTeamCommands::Add(args) | OrgTeamCommands::Remove(args) => {
             let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;

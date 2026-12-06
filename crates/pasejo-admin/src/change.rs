@@ -86,6 +86,12 @@ pub enum Refusal {
     /// The record added as a paper device is no paper device.
     #[error("the device is no paper device")]
     NotPaper,
+    /// The organization has no team with this identifier.
+    #[error("team {0} does not exist")]
+    UnknownTeam(Id),
+    /// The organization has no store with this identifier, or deleted it.
+    #[error("store {0} does not exist")]
+    UnknownStore(Id),
     /// A team with this name, compared without case, exists.
     #[error("a team named {0} exists")]
     TeamExists(String),
