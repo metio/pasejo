@@ -871,7 +871,14 @@ async fn a_disabled_organization_answers_only_its_export_until_it_pays() {
             )
             .await,
     );
-    // The export: the log and the recovery bundle.
+    // The export: the log, the recovery bundle and the archive.
+    let archive = alice.client.get(&format!("/v1/orgs/{org}/export")).await;
+    assert!(
+        archive.status.is_success(),
+        "expected success, got {} {}",
+        archive.status,
+        archive.text()
+    );
     alice
         .client
         .get(&format!("/v1/orgs/{org}/log"))
