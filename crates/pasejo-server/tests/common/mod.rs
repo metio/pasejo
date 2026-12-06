@@ -258,7 +258,12 @@ pub struct Options {
     /// An identity provider another harness runs, so both servers sign the
     /// same people in.
     pub idp: Option<Arc<Idp>>,
+    /// Wraps the server's router, as a front in front of the server does.
+    pub wrap: Option<Wrap>,
 }
+
+/// Wraps a server's router in more routing or middleware.
+pub type Wrap = Arc<dyn Fn(Router) -> Router + Send + Sync>;
 
 impl Default for Options {
     fn default() -> Self {
@@ -270,6 +275,7 @@ impl Default for Options {
             attestation: None,
             master_key: None,
             idp: None,
+            wrap: None,
         }
     }
 }
@@ -368,8 +374,11 @@ impl Harness {
         if let Some(anchors) = options.attestation.clone() {
             state = state.with_attestation_anchors(anchors);
         }
-        let router = pasejo_server::app::router(state.clone())
-            .into_make_service_with_connect_info::<SocketAddr>();
+        let mut router = pasejo_server::app::router(state.clone());
+        if let Some(wrap) = &options.wrap {
+            router = wrap(router);
+        }
+        let router = router.into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -895,6 +904,7 @@ pub fn totp_now(harness: &Harness, secret: &str, steps: i64) -> String {
     pasejo_server::totp::code(&base32_decode(secret), step)
 }
 
+pub mod hosted;
 pub mod passkeys;
 pub mod phones;
 

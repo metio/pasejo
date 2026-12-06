@@ -227,6 +227,40 @@ pub struct FoundingRequestBody {
     pub note: Option<String>,
 }
 
+/// The most characters a founding request's note holds.
+pub const MAX_FOUNDING_NOTE_CHARS: usize = 280;
+
+/// Why a founding request's note is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteProblem {
+    /// The note holds more than [`MAX_FOUNDING_NOTE_CHARS`] characters.
+    TooLong,
+    /// The note holds a control character, such as a line break.
+    ControlCharacter,
+}
+
+/// The note of a founding request as the server stores it: trimmed, or
+/// `None` for an empty one.
+///
+/// Servers and clients share this rule, so a client refuses a note before
+/// sending it exactly when the server would.
+///
+/// # Errors
+///
+/// Names the [`NoteProblem`] of a note the server refuses.
+pub fn founding_note(note: Option<&str>) -> Result<Option<String>, NoteProblem> {
+    let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) else {
+        return Ok(None);
+    };
+    if note.chars().count() > MAX_FOUNDING_NOTE_CHARS {
+        return Err(NoteProblem::TooLong);
+    }
+    if note.chars().any(char::is_control) {
+        return Err(NoteProblem::ControlCharacter);
+    }
+    Ok(Some(note.to_owned()))
+}
+
 /// The server's answer to whether an account may found an organization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

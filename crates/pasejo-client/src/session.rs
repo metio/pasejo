@@ -6,8 +6,8 @@
 //! paper devices, plus the server's description.
 
 use pasejo_protocol::api::{
-    DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, Me, PaperChallenge, ServerInfo,
-    TokenRequest, TokenResponse, purpose,
+    DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, FoundingRequestBody,
+    FoundingRequestStatus, Me, PaperChallenge, ServerInfo, TokenRequest, TokenResponse, purpose,
 };
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, TokenClaim};
@@ -256,6 +256,24 @@ impl Client {
     /// Fails without a valid session.
     pub fn me(&self) -> Result<Me> {
         self.get("/v1/me")
+    }
+
+    /// Asks the operator to let the signed-in account found organizations,
+    /// with an optional short note, and answers where the request stands.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `not_found` on servers that take no founding requests,
+    /// `conflict` when the account may found already or its request still
+    /// waits, and `bad_request` for a note the server refuses.
+    pub fn request_founding(&self, note: Option<&str>) -> Result<FoundingRequestStatus> {
+        self.call(
+            "POST",
+            "/v1/founding/request",
+            &FoundingRequestBody {
+                note: note.map(str::to_owned),
+            },
+        )
     }
 }
 
