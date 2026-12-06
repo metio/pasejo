@@ -246,7 +246,7 @@ pub enum Gate {
 pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         return match rest {
-            ["log" | "recovery"] => Gate::Export,
+            ["log" | "recovery" | "export"] => Gate::Export,
             _ => Gate::Read,
         };
     }
@@ -691,6 +691,7 @@ mod tests {
     fn routes_map_to_gates() {
         assert_eq!(route_gate("GET", &["log"]), Gate::Export);
         assert_eq!(route_gate("GET", &["recovery"]), Gate::Export);
+        assert_eq!(route_gate("GET", &["export"]), Gate::Export);
         assert_eq!(route_gate("GET", &["audit"]), Gate::Read);
         assert_eq!(route_gate("GET", &["stores", "s", "keys"]), Gate::Read);
         assert_eq!(route_gate("POST", &["stores", "s", "objects"]), Gate::Read);
