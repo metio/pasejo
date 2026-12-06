@@ -34,7 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::device::{
-    DeviceKind, DeviceRecord, digest_text, post_quantum, recovery_id, validate_recipient,
+    DeviceKind, DeviceRecord, digest_text, keyholder_id, post_quantum, recovery_id,
+    validate_recipient,
 };
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope, PublicKey, Signature, verify_signature};
@@ -301,11 +302,22 @@ pub enum Body {
     SpiffeTrust(SpiffeTrust),
     #[serde(rename = "member.workload")]
     MemberWorkload(MemberWorkload),
+    /// Adds a keyholder to a store: an age recipient without a signing key
+    /// that receives full wrappings of the store's keys and can never sign.
+    /// Its identifier is [`keyholder_id`] of the store and recipient.
+    #[serde(rename = "keyholder.add")]
+    KeyholderAdd {
+        store: Id,
+        recipient: String,
+        label: String,
+    },
+    #[serde(rename = "keyholder.remove")]
+    KeyholderRemove { store: Id, keyholder: Id },
 }
 
 impl Body {
     /// Every kind [`Self::kind`] names, as it appears on the wire.
-    pub const KINDS: [&'static str; 17] = [
+    pub const KINDS: [&'static str; 19] = [
         "org.genesis",
         "org.settings",
         "org.policy",
@@ -323,6 +335,8 @@ impl Body {
         "store.delete",
         "spiffe.trust",
         "member.workload",
+        "keyholder.add",
+        "keyholder.remove",
     ];
 
     /// The kind as it appears on the wire.
@@ -346,6 +360,8 @@ impl Body {
             Self::StoreDelete { .. } => "store.delete",
             Self::SpiffeTrust(_) => "spiffe.trust",
             Self::MemberWorkload(_) => "member.workload",
+            Self::KeyholderAdd { .. } => "keyholder.add",
+            Self::KeyholderRemove { .. } => "keyholder.remove",
         }
     }
 
@@ -356,7 +372,9 @@ impl Body {
             Self::StoreCreate { store }
             | Self::StoreGrant { store, .. }
             | Self::StoreEpoch { store, .. }
-            | Self::StoreDelete { store } => Some(*store),
+            | Self::StoreDelete { store }
+            | Self::KeyholderAdd { store, .. }
+            | Self::KeyholderRemove { store, .. } => Some(*store),
             _ => None,
         }
     }
@@ -477,6 +495,8 @@ pub enum Rejection {
     UnlistedDevice(Hash),
     #[error("another active device of this machine has the same keys")]
     DuplicateDevice,
+    #[error("unknown keyholder")]
+    UnknownKeyholder,
 }
 
 /// A device, whether it is still active, and when the log added it.
@@ -520,12 +540,23 @@ pub struct EpochRecord {
     pub time: Millis,
 }
 
+/// A keyholder of a store: an age recipient that receives full keys and
+/// holds no signing key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyholder {
+    pub recipient: String,
+    pub label: String,
+    pub added: Millis,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StoreState {
     pub grants: BTreeMap<Principal, Grant>,
     pub epochs: Vec<EpochRecord>,
     pub deleted: bool,
     pub created_seq: u64,
+    /// Keyholders by [`keyholder_id`].
+    pub keyholders: BTreeMap<Id, Keyholder>,
 }
 
 impl StoreState {
@@ -654,14 +685,19 @@ impl OrgState {
     }
 
     /// The devices entitled to `store`'s keys at `now`: age devices of users
-    /// with a grant and the recovery recipient receive full keys; browser
-    /// devices of those users and every device of organization admins and
-    /// auditors receive names only.
+    /// with a grant, the store's keyholders and the recovery recipient
+    /// receive full keys; browser devices of those users and every device of
+    /// organization admins and auditors receive names only.
     #[must_use]
     pub fn entitled(&self, store: Id, now: Millis) -> Recipients {
         let mut recipients = Recipients::default();
-        if self.stores.get(&store).is_none_or(|state| state.deleted) {
+        let Some(store_state) = self.stores.get(&store).filter(|state| !state.deleted) else {
             return recipients;
+        };
+        for (id, keyholder) in &store_state.keyholders {
+            if !self.settings.pq_wrappings || post_quantum(DeviceKind::Age, &keyholder.recipient) {
+                recipients.full.insert(*id);
+            }
         }
         for user in self.store_users(store, now) {
             for device in self
@@ -710,6 +746,14 @@ impl OrgState {
             .get(&device)
             .and_then(|state| state.keys_seq)
             .is_some_and(|keys_seq| keys_seq > seq)
+    }
+
+    /// The keyholder `id` of `store`, if the store holds one.
+    #[must_use]
+    pub fn keyholder(&self, store: Id, id: Id) -> Option<&Keyholder> {
+        self.stores
+            .get(&store)
+            .and_then(|state| state.keyholders.get(&id))
     }
 
     /// Whether `id` names the current recovery recipient.
@@ -1658,6 +1702,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                     epochs: Vec::new(),
                     deleted: false,
                     created_seq: entry.seq,
+                    keyholders: BTreeMap::new(),
                 },
             );
         }
@@ -1785,6 +1830,54 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
         }
         Body::SpiffeTrust(trust) => apply_trust(state, entry.seq, trust, signers)?,
         Body::MemberWorkload(record) => apply_workload(state, entry.seq, record, signers)?,
+        Body::KeyholderAdd {
+            store,
+            recipient,
+            label,
+        } => {
+            live_store(state, *store)?;
+            if state.store_role(*store, author, now) != Some(StoreRole::Admin) {
+                return Err(Rejection::Unauthorized("add keyholders to this store"));
+            }
+            validate_recipient(DeviceKind::Age, recipient).map_err(|_| Rejection::InvalidDevice)?;
+            if !valid_name(label) {
+                return Err(Rejection::InvalidName);
+            }
+            if state.settings.pq_wrappings && !post_quantum(DeviceKind::Age, recipient) {
+                return Err(Rejection::ClassicRecipient);
+            }
+            let id = keyholder_id(*store, recipient);
+            let keyholders = &mut state
+                .stores
+                .get_mut(store)
+                .ok_or(Rejection::UnknownStore)?
+                .keyholders;
+            if keyholders.contains_key(&id) {
+                return Err(Rejection::DuplicateIdentifier);
+            }
+            keyholders.insert(
+                id,
+                Keyholder {
+                    recipient: recipient.clone(),
+                    label: label.clone(),
+                    added: entry.time,
+                },
+            );
+        }
+        Body::KeyholderRemove { store, keyholder } => {
+            live_store(state, *store)?;
+            if state.store_role(*store, author, now) != Some(StoreRole::Admin) {
+                return Err(Rejection::Unauthorized("remove keyholders of this store"));
+            }
+            let keyholders = &mut state
+                .stores
+                .get_mut(store)
+                .ok_or(Rejection::UnknownStore)?
+                .keyholders;
+            if keyholders.remove(keyholder).is_none() {
+                return Err(Rejection::UnknownKeyholder);
+            }
+        }
     }
     Ok(())
 }

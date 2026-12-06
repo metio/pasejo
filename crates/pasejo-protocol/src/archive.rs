@@ -273,7 +273,16 @@ pub fn check(archive: &OrgArchive) -> Result<OrgLog, ArchiveError> {
     Ok(log)
 }
 
-fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
+/// Checks one store of an archive against the log on its own.
+///
+/// It checks index versions chained and attributed, the head and lookup
+/// object, objects named by the index within the history, and wrappings and
+/// chain links of known epochs.
+///
+/// # Errors
+///
+/// Fails with what does not match.
+pub fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
     let id = store.id;
     let fail = |what: &str| invalid(format!("store {id}: {what}"));
     let state = log
