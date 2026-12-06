@@ -890,6 +890,56 @@ async fn teams_grant_their_members_access() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_and_teams_are_listed_and_teams_and_stores_deleted() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["org", "team", "create", "ops"]);
+    alice.ok(&["org", "team", "add", "ops", "bob@example.com"]);
+
+    let members = alice.ok(&["org", "members"]).stdout;
+    let lines: Vec<&str> = members.lines().collect();
+    assert_eq!(
+        lines,
+        ["alice@example.com  admin  ", "bob@example.com  member  ops"],
+        "{members}"
+    );
+    let teams = alice.ok(&["org", "team", "list"]).stdout;
+    assert_eq!(teams, "ops  bob@example.com\n");
+
+    // A member deletes no team, and the team stays.
+    bob.fails(&["org", "team", "delete", "ops"]);
+    assert_eq!(alice.ok(&["org", "team", "list"]).stdout, teams);
+    let unknown = alice.fails(&["org", "team", "delete", "dev"]);
+    assert!(unknown.contains("no team named 'dev'"), "{unknown}");
+    alice.ok(&["org", "team", "delete", "ops"]);
+    let none = alice.ok(&["org", "team", "list"]);
+    assert!(none.all().contains("no teams"), "{}", none.all());
+    assert!(none.stdout.is_empty(), "{}", none.stdout);
+
+    let store = alice.store_id("team");
+    let unconfirmed = alice.fails(&["store", "delete-remote"]);
+    assert!(unconfirmed.contains("--force"), "{unconfirmed}");
+    // A reader of the store deletes nothing.
+    alice.ok(&["store", "grant", "bob@example.com", "reader"]);
+    bob.ok(&["store", "add-remote", &store, "--name", "team"]);
+    let refused = bob.fails(&["store", "delete-remote", "--force"]);
+    assert!(!refused.contains("Deleted"), "{refused}");
+    alice.ok(&["org", "stores"]);
+    let deleted = alice.ok(&["store", "delete-remote", "--force"]).all();
+    assert!(
+        deleted.contains("Deleted the remote store 'team'"),
+        "{deleted}"
+    );
+    let config = std::fs::read_to_string(alice.path().join("config.toml")).unwrap();
+    assert!(!config.contains(&store), "{config}");
+    let stores = alice.ok(&["org", "stores"]).all();
+    assert!(!stores.contains(&store), "{stores}");
+    let gone = alice.fails(&["store", "add-remote", &store, "--name", "again"]);
+    assert!(gone.contains(&store), "{gone}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn changes_need_a_second_admin_once_two_admin_is_on() {
     let harness = Harness::start().await;
     let (alice, org, fingerprint) = founder(&harness).await;

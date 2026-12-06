@@ -38,6 +38,8 @@ pub enum Operation {
     CreateTeam { team: Id, name: String },
     /// Adds a user to a team, or removes them.
     SetTeamMember { team: Id, user: Id, member: bool },
+    /// Deletes a team, and every store grant it held.
+    DeleteTeam { team: Id },
     /// Grants a user or team a store role, or removes the grant with
     /// [`StoreRoleChange::None`].
     GrantStore {
@@ -48,6 +50,9 @@ pub enum Operation {
     },
     /// Sets or clears the organization's recovery recipient.
     SetRecovery { recipient: Option<String> },
+    /// Deletes a store. Its objects stay on the server until it purges
+    /// them, but no device opens the store again.
+    DeleteStore { store: Id },
 }
 
 impl Operation {
@@ -63,8 +68,10 @@ impl Operation {
             Self::SetPolicy { .. } | Self::UnsetPolicy { .. } => "org.policy",
             Self::CreateTeam { .. } => "team.create",
             Self::SetTeamMember { .. } => "team.member",
+            Self::DeleteTeam { .. } => "team.delete",
             Self::GrantStore { .. } => "store.grant",
             Self::SetRecovery { .. } => "recovery.set",
+            Self::DeleteStore { .. } => "store.delete",
         }
     }
 }

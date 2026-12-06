@@ -669,6 +669,160 @@ fn membership_of_unknown_teams_is_refused() {
 }
 
 #[test]
+fn deleting_a_team_removes_it_and_its_grants() {
+    let mut org = Org::new();
+    org.append_by_a(Body::StoreGrant {
+        store: org.store,
+        principal: Principal::Team(org.team),
+        role: StoreRoleChange::Reader,
+        expires: None,
+    });
+    let log = appended(&org, &org.a, &Operation::DeleteTeam { team: org.team });
+    assert!(!log.state().teams.contains_key(&org.team));
+    assert!(
+        !log.state().stores[&org.store]
+            .grants
+            .contains_key(&Principal::Team(org.team))
+    );
+}
+
+#[test]
+fn deleting_an_unknown_team_is_refused() {
+    let org = Org::new();
+    let team = Id::random();
+    assert_eq!(
+        refused(&org, &org.a, &Operation::DeleteTeam { team }),
+        Refusal::UnknownTeam(team)
+    );
+}
+
+#[test]
+fn a_member_deletes_no_team() {
+    let org = Org::new();
+    assert_eq!(
+        refused(&org, &org.c, &Operation::DeleteTeam { team: org.team }),
+        Refusal::Log(Rejection::Unauthorized("delete teams"))
+    );
+}
+
+#[test]
+fn a_store_admin_deletes_the_store() {
+    let org = Org::new();
+    let log = appended(&org, &org.a, &Operation::DeleteStore { store: org.store });
+    assert!(log.state().stores[&org.store].deleted);
+}
+
+#[test]
+fn a_deleted_or_unknown_store_is_not_deleted() {
+    let org = Org::new();
+    let log = appended(&org, &org.a, &Operation::DeleteStore { store: org.store });
+    let deleted = Org { log, ..org };
+    assert_eq!(
+        refused(
+            &deleted,
+            &deleted.a,
+            &Operation::DeleteStore {
+                store: deleted.store
+            }
+        ),
+        Refusal::UnknownStore(deleted.store)
+    );
+    let store = Id::random();
+    assert_eq!(
+        refused(&deleted, &deleted.a, &Operation::DeleteStore { store }),
+        Refusal::UnknownStore(store)
+    );
+}
+
+#[test]
+fn only_a_store_admin_deletes_a_store() {
+    let org = Org::new();
+    assert_eq!(
+        refused(&org, &org.c, &Operation::DeleteStore { store: org.store }),
+        Refusal::Log(Rejection::Unauthorized("delete this store"))
+    );
+}
+
+#[test]
+fn deleting_a_store_needs_a_second_admin_under_two_admin() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let draft = try_draft(&org, &org.a, &Operation::DeleteStore { store: org.store }).unwrap();
+    assert_eq!(draft.route, Route::Propose);
+}
+
+#[test]
+fn members_list_roles_devices_and_teams() {
+    let mut org = Org::new();
+    let c = Org::user(&org.c);
+    org.append_by_a(Body::TeamMember {
+        team: org.team,
+        user: c,
+        member: true,
+    });
+    let alpha = Id::random();
+    org.append_by_a(Body::TeamCreate {
+        team: alpha,
+        name: "alpha".into(),
+    });
+    org.append_by_a(Body::TeamMember {
+        team: alpha,
+        user: c,
+        member: true,
+    });
+    let members = crate::view::members(org.log.state());
+    assert_eq!(members.len(), 3);
+    assert!(
+        members[..2]
+            .iter()
+            .all(|member| member.role == pasejo_protocol::log::Role::Admin)
+    );
+    let member = members.iter().find(|member| member.user == c).unwrap();
+    assert_eq!(member.role, pasejo_protocol::log::Role::Member);
+    assert_eq!(member.devices, vec![org.c.id()]);
+    // Teams follow their names, without regard to case.
+    assert_eq!(member.teams, vec![alpha, org.team]);
+    let teams = crate::view::teams(org.log.state());
+    assert_eq!(
+        teams
+            .iter()
+            .map(|team| team.name.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "Ops"]
+    );
+    assert_eq!(teams[1].members, vec![c]);
+}
+
+#[test]
+fn a_revoked_device_leaves_the_member_view() {
+    let org = Org::new();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::RevokeDevice { device: org.c.id() },
+    );
+    let members = crate::view::members(log.state());
+    let member = members
+        .iter()
+        .find(|member| member.user == Org::user(&org.c))
+        .unwrap();
+    assert_eq!(member.devices, Vec::<pasejo_protocol::Id>::new());
+}
+
+#[test]
 fn granting_a_store_role_records_it() {
     let org = Org::new();
     let principal = Principal::Team(org.team);

@@ -13,6 +13,7 @@ Commands:
   export        Write the organization's signed archive for `pasejo-server import`
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
+  members       List the organization's members with their roles and teams
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -50,6 +51,7 @@ Commands:
   export        Write the organization's signed archive for `pasejo-server import`
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
+  members       List the organization's members with their roles and teams
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -87,6 +89,7 @@ Commands:
   export        Write the organization's signed archive for `pasejo-server import`
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
+  members       List the organization's members with their roles and teams
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin

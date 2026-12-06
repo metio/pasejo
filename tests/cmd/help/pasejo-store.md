@@ -14,6 +14,7 @@ Commands:
   set-default    Mark a store as default
   create-remote  Create a store on a server and register it
   add-remote     Register a store that exists on a server
+  delete-remote  Delete a remote store on its server for every device, and remove its registration
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
   purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
@@ -44,6 +45,7 @@ Commands:
   set-default    Mark a store as default
   create-remote  Create a store on a server and register it
   add-remote     Register a store that exists on a server
+  delete-remote  Delete a remote store on its server for every device, and remove its registration
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
   purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
@@ -74,6 +76,7 @@ Commands:
   set-default    Mark a store as default
   create-remote  Create a store on a server and register it
   add-remote     Register a store that exists on a server
+  delete-remote  Delete a remote store on its server for every device, and remove its registration
   grant          Grant a user or team a role on a remote store
   rekey          Rewrite every entry of a remote store under its current keys
   purge          Rotate a remote store's keys, rewrite its entries and delete every wrapping of its keys that a classic key opens
