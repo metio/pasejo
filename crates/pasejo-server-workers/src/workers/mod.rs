@@ -70,6 +70,7 @@ use pasejo_server_core::auth::{check_claim, token_account};
 use pasejo_server_core::clock::Clock;
 use pasejo_server_core::error::ApiError;
 use pasejo_server_core::flows::user_code;
+use pasejo_server_core::founding::Admission;
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::maintenance::{Report, WATCHDOG_GRACE, Watch, watch};
 use pasejo_server_core::pages;
@@ -86,6 +87,7 @@ use worker::{
 
 use self::analytics::Analytics;
 use self::sql::{D1, ObjectSql};
+use crate::founding;
 use crate::grant::{GrantDatabase, code_user_code, device_code};
 use crate::maintenance::{Settings, WATCHDOG_BATCH, next_cursor};
 use crate::organization::outbox::AccountTransport;
@@ -102,7 +104,6 @@ use crate::serving::{
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
     PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
     founded_org, hosted_server_info, may_found, require_body_size, require_listed,
-    with_org_creation,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -329,6 +330,9 @@ async fn fetch(request: Request, env: Env, _context: worker::Context) -> Result<
     if request.path().starts_with(crate::operator::PREFIX) {
         return snapshots::operator(request, &env).await;
     }
+    if request.path().starts_with(founding::PREFIX) {
+        return snapshots::founding(request, &env).await;
+    }
     match routing::route(&request.path()) {
         Route::Organization(org) => forward(request, &env, org).await,
         Route::Front => front(request, &env).await,
@@ -347,6 +351,7 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/v1/auth/logout") => logout(request, env).await,
         (Method::Get, "/v1/me") => me(request, env).await,
         (Method::Post, "/v1/orgs") => create_org(request, env).await,
+        (Method::Post, founding::REQUEST_PATH) => request_founding(request, env).await,
         (Method::Get, "/auth/verify") => verify(request, env).await,
         (Method::Post, "/auth/verify/approve") => approve(request, env).await,
         (Method::Post, "/auth/passkey/sign-in/options") => sign_in_options(request, env).await,
@@ -448,10 +453,46 @@ async fn me(request: Request, env: &Env) -> Result<Response> {
     }
     let me: Me = answer.json().await?;
     let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
-    respond(match with_org_creation(&directory, me).await {
-        Ok(me) => Reply::json(200, &me),
-        Err(error) => Reply::error(error),
-    })
+    respond(
+        match founding::answer_me(&directory, me, admission(env)).await {
+            Ok(me) => Reply::json(200, &me),
+            Err(error) => Reply::error(error),
+        },
+    )
+}
+
+/// Who may found organizations, from the `FOUNDING` variable.
+fn admission(env: &Env) -> Admission {
+    let setting = env
+        .var(founding::ADMISSION_VAR)
+        .ok()
+        .map(|value| value.to_string());
+    Admission::parse(setting.as_deref())
+}
+
+/// `POST /v1/founding/request`: the account the session names asks the
+/// operator to let it found organizations.
+async fn request_founding(mut request: Request, env: &Env) -> Result<Response> {
+    let ip = client_ip(&request);
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let (account, check) = match check_of(&request, &body)? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let answer = call(&account_stub(env, account)?, AUTHENTICATE_PATH, &check).await?;
+    if answer.status_code() != 200 {
+        return refused_by_account(env, ip, answer).await;
+    }
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    respond(
+        match founding::request(&directory, account, &body, now()).await {
+            Ok(status) => Reply::json(201, &serde_json::json!({ "status": status })),
+            Err(error) => Reply::error(error),
+        },
+    )
 }
 
 /// Refuses a sign-in of `user` from `ip` that none of their organizations

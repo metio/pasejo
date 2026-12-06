@@ -104,6 +104,11 @@ APP_REDIRECT_URIS = "wtf.metio.pasejo:/auth,wtf.metio.pasejo.debug:/auth"
 # The time of day, HH:MM in UTC, organization objects write their nightly
 # snapshot at.
 SNAPSHOT_TIME = "02:00"
+# Who may found organizations: "open" sells organizations besides the
+# operator's founding grants; anything else, or nothing, admits only the
+# accounts the operator granted founding, and the console offers a
+# request for early access in place of founding.
+FOUNDING = "invite-only"
 # The Cloudflare Access application in front of /_operator/: the team
 # domain (<team>.cloudflareaccess.com) and the application's audience tag.
 # Unset, the operator's routes answer 404. Fill both in once the

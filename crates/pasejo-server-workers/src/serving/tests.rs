@@ -469,23 +469,6 @@ fn only_accounts_with_a_founding_grant_may_found_organizations() {
 }
 
 #[test]
-fn the_account_answer_of_get_me_carries_the_founding_verdict() {
-    let directory = crate::directory::tests::open();
-    let person = Person::new();
-    let me = || ready(person.account.me(&person.check("GET", "/v1/me", b""), NOW)).unwrap();
-    assert_eq!(me().org_creation, None);
-    let answered = ready(with_org_creation(&directory, me())).unwrap();
-    assert_eq!(answered.org_creation, Some(OrgCreation::Forbidden));
-    assert_eq!(
-        (answered.user, answered.name.as_str()),
-        (person.user, "Ada")
-    );
-    ready(directory.grant_founding(person.user, NOW)).unwrap();
-    let answered = ready(with_org_creation(&directory, me())).unwrap();
-    assert_eq!(answered.org_creation, Some(OrgCreation::Allowed));
-}
-
-#[test]
 fn the_hosted_server_information_names_the_checkpoint_key() {
     let keys = keys();
     let info = hosted_server_info(&keys);

@@ -195,6 +195,45 @@ describe("founding an organization", () => {
     assert.ok(text(context.view()).includes(ADMIN));
   });
 
+  test("an account on an invite-only server requests early access with a note", async () => {
+    const { app, server, view } = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "none" });
+    await app.start();
+    assert.match(text(view()), /organizations are created by invitation/);
+    assert.doesNotMatch(text(view()), /does not let your account create organizations/);
+    await submit(view(), { note: "  a team of five  " });
+    assert.deepEqual(server.state.foundingNotes, ["a team of five"]);
+    assert.match(text(view()), /Requested early access/);
+    assert.match(text(view()), /waiting for the operator/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.ok(findAll(view(), (node) => node.tag === "code" && text(node) === ADMIN).length === 1);
+  });
+
+  test("a request for early access without a note sends none, and an overlong note is refused", async () => {
+    const { app, server, view } = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "declined" });
+    await app.start();
+    assert.match(text(view()), /was declined\. You can ask again/);
+    await submit(view(), { note: "x".repeat(281) });
+    assert.match(alerts(view()).join(), /at most 280 characters/);
+    assert.deepEqual(server.state.foundingNotes, []);
+    await submit(view(), { note: "   " });
+    assert.deepEqual(server.state.foundingNotes, [null]);
+  });
+
+  test("a waiting request shows its state and offers neither form", async () => {
+    const { app, view } = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "pending" });
+    await app.start();
+    assert.match(text(view()), /waiting for the operator/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+  });
+
+  test("a granted request leads to the form founding an organization", async () => {
+    const { app, view } = await setup({ orgs: [], foundingRequest: "granted" });
+    await app.start();
+    assert.match(text(view()), /was granted/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 1);
+    assert.match(text(view()), /Create organization/);
+  });
+
   test("a refusal of the server is explained on the start screen", async () => {
     const { app, server, view } = await setup({ orgs: [], forbid: new Set(["POST /v1/orgs"]) });
     await app.start();

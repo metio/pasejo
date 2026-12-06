@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Snapshots in R2 and the operator's restore routes, over workerd.
+//! Snapshots in R2 and the operator's routes, over workerd.
 //!
 //! The organization alarm writes the nightly snapshot through [`R2`],
 //! sealed under the `SNAPSHOT_KEY` secret, at the `SNAPSHOT_TIME` of day.
@@ -236,6 +236,26 @@ async fn admitted_by_access(env: &Env, request: &Request) -> Result<bool> {
             Ok(false)
         }
     }
+}
+
+/// The front's handler of `/_operator/founding/requests…` (see
+/// [`crate::founding`]), admitted exactly as the restore routes are.
+pub async fn founding(request: Request, env: &Env) -> Result<Response> {
+    let expected = env
+        .secret(operator::TOKEN_SHA256)
+        .ok()
+        .map(|secret| secret.to_string());
+    let Some(call) = crate::founding::route(request.method().as_ref(), &request.path()) else {
+        return refused(404, "no such route");
+    };
+    let header = request.headers().get("authorization")?;
+    if !operator::authorized(header.as_deref(), expected.as_deref())
+        || !admitted_by_access(env, &request).await?
+    {
+        return refused(404, "no such route");
+    }
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    respond(crate::founding::operate(&directory, call, now()).await)
 }
 
 /// The front's handler of `/_operator/orgs/{org}/…`.

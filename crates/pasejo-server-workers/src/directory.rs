@@ -9,16 +9,19 @@
 //! decided: the front Worker writes an organization after its object
 //! stored the genesis. A failed directory write therefore leaves a fact
 //! missing from the listing, never a fact the organization does not hold.
-//! The operator's founding grants live here too, since they belong to no
-//! organization. The schema is the files in `migrations/`, applied in order
-//! with `wrangler d1 migrations apply`.
+//! The operator's founding grants and the accounts' requests for one live
+//! here too, since they belong to no organization. The schema is the files in
+//! `migrations/`, applied in order with `wrangler d1 migrations apply`.
 
 use pasejo_protocol::api::OrgSummary;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::storage::{Directory, FoundingGrant, StorageResult};
+use pasejo_server_core::founding::{Decision, FoundingRequest};
+use pasejo_server_core::storage::{
+    Directory, FoundingGrant, FoundingRequestStorage, StorageResult,
+};
 
 use crate::params;
-use crate::sql::{AsyncConnection, query_async};
+use crate::sql::{AsyncConnection, Row, query_async};
 
 const EMERGENCY_UNTIL: &str = "emergency_until";
 const WATCHDOG_CURSOR: &str = "watchdog_cursor";
@@ -200,6 +203,83 @@ impl<C: AsyncConnection> Directory for DirectoryDatabase<C> {
     }
 }
 
+impl<C: AsyncConnection> FoundingRequestStorage for DirectoryDatabase<C> {
+    async fn founding_request(&self, account: Id) -> StorageResult<Option<FoundingRequest>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT user_id, note, requested, decision, decided FROM founding_requests WHERE user_id = $1",
+            params![account],
+        )
+        .await?
+        .first()
+        .map(founding_request)
+        .transpose()?)
+    }
+
+    async fn put_founding_request(
+        &self,
+        account: Id,
+        note: Option<&str>,
+        now: Millis,
+    ) -> StorageResult<bool> {
+        Ok(!query_async(
+            &self.db,
+            "INSERT INTO founding_requests (user_id, note, requested) VALUES ($1, $2, $3) \
+             ON CONFLICT (user_id) DO UPDATE SET note = excluded.note, requested = excluded.requested, decision = NULL, decided = NULL \
+             WHERE founding_requests.decision IS NOT NULL RETURNING user_id",
+            params![account, note, now],
+        )
+        .await?
+        .is_empty())
+    }
+
+    async fn founding_requests(&self) -> StorageResult<Vec<FoundingRequest>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT user_id, note, requested, decision, decided FROM founding_requests ORDER BY requested, user_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(founding_request)
+        .collect::<anyhow::Result<_>>()?)
+    }
+
+    async fn decide_founding_request(
+        &self,
+        account: Id,
+        decision: Decision,
+        now: Millis,
+    ) -> StorageResult<bool> {
+        Ok(!query_async(
+            &self.db,
+            "UPDATE founding_requests SET decision = $2, decided = $3 WHERE user_id = $1 AND decision IS NULL RETURNING user_id",
+            params![account, decision.as_str(), now],
+        )
+        .await?
+        .is_empty())
+    }
+}
+
+fn founding_request(row: &Row) -> anyhow::Result<FoundingRequest> {
+    let decision = match (
+        row.optional_text("decision")?,
+        row.optional_uint("decided")?,
+    ) {
+        (Some(name), Some(decided)) => Some((
+            Decision::parse(&name).ok_or_else(|| anyhow::anyhow!("unknown decision {name}"))?,
+            decided,
+        )),
+        _ => None,
+    };
+    Ok(FoundingRequest {
+        account: row.id("user_id")?,
+        note: row.optional_text("note")?,
+        requested: row.uint("requested")?,
+        decision,
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -212,6 +292,7 @@ pub(crate) mod tests {
         include_str!("../migrations/0001_directory.sql"),
         include_str!("../migrations/0002_founding_grants.sql"),
         include_str!("../migrations/0003_drop_enrolling.sql"),
+        include_str!("../migrations/0004_founding_requests.sql"),
     ];
 
     pub(crate) fn open() -> DirectoryDatabase<Memory> {
@@ -333,5 +414,43 @@ pub(crate) mod tests {
         assert_eq!(ready(directory.watchdog_cursor()).unwrap(), Some(org));
         ready(directory.set_watchdog_cursor(None)).unwrap();
         assert_eq!(ready(directory.watchdog_cursor()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_founding_request_waits_for_one_decision_and_may_follow_a_decided_one() {
+        let directory = open();
+        let account = Id::random();
+        assert_eq!(ready(directory.founding_request(account)).unwrap(), None);
+        assert!(ready(directory.put_founding_request(account, Some("a team"), 1)).unwrap());
+        assert!(!ready(directory.put_founding_request(account, None, 2)).unwrap());
+        let waiting = ready(directory.founding_request(account)).unwrap().unwrap();
+        assert_eq!(
+            (waiting.note.as_deref(), waiting.requested, waiting.decision),
+            (Some("a team"), 1, None)
+        );
+        assert!(ready(directory.decide_founding_request(account, Decision::Declined, 3)).unwrap());
+        assert!(!ready(directory.decide_founding_request(account, Decision::Granted, 4)).unwrap());
+        assert_eq!(
+            ready(directory.founding_request(account))
+                .unwrap()
+                .unwrap()
+                .decision,
+            Some((Decision::Declined, 3))
+        );
+        assert!(ready(directory.put_founding_request(account, None, 5)).unwrap());
+        let renewed = ready(directory.founding_request(account)).unwrap().unwrap();
+        assert_eq!(
+            (renewed.note, renewed.requested, renewed.decision),
+            (None, 5, None)
+        );
+        let other = Id::random();
+        assert!(!ready(directory.decide_founding_request(other, Decision::Granted, 6)).unwrap());
+        ready(directory.put_founding_request(other, None, 0)).unwrap();
+        let listed: Vec<Id> = ready(directory.founding_requests())
+            .unwrap()
+            .iter()
+            .map(|request| request.account)
+            .collect();
+        assert_eq!(listed, vec![other, account]);
     }
 }

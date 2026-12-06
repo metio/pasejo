@@ -98,6 +98,7 @@ export class Console {
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
           copyAccount: () => this.copyAccount(),
+          requestFounding: (note) => this.requestFounding(note),
           signOut: () => this.signOut(),
         });
       case "confirm":
@@ -194,6 +195,25 @@ export class Console {
       this.me = { ...this.me, orgs: [...this.me.orgs, org] };
       await this.enterOrg(org, log);
       return this.t("org-created", { org: org.name });
+    });
+  }
+
+  /**
+   * Asks the operator to let this account found organizations, with an
+   * optional note; the operator answers through the request's state, which
+   * `GET /v1/me` reports.
+   */
+  requestFounding(note) {
+    const trimmed = note.trim();
+    if ([...trimmed].length > views.MAX_REQUEST_NOTE) {
+      this.set({ notice: { text: this.t("start-request-note-invalid"), error: true } });
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      await this.api.post("/v1/founding/request", trimmed === "" ? {} : { note: trimmed });
+      this.me = { ...this.me, founding_request: "pending" };
+      this.set({ me: this.me });
+      return this.t("start-request-sent");
     });
   }
 

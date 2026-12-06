@@ -94,10 +94,11 @@ export function startOrganization(t, me, status, handlers) {
     h("h2", {}, t("start-title")),
     forbidden
       ? [
-          h("p", {}, t("start-forbidden")),
+          ...foundingRequest(t, me.founding_request, handlers.requestFounding),
           h("p", {}, t("start-account"), " ", code(me.user), " ", button(t("start-account-copy"), handlers.copyAccount)),
         ]
       : [
+          me.founding_request === "granted" ? h("p", {}, t("start-request-granted")) : null,
           h("p", {}, t("start-intro")),
           h(
             "form",
@@ -117,6 +118,42 @@ export function startOrganization(t, me, status, handlers) {
         ],
     notice({ notice: status }),
   );
+}
+
+/** The longest note a founding request takes, in characters. */
+export const MAX_REQUEST_NOTE = 280;
+
+/**
+ * What an account that may not found an organization sees: on a server
+ * that takes requests for early access, the state of its request or the
+ * form to make one; elsewhere, why it may not.
+ */
+function foundingRequest(t, state, onRequest) {
+  switch (state) {
+    case "pending":
+      return [h("p", {}, t("start-request-pending"))];
+    case "none":
+    case "declined":
+      return [
+        h("p", {}, t(state === "declined" ? "start-request-declined" : "start-request-intro")),
+        h(
+          "form",
+          {
+            on: {
+              submit: (event) => {
+                event.preventDefault();
+                return onRequest(fieldValue(event, "note"));
+              },
+            },
+          },
+          h("label", {}, t("start-request-note"), " ", h("input", { name: "note", maxlength: MAX_REQUEST_NOTE })),
+          " ",
+          h("button", { type: "submit", class: "primary" }, t("start-request-button")),
+        ),
+      ];
+    default:
+      return [h("p", {}, t("start-forbidden"))];
+  }
 }
 
 export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
