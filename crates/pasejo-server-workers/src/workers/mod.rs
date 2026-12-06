@@ -53,7 +53,9 @@ use std::cell::Cell;
 use std::net::IpAddr;
 
 use js_sys::{Function, Reflect, Uint8Array};
-use pasejo_protocol::api::{ErrorBody, ErrorCode, OrgSummary, TokenRequest, purpose};
+use pasejo_protocol::api::{
+    ErrorBody, ErrorCode, Me, OrgCreation, OrgSummary, TokenRequest, purpose,
+};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Fixed, sha256};
 use pasejo_protocol::envelope::PublicKey;
@@ -100,6 +102,7 @@ use crate::serving::{
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
     PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
     founded_org, hosted_server_info, may_found, require_body_size, require_listed,
+    with_org_creation,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -439,12 +442,16 @@ async fn me(request: Request, env: &Env) -> Result<Response> {
         Ok(found) => found,
         Err(error) => return refuse(env, ip, error).await,
     };
-    let answer = call(&account_stub(env, account)?, ME_PATH, &check).await?;
-    if answer.status_code() == 200 {
-        Ok(answer)
-    } else {
-        refused_by_account(env, ip, answer).await
+    let mut answer = call(&account_stub(env, account)?, ME_PATH, &check).await?;
+    if answer.status_code() != 200 {
+        return refused_by_account(env, ip, answer).await;
     }
+    let me: Me = answer.json().await?;
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    respond(match with_org_creation(&directory, me).await {
+        Ok(me) => Reply::json(200, &me),
+        Err(error) => Reply::error(error),
+    })
 }
 
 /// Refuses a sign-in of `user` from `ip` that none of their organizations
@@ -1070,10 +1077,15 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
         return refused_by_account(env, ip, answer).await;
     }
     let authenticated: Authenticated = answer.json().await?;
-    if !may_found(account) {
-        let error = ApiError::forbidden("you may not create organizations");
-        Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
-        return respond(Reply::error(error));
+    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
+    match may_found(&directory, account).await {
+        Ok(OrgCreation::Allowed) => {}
+        Ok(OrgCreation::Forbidden) => {
+            let error = ApiError::forbidden("you may not create organizations");
+            Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
+            return respond(Reply::error(error));
+        }
+        Err(error) => return respond(Reply::error(error)),
     }
     let org = match founded_org(&body) {
         Ok(org) => org,
@@ -1094,7 +1106,6 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
         return Ok(answer);
     }
     let summary: OrgSummary = answer.json().await?;
-    let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
     if let Err(error) = directory.put_org(summary.id, &summary.name, now()).await {
         console_error!("cannot list organization {}: {error:#}", summary.id);
         return respond(Reply::error(ApiError::internal()));

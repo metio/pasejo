@@ -456,6 +456,36 @@ fn only_organizations_the_directory_lists_are_forwarded() {
 }
 
 #[test]
+fn only_accounts_with_a_founding_grant_may_found_organizations() {
+    let directory = crate::directory::tests::open();
+    let (granted, other) = (Id::random(), Id::random());
+    let verdict = |account| ready(may_found(&directory, account)).unwrap();
+    assert_eq!(verdict(granted), OrgCreation::Forbidden);
+    assert!(ready(directory.grant_founding(granted, NOW)).unwrap());
+    assert_eq!(verdict(granted), OrgCreation::Allowed);
+    assert_eq!(verdict(other), OrgCreation::Forbidden);
+    assert!(ready(directory.revoke_founding(granted)).unwrap());
+    assert_eq!(verdict(granted), OrgCreation::Forbidden);
+}
+
+#[test]
+fn the_account_answer_of_get_me_carries_the_founding_verdict() {
+    let directory = crate::directory::tests::open();
+    let person = Person::new();
+    let me = || ready(person.account.me(&person.check("GET", "/v1/me", b""), NOW)).unwrap();
+    assert_eq!(me().org_creation, None);
+    let answered = ready(with_org_creation(&directory, me())).unwrap();
+    assert_eq!(answered.org_creation, Some(OrgCreation::Forbidden));
+    assert_eq!(
+        (answered.user, answered.name.as_str()),
+        (person.user, "Ada")
+    );
+    ready(directory.grant_founding(person.user, NOW)).unwrap();
+    let answered = ready(with_org_creation(&directory, me())).unwrap();
+    assert_eq!(answered.org_creation, Some(OrgCreation::Allowed));
+}
+
+#[test]
 fn the_hosted_server_information_names_the_checkpoint_key() {
     let keys = keys();
     let info = hosted_server_info(&keys);
