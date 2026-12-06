@@ -103,8 +103,8 @@ use crate::serving::{
     ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, FOUND_PATH, Forwarded,
     ForwardedRequest, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache,
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, client_address,
-    founded_org, hosted_server_info, may_found, require_body_size, require_listed,
+    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, claim_founding,
+    client_address, founded_org, hosted_server_info, may_found, require_body_size, require_listed,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -1136,6 +1136,15 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
         Ok(org) => org,
         Err(error) => return respond(Reply::error(error)),
     };
+    let claim = match claim_founding(&directory, account, org, admission(env)).await {
+        Ok(claim) => claim,
+        Err(error) => {
+            if error.code == ErrorCode::Forbidden {
+                Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
+            }
+            return respond(Reply::error(error));
+        }
+    };
     let mut answer = to_organization(
         env,
         org,
@@ -1148,6 +1157,12 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     )
     .await?;
     if !matches!(answer.status_code(), 200 | 201) {
+        if let Err(error) = crate::billing::release_claim(&directory, &claim).await {
+            console_error!(
+                "cannot release the subscription claimed for organization {org}: {}",
+                error.message
+            );
+        }
         return Ok(answer);
     }
     let summary: OrgSummary = answer.json().await?;
@@ -1156,11 +1171,10 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
         return respond(Reply::error(ApiError::internal()));
     }
     if let Err(error) =
-        crate::billing::attach_founded(&directory, &billing::Objects(env), account, summary.id)
-            .await
+        crate::billing::settle_founded(&directory, &billing::Objects(env), &claim, summary.id).await
     {
         console_error!(
-            "cannot attach a subscription to organization {}: {}",
+            "cannot write the plan record of organization {}: {}",
             summary.id,
             error.message
         );

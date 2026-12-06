@@ -51,8 +51,9 @@ pub use self::sign_in::{
     PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_PATH,
     SIGN_IN_NETWORK_PATH,
 };
-use crate::sql::Connection;
-use crate::{AccountDatabase, OrganizationDatabase, params};
+use crate::billing::Claim;
+use crate::sql::{AsyncConnection, Connection};
+use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase, params};
 
 /// The header carrying the [`Forwarded`] actor from the front to an
 /// organization object.
@@ -478,6 +479,28 @@ pub async fn may_found<D: Directory + BillingStorage>(
         Founder { email: "", granted },
         Grant::Nobody,
     ))
+}
+
+/// Claims the subscription a founding of `org` by `account` pays with,
+/// once [`may_found`] admitted the account, and before the front forwards
+/// the genesis ([`crate::billing::claim_founding`]).
+///
+/// [`may_found`] only reads, so two concurrent foundings on one
+/// subscription both pass it; the claim is the one conditional write that
+/// admits a single one of them.
+///
+/// # Errors
+///
+/// Fails with `forbidden` for the founding that lost the subscription to
+/// another one, and when the directory does.
+pub async fn claim_founding<C: AsyncConnection>(
+    directory: &DirectoryDatabase<C>,
+    account: Id,
+    org: Id,
+    admission: Admission,
+) -> ApiResult<Claim> {
+    let granted = directory.founding_granted(account).await?;
+    crate::billing::claim_founding(directory, account, org, admission, granted).await
 }
 
 /// A request as an organization object receives it from the front.

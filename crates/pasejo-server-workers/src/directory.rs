@@ -295,6 +295,13 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
     /// the subscription: should that write fail, the subscription is newer
     /// than its organization's record, which the daily reconciliation
     /// ([`crate::billing::reconcile_due`]) writes again.
+    ///
+    /// A founding claims a subscription without changing its stamp
+    /// ([`DirectoryDatabase::claim_subscription`]), so the stamp alone does
+    /// not show the claim: a notification folded into the unclaimed copy
+    /// would detach it again. An update therefore never takes a stored
+    /// subscription away from its organization; only
+    /// [`DirectoryDatabase::release_subscription`] does.
     async fn put_subscription(
         &self,
         subscription: &Subscription,
@@ -321,7 +328,8 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
             Some(stamp) => query_async(
                 &self.db,
                 "UPDATE subscriptions SET account = $3, org = $4, occurred_at = $5, event = $6, record = $7 \
-                 WHERE provider = $1 AND id = $2 AND occurred_at = $8 AND event = $9 RETURNING id",
+                 WHERE provider = $1 AND id = $2 AND occurred_at = $8 AND event = $9 \
+                 AND (org IS NULL OR org = $4) RETURNING id",
                 params![
                     subscription.provider.as_str(),
                     subscription.id.as_str(),
@@ -347,6 +355,73 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
 }
 
 impl<C: AsyncConnection> DirectoryDatabase<C> {
+    /// Attaches the stored subscription `unclaimed` to `org`, in one
+    /// statement that succeeds only while the stored subscription still pays
+    /// for no organization and carries `unclaimed`'s stamp.
+    ///
+    /// Answers `false` and writes nothing when another founding claimed the
+    /// subscription, or a notification changed it, since `unclaimed` was
+    /// read.
+    pub async fn claim_subscription(
+        &self,
+        unclaimed: &Subscription,
+        org: Id,
+    ) -> StorageResult<bool> {
+        let claimed = Subscription {
+            org: Some(org),
+            ..unclaimed.clone()
+        };
+        let record = serde_json::to_string(&claimed).map_err(anyhow::Error::from)?;
+        Ok(!query_async(
+            &self.db,
+            "UPDATE subscriptions SET org = $3, record = $4 \
+             WHERE provider = $1 AND id = $2 AND org IS NULL AND occurred_at = $5 AND event = $6 \
+             RETURNING id",
+            params![
+                unclaimed.provider.as_str(),
+                unclaimed.id.as_str(),
+                org,
+                record,
+                unclaimed.stamp.occurred_at,
+                unclaimed.stamp.event.as_str()
+            ],
+        )
+        .await?
+        .is_empty())
+    }
+
+    /// Detaches the stored subscription `claimed` from the organization it
+    /// pays for, while it still carries `claimed`'s stamp and organization.
+    ///
+    /// Answers `false` and writes nothing when the stored subscription
+    /// changed since `claimed` was read.
+    pub async fn release_subscription(&self, claimed: &Subscription) -> StorageResult<bool> {
+        let Some(org) = claimed.org else {
+            return Ok(true);
+        };
+        let released = Subscription {
+            org: None,
+            ..claimed.clone()
+        };
+        let record = serde_json::to_string(&released).map_err(anyhow::Error::from)?;
+        Ok(!query_async(
+            &self.db,
+            "UPDATE subscriptions SET org = NULL, record = $3 \
+             WHERE provider = $1 AND id = $2 AND org = $4 AND occurred_at = $5 AND event = $6 \
+             RETURNING id",
+            params![
+                claimed.provider.as_str(),
+                claimed.id.as_str(),
+                record,
+                org,
+                claimed.stamp.occurred_at,
+                claimed.stamp.event.as_str()
+            ],
+        )
+        .await?
+        .is_empty())
+    }
+
     /// The plan record `org`'s subscription gives it.
     pub async fn org_plan(&self, org: Id) -> StorageResult<Option<PlanRecord>> {
         Ok(query_async(
@@ -447,6 +522,11 @@ pub(crate) mod tests {
     ];
 
     pub(crate) fn open() -> DirectoryDatabase<Memory> {
+        DirectoryDatabase::new(migrated())
+    }
+
+    /// An in-memory database the directory's migrations ran on.
+    pub(crate) fn migrated() -> Memory {
         let memory = Memory::new();
         for statement in MIGRATIONS
             .iter()
@@ -459,7 +539,7 @@ pub(crate) mod tests {
         {
             Connection::exec(&memory, statement, Vec::new()).unwrap();
         }
-        DirectoryDatabase::new(memory)
+        memory
     }
 
     #[test]

@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use pasejo_server_core::plans::Status;
 
 use super::*;
-use crate::directory::tests::open;
+use crate::directory::tests::{migrated, open};
 use crate::memory::{Memory, ready};
+use crate::sql::{Connection, Row, Value};
 
 const SECRET: &str = "pdl_ntfset_test_secret";
 const PRICE: &str = "pri_01gsz8x8sawmvhz1pv30nge1ke";
@@ -60,8 +64,8 @@ fn signed(body: &[u8]) -> String {
     paddle::sign(SECRET.as_bytes(), SECONDS, body)
 }
 
-fn deliver(
-    directory: &DirectoryDatabase<Memory>,
+fn deliver<C: AsyncConnection>(
+    directory: &DirectoryDatabase<C>,
     pusher: &Pushes,
     body: &[u8],
 ) -> ApiResult<Received> {
@@ -125,10 +129,63 @@ fn attached(account: Id, org: Id) -> (DirectoryDatabase<Memory>, Pushes) {
         &notification("subscription.created", Some(account)),
     )
     .unwrap();
-    ready(attach_founded(&directory, &pushes, account, org))
-        .unwrap()
-        .unwrap();
+    found(&directory, &pushes, account, org).unwrap().unwrap();
     (directory, pushes)
+}
+
+/// Founds `org` by `account` on an open service as the front does: claims
+/// a subscription, then settles the plan record once the genesis is stored.
+fn found<C: AsyncConnection>(
+    directory: &DirectoryDatabase<C>,
+    pushes: &Pushes,
+    account: Id,
+    org: Id,
+) -> ApiResult<Option<PlanRecord>> {
+    ready(async {
+        let claim = claim_founding(directory, account, org, Admission::Open, false).await?;
+        settle_founded(directory, pushes, &claim, org).await
+    })
+}
+
+/// D1 behind its network hop: every statement waits for the executor once
+/// before it runs, so concurrent requests interleave between statements as
+/// they do in workerd.
+struct Yielding(Memory);
+
+impl AsyncConnection for Yielding {
+    async fn exec(&self, sql: &str, params: Vec<Value>) -> anyhow::Result<Vec<Row>> {
+        YieldOnce(false).await;
+        Connection::exec(&self.0, sql, params)
+    }
+}
+
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+/// A directory holding the fixture's subscription bought by `account` and
+/// attached to no organization, whose statements interleave.
+fn yielding(account: Id) -> DirectoryDatabase<Yielding> {
+    let directory = DirectoryDatabase::new(Yielding(migrated()));
+    deliver(
+        &directory,
+        &Pushes::default(),
+        &notification("subscription.created", Some(account)),
+    )
+    .unwrap();
+    directory
 }
 
 #[test]
@@ -214,9 +271,7 @@ fn a_buyer_founds_with_its_subscription_and_the_plan_follows_the_notifications()
     assert!(may_found(Admission::Open));
     assert!(!may_found(Admission::InviteOnly));
 
-    let plan = ready(attach_founded(&directory, &pushes, account, org))
-        .unwrap()
-        .unwrap();
+    let plan = found(&directory, &pushes, account, org).unwrap().unwrap();
     assert_eq!(
         (plan.plan.as_str(), plan.status, plan.seats),
         ("team", Status::Active, Some(10))
@@ -225,8 +280,10 @@ fn a_buyer_founds_with_its_subscription_and_the_plan_follows_the_notifications()
     assert_eq!(ready(directory.org_plan(org)).unwrap(), Some(plan));
     assert!(!may_found(Admission::Open));
     assert_eq!(
-        ready(attach_founded(&directory, &pushes, account, Id::random())).unwrap(),
-        None
+        found(&directory, &pushes, account, Id::random())
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
     );
 
     let canceled = notification("subscription.canceled", None);
@@ -332,4 +389,177 @@ fn the_reconciliation_rewrites_a_plan_record_older_than_its_subscription() {
     let record = ready(directory.org_plan(org)).unwrap().unwrap();
     assert_eq!(record.status, Status::Lapsed);
     assert_eq!(*pushes.pushed.borrow(), vec![(org, record)]);
+}
+
+#[test]
+fn of_two_concurrent_foundings_on_one_subscription_only_one_claims_it() {
+    let account = Id::random();
+    let directory = yielding(account);
+    let (first, second) = (Id::random(), Id::random());
+    let (a, b) = ready(futures::future::join(
+        claim_founding(&directory, account, first, Admission::Open, false),
+        claim_founding(&directory, account, second, Admission::Open, false),
+    ));
+    let (winner, loser) = match (a, b) {
+        (Ok(Claim::Claimed(claimed)), Err(refused)) => {
+            assert_eq!(claimed.org, Some(first));
+            (first, refused)
+        }
+        (Err(refused), Ok(Claim::Claimed(claimed))) => {
+            assert_eq!(claimed.org, Some(second));
+            (second, refused)
+        }
+        other => panic!("both or neither foundings claimed the subscription: {other:?}"),
+    };
+    assert_eq!(loser.code, ErrorCode::Forbidden);
+    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.org, Some(winner));
+}
+
+#[test]
+fn a_notification_racing_a_claim_keeps_the_subscription_attached() {
+    let account = Id::random();
+    let directory = yielding(account);
+    let org = Id::random();
+    let pushes = Pushes::default();
+    let canceled = notification("subscription.canceled", None);
+    let (claim, received) = ready(futures::future::join(
+        claim_founding(&directory, account, org, Admission::Open, false),
+        async {
+            let notification = read(&config(false), Some(&signed(&canceled)), &canceled, NOW)?;
+            receive(&directory, &pushes, "paddle", notification).await
+        },
+    ));
+    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(received.unwrap(), Received::Stored(_)));
+    match claim {
+        Ok(Claim::Claimed(_)) => assert_eq!(stored.org, Some(org)),
+        // The cancellation landed first, so nothing was free to claim.
+        Err(refused) => {
+            assert_eq!(refused.code, ErrorCode::Forbidden);
+            assert_eq!(stored.org, None);
+        }
+        other => panic!("unexpected claim {other:?}"),
+    }
+    assert_eq!(
+        stored.status,
+        pasejo_server_core::billing::SubscriptionStatus::Canceled
+    );
+}
+
+#[test]
+fn a_stale_update_never_detaches_a_claimed_subscription() {
+    let account = Id::random();
+    let directory = open();
+    deliver(
+        &directory,
+        &Pushes::default(),
+        &notification("subscription.created", Some(account)),
+    )
+    .unwrap();
+    let unclaimed = ready(directory.subscription("paddle", SUBSCRIPTION))
+        .unwrap()
+        .unwrap();
+    assert!(ready(directory.claim_subscription(&unclaimed, Id::random())).unwrap());
+    assert!(!ready(directory.claim_subscription(&unclaimed, Id::random())).unwrap());
+    let later = Subscription {
+        stamp: pasejo_server_core::billing::EventStamp {
+            occurred_at: unclaimed.stamp.occurred_at + 1,
+            event: "evt_later".to_owned(),
+        },
+        ..unclaimed.clone()
+    };
+    assert!(!ready(directory.put_subscription(&later, Some(&unclaimed.stamp), None)).unwrap());
+}
+
+#[test]
+fn a_refused_founding_releases_its_claim_and_a_repeated_one_keeps_it() {
+    let account = Id::random();
+    let directory = open();
+    let pushes = Pushes::default();
+    deliver(
+        &directory,
+        &pushes,
+        &notification("subscription.created", Some(account)),
+    )
+    .unwrap();
+    let org = Id::random();
+    let claim = |org| {
+        ready(claim_founding(
+            &directory,
+            account,
+            org,
+            Admission::Open,
+            false,
+        ))
+    };
+
+    let refused = claim(org).unwrap();
+    assert!(matches!(refused, Claim::Claimed(_)));
+    ready(release_claim(&directory, &refused)).unwrap();
+    assert!(
+        ready(may_found_by_subscription(
+            &directory,
+            account,
+            Admission::Open
+        ))
+        .unwrap()
+    );
+
+    let first = claim(org).unwrap();
+    let Claim::Claimed(claimed) = &first else {
+        panic!("not claimed: {first:?}");
+    };
+    let repeated = claim(org).unwrap();
+    assert_eq!(repeated, Claim::Held(claimed.clone()));
+    ready(release_claim(&directory, &repeated)).unwrap();
+    let plan = ready(settle_founded(&directory, &pushes, &repeated, org))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ready(directory.org_plan(org)).unwrap(), Some(plan));
+    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.org, Some(org));
+}
+
+#[test]
+fn a_granted_account_founds_without_a_subscription_and_others_need_one() {
+    let account = Id::random();
+    let directory = open();
+    let claim = |admission, granted| {
+        ready(claim_founding(
+            &directory,
+            account,
+            Id::random(),
+            admission,
+            granted,
+        ))
+    };
+    assert_eq!(claim(Admission::InviteOnly, true).unwrap(), Claim::Unpaid);
+    assert_eq!(claim(Admission::Open, true).unwrap(), Claim::Unpaid);
+    for admission in [Admission::Open, Admission::InviteOnly] {
+        assert_eq!(
+            claim(admission, false).unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+    }
+    deliver(
+        &directory,
+        &Pushes::default(),
+        &notification("subscription.created", Some(account)),
+    )
+    .unwrap();
+    assert_eq!(
+        claim(Admission::InviteOnly, false).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert!(matches!(
+        claim(Admission::InviteOnly, true).unwrap(),
+        Claim::Claimed(_)
+    ));
 }
