@@ -7,9 +7,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use pasejo_admin::{Operation, Refusal, check_policy_setting, check_unset_key};
 use pasejo_protocol::Id;
-use pasejo_protocol::log::{Body, PolicySetting};
-use pasejo_protocol::policy::{self, Direction, KEYS, Policy, Scope, Source, valid_key};
+use pasejo_protocol::log::PolicySetting;
+use pasejo_protocol::policy::{Direction, Policy, Scope, Source, valid_key};
 use serde_json::Value;
 
 use crate::cli::i18n;
@@ -46,16 +47,18 @@ pub fn patch(settings: &[String], server: bool) -> Result<BTreeMap<String, Polic
             anyhow::bail!(i18n::error_policy_invalid_key(key));
         }
         let value = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
-        if scope == Scope::Client && policy::parse(key, scope, &value).is_none() {
-            if KEYS.contains(&key) {
-                anyhow::bail!(i18n::error_policy_invalid_value(text, key));
+        let setting = PolicySetting { scope, value };
+        match check_policy_setting(key, &setting) {
+            Ok(()) => {}
+            Err(Refusal::InvalidPolicyValue(_)) => {
+                anyhow::bail!(i18n::error_policy_invalid_value(text, key))
             }
-            anyhow::bail!(i18n::error_policy_unknown_key(key));
+            Err(Refusal::UnknownPolicyKey(_)) => {
+                anyhow::bail!(i18n::error_policy_unknown_key(key))
+            }
+            Err(_) => anyhow::bail!(i18n::error_policy_invalid_key(key)),
         }
-        if patch
-            .insert(key.to_owned(), PolicySetting { scope, value })
-            .is_some()
-        {
+        if patch.insert(key.to_owned(), setting).is_some() {
             anyhow::bail!(i18n::error_policy_repeated_key(key));
         }
     }
@@ -70,7 +73,7 @@ pub fn patch(settings: &[String], server: bool) -> Result<BTreeMap<String, Polic
 pub fn unset_keys(keys: &[String]) -> Result<Vec<String>> {
     let mut seen = Vec::new();
     for key in keys {
-        if !valid_key(key) {
+        if check_unset_key(key).is_err() {
             anyhow::bail!(i18n::error_policy_invalid_key(key));
         }
         if seen.contains(key) {
@@ -84,19 +87,13 @@ pub fn unset_keys(keys: &[String]) -> Result<Vec<String>> {
 fn set(configuration: &Configuration, args: &OrgPolicySetArgs) -> Result<()> {
     let set = patch(&args.settings, args.server)?;
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-    context.change(Body::OrgPolicy {
-        set,
-        unset: Vec::new(),
-    })
+    context.change(&Operation::SetPolicy { set })
 }
 
 fn unset(configuration: &Configuration, args: &OrgPolicyUnsetArgs) -> Result<()> {
     let unset = unset_keys(&args.keys)?;
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-    context.change(Body::OrgPolicy {
-        set: BTreeMap::new(),
-        unset,
-    })
+    context.change(&Operation::UnsetPolicy { keys: unset })
 }
 
 fn short_source(source: Option<&Source>) -> String {
@@ -207,6 +204,8 @@ fn history(configuration: &Configuration, org: Option<&str>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::log::Body;
+
     use super::*;
 
     fn strings(items: &[&str]) -> Vec<String> {

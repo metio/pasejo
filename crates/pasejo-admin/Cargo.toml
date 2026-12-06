@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: The pasejo Authors
+# SPDX-License-Identifier: 0BSD
+
+[package]
+name = "pasejo-admin"
+description = "Sans-I/O management operations on a pasejo organization's membership log: checked, unsigned changes and the bytes to sign"
+version.workspace = true
+authors = ["Sebastian Hoß <seb@xn--ho-hia.de>"]
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords = ["password", "manager", "pasejo"]
+categories = ["cryptography"]
+
+[dependencies]
+pasejo-protocol = { path = "../pasejo-protocol", version = "=1.0.0", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150" }
+thiserror = { version = "2.0.17" }
+
+# pasejo-protocol reaches getrandom through rand_core, and getrandom needs its
+# JavaScript backend on wasm32-unknown-unknown. Drafting draws no randomness;
+# identifiers of new teams come with the operation.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2.17", features = ["js"] }
+
+[dev-dependencies]
+age = { version = "0.13.0", default-features = false }

@@ -160,11 +160,16 @@ pub fn administrator(server: &ServerRegistration) -> ClientFacts {
 ///
 /// Returns the localized denial.
 pub fn allow(policy: &Policy, client: &ClientFacts, org: &str, action: Action) -> Result<()> {
-    policy.decide(action, client).map_err(|denial| {
-        anyhow::Error::new(Refused {
-            message: denial_message(org, &denial),
-            denial,
-        })
+    policy
+        .decide(action, client)
+        .map_err(|denial| refused(org, denial))
+}
+
+/// The localized refusal of `denial` in organization `org`.
+pub fn refused(org: &str, denial: Denial) -> anyhow::Error {
+    anyhow::Error::new(Refused {
+        message: denial_message(org, &denial),
+        denial,
     })
 }
 

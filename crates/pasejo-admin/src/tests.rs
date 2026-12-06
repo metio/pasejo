@@ -1,0 +1,878 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+use std::collections::BTreeMap;
+
+use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::attestation::requirement::Shortfall;
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+use pasejo_protocol::envelope::Signer;
+use pasejo_protocol::log::{
+    Approval, Body, OrgLog, PolicySetting, Principal, RoleChange, Settings, StoreRoleChange,
+    genesis, next_entry, seal_entry,
+};
+use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope};
+use pasejo_protocol::{Id, Millis, Rejection};
+use serde_json::json;
+
+use crate::{
+    Actor, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning, Signed, draft, finish,
+    settings_warnings, sign, signature,
+};
+
+const TIME: Millis = 1_800_000_000_000;
+
+/// An X25519 age recipient, which a classic key opens.
+const CLASSIC_RECIPIENT: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+
+struct Device {
+    record: DeviceRecord,
+    key: CompositeKey,
+}
+
+impl Device {
+    fn new(user: Id) -> Self {
+        let key = CompositeKey::generate();
+        let record = DeviceRecord {
+            id: Id::random(),
+            user,
+            kind: DeviceKind::Age,
+            recipient: age::pq::Identity::generate().to_public().to_string(),
+            signing_key: key.public_key(),
+            label: "laptop".into(),
+            protection: None,
+            attestation: None,
+        };
+        Self { record, key }
+    }
+
+    fn id(&self) -> Id {
+        self.record.id
+    }
+}
+
+/// An organization with two admins (`a`, `b`), a member (`c`), a store
+/// created by `a` and a team.
+struct Org {
+    log: OrgLog,
+    a: Device,
+    b: Device,
+    c: Device,
+    store: Id,
+    team: Id,
+}
+
+impl Org {
+    fn new() -> Self {
+        let a = Device::new(Id::random());
+        let envelope = genesis(
+            Id::random(),
+            "Acme",
+            a.record.clone(),
+            Settings::default(),
+            TIME,
+            &a.key,
+        )
+        .unwrap();
+        let mut org = Self {
+            log: OrgLog::genesis(envelope).unwrap(),
+            b: Device::new(Id::random()),
+            c: Device::new(Id::random()),
+            a,
+            store: Id::random(),
+            team: Id::random(),
+        };
+        let (b, c) = (org.b.record.clone(), org.c.record.clone());
+        org.append_by_a(Body::MemberRole {
+            user: b.user,
+            role: RoleChange::Admin,
+        });
+        org.append_by_a(Body::DeviceAdd { device: b });
+        org.append_by_a(Body::MemberRole {
+            user: c.user,
+            role: RoleChange::Member,
+        });
+        org.append_by_a(Body::DeviceAdd { device: c });
+        org.append_by_a(Body::StoreCreate { store: org.store });
+        org.append_by_a(Body::TeamCreate {
+            team: org.team,
+            name: "Ops".into(),
+        });
+        org
+    }
+
+    fn append_by_a(&mut self, body: Body) {
+        let entry = next_entry(&self.log, self.a.id(), TIME, body);
+        self.log
+            .append(seal_entry(&entry, &self.a.key).unwrap())
+            .unwrap();
+    }
+
+    fn user(device: &Device) -> Id {
+        device.record.user
+    }
+}
+
+fn actor(device: &Device) -> Actor {
+    Actor {
+        device: device.id(),
+        client: ClientFacts {
+            kind: ClientKind::Cli,
+            version: CalVer(2026, 12, 6),
+            protection: Protection::File,
+            machine: false,
+        },
+        now: TIME + 1,
+    }
+}
+
+fn try_draft(org: &Org, by: &Device, operation: &Operation) -> Result<Draft, Refusal> {
+    draft(&org.log, &Policy::default(), &actor(by), operation)
+}
+
+/// Drafts, signs and finishes `operation` by `by`, and returns the result.
+fn complete(org: &Org, by: &Device, operation: &Operation) -> Result<Signed, Refusal> {
+    let draft = try_draft(org, by, operation)?;
+    finish(&org.log, &draft, sign(&draft, &by.key).unwrap())
+}
+
+/// Completes `operation` as an append and returns the extended log.
+fn appended(org: &Org, by: &Device, operation: &Operation) -> OrgLog {
+    match complete(org, by, operation).unwrap() {
+        Signed::Append { envelope, log } => {
+            let entry: pasejo_protocol::log::Entry = envelope.open().unwrap();
+            assert_eq!(entry.body.kind(), operation.kind());
+            *log
+        }
+        Signed::Propose { .. } => panic!("{operation:?} was proposed"),
+    }
+}
+
+fn refused(org: &Org, by: &Device, operation: &Operation) -> Refusal {
+    try_draft(org, by, operation).unwrap_err()
+}
+
+fn recipient() -> String {
+    age::pq::Identity::generate().to_public().to_string()
+}
+
+#[test]
+fn approving_a_device_adds_it() {
+    let org = Org::new();
+    let phone = Device::new(Org::user(&org.c));
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::ApproveDevice {
+            device: phone.record.clone(),
+        },
+    );
+    assert!(log.state().active_device(phone.id()).is_some());
+}
+
+#[test]
+fn approving_a_device_of_a_stranger_is_refused() {
+    let org = Org::new();
+    let stranger = Id::random();
+    let device = Device::new(stranger).record;
+    assert_eq!(
+        refused(&org, &org.a, &Operation::ApproveDevice { device }),
+        Refusal::NotMember(stranger)
+    );
+}
+
+#[test]
+fn approving_a_device_without_the_required_attestation_is_refused() {
+    let mut org = Org::new();
+    org.append_by_a(Body::OrgPolicy {
+        set: BTreeMap::from([(
+            "attestation_required".to_owned(),
+            PolicySetting {
+                scope: Scope::Server,
+                value: json!("hardware"),
+            },
+        )]),
+        unset: Vec::new(),
+    });
+    let device = Device::new(Org::user(&org.c)).record;
+    assert_eq!(
+        refused(&org, &org.a, &Operation::ApproveDevice { device }),
+        Refusal::Attestation(Shortfall::Missing)
+    );
+}
+
+#[test]
+fn approving_a_device_twice_is_refused_by_the_log() {
+    let org = Org::new();
+    let device = org.c.record.clone();
+    assert_eq!(
+        refused(&org, &org.a, &Operation::ApproveDevice { device }),
+        Refusal::Log(Rejection::DuplicateIdentifier)
+    );
+}
+
+#[test]
+fn a_member_approves_no_device_of_another_user() {
+    let org = Org::new();
+    let device = Device::new(Org::user(&org.b)).record;
+    assert_eq!(
+        refused(&org, &org.c, &Operation::ApproveDevice { device }),
+        Refusal::Log(Rejection::Unauthorized("add devices of other users"))
+    );
+}
+
+fn paper(user: Id) -> DeviceRecord {
+    DeviceRecord {
+        protection: Some(Protection::Paper),
+        label: "paper".into(),
+        ..Device::new(user).record
+    }
+}
+
+#[test]
+fn an_admin_adds_a_paper_device_of_their_own() {
+    let org = Org::new();
+    let device = paper(Org::user(&org.a));
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::AddPaperDevice {
+            device: device.clone(),
+        },
+    );
+    assert!(log.state().active_device(device.id).is_some());
+}
+
+#[test]
+fn a_member_adds_no_paper_device() {
+    let org = Org::new();
+    let device = paper(Org::user(&org.c));
+    assert_eq!(
+        refused(&org, &org.c, &Operation::AddPaperDevice { device }),
+        Refusal::NotAdmin
+    );
+}
+
+#[test]
+fn a_paper_device_must_be_one() {
+    let org = Org::new();
+    let device = Device::new(Org::user(&org.a)).record;
+    assert_eq!(
+        refused(&org, &org.a, &Operation::AddPaperDevice { device }),
+        Refusal::NotPaper
+    );
+}
+
+#[test]
+fn revoking_a_device_deactivates_it() {
+    let org = Org::new();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::RevokeDevice { device: org.c.id() },
+    );
+    assert!(log.state().active_device(org.c.id()).is_none());
+}
+
+#[test]
+fn revoking_an_unknown_device_is_refused() {
+    let org = Org::new();
+    let device = Id::random();
+    assert_eq!(
+        refused(&org, &org.a, &Operation::RevokeDevice { device }),
+        Refusal::UnknownDevice(device)
+    );
+}
+
+#[test]
+fn a_member_revokes_no_device_of_another_user() {
+    let org = Org::new();
+    assert_eq!(
+        refused(
+            &org,
+            &org.c,
+            &Operation::RevokeDevice { device: org.b.id() }
+        ),
+        Refusal::Log(Rejection::Unauthorized("revoke devices of other users"))
+    );
+}
+
+#[test]
+fn setting_a_role_changes_it() {
+    let org = Org::new();
+    let user = Org::user(&org.c);
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::SetRole {
+            user,
+            role: RoleChange::Approver,
+        },
+    );
+    assert_eq!(
+        log.state().members.get(&user),
+        Some(&pasejo_protocol::log::Role::Approver)
+    );
+}
+
+#[test]
+fn the_last_admin_keeps_their_role() {
+    let mut org = Org::new();
+    org.append_by_a(Body::MemberRole {
+        user: Org::user(&org.b),
+        role: RoleChange::Member,
+    });
+    let user = Org::user(&org.a);
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::SetRole {
+                user,
+                role: RoleChange::Member
+            }
+        ),
+        Refusal::Log(Rejection::LastAdmin)
+    );
+}
+
+#[test]
+fn a_member_changes_no_role() {
+    let org = Org::new();
+    let user = Org::user(&org.c);
+    assert_eq!(
+        refused(
+            &org,
+            &org.c,
+            &Operation::SetRole {
+                user,
+                role: RoleChange::Admin
+            }
+        ),
+        Refusal::Log(Rejection::Unauthorized("change roles"))
+    );
+}
+
+#[test]
+fn changing_settings_keeps_what_the_patch_leaves_out() {
+    let org = Org::new();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::ChangeSettings {
+            settings: SettingsPatch {
+                auto_join: Some(true),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(
+        log.state().settings,
+        Settings {
+            auto_join: true,
+            ..org.log.state().settings
+        }
+    );
+}
+
+#[test]
+fn settings_that_change_nothing_are_refused() {
+    let org = Org::new();
+    let operation = Operation::ChangeSettings {
+        settings: SettingsPatch {
+            device_approval: Some(Approval::Manual),
+            ..SettingsPatch::default()
+        },
+    };
+    assert_eq!(refused(&org, &org.a, &operation), Refusal::Unchanged);
+}
+
+#[test]
+fn turning_on_two_admins_is_proposed() {
+    let org = Org::new();
+    let operation = Operation::ChangeSettings {
+        settings: SettingsPatch {
+            two_admin: Some(true),
+            ..SettingsPatch::default()
+        },
+    };
+    let draft = try_draft(&org, &org.a, &operation).unwrap();
+    assert_eq!(draft.route, Route::Propose);
+    let signed = finish(&org.log, &draft, sign(&draft, &org.a.key).unwrap()).unwrap();
+    let Signed::Propose { mut envelope } = signed else {
+        panic!("not proposed");
+    };
+    // The second admin's co-signature makes the proposal append.
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    let mut log = org.log.clone();
+    log.append(envelope).unwrap();
+    assert!(log.state().settings.two_admin);
+}
+
+#[test]
+fn a_member_changes_no_settings() {
+    let org = Org::new();
+    let operation = Operation::ChangeSettings {
+        settings: SettingsPatch {
+            auto_join: Some(true),
+            ..SettingsPatch::default()
+        },
+    };
+    assert_eq!(
+        refused(&org, &org.c, &operation),
+        Refusal::Log(Rejection::Unauthorized("change settings"))
+    );
+}
+
+#[test]
+fn settings_warn_about_what_they_loosen() {
+    let mut org = Org::new();
+    let classic = DeviceRecord {
+        recipient: CLASSIC_RECIPIENT.into(),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: classic });
+    let state = org.log.state();
+    let loosened = Settings {
+        device_approval: Approval::Automatic,
+        offline_reads: true,
+        pq_wrappings: true,
+        ..state.settings
+    };
+    assert_eq!(
+        settings_warnings(state, &loosened),
+        [
+            SettingsWarning::AutomaticApproval,
+            SettingsWarning::OfflineReads,
+            SettingsWarning::ClassicDevices { count: 1 },
+        ]
+    );
+    assert_eq!(settings_warnings(state, &state.settings), []);
+}
+
+fn client(value: serde_json::Value) -> PolicySetting {
+    PolicySetting {
+        scope: Scope::Client,
+        value,
+    }
+}
+
+#[test]
+fn setting_policies_records_them() {
+    let org = Org::new();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::SetPolicy {
+            set: BTreeMap::from([
+                ("clipboard_allowed".to_owned(), client(json!(false))),
+                (
+                    "allowed_networks".to_owned(),
+                    PolicySetting {
+                        scope: Scope::Server,
+                        value: json!(["10.0.0.0/8"]),
+                    },
+                ),
+            ]),
+        },
+    );
+    assert!(log.state().policy.contains_key("clipboard_allowed"));
+    assert!(log.state().policy.contains_key("allowed_networks"));
+}
+
+#[test]
+fn policies_this_release_cannot_hold_are_refused() {
+    let org = Org::new();
+    for (key, value, refusal) in [
+        (
+            "Clipboard",
+            json!(false),
+            Refusal::InvalidPolicyKey("Clipboard".into()),
+        ),
+        (
+            "org_future",
+            json!(1),
+            Refusal::UnknownPolicyKey("org_future".into()),
+        ),
+        (
+            "unlock_max_seconds",
+            json!(5),
+            Refusal::InvalidPolicyValue("unlock_max_seconds".into()),
+        ),
+    ] {
+        let operation = Operation::SetPolicy {
+            set: BTreeMap::from([(key.to_owned(), client(value))]),
+        };
+        assert_eq!(refused(&org, &org.a, &operation), refusal, "{key}");
+    }
+}
+
+#[test]
+fn an_empty_policy_change_is_refused_by_the_log() {
+    let org = Org::new();
+    let operation = Operation::SetPolicy {
+        set: BTreeMap::new(),
+    };
+    assert_eq!(
+        refused(&org, &org.a, &operation),
+        Refusal::Log(Rejection::Malformed)
+    );
+}
+
+#[test]
+fn unsetting_policies_removes_them() {
+    let mut org = Org::new();
+    org.append_by_a(Body::OrgPolicy {
+        set: BTreeMap::from([("export_allowed".to_owned(), client(json!(false)))]),
+        unset: Vec::new(),
+    });
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::UnsetPolicy {
+            keys: vec!["export_allowed".into()],
+        },
+    );
+    assert!(!log.state().policy.contains_key("export_allowed"));
+}
+
+#[test]
+fn unsetting_malformed_or_repeated_keys_is_refused() {
+    let org = Org::new();
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::UnsetPolicy {
+                keys: vec!["Bad-Key".into()]
+            }
+        ),
+        Refusal::InvalidPolicyKey("Bad-Key".into())
+    );
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::UnsetPolicy {
+                keys: vec!["a".into(), "a".into()]
+            }
+        ),
+        Refusal::RepeatedPolicyKey("a".into())
+    );
+}
+
+#[test]
+fn a_member_changes_no_policy() {
+    let org = Org::new();
+    let operation = Operation::SetPolicy {
+        set: BTreeMap::from([("export_allowed".to_owned(), client(json!(false)))]),
+    };
+    assert_eq!(
+        refused(&org, &org.c, &operation),
+        Refusal::Log(Rejection::Unauthorized("change policies"))
+    );
+}
+
+#[test]
+fn creating_a_team_records_it() {
+    let org = Org::new();
+    let team = Id::random();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::CreateTeam {
+            team,
+            name: "Dev".into(),
+        },
+    );
+    assert_eq!(log.state().teams[&team].name, "Dev");
+}
+
+#[test]
+fn a_team_name_is_taken_whatever_its_case() {
+    let org = Org::new();
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::CreateTeam {
+                team: Id::random(),
+                name: "OPS".into()
+            }
+        ),
+        Refusal::TeamExists("OPS".into())
+    );
+}
+
+#[test]
+fn team_names_and_identifiers_follow_the_log() {
+    let org = Org::new();
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::CreateTeam {
+                team: Id::random(),
+                name: " ".into()
+            }
+        ),
+        Refusal::Log(Rejection::InvalidName)
+    );
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::CreateTeam {
+                team: org.store,
+                name: "Dev".into()
+            }
+        ),
+        Refusal::Log(Rejection::DuplicateIdentifier)
+    );
+}
+
+#[test]
+fn team_membership_changes() {
+    let org = Org::new();
+    let user = Org::user(&org.c);
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::SetTeamMember {
+            team: org.team,
+            user,
+            member: true,
+        },
+    );
+    assert!(log.state().teams[&org.team].members.contains(&user));
+}
+
+#[test]
+fn membership_of_unknown_teams_is_refused() {
+    let org = Org::new();
+    let operation = Operation::SetTeamMember {
+        team: Id::random(),
+        user: Org::user(&org.c),
+        member: true,
+    };
+    assert_eq!(
+        refused(&org, &org.a, &operation),
+        Refusal::Log(Rejection::UnknownTeam)
+    );
+}
+
+#[test]
+fn granting_a_store_role_records_it() {
+    let org = Org::new();
+    let principal = Principal::Team(org.team);
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::GrantStore {
+            store: org.store,
+            principal,
+            role: StoreRoleChange::Reader,
+            expires: Some(TIME + 60_000),
+        },
+    );
+    assert!(
+        log.state().stores[&org.store]
+            .grants
+            .contains_key(&principal)
+    );
+}
+
+#[test]
+fn grants_on_unknown_stores_or_expired_grants_are_refused() {
+    let org = Org::new();
+    let grant = |store, expires| Operation::GrantStore {
+        store,
+        principal: Principal::User(Org::user(&org.c)),
+        role: StoreRoleChange::Reader,
+        expires,
+    };
+    assert_eq!(
+        refused(&org, &org.a, &grant(Id::random(), None)),
+        Refusal::Log(Rejection::UnknownStore)
+    );
+    assert_eq!(
+        refused(&org, &org.a, &grant(org.store, Some(TIME))),
+        Refusal::Log(Rejection::ExpiryInPast)
+    );
+}
+
+#[test]
+fn setting_the_recovery_recipient_records_it() {
+    let org = Org::new();
+    let recipient = recipient();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::SetRecovery {
+            recipient: Some(recipient.clone()),
+        },
+    );
+    assert_eq!(log.state().recovery.as_deref(), Some(recipient.as_str()));
+}
+
+#[test]
+fn an_invalid_recovery_recipient_is_refused() {
+    let org = Org::new();
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &Operation::SetRecovery {
+                recipient: Some("not-a-recipient".into())
+            }
+        ),
+        Refusal::Log(Rejection::InvalidRecovery)
+    );
+}
+
+fn outdated() -> Policy {
+    Policy {
+        min_client_version: Some(CalVer(2099, 1, 1)),
+        ..Policy::default()
+    }
+}
+
+#[test]
+fn the_policy_forbids_outdated_clients_every_change() {
+    let org = Org::new();
+    let operation = Operation::RevokeDevice { device: org.c.id() };
+    let Err(Refusal::Policy(denial)) = draft(&org.log, &outdated(), &actor(&org.a), &operation)
+    else {
+        panic!("not denied");
+    };
+    assert_eq!(denial.key, "min_client_version");
+}
+
+#[test]
+fn an_operation_check_comes_before_the_policy() {
+    let org = Org::new();
+    let device = Id::random();
+    assert_eq!(
+        draft(
+            &org.log,
+            &outdated(),
+            &actor(&org.a),
+            &Operation::RevokeDevice { device }
+        ),
+        Err(Refusal::UnknownDevice(device))
+    );
+}
+
+#[test]
+fn drafts_are_signed_over_their_message() {
+    let org = Org::new();
+    let draft = try_draft(
+        &org,
+        &org.a,
+        &Operation::RevokeDevice { device: org.c.id() },
+    )
+    .unwrap();
+    assert_eq!(draft.payload, serde_json::to_vec(&draft.entry).unwrap());
+    assert_eq!(
+        draft.message,
+        pasejo_protocol::envelope::Context::LogEntry.message(&draft.payload)
+    );
+    assert_eq!(draft.entry.seq, org.log.state().next_seq);
+    assert_eq!(draft.entry.time, TIME + 1);
+}
+
+#[test]
+fn signature_halves_signed_apart_finish_a_draft() {
+    let org = Org::new();
+    let draft = try_draft(
+        &org,
+        &org.a,
+        &Operation::RevokeDevice { device: org.c.id() },
+    )
+    .unwrap();
+    let halves = signature(
+        &org.a.key.sign_ml_dsa(&draft.message).unwrap(),
+        &org.a.key.sign_ecdsa(&draft.message).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        finish(&org.log, &draft, halves).unwrap(),
+        Signed::Append { .. }
+    ));
+}
+
+#[test]
+fn a_signature_by_another_key_is_refused() {
+    let org = Org::new();
+    for operation in [
+        Operation::RevokeDevice { device: org.c.id() },
+        Operation::ChangeSettings {
+            settings: SettingsPatch {
+                two_admin: Some(true),
+                ..SettingsPatch::default()
+            },
+        },
+    ] {
+        let draft = try_draft(&org, &org.a, &operation).unwrap();
+        assert_eq!(
+            finish(&org.log, &draft, sign(&draft, &org.b.key).unwrap()).unwrap_err(),
+            Refusal::BadSignature,
+            "{:?}",
+            draft.route
+        );
+    }
+}
+
+#[test]
+fn a_draft_the_log_moved_past_is_refused_and_drafted_again() {
+    let mut org = Org::new();
+    let operation = Operation::RevokeDevice { device: org.c.id() };
+    let stale = try_draft(&org, &org.a, &operation).unwrap();
+    org.append_by_a(Body::TeamCreate {
+        team: Id::random(),
+        name: "Dev".into(),
+    });
+    assert_eq!(
+        finish(&org.log, &stale, sign(&stale, &org.a.key).unwrap()).unwrap_err(),
+        Refusal::Log(Rejection::WrongSequence)
+    );
+    assert!(matches!(
+        complete(&org, &org.a, &operation).unwrap(),
+        Signed::Append { .. }
+    ));
+}
+
+#[test]
+fn a_redraft_rechecks_what_the_log_changed() {
+    let mut org = Org::new();
+    let operation = Operation::RevokeDevice { device: org.c.id() };
+    try_draft(&org, &org.a, &operation).unwrap();
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert_eq!(
+        refused(&org, &org.a, &operation),
+        Refusal::UnknownDevice(org.c.id())
+    );
+}
+
+#[test]
+fn operations_cross_bindings_as_json() {
+    let operation = Operation::GrantStore {
+        store: Id::random(),
+        principal: Principal::User(Id::random()),
+        role: StoreRoleChange::Writer,
+        expires: None,
+    };
+    let json = serde_json::to_value(&operation).unwrap();
+    assert_eq!(json["operation"], "grant_store");
+    assert_eq!(
+        serde_json::from_value::<Operation>(json).unwrap(),
+        operation
+    );
+}

@@ -6,13 +6,14 @@
 //! after every other one is lost.
 
 use anyhow::Result;
+use pasejo_admin::{Operation, Refusal};
 use pasejo_client::Client;
 use pasejo_client::keys::KeyRing;
 use pasejo_protocol::Id;
 use pasejo_protocol::log::{Body, OrgLog, Role};
 
 use crate::cli::i18n;
-use crate::commands::org::{OrgContext, confirm_fingerprint};
+use crate::commands::org::{OrgContext, confirm_fingerprint, declined};
 use crate::models::cli::{
     OrgPaperDeviceApproveArgs, OrgPaperDeviceCommands, OrgPaperDeviceCreateArgs,
     OrgPaperDeviceRevokeArgs,
@@ -73,9 +74,19 @@ fn create(configuration: &Configuration, args: &OrgPaperDeviceCreateArgs) -> Res
     // The file comes first: a device in the log whose keys were never
     // written could only ever be revoked.
     key.write(&args.output)?;
-    if let Err(error) = context.change(Body::DeviceAdd {
-        device: record.clone(),
-    }) {
+    let org_name = context.org.name.clone();
+    let added = context.change_with(
+        &Operation::AddPaperDevice {
+            device: record.clone(),
+        },
+        |refusal| match refusal {
+            Refusal::NotAdmin => {
+                anyhow::bail!(i18n::error_remote_paper_requires_admin(&org_name))
+            }
+            refusal => Err(declined(refusal)),
+        },
+    );
+    if let Err(error) = added {
         let _ = std::fs::remove_file(&args.output);
         return Err(error);
     }

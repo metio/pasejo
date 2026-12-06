@@ -10,6 +10,7 @@
 //! versions between runs.
 
 pub mod actions;
+pub mod admin;
 pub mod audit;
 pub mod error;
 #[cfg(test)]

@@ -149,7 +149,8 @@ jobs:
         env:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
   # The server's rules and storage traits, and the Worker with its Durable
-  # Objects, which run on wasm32-unknown-unknown in workerd.
+  # Objects, which run on wasm32-unknown-unknown in workerd, and the admin
+  # operations, which the console will load as WebAssembly.
   wasm:
     name: Server core on wasm32
     needs: changes
@@ -169,6 +170,9 @@ jobs:
         run: rustup target add wasm32-unknown-unknown
       - name: Build the server core, the protocol and the Worker
         run: cargo build --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown
+      # Alone, so its own manifest has to provide everything wasm32 needs.
+      - name: Build the admin operations
+        run: cargo build --package pasejo-admin --target wasm32-unknown-unknown
       # crates/pasejo-server/web/js/xwing.wasm is committed; a rebuild with
       # the pinned toolchain and Cargo.lock must give the same bytes.
       - name: Check the console's WebAssembly module

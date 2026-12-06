@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! The checks each operation runs before the log's own rules, and the
+//! entry body it becomes.
+
+use std::collections::BTreeSet;
+
+use pasejo_protocol::Millis;
+use pasejo_protocol::attestation::Anchors;
+use pasejo_protocol::attestation::requirement::{self, Requirement};
+use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
+use pasejo_protocol::policy::{self, KEYS, Scope, valid_key};
+use serde::{Deserialize, Serialize};
+
+use crate::change::Refusal;
+use crate::operation::Operation;
+
+/// Checks one key an `org.policy` entry sets. A server policy is checked
+/// for its key's shape only, since the server, not this release, reads
+/// its value.
+///
+/// # Errors
+///
+/// Refuses a malformed key, a client policy this release does not know,
+/// and a value the client policy does not accept.
+pub fn check_policy_setting(key: &str, setting: &PolicySetting) -> Result<(), Refusal> {
+    if !valid_key(key) {
+        return Err(Refusal::InvalidPolicyKey(key.to_owned()));
+    }
+    if setting.scope == Scope::Client && policy::parse(key, Scope::Client, &setting.value).is_none()
+    {
+        if KEYS.contains(&key) {
+            return Err(Refusal::InvalidPolicyValue(key.to_owned()));
+        }
+        return Err(Refusal::UnknownPolicyKey(key.to_owned()));
+    }
+    Ok(())
+}
+
+/// Checks one key an `org.policy` entry unsets.
+///
+/// # Errors
+///
+/// Refuses a malformed key.
+pub fn check_unset_key(key: &str) -> Result<(), Refusal> {
+    if valid_key(key) {
+        Ok(())
+    } else {
+        Err(Refusal::InvalidPolicyKey(key.to_owned()))
+    }
+}
+
+/// What an admin should know before a settings change takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "warning", rename_all = "snake_case")]
+pub enum SettingsWarning {
+    /// New devices of members will be approved without anyone comparing
+    /// their fingerprint.
+    AutomaticApproval,
+    /// Devices may keep an offline copy of values, whose reads reach the
+    /// audit log only after they reconnect.
+    OfflineReads,
+    /// This many active devices hold classic keys and lose their
+    /// entitlements once only post-quantum wrappings are allowed.
+    ClassicDevices { count: usize },
+}
+
+/// The warnings for moving from the settings of `state` to `settings`, in
+/// the order a client shows them.
+#[must_use]
+pub fn settings_warnings(state: &OrgState, settings: &Settings) -> Vec<SettingsWarning> {
+    let current = state.settings;
+    let mut warnings = Vec::new();
+    if settings.device_approval == Approval::Automatic
+        && current.device_approval != Approval::Automatic
+    {
+        warnings.push(SettingsWarning::AutomaticApproval);
+    }
+    if settings.offline_reads && !current.offline_reads {
+        warnings.push(SettingsWarning::OfflineReads);
+    }
+    if settings.pq_wrappings && !current.pq_wrappings {
+        let count = state
+            .devices
+            .values()
+            .filter(|device| device.active && !device.record.post_quantum())
+            .count();
+        if count > 0 {
+            warnings.push(SettingsWarning::ClassicDevices { count });
+        }
+    }
+    warnings
+}
+
+/// The body `operation` becomes when `author` makes it at `now`, after the
+/// checks that need more than the log's own rules: who an approval is for,
+/// what the organization requires of devices, and changes that change
+/// nothing.
+pub fn body(
+    state: &OrgState,
+    author: pasejo_protocol::Id,
+    now: Millis,
+    operation: &Operation,
+) -> Result<Body, Refusal> {
+    Ok(match operation {
+        Operation::ApproveDevice { device } => {
+            if !state.members.contains_key(&device.user) {
+                return Err(Refusal::NotMember(device.user));
+            }
+            requirement::check(
+                &Requirement::of_organization(state),
+                &Anchors::bundled(),
+                device,
+                now / 1000,
+            )
+            .map_err(Refusal::Attestation)?;
+            Body::DeviceAdd {
+                device: device.clone(),
+            }
+        }
+        Operation::AddPaperDevice { device } => {
+            if state.device_role(author) != Some(Role::Admin) {
+                return Err(Refusal::NotAdmin);
+            }
+            if !device.is_paper() {
+                return Err(Refusal::NotPaper);
+            }
+            Body::DeviceAdd {
+                device: device.clone(),
+            }
+        }
+        Operation::RevokeDevice { device } => {
+            if state.active_device(*device).is_none() {
+                return Err(Refusal::UnknownDevice(*device));
+            }
+            Body::DeviceRevoke { device: *device }
+        }
+        Operation::SetRole { user, role } => Body::MemberRole {
+            user: *user,
+            role: *role,
+        },
+        Operation::ChangeSettings { settings } => {
+            let settings = settings.apply(state.settings);
+            if settings == state.settings {
+                return Err(Refusal::Unchanged);
+            }
+            Body::OrgSettings { settings }
+        }
+        Operation::SetPolicy { set } => {
+            for (key, setting) in set {
+                check_policy_setting(key, setting)?;
+            }
+            Body::OrgPolicy {
+                set: set.clone(),
+                unset: Vec::new(),
+            }
+        }
+        Operation::UnsetPolicy { keys } => {
+            let mut seen = BTreeSet::new();
+            for key in keys {
+                check_unset_key(key)?;
+                if !seen.insert(key) {
+                    return Err(Refusal::RepeatedPolicyKey(key.clone()));
+                }
+            }
+            Body::OrgPolicy {
+                set: std::collections::BTreeMap::new(),
+                unset: keys.clone(),
+            }
+        }
+        Operation::CreateTeam { team, name } => {
+            if state
+                .teams
+                .values()
+                .any(|existing| existing.name.eq_ignore_ascii_case(name))
+            {
+                return Err(Refusal::TeamExists(name.clone()));
+            }
+            Body::TeamCreate {
+                team: *team,
+                name: name.clone(),
+            }
+        }
+        Operation::SetTeamMember { team, user, member } => Body::TeamMember {
+            team: *team,
+            user: *user,
+            member: *member,
+        },
+        Operation::GrantStore {
+            store,
+            principal,
+            role,
+            expires,
+        } => Body::StoreGrant {
+            store: *store,
+            principal: *principal,
+            role: *role,
+            expires: *expires,
+        },
+        Operation::SetRecovery { recipient } => Body::RecoverySet {
+            recipient: recipient.clone(),
+        },
+    })
+}
