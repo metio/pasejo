@@ -12,6 +12,6 @@
     "traces": "./traces.sh"
   },
   "devDependencies": {
-    "@informalsystems/quint": "0.34.0"
+    "@informalsystems/quint": "0.35.0"
   }
 }
