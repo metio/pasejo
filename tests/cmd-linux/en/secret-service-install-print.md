@@ -18,7 +18,17 @@ BusName=org.freedesktop.secrets
 ExecStart="/usr/bin/pasejo" secret-service serve
 Environment="PINENTRY_PROGRAM=/usr/bin/pinentry-gnome3"
 Environment="PASEJO_CONFIG=[CWD]/config.toml"
+Environment="PASEJO_DATA_DIR=[CWD]/data"
 NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ReadWritePaths="-[CWD]/data/pasejo"
 Restart=on-failure
 
 [Install]
