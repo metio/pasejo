@@ -233,12 +233,10 @@ mod tests {
                     ..Default::default()
                 });
         }
-        let directories = writable_directories(&configuration, Some(Path::new("/data/pasejo")));
+        let data = root.join("data");
+        let directories = writable_directories(&configuration, Some(&data));
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(
-            directories,
-            vec![PathBuf::from("/data/pasejo"), plain, tree]
-        );
+        assert_eq!(directories, vec![data, plain, tree]);
     }
 
     #[test]
