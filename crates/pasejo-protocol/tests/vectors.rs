@@ -2609,7 +2609,7 @@ fn padding() -> Value {
             4_294_967_295,
         ]
         .into_iter()
-        .map(|length| json!([length, padme(length)]))
+        .map(|length| json!([length, padme(length).unwrap()]))
         .collect(),
     )
 }
@@ -3334,7 +3334,7 @@ fn verify_claim(vectors: &Value) {
 
 fn verify_padding(vectors: &Value) {
     for pair in vectors.as_array().unwrap() {
-        assert_eq!(padme(pair[0].as_u64().unwrap()), pair[1].as_u64().unwrap());
+        assert_eq!(padme(pair[0].as_u64().unwrap()), pair[1].as_u64());
     }
 }
 
