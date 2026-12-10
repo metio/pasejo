@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::cli::i18n;
+use crate::models::configuration::Configuration;
 
 pub const UNIT_NAME: &str = "pasejo-secret-service.service";
 const DBUS_SERVICE_FILE: &str = "org.freedesktop.secrets.service";
@@ -36,15 +37,57 @@ fn quoted(value: &str) -> String {
     out
 }
 
+/// Quotes a path for `ReadWritePaths=`. The leading `-` makes systemd skip
+/// a path that does not exist instead of failing the start, and `%` is
+/// doubled because systemd expands specifiers in every path setting.
+fn writable_path(path: &Path) -> String {
+    quoted(&format!(
+        "-{}",
+        path.display().to_string().replace('%', "%%")
+    ))
+}
+
+/// The directories the daemon has to write to under `ProtectSystem=strict`:
+/// the directory holding each file store (its `.lock` sidecar and the
+/// rewritten store file) and the work tree around it when the store sits in
+/// one, because pull and push hooks update the repository's metadata; the
+/// cache directory of each remote store; and the local data directory.
+/// Sorted and deduplicated.
+#[must_use]
+pub fn writable_directories(
+    configuration: &Configuration,
+    local_data_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories: Vec<PathBuf> = local_data_dir.map(Path::to_path_buf).into_iter().collect();
+    for registration in &configuration.stores {
+        if registration.remote.is_some() {
+            directories.push(registration.path.clone());
+            continue;
+        }
+        let Some(parent) = registration.path.parent() else {
+            continue;
+        };
+        let work_tree = parent
+            .ancestors()
+            .find(|ancestor| ancestor.join(".git").exists());
+        directories.push(work_tree.unwrap_or(parent).to_path_buf());
+    }
+    directories.sort();
+    directories.dedup();
+    directories
+}
+
 /// The files for `binary`, under the XDG data and config directories.
 /// `environment` is baked into the unit, for variables the user's service
-/// manager would not pass on, such as `PINENTRY_PROGRAM`.
+/// manager would not pass on, such as `PINENTRY_PROGRAM`. `writable` lists
+/// the only places the sandboxed daemon may write.
 #[must_use]
 pub fn files(
     binary: &Path,
     data_dir: &Path,
     config_dir: &Path,
     environment: &[(String, String)],
+    writable: &[PathBuf],
 ) -> Files {
     let command = format!(
         "{} secret-service serve",
@@ -60,8 +103,12 @@ pub fn files(
         let _ = writeln!(unit, "Environment={}", quoted(&format!("{key}={value}")));
     }
     unit.push_str(
-        "NoNewPrivileges=yes\nRestart=on-failure\n\n[Install]\nWantedBy=graphical-session.target\n",
+        "NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nRestrictRealtime=yes\nLockPersonality=yes\n",
     );
+    for path in writable {
+        let _ = writeln!(unit, "ReadWritePaths={}", writable_path(path));
+    }
+    unit.push_str("Restart=on-failure\n\n[Install]\nWantedBy=graphical-session.target\n");
     Files {
         dbus_service: (
             data_dir
@@ -109,6 +156,7 @@ mod tests {
                 String::from("PINENTRY_PROGRAM"),
                 String::from("/usr/bin/pinentry-gnome3"),
             )],
+            &[PathBuf::from("/home/a/my stores"), PathBuf::from("/data")],
         );
         assert_eq!(
             files.dbus_service.0,
@@ -140,6 +188,55 @@ mod tests {
                 .1
                 .contains("Environment=\"PINENTRY_PROGRAM=/usr/bin/pinentry-gnome3\"\n")
         );
+    }
+
+    #[test]
+    fn the_unit_sandboxes_the_daemon_and_names_what_it_may_write() {
+        let files = files(
+            Path::new("/usr/bin/pasejo"),
+            Path::new("/d"),
+            Path::new("/c"),
+            &[],
+            &[PathBuf::from("/home/a/my stores"), PathBuf::from("/100%")],
+        );
+        let unit = &files.unit.1;
+        for directive in [
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "ProtectSystem=strict",
+        ] {
+            assert!(unit.contains(&format!("\n{directive}\n")), "{directive}");
+        }
+        assert!(unit.contains("\nReadWritePaths=\"-/home/a/my stores\"\n"));
+        assert!(unit.contains("\nReadWritePaths=\"-/100%%\"\n"));
+    }
+
+    #[test]
+    fn writable_directories_cover_stores_work_trees_and_the_data_dir() {
+        let root = std::env::temp_dir().join(format!("pasejo-writable-{}", std::process::id()));
+        let tree = root.join("tree");
+        std::fs::create_dir_all(tree.join(".git")).unwrap();
+        std::fs::create_dir_all(tree.join("sub")).unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let mut configuration = Configuration::default();
+        for (name, path) in [
+            ("a", tree.join("sub").join("a.age")),
+            ("b", plain.join("b.age")),
+            ("c", plain.join("c.age")),
+        ] {
+            configuration
+                .stores
+                .push(crate::models::configuration::StoreRegistration {
+                    name: name.to_string(),
+                    path,
+                    ..Default::default()
+                });
+        }
+        let data = root.join("data");
+        let directories = writable_directories(&configuration, Some(&data));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(directories, vec![data, plain, tree]);
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub fn run(
     replace: bool,
     offline: bool,
 ) -> Result<()> {
+    make_undumpable();
     let log = ReleaseLog::<release::Access>::in_data_dir()
         .context(i18n::error_secret_service_release_log_no_data_dir())?;
     let collections: Vec<Arc<dyn Collection>> = plan
@@ -72,5 +73,19 @@ pub fn run(
         Err(ServeError::Bus(error)) => {
             Err(anyhow::Error::new(error).context(i18n::error_secret_service_bus()))
         }
+    }
+}
+
+/// Keeps other processes of the same user from attaching with ptrace or
+/// reading `/proc/<pid>/mem`, and keeps core dumps from holding decrypted
+/// secrets. A failure leaves the daemon dumpable and is only logged.
+fn make_undumpable() {
+    // SAFETY: PR_SET_DUMPABLE with plain integer arguments touches no memory.
+    let result = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+    if result != 0 {
+        log::warn!(
+            "prctl(PR_SET_DUMPABLE) failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
 }

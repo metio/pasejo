@@ -17,7 +17,7 @@ pub fn dispatch(
 ) -> anyhow::Result<()> {
     match command {
         SecretServiceCommands::Serve(args) => serve(args, configuration, offline),
-        SecretServiceCommands::Install(args) => install(args),
+        SecretServiceCommands::Install(args) => install(args, configuration),
         SecretServiceCommands::Log => log(),
     }
 }
@@ -45,7 +45,7 @@ fn serve(
 }
 
 #[cfg(target_os = "linux")]
-fn install(args: &SecretServiceInstallArgs) -> anyhow::Result<()> {
+fn install(args: &SecretServiceInstallArgs, configuration: &Configuration) -> anyhow::Result<()> {
     use crate::secret_service::install;
     let binary = match &args.binary {
         Some(binary) => binary.clone(),
@@ -64,7 +64,21 @@ fn install(args: &SecretServiceInstallArgs) -> anyhow::Result<()> {
         let config = std::path::absolute(&config).unwrap_or(config);
         environment.push((String::from("PASEJO_CONFIG"), config.display().to_string()));
     }
-    let files = install::files(&binary, base.data_dir(), base.config_dir(), &environment);
+    if let Some(data) = std::env::var_os(crate::cli::environment_variables::PASEJO_DATA_DIR) {
+        let data = std::path::PathBuf::from(data);
+        let data = std::path::absolute(&data).unwrap_or(data);
+        environment.push((String::from("PASEJO_DATA_DIR"), data.display().to_string()));
+    }
+    let local_data =
+        crate::cli::data_dir::local_data_dir().map(|dir| std::path::absolute(&dir).unwrap_or(dir));
+    let writable = install::writable_directories(configuration, local_data.as_deref());
+    let files = install::files(
+        &binary,
+        base.data_dir(),
+        base.config_dir(),
+        &environment,
+        &writable,
+    );
     if args.print {
         print!(
             "# {}\n{}\n# {}\n{}",
@@ -75,13 +89,17 @@ fn install(args: &SecretServiceInstallArgs) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    if let Some(data) = &local_data {
+        std::fs::create_dir_all(data)
+            .with_context(|| i18n::error_failed_to_create_directory(&data.display().to_string()))?;
+    }
     install::write(&files)?;
     i18n::secret_service_install_hint(install::UNIT_NAME);
     Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn install(_args: &SecretServiceInstallArgs) -> anyhow::Result<()> {
+fn install(_args: &SecretServiceInstallArgs, _configuration: &Configuration) -> anyhow::Result<()> {
     anyhow::bail!(i18n::error_secret_service_unsupported_platform())
 }
 
