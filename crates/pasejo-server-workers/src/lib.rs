@@ -10,6 +10,7 @@
 //! in-memory SQLite database in the native tests. The Worker and its
 //! objects are built for `wasm32-unknown-unknown` only.
 
+#![forbid(unsafe_code)]
 // Storage errors are the documented failures of every trait method.
 #![allow(clippy::missing_errors_doc)]
 // The storage traits are `async`, and these implementations answer

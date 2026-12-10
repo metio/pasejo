@@ -3,6 +3,7 @@
 
 //! The pasejo server: organizations, remote stores and their audit trail.
 
+#![forbid(unsafe_code)]
 // Handler errors are the documented HTTP error responses, and query maps
 // come from axum with the default hasher.
 #![allow(clippy::missing_errors_doc, clippy::implicit_hasher)]

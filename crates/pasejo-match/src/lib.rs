@@ -5,6 +5,8 @@
 //! for. A query returns metadata only; [`matcher::reveal`] releases a
 //! credential only for a secret the query returns for the same domain.
 
+#![forbid(unsafe_code)]
+
 pub mod entry;
 pub mod formats;
 pub mod import;

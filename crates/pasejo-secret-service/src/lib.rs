@@ -10,6 +10,8 @@
 //! layer exists on Linux only; sessions, paths, naming, matching and the
 //! lock schedule are plain functions on every system.
 
+#![forbid(unsafe_code)]
+
 pub mod backend;
 pub mod items;
 pub mod memory;

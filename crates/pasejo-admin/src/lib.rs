@@ -24,6 +24,8 @@
 //!
 //! [`OrgLog`]: pasejo_protocol::log::OrgLog
 
+#![forbid(unsafe_code)]
+
 mod change;
 mod operation;
 mod rules;
