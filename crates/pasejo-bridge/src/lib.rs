@@ -6,6 +6,8 @@
 //! Callers authenticate with bearer tokens, each mapped to a tenant label
 //! the server records with every read.
 
+#![forbid(unsafe_code)]
+
 pub mod bridge;
 pub mod config;
 pub mod device;

@@ -9,6 +9,8 @@
 //! on disk: callers keep the session, the pinned log and the pinned index
 //! versions between runs.
 
+#![forbid(unsafe_code)]
+
 pub mod actions;
 pub mod admin;
 pub mod audit;

@@ -6,6 +6,8 @@
 //! and verification of the membership log. Both sides link this crate, so it
 //! does no I/O.
 
+#![forbid(unsafe_code)]
+
 pub mod api;
 pub mod archive;
 pub mod attestation;

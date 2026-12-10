@@ -6,6 +6,7 @@
 //! `wasm32-unknown-unknown`; the hosted design (kajero `7f1e166a`) describes
 //! the split.
 
+#![forbid(unsafe_code)]
 // Rule errors are the documented HTTP error responses.
 #![allow(clippy::missing_errors_doc)]
 // The storage traits ask for no `Send` future, because a Workers backend

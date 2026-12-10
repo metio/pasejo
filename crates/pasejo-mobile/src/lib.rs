@@ -11,6 +11,8 @@
 //! they keep the [`Device`] state encrypted at rest and contain no
 //! protocol logic.
 
+#![forbid(unsafe_code)]
+
 mod admin;
 mod attestation;
 mod authenticator;

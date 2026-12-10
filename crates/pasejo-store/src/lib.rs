@@ -12,6 +12,8 @@
 //! The crate carries no user-facing text. Errors and merge conflicts are
 //! data, which callers turn into localized messages.
 
+#![forbid(unsafe_code)]
+
 mod crypto;
 mod error;
 pub mod generator;
