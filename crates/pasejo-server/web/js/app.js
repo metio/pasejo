@@ -64,6 +64,7 @@ export class Console {
     this.copy = copy;
     this.navigate = navigate;
     this.checkout = false;
+    this.billingPortal = false;
     this.lockTimer = null;
     this.operator = {};
     this.model = { screen: "loading" };
@@ -78,6 +79,7 @@ export class Console {
       loadAudit: () => this.loadAudit(),
       unlockNames: () => this.unlockNames(),
       copyStoreId: (store) => this.copyStoreId(store),
+      openBilling: () => this.openBilling(),
     };
   }
 
@@ -161,6 +163,7 @@ export class Console {
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
       this.checkout = pinned.info.checkout === true;
+      this.billingPortal = pinned.info.billing_portal === true;
       await this.session();
       await this.organizations();
     });
@@ -230,6 +233,29 @@ export class Console {
    */
   openCheckout() {
     this.navigate(`/checkout?account=${encodeURIComponent(this.model.me.user)}`);
+  }
+
+  /**
+   * Leaves for the payment provider's customer portal, where an admin
+   * manages payment methods, invoices and the subscription. The server
+   * answers links that sign the customer in and expire soon, so they are
+   * opened at once and kept nowhere.
+   */
+  openBilling() {
+    const localized = (key) => Object.assign(new Error(this.t(key)), { localized: true });
+    return this.attempt(async () => {
+      let portal;
+      try {
+        portal = await this.api.post(`/v1/orgs/${this.model.org.id}/billing/portal`);
+      } catch (error) {
+        throw error.code === "not_found" ? localized("billing-none") : error;
+      }
+      if (typeof portal?.overview !== "string" || !portal.overview.startsWith("https://")) {
+        throw localized("billing-unavailable");
+      }
+      this.navigate(portal.overview);
+      return null;
+    });
   }
 
   /**
@@ -321,7 +347,7 @@ export class Console {
       this.stores(org.id, log),
       this.fingerprints(log),
     ]);
-    this.model = { ...base, ...directory, ...stores, fingerprints, operator: this.operator, namesLocked: false };
+    this.model = { ...base, ...directory, ...stores, fingerprints, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
     this.armLock();
     this.set({});
   }

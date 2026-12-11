@@ -92,7 +92,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
- * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
@@ -122,6 +122,8 @@ export async function fakeServer(options = {}) {
     orgs: [{ id: ORG, name: "store" }],
     orgCreation: "allowed",
     checkout: false,
+    billingPortal: false,
+    portal: { overview: "https://customer-portal.paddle.com/cpl_1?action=overview" },
     foundingRequest: undefined,
     foundingNotes: [],
     founded: new Map(),
@@ -205,6 +207,7 @@ export async function fakeServer(options = {}) {
       emergency_until: state.emergencyUntil,
       policy: state.operatorPolicy,
       checkout: state.checkout,
+      billing_portal: state.billingPortal,
     }),
     { anonymous: true },
   );
@@ -301,6 +304,9 @@ export async function fakeServer(options = {}) {
     state.envelopes.push(body.entry);
     return { seq: state.envelopes.length - 1 };
   });
+  route(`POST /v1/orgs/${ORG}/billing/portal`, () =>
+    state.portal === null ? errorResponse(404, "not_found", "no subscription pays for this organization") : state.portal,
+  );
   route(`GET /v1/orgs/${ORG}/log/proposals`, () => ({ proposals: state.proposals }));
   route(`POST /v1/orgs/${ORG}/log/proposals`, (request, body) => {
     const proposal = { id: "9".repeat(32), entry: body.entry, created: NOW };

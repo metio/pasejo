@@ -23,6 +23,8 @@ pub struct ServerFacts<'a> {
     pub operator: &'a OperatorTable,
     /// Whether the server serves a checkout page.
     pub checkout: bool,
+    /// Whether the server opens customer portal sessions.
+    pub billing_portal: bool,
 }
 
 /// `GET /v1/server`
@@ -37,5 +39,6 @@ pub fn server_info(facts: ServerFacts<'_>) -> ServerInfo {
         emergency_until: facts.emergency_until,
         policy: operator_settings(facts.operator),
         checkout: facts.checkout,
+        billing_portal: facts.billing_portal,
     }
 }

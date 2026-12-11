@@ -31,11 +31,22 @@
 //! (<https://developer.paddle.com/api-reference/subscriptions/get-subscription>,
 //! <https://developer.paddle.com/api-reference/about/authentication>, read
 //! 2026-12-06); [`Paddle::entity`] reads it for the daily reconciliation.
+//!
+//! `POST /customers/{customer_id}/portal-sessions` with `subscription_ids`
+//! answers a customer portal session: `data.urls.general.overview`, and per
+//! subscription `view_subscription`, `update_subscription_payment_method`
+//! and `cancel_subscription` under `data.urls.subscriptions`. The links
+//! carry a temporary token that signs the customer in, so they are not
+//! stored
+//! (<https://developer.paddle.com/api-reference/customer-portals/create-customer-portal-session>,
+//! read 2026-12-12); [`portal_request`] and [`portal`] build the request
+//! and read the answer.
 
 use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
 use hmac::{Hmac, Mac};
+use pasejo_protocol::api::{BillingPortal, ErrorCode, SubscriptionLinks};
 use pasejo_protocol::{Id, Millis};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -367,6 +378,111 @@ fn subscription_data(value: serde_json::Value) -> ApiResult<SubscriptionData> {
 /// The account the custom data names; anything else names none.
 fn account(custom_data: Option<&serde_json::Map<String, serde_json::Value>>) -> Option<Id> {
     custom_data?.get(ACCOUNT_KEY)?.as_str()?.parse().ok()
+}
+
+/// Whether `id` may stand in a path of Paddle's API: Paddle's identifiers
+/// are a prefix, an underscore and lower-case letters and digits.
+#[must_use]
+pub fn is_identifier(id: &str) -> bool {
+    id.split_once('_').is_some_and(|(prefix, rest)| {
+        !prefix.is_empty()
+            && !rest.is_empty()
+            && prefix.bytes().all(|byte| byte.is_ascii_lowercase())
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    })
+}
+
+/// The path of `POST /customers/{customer_id}/portal-sessions` for
+/// `customer`, or `None` when `customer` is no Paddle identifier.
+#[must_use]
+pub fn portal_path(customer: &str) -> Option<String> {
+    is_identifier(customer).then(|| format!("/customers/{customer}/portal-sessions"))
+}
+
+/// The body of a portal session request asking for deep links into
+/// `subscription`.
+#[must_use]
+pub fn portal_request(subscription: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "subscription_ids": [subscription] }))
+        .unwrap_or_else(|_| unreachable!("a JSON value serializes"))
+}
+
+#[derive(Deserialize)]
+struct PortalAnswer {
+    data: PortalData,
+}
+
+#[derive(Deserialize)]
+struct PortalData {
+    urls: PortalUrls,
+}
+
+#[derive(Deserialize)]
+struct PortalUrls {
+    general: PortalGeneral,
+    #[serde(default)]
+    subscriptions: Vec<PortalSubscription>,
+}
+
+#[derive(Deserialize)]
+struct PortalGeneral {
+    overview: String,
+}
+
+#[derive(Deserialize)]
+struct PortalSubscription {
+    id: String,
+    cancel_subscription: String,
+    update_subscription_payment_method: String,
+    view_subscription: String,
+}
+
+fn portal_link(url: String) -> ApiResult<String> {
+    if url.starts_with("https://") {
+        Ok(url)
+    } else {
+        Err(ApiError::new(
+            ErrorCode::Unavailable,
+            "Paddle answered a portal link that is not https",
+        ))
+    }
+}
+
+/// Reads Paddle's answer to a portal session request: the overview link
+/// and the deep links of `subscription`.
+///
+/// Every link must be `https`, because a client opens it as it is.
+///
+/// # Errors
+///
+/// Fails with `unavailable` for an answer that is not a portal session or
+/// carries a link that is not `https`.
+pub fn portal(body: &[u8], subscription: &str) -> ApiResult<BillingPortal> {
+    let answer: PortalAnswer = serde_json::from_slice(body).map_err(|error| {
+        ApiError::new(
+            ErrorCode::Unavailable,
+            format!("Paddle answered no portal session: {error}"),
+        )
+    })?;
+    let urls = answer.data.urls;
+    let subscription = urls
+        .subscriptions
+        .into_iter()
+        .find(|links| links.id == subscription)
+        .map(|links| {
+            Ok::<_, ApiError>(SubscriptionLinks {
+                view: portal_link(links.view_subscription)?,
+                update_payment_method: portal_link(links.update_subscription_payment_method)?,
+                cancel: portal_link(links.cancel_subscription)?,
+            })
+        })
+        .transpose()?;
+    Ok(BillingPortal {
+        overview: portal_link(urls.general.overview)?,
+        subscription,
+    })
 }
 
 impl Provider for Paddle {
@@ -753,5 +869,91 @@ mod tests {
                 ErrorCode::BadRequest
             );
         }
+    }
+
+    fn portal_answer() -> Vec<u8> {
+        let text = include_str!("../../tests/fixtures/paddle/api.portal-session.json");
+        let recorded: serde_json::Value = serde_json::from_str(text).unwrap();
+        serde_json::to_vec(&recorded["answer"]).unwrap()
+    }
+
+    #[test]
+    fn a_portal_session_answers_the_overview_and_the_subscriptions_links() {
+        let portal = portal(&portal_answer(), "sub_01hv8x29kz0t586xy6zn1a62ny").unwrap();
+        assert!(portal.overview.contains("action=overview"));
+        let links = portal.subscription.unwrap();
+        assert!(links.view.contains("action=view_subscription"));
+        assert!(
+            links
+                .update_payment_method
+                .contains("action=update_subscription_payment_method")
+        );
+        assert!(links.cancel.contains("action=cancel_subscription"));
+    }
+
+    #[test]
+    fn a_portal_session_without_the_subscription_answers_the_overview_only() {
+        let portal = portal(&portal_answer(), "sub_01other").unwrap();
+        assert!(portal.subscription.is_none());
+        let bare = br#"{"data":{"urls":{"general":{"overview":"https://customer-portal.paddle.com/cpl_1"}}}}"#;
+        assert_eq!(
+            super::portal(bare, "sub_1").unwrap(),
+            BillingPortal {
+                overview: "https://customer-portal.paddle.com/cpl_1".to_owned(),
+                subscription: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_portal_link_that_is_not_https_or_an_answer_without_links_is_refused() {
+        let text = String::from_utf8(portal_answer()).unwrap();
+        for broken in [
+            text.replacen(
+                "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=overview",
+                "javascript:alert(1)//?action=overview",
+                1,
+            ),
+            text.replacen(
+                "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=cancel",
+                "http://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=cancel",
+                1,
+            ),
+            r#"{"data":{}}"#.to_owned(),
+            "not json".to_owned(),
+        ] {
+            assert_eq!(
+                portal(broken.as_bytes(), "sub_01hv8x29kz0t586xy6zn1a62ny")
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Unavailable,
+                "{broken}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_portal_request_names_the_customer_and_the_subscription() {
+        assert_eq!(
+            portal_path("ctm_01hv6y1jedq4p1n0yqn5ba3ky4").as_deref(),
+            Some("/customers/ctm_01hv6y1jedq4p1n0yqn5ba3ky4/portal-sessions")
+        );
+        for unsafe_id in [
+            "",
+            "ctm_",
+            "_abc",
+            "ctm_../x",
+            "ctm_ABC",
+            "ctm_1?x=1",
+            "ctm",
+        ] {
+            assert_eq!(portal_path(unsafe_id), None, "{unsafe_id}");
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&portal_request("sub_01hv8x29kz0t586xy6zn1a62ny")).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"subscription_ids": ["sub_01hv8x29kz0t586xy6zn1a62ny"]})
+        );
     }
 }

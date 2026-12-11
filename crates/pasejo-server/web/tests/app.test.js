@@ -810,3 +810,41 @@ describe("policies", () => {
     assert.deepEqual(timers, []);
   });
 });
+
+describe("billing", () => {
+  test("an admin leaves for the customer portal the server opens", async () => {
+    const context = await opened({ billingPortal: true });
+    const navigated = [];
+    context.app.navigate = (location) => navigated.push(location);
+    assert.match(text(context.view()), /customer portal/);
+    await click(context.view(), "Manage billing");
+    assert.deepEqual(navigated, ["https://customer-portal.paddle.com/cpl_1?action=overview"]);
+    assert.ok(context.server.paths().includes(`POST /v1/orgs/${ORG}/billing/portal`));
+  });
+
+  test("no portal is offered on a server without one or to anyone but an admin", async () => {
+    const plain = await opened();
+    assert.doesNotMatch(text(plain.view()), /Manage billing/);
+    const billed = await opened({ billingPortal: true });
+    billed.app.set({ user: READER });
+    assert.doesNotMatch(text(billed.view()), /Manage billing/);
+  });
+
+  test("an organization no subscription pays for says so and goes nowhere", async () => {
+    const context = await opened({ billingPortal: true, portal: null });
+    const navigated = [];
+    context.app.navigate = (location) => navigated.push(location);
+    await click(context.view(), "Manage billing");
+    assert.deepEqual(navigated, []);
+    assert.deepEqual(alerts(context.view()), ["No subscription pays for this organization."]);
+  });
+
+  test("a portal link that is not https is never opened", async () => {
+    const context = await opened({ billingPortal: true, portal: { overview: "javascript:alert(1)" } });
+    const navigated = [];
+    context.app.navigate = (location) => navigated.push(location);
+    await click(context.view(), "Manage billing");
+    assert.deepEqual(navigated, []);
+    assert.deepEqual(alerts(context.view()), ["The customer portal could not be opened. Try again later."]);
+  });
+});

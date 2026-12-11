@@ -18,6 +18,10 @@ pub trait BillingStorage {
     /// The subscriptions `account` bought, of every provider.
     async fn subscriptions_of(&self, account: Id) -> StorageResult<Vec<Subscription>>;
 
+    /// The subscriptions attached to `org`, of every provider, oldest
+    /// stamp first.
+    async fn subscriptions_for(&self, org: Id) -> StorageResult<Vec<Subscription>>;
+
     /// Stores `subscription` in place of the stored one whose stamp is
     /// `replaces` (`None`: none is stored) and, when given, `plan` as the
     /// plan record of the subscription's organization, atomically.
