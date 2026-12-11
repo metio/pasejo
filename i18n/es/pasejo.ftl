@@ -267,6 +267,7 @@ error-env-variable-duplicate = La variable de entorno { $variable } se asigna m�
 error-env-reference-line-and-field = La referencia para { $variable } define tanto 'line' como 'field'
 error-resolve-input-invalid = No se pueden leer las referencias a secretos desde la entrada estándar
 exec-value-too-short-to-redact = El valor de { $variable } tiene menos de { $length } caracteres y no se oculta
+exec-value-short-may-match-other-output = El valor de { $variable } tiene menos de { $length } caracteres, por lo que puede coincidir con otra salida y reemplazarse allí
 error-browser-host-requires-pipe = El host del navegador requiere una entrada estándar redirigida desde la extensión del navegador conectada. Ejecute este comando a través del manifiesto de mensajería nativa de su navegador, no directamente desde una terminal.
 error-browser-store-file-missing = El archivo del almacén no existe: { $path }
 error-browser-identity-passphrase-protected = El host del navegador no puede pedir la frase de contraseña de una identidad cifrada. Usa una identidad sin cifrar o respaldada por un plugin para este almacén.

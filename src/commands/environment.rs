@@ -14,7 +14,7 @@ use pasejo_protocol::policy::Action;
 use zeroize::Zeroizing;
 
 use crate::cli::i18n;
-use crate::cli::redact::{MIN_REDACTED_LEN, Redactor};
+use crate::cli::redact::{Coverage, MIN_REDACTED_LEN, RELIABLE_REDACTED_LEN, Redactor, coverage};
 use crate::commands::store_op::{Prompts, StoreMutation, require_store, with_store_prompting};
 use crate::models::cli::ExecArgs;
 use crate::models::configuration::Configuration;
@@ -292,8 +292,17 @@ fn run(mut command: Command) -> io::Result<ExitStatus> {
 /// [`Redactor`], one thread per stream. Stdin stays the terminal's.
 fn run_redacted(mut command: Command, values: &ResolvedValues) -> io::Result<ExitStatus> {
     for (variable, value) in values {
-        if value.len() < MIN_REDACTED_LEN {
-            i18n::exec_value_too_short_to_redact(variable, &MIN_REDACTED_LEN.to_string());
+        match coverage(value) {
+            Coverage::NotRedacted => {
+                i18n::exec_value_too_short_to_redact(variable, &MIN_REDACTED_LEN.to_string());
+            }
+            Coverage::Short => {
+                i18n::exec_value_short_may_match_other_output(
+                    variable,
+                    &RELIABLE_REDACTED_LEN.to_string(),
+                );
+            }
+            Coverage::Reliable => {}
         }
     }
     let redactor = Redactor::new(

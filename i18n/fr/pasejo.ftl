@@ -267,6 +267,7 @@ error-env-variable-duplicate = La variable d'environnement { $variable } est aff
 error-env-reference-line-and-field = La référence pour { $variable } définit à la fois 'line' et 'field'
 error-resolve-input-invalid = Impossible de lire les références aux secrets depuis l'entrée standard
 exec-value-too-short-to-redact = La valeur de { $variable } fait moins de { $length } caractères et n'est pas masquée
+exec-value-short-may-match-other-output = La valeur de { $variable } fait moins de { $length } caractères ; elle peut donc correspondre à une autre sortie et y être remplacée
 error-browser-host-requires-pipe = L'hôte du navigateur nécessite une entrée standard redirigée depuis l'extension du navigateur connectée. Exécutez cette commande via le manifeste de messagerie native de votre navigateur, et non directement depuis un terminal.
 error-browser-store-file-missing = Le fichier du coffre n'existe pas : { $path }
 error-browser-identity-passphrase-protected = L'hôte du navigateur ne peut pas demander la phrase de passe d'une identité chiffrée. Utilisez une identité non chiffrée ou gérée par un plugin pour ce coffre.

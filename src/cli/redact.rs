@@ -17,6 +17,37 @@ use zeroize::Zeroizing;
 /// one or two characters would mangle the output beyond use.
 pub const MIN_REDACTED_LEN: usize = 3;
 
+/// Values shorter than this many characters are redacted with a warning: a
+/// short value is likely to occur in unrelated output, which then loses that
+/// text too. The threshold is the one varlock uses for the same purpose.
+pub const RELIABLE_REDACTED_LEN: usize = 12;
+
+/// How well redaction can protect one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// The value is shorter than [`MIN_REDACTED_LEN`] bytes and is left out.
+    NotRedacted,
+    /// The value is redacted but shorter than [`RELIABLE_REDACTED_LEN`]
+    /// characters, so it can match unrelated output.
+    Short,
+    Reliable,
+}
+
+/// Classifies `value` the way [`Redactor::new`] and the warnings in `exec`
+/// treat it. Length is measured in bytes against [`MIN_REDACTED_LEN`], which
+/// is what the redactor filters on, and in characters against
+/// [`RELIABLE_REDACTED_LEN`].
+#[must_use]
+pub fn coverage(value: &str) -> Coverage {
+    if value.len() < MIN_REDACTED_LEN {
+        Coverage::NotRedacted
+    } else if value.chars().count() < RELIABLE_REDACTED_LEN {
+        Coverage::Short
+    } else {
+        Coverage::Reliable
+    }
+}
+
 struct Needle {
     value: Zeroizing<Vec<u8>>,
     replacement: Vec<u8>,
@@ -127,6 +158,36 @@ impl RedactingStream<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_leaves_out_values_under_the_minimum() {
+        assert_eq!(coverage(""), Coverage::NotRedacted);
+        assert_eq!(coverage("ab"), Coverage::NotRedacted);
+    }
+
+    #[test]
+    fn coverage_calls_values_from_the_minimum_up_to_the_threshold_short() {
+        assert_eq!(coverage("abc"), Coverage::Short);
+        assert_eq!(coverage("elevenchars"), Coverage::Short);
+    }
+
+    #[test]
+    fn coverage_accepts_values_of_the_threshold_length() {
+        assert_eq!(coverage("twelve chars"), Coverage::Reliable);
+        assert_eq!(coverage("a much longer value"), Coverage::Reliable);
+    }
+
+    #[test]
+    fn coverage_counts_characters_not_bytes_against_the_threshold() {
+        // Eleven characters, twenty-two bytes.
+        assert_eq!(coverage("äääääääääää"), Coverage::Short);
+    }
+
+    #[test]
+    fn coverage_counts_bytes_against_the_minimum() {
+        // Two characters, four bytes: the redactor keeps it.
+        assert_eq!(coverage("ää"), Coverage::Short);
+    }
 
     fn redactor(values: &[(&'static str, &str)]) -> Redactor {
         Redactor::new(

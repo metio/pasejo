@@ -267,6 +267,7 @@ error-env-variable-duplicate = The environment variable { $variable } is assigne
 error-env-reference-line-and-field = The reference for { $variable } sets both 'line' and 'field'
 error-resolve-input-invalid = Cannot read the secret references from stdin
 exec-value-too-short-to-redact = The value of { $variable } is shorter than { $length } characters and is not redacted
+exec-value-short-may-match-other-output = The value of { $variable } is shorter than { $length } characters, so it can match unrelated output and be replaced there
 error-browser-host-requires-pipe = Browser host requires a piped stdin from the connecting browser extension. Run this command via your browser's native-messaging manifest, not directly from a terminal.
 error-browser-store-file-missing = Store file does not exist: { $path }
 error-browser-identity-passphrase-protected = The browser host cannot ask for the passphrase of an encrypted identity. Use an unencrypted or plugin-backed identity for this store.

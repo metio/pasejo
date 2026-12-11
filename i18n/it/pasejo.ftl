@@ -267,6 +267,7 @@ error-env-variable-duplicate = La variabile d'ambiente { $variable } è assegnat
 error-env-reference-line-and-field = Il riferimento per { $variable } imposta sia 'line' sia 'field'
 error-resolve-input-invalid = Impossibile leggere i riferimenti ai segreti dallo standard input
 exec-value-too-short-to-redact = Il valore di { $variable } è più corto di { $length } caratteri e non viene oscurato
+exec-value-short-may-match-other-output = Il valore di { $variable } è più corto di { $length } caratteri, quindi può coincidere con un output non correlato ed essere sostituito anche lì
 error-browser-host-requires-pipe = L'host del browser richiede uno stdin reindirizzato dall'estensione del browser connessa. Eseguire questo comando tramite il manifest di messaggistica nativa del browser, non direttamente da un terminale.
 error-browser-store-file-missing = Il file dell'archivio non esiste: { $path }
 error-browser-identity-passphrase-protected = L'host del browser non può chiedere la passphrase di un'identità cifrata. Usa un'identità non cifrata o basata su un plugin per questo archivio.
