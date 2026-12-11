@@ -267,6 +267,7 @@ error-env-variable-duplicate = 환경 변수 { $variable }이(가) 두 번 이�
 error-env-reference-line-and-field = { $variable }의 참조에 'line'과 'field'가 모두 설정되어 있습니다
 error-resolve-input-invalid = 표준 입력에서 비밀 참조를 읽을 수 없습니다
 exec-value-too-short-to-redact = { $variable }의 값은 { $length }자보다 짧아서 가려지지 않습니다
+exec-value-short-may-match-other-output = { $variable }의 값은 { $length }자보다 짧아서 관련 없는 출력과 일치해 그곳에서도 치환될 수 있습니다
 error-browser-host-requires-pipe = 브라우저 호스트는 연결된 브라우저 확장으로부터 파이프된 표준 입력이 필요합니다. 이 명령은 브라우저의 네이티브 메시징 매니페스트를 통해 실행하세요. 터미널에서 직접 실행하지 마세요.
 error-browser-store-file-missing = 저장소 파일이 존재하지 않습니다: { $path }
 error-browser-identity-passphrase-protected = 브라우저 호스트는 암호화된 아이덴티티의 암호 문구를 요청할 수 없습니다. 이 저장소에는 암호화되지 않았거나 플러그인 기반인 아이덴티티를 사용하세요.

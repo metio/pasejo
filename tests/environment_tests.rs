@@ -18,7 +18,7 @@ fn scaffold() -> StoreScaffold {
         .identity()
         .recipient()
         .secret("database", DATABASE)
-        .secret("api/token", "tok-123456")
+        .secret("api/token", "token-of-tests")
 }
 
 /// `sh -c script` under the C locale. The test locale `en` exists only for
@@ -115,7 +115,7 @@ fn secret_resolve_prints_every_requested_value_across_stores() {
         .success()
         .stdout(
             "{\"HOST\":\"host: db.example.com\",\"OTHER\":\"from-the-other-store\",\
-             \"PASSWORD\":\"hunter2\",\"TOKEN\":\"tok-123456\",\"USER\":\"alice\"}\n",
+             \"PASSWORD\":\"hunter2\",\"TOKEN\":\"token-of-tests\",\"USER\":\"alice\"}\n",
         );
 }
 
@@ -178,7 +178,7 @@ fn exec_runs_the_command_with_the_values_in_its_environment() {
         .args(sh(r#"printf '%s|%s' "$TOKEN" "$DB_USER""#))
         .assert()
         .success()
-        .stdout("tok-123456|alice");
+        .stdout("token-of-tests|alice");
 }
 
 #[cfg(unix)]
@@ -258,7 +258,10 @@ fn exec_redact_replaces_the_values_in_stdout_and_stderr() {
         .assert()
         .success()
         .stdout("token=${TOKEN} user=${DB_USER}\n")
-        .stderr("err ${TOKEN}\n");
+        .stderr(
+            "The value of DB_USER is shorter than 12 characters, so it can match unrelated output \
+             and be replaced there\nerr ${TOKEN}\n",
+        );
 }
 
 #[cfg(unix)]
@@ -283,8 +286,8 @@ fn exec_no_redact_passes_piped_output_through() {
         .args(sh(r#"echo "token=$TOKEN"; echo "err $TOKEN" >&2"#))
         .assert()
         .success()
-        .stdout("token=tok-123456\n")
-        .stderr("err tok-123456\n");
+        .stdout("token=token-of-tests\n")
+        .stderr("err token-of-tests\n");
 }
 
 #[cfg(unix)]
@@ -317,5 +320,50 @@ fn exec_reports_a_command_that_cannot_be_started() {
         .failure()
         .stderr(predicate::str::contains(
             "Failed to run command pasejo-no-such-command",
+        ));
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_redact_warns_once_about_a_short_value_without_naming_it() {
+    let scaffold = scaffold().secret("short", "abcdef");
+    pasejo(&scaffold.config)
+        .args(["exec", "--redact", "--env", "SHORT=short", "--"])
+        .args(sh(r#"printf '%s' "$SHORT""#))
+        .assert()
+        .success()
+        .stdout("${SHORT}")
+        .stderr(
+            "The value of SHORT is shorter than 12 characters, so it can match unrelated output \
+             and be replaced there\n",
+        );
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_without_redaction_does_not_warn_about_short_values() {
+    let scaffold = scaffold().secret("short", "abcdef");
+    pasejo(&scaffold.config)
+        .args(["exec", "--no-redact", "--env", "SHORT=short", "--"])
+        .args(sh(r#"printf '%s' "$SHORT""#))
+        .assert()
+        .success()
+        .stdout("abcdef")
+        .stderr("");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_redact_warns_about_a_short_value_in_german() {
+    let scaffold = scaffold().secret("short", "abcdef");
+    pasejo(&scaffold.config)
+        .env("LANG", "de")
+        .env("LC_ALL", "de")
+        .args(["exec", "--redact", "--env", "SHORT=short", "--"])
+        .args(sh(r#"printf '%s' "$SHORT""#))
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Der Wert von SHORT ist kürzer als 12 Zeichen",
         ));
 }

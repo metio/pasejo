@@ -1232,6 +1232,13 @@ fl_log!(
     variable,
     length
 );
+fl_log!(
+    warn,
+    exec_value_short_may_match_other_output,
+    "exec-value-short-may-match-other-output",
+    variable,
+    length
+);
 fl_string!(
     error_browser_host_requires_pipe,
     "error-browser-host-requires-pipe"

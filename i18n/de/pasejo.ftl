@@ -267,6 +267,7 @@ error-env-variable-duplicate = Die Umgebungsvariable { $variable } wird mehr als
 error-env-reference-line-and-field = Der Verweis für { $variable } setzt sowohl 'line' als auch 'field'
 error-resolve-input-invalid = Die Verweise auf Geheimnisse können nicht von der Standardeingabe gelesen werden
 exec-value-too-short-to-redact = Der Wert von { $variable } ist kürzer als { $length } Zeichen und wird nicht geschwärzt
+exec-value-short-may-match-other-output = Der Wert von { $variable } ist kürzer als { $length } Zeichen und kann daher in fremder Ausgabe vorkommen und dort ersetzt werden
 error-browser-host-requires-pipe = Der Browser-Host benötigt eine weitergeleitete Standardeingabe von der verbundenen Browser-Erweiterung. Führen Sie diesen Befehl über das Native-Messaging-Manifest Ihres Browsers aus, nicht direkt in einem Terminal.
 error-browser-store-file-missing = Speicherdatei existiert nicht: { $path }
 error-browser-identity-passphrase-protected = Der Browser-Host kann nicht nach der Passphrase einer verschlüsselten Identität fragen. Verwenden Sie für diesen Speicher eine unverschlüsselte oder Plugin-gestützte Identität.

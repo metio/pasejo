@@ -267,6 +267,7 @@ error-env-variable-duplicate = 环境变量 { $variable } 被赋值了多次
 error-env-reference-line-and-field = { $variable } 的引用同时设置了 'line' 和 'field'
 error-resolve-input-invalid = 无法从标准输入读取密钥引用
 exec-value-too-short-to-redact = { $variable } 的值短于 { $length } 个字符,不会被遮盖
+exec-value-short-may-match-other-output = { $variable } 的值短于 { $length } 个字符,可能与无关的输出匹配并在那里被替换
 error-browser-host-requires-pipe = 浏览器主机需要来自连接的浏览器扩展的管道标准输入。请通过浏览器的原生消息传递清单运行此命令，而不是直接从终端运行。
 error-browser-store-file-missing = 存储文件不存在:{ $path }
 error-browser-identity-passphrase-protected = 浏览器主机无法请求加密身份的密码短语。请为此存储使用未加密或基于插件的身份。

@@ -267,6 +267,7 @@ error-env-variable-duplicate = 環境変数 { $variable } が複数回割り当�
 error-env-reference-line-and-field = { $variable } の参照で 'line' と 'field' の両方が設定されています
 error-resolve-input-invalid = 標準入力からシークレットの参照を読み取れません
 exec-value-too-short-to-redact = { $variable } の値は { $length } 文字未満のため、伏せ字にされません
+exec-value-short-may-match-other-output = { $variable } の値は { $length } 文字未満のため、無関係な出力と一致してそこでも置き換えられる可能性があります
 error-browser-host-requires-pipe = ブラウザホストには、接続中のブラウザ拡張機能からのパイプ標準入力が必要です。このコマンドはブラウザのネイティブメッセージングマニフェスト経由で実行してください。ターミナルから直接実行しないでください。
 error-browser-store-file-missing = ストアファイルが存在しません: { $path }
 error-browser-identity-passphrase-protected = ブラウザーホストは暗号化されたアイデンティティのパスフレーズを尋ねることができません。このストアには暗号化されていないアイデンティティかプラグインベースのアイデンティティを使用してください。
