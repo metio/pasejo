@@ -220,7 +220,7 @@ try {
 
     Write-Host '==> exec'
     $pwsh = (Get-Process -Id $PID).Path
-    $execOut = Invoke-Pasejo -Arguments @('exec', '--env', 'PASS=alice', '--env-field', 'LOGIN=alice=login', '--',
+    $execOut = Invoke-Pasejo -Arguments @('exec', '--no-redact', '--env', 'PASS=alice', '--env-field', 'LOGIN=alice=login', '--',
         $pwsh, '-NoProfile', '-Command', 'Write-Output "$env:PASS|$env:LOGIN"')
     Assert-Equal $execOut 'hunter2|alice@example.com' 'exec passes line and field values'
     $redacted = Invoke-Pasejo -Arguments @('exec', '--redact', '--env', 'PASS=alice', '--',

@@ -339,6 +339,7 @@ fn exec_without_a_terminal_answers_a_plugin_pin_through_pinentry() {
         "en",
         &[
             "exec",
+            "--no-redact",
             "--env",
             "PASSWORD=alice",
             "--",

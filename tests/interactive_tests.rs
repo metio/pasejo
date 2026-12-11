@@ -409,6 +409,52 @@ mod interactive_tests {
         Ok(())
     }
 
+    /// Starts `pasejo exec` with `extra` flags on a PTY, so pasejo's stdout is
+    /// a terminal, running a command that prints its `TOKEN` value as
+    /// `token=…`.
+    fn exec_on_a_terminal(extra: &[&str]) -> anyhow::Result<(PtySession, TempDir)> {
+        let key = age::x25519::Identity::generate();
+        let temp = prepare_environment(
+            &key.to_public().to_string(),
+            key.to_string().expose_secret(),
+        )?;
+        assert_cmd::Command::cargo_bin(env!("CARGO_PKG_NAME"))?
+            .args(["secret", "add", "api/token"])
+            .env("PASEJO_CONFIG", temp.path().join("config.toml"))
+            .write_stdin("tok-123456\n")
+            .assert()
+            .success();
+
+        let mut spawn_cmd = std::process::Command::new(cargo_bin(env!("CARGO_PKG_NAME")));
+        spawn_cmd
+            .arg("exec")
+            .args(extra)
+            .args(["--env", "TOKEN=api/token", "--"])
+            .args(["env", "LC_ALL=C", "sh", "-c", r#"echo "token=$TOKEN""#])
+            .env("PASEJO_CONFIG", temp.path().join("config.toml"));
+        let process = rexpect::session::spawn_command(spawn_cmd, Some(30_000))?;
+        Ok((process, temp))
+    }
+
+    #[test]
+    #[serial]
+    fn exec_passes_output_through_when_stdout_is_a_terminal() -> anyhow::Result<()> {
+        let (mut process, _temp) = exec_on_a_terminal(&[])?;
+        process.exp_string("token=tok-123456")?;
+        process.exp_eof()?;
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn exec_redact_replaces_values_when_stdout_is_a_terminal() -> anyhow::Result<()> {
+        let (mut process, _temp) = exec_on_a_terminal(&["--redact"])?;
+        let output = process.exp_eof()?;
+        assert!(output.contains("token=${TOKEN}"), "{output}");
+        assert!(!output.contains("tok-123456"), "{output}");
+        Ok(())
+    }
+
     #[test]
     #[serial]
     fn browser_host_refuses_to_start_with_tty_stdin() -> anyhow::Result<()> {

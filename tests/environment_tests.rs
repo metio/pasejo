@@ -168,6 +168,7 @@ fn exec_runs_the_command_with_the_values_in_its_environment() {
     pasejo(&scaffold.config)
         .args([
             "exec",
+            "--no-redact",
             "--env",
             "TOKEN=api/token",
             "--env-field",
@@ -188,6 +189,7 @@ fn exec_takes_values_from_the_selected_store() {
     pasejo(&scaffold.config)
         .args([
             "exec",
+            "--no-redact",
             "--store",
             "other",
             "--env",
@@ -204,12 +206,10 @@ fn exec_takes_values_from_the_selected_store() {
 #[test]
 fn exec_exits_with_the_exit_code_of_the_command() {
     let scaffold = scaffold();
-    for redact in [false, true] {
+    for flag in [None, Some("--redact"), Some("--no-redact")] {
         let mut command = pasejo(&scaffold.config);
         command.args(["exec", "--env", "TOKEN=api/token"]);
-        if redact {
-            command.arg("--redact");
-        }
+        command.args(flag);
         command
             .arg("--")
             .args(sh("exit 7"))
@@ -259,6 +259,32 @@ fn exec_redact_replaces_the_values_in_stdout_and_stderr() {
         .success()
         .stdout("token=${TOKEN} user=${DB_USER}\n")
         .stderr("err ${TOKEN}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_redacts_piped_output_by_default() {
+    let scaffold = scaffold();
+    pasejo(&scaffold.config)
+        .args(["exec", "--env", "TOKEN=api/token", "--"])
+        .args(sh(r#"echo "token=$TOKEN"; echo "err $TOKEN" >&2"#))
+        .assert()
+        .success()
+        .stdout("token=${TOKEN}\n")
+        .stderr("err ${TOKEN}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_no_redact_passes_piped_output_through() {
+    let scaffold = scaffold();
+    pasejo(&scaffold.config)
+        .args(["exec", "--no-redact", "--env", "TOKEN=api/token", "--"])
+        .args(sh(r#"echo "token=$TOKEN"; echo "err $TOKEN" >&2"#))
+        .assert()
+        .success()
+        .stdout("token=tok-123456\n")
+        .stderr("err tok-123456\n");
 }
 
 #[cfg(unix)]

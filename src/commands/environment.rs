@@ -225,11 +225,30 @@ pub fn resolve_from_stdin(
     Ok(())
 }
 
+/// Whether `exec` replaces the values in the command's output. `--redact`
+/// and `--no-redact` decide when given. Otherwise output is redacted when
+/// pasejo's stdout is not a terminal: redirected or piped stdout is where
+/// output gets kept (a log, a CI job, a pipe into another program), while a
+/// terminal on stdout is a person watching, and the command keeps that
+/// terminal for itself, which interactive programs need. stderr does not
+/// decide: redacting means piping both streams, and stdout would lose its
+/// terminal whenever only stderr is redirected. Redaction always covers
+/// both streams.
+const fn redacts(redact: bool, no_redact: bool, stdout_is_terminal: bool) -> bool {
+    if redact {
+        true
+    } else if no_redact {
+        false
+    } else {
+        !stdout_is_terminal
+    }
+}
+
 /// `exec`: resolves the assignments, then runs the command with the values
-/// added to the inherited environment. Without `--redact`, Unix replaces
-/// this process with the command, so the exit status, signals and the
-/// terminal belong to the command alone. With `--redact`, or on Windows,
-/// the command runs as a child and pasejo exits with its status.
+/// added to the inherited environment. Without redaction (see [`redacts`]),
+/// Unix replaces this process with the command, so the exit status, signals
+/// and the terminal belong to the command alone. With redaction, or on
+/// Windows, the command runs as a child and pasejo exits with its status.
 pub fn exec(configuration: &Configuration, args: &ExecArgs, offline: bool) -> Result<()> {
     let references = collect_assignments(args.env.iter().chain(&args.env_field))?;
     let values = resolve(
@@ -247,7 +266,7 @@ pub fn exec(configuration: &Configuration, args: &ExecArgs, offline: bool) -> Re
         command.env(variable, value.as_str());
     }
 
-    let status = if args.redact {
+    let status = if redacts(args.redact, args.no_redact, io::stdout().is_terminal()) {
         run_redacted(command, &values)
             .with_context(|| i18n::error_failed_to_run_command(program))?
     } else {
@@ -386,6 +405,20 @@ mod tests {
             missing(reference("db", Selection::Field(String::from("user")))),
             Some(Missing::Field)
         );
+    }
+
+    #[test]
+    fn redacts_by_default_only_when_stdout_is_not_a_terminal() {
+        assert!(redacts(false, false, false));
+        assert!(!redacts(false, false, true));
+    }
+
+    #[test]
+    fn redaction_flags_override_the_terminal_check() {
+        assert!(redacts(true, false, true));
+        assert!(redacts(true, false, false));
+        assert!(!redacts(false, true, true));
+        assert!(!redacts(false, true, false));
     }
 
     #[test]

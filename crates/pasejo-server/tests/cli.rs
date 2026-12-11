@@ -501,6 +501,7 @@ async fn secrets_and_one_time_passwords_round_trip_through_a_remote_store() {
 
     let run = alice.ok(&[
         "exec",
+        "--no-redact",
         "--env",
         "TOKEN=web/gh",
         "--",
@@ -2293,6 +2294,7 @@ async fn export_controls_refuse_printing_values_and_file_stores() {
     );
     let run = alice.ok(&[
         "exec",
+        "--no-redact",
         "--env",
         "TOKEN=web/github",
         "--",
