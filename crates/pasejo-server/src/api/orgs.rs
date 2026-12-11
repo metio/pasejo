@@ -8,12 +8,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Appended, Enrollment, EnrollmentStatus, Enrollments, LogPage, Me, OrgCreation, OrgSummary,
-    Proposal, Proposals, ScimTokenCreated, ScimTokens, ServerInfo, Users,
+    Appended, CreateOrg, Enrollment, EnrollmentStatus, Enrollments, LogPage, Me, OrgCreation,
+    OrgSummary, Proposal, Proposals, ScimTokenCreated, ScimTokens, ServerInfo, Users,
 };
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::Signer as _;
-use pasejo_protocol::log::Role;
+use pasejo_protocol::log::{Entry, Role};
 use pasejo_server_core::api as core;
 use pasejo_server_core::api::{ServerFacts, server_info};
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
@@ -24,7 +24,7 @@ use crate::auth::flows::emergency_until;
 use crate::auth::{Authed, OrgAccess};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, parse_id};
-use crate::{founding, users};
+use crate::{billing, founding, users};
 
 /// `GET /v1/server`
 pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>> {
@@ -35,6 +35,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         break_glass: state.config.break_glass.enabled,
         emergency_until: emergency_until(&state).await?,
         operator: &state.config.policy,
+        checkout: state.config.billing.checkout().is_some(),
     })))
 }
 
@@ -70,30 +71,67 @@ pub async fn me(State(state): State<AppState>, authed: Authed) -> ApiResult<Json
     }))
 }
 
+/// The organization the genesis in a `POST /v1/orgs` body creates, or
+/// `None` for a body without a readable genesis, which the founding itself
+/// refuses.
+fn founded_org(body: &[u8]) -> Option<Id> {
+    let request: CreateOrg = serde_json::from_slice(body).ok()?;
+    let entry: Entry = request.genesis.open().ok()?;
+    Some(entry.org)
+}
+
 /// `POST /v1/orgs`
+///
+/// An account holding a paid subscription that pays for no organization
+/// yet founds by that subscription: it is claimed for the new organization
+/// before the genesis is stored, released when the founding fails, and
+/// sets the organization's plan record once it is stored. Such a founding
+/// needs neither `[orgs]` nor the operator's grant, and does not count
+/// against `plans.orgs_per_account`, which caps the organizations nobody
+/// pays for. Without one, the account founds by `[orgs]` or the operator's
+/// grant, and the organization gets the default plan.
 pub async fn create(
     State(state): State<AppState>,
     authed: Authed,
 ) -> ApiResult<(StatusCode, Json<OrgSummary>)> {
     let user = authed.user()?;
-    let email = users::summary(&state, user)
-        .await?
-        .map_or_else(String::new, |summary| summary.email);
-    if founding::verdict(&state, user, &email).await? != OrgCreation::Allowed {
-        audit::record(&state, Some(&authed.ctx), Event::denied("org.create")).await?;
-        return Err(ApiError::forbidden("you may not create organizations"));
+    let claim = match founded_org(&authed.body) {
+        Some(org) => billing::claim_founding(&state, user, org).await?,
+        None => None,
+    };
+    if claim.is_none() {
+        let email = users::summary(&state, user)
+            .await?
+            .map_or_else(String::new, |summary| summary.email);
+        if founding::granted_verdict(&state, user, &email).await? != OrgCreation::Allowed {
+            audit::record(&state, Some(&authed.ctx), Event::denied("org.create")).await?;
+            return Err(ApiError::forbidden("you may not create organizations"));
+        }
+        if let Err(error) = crate::plans::require_org_slot(&state, user).await {
+            audit::record(
+                &state,
+                Some(&authed.ctx),
+                Event::denied("org.create").detail(error.message.clone()),
+            )
+            .await?;
+            return Err(error);
+        }
     }
-    if let Err(error) = crate::plans::require_org_slot(&state, user).await {
-        audit::record(
-            &state,
-            Some(&authed.ctx),
-            Event::denied("org.create").detail(error.message.clone()),
-        )
-        .await?;
-        return Err(error);
+    let summary = match core::orgs::found(&state, &authed).await {
+        Ok(summary) => summary,
+        Err(error) => {
+            if let Some(claim) = &claim {
+                billing::release_claim(&state, claim).await?;
+            }
+            return Err(error);
+        }
+    };
+    match &claim {
+        Some(claim) => {
+            billing::settle_founded(&state, Some(&authed.ctx), claim, summary.id).await?;
+        }
+        None => crate::plans::assign_default(&state, summary.id).await?,
     }
-    let summary = core::orgs::found(&state, &authed).await?;
-    crate::plans::assign_default(&state, summary.id).await?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
 

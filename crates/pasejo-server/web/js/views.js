@@ -94,7 +94,10 @@ export function startOrganization(t, me, status, handlers) {
     h("h2", {}, t("start-title")),
     forbidden
       ? [
-          ...foundingRequest(t, me.founding_request, handlers.requestFounding),
+          ...checkout(t, handlers),
+          ...(handlers.checkout && me.founding_request === undefined
+            ? []
+            : foundingRequest(t, me.founding_request, handlers.requestFounding)),
           h("p", {}, t("start-account"), " ", code(me.user), " ", button(t("start-account-copy"), handlers.copyAccount)),
         ]
       : [
@@ -118,6 +121,22 @@ export function startOrganization(t, me, status, handlers) {
         ],
     notice({ notice: status }),
   );
+}
+
+/**
+ * What an account that may not found an organization yet can buy on a
+ * server that sells organizations: the checkout, and a way to look again
+ * once the payment is recorded.
+ */
+function checkout(t, handlers) {
+  if (!handlers.checkout) {
+    return [];
+  }
+  return [
+    h("p", {}, t("start-checkout-intro")),
+    h("p", { class: "actions" }, button(t("start-checkout"), handlers.checkout, { class: "primary" }), " ", button(t("check-again"), handlers.checkAgain)),
+    h("p", { class: "muted" }, t("start-checkout-wait")),
+  ];
 }
 
 /** The longest note a founding request takes, in characters. */

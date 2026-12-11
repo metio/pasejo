@@ -6,7 +6,7 @@
 
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use pasejo_server_core::pages::{self, CONSOLE_CSP, HTML, PAGE_HEADERS};
+use pasejo_server_core::pages::{self, CHECKOUT_CSP, CONSOLE_CSP, HTML, PAGE_HEADERS};
 pub use pasejo_server_core::pages::{PAGE_CSP, escape};
 
 /// A page titled `title` around `body`, which must already be markup.
@@ -39,6 +39,30 @@ pub fn module_page(attributes: &[(&str, String)]) -> Response {
         (StatusCode::OK, pages::module_page(attributes)).into_response(),
         CONSOLE_CSP,
     )
+}
+
+/// The page that opens a payment provider's checkout, configured by its
+/// `data-` `attributes`.
+///
+/// It sends its origin as referrer and keeps its opener relation to
+/// popups, because a provider's checkout may check where it was opened and
+/// open a payment method in a window of its own.
+#[must_use]
+pub fn checkout_page(attributes: &[(&str, String)]) -> Response {
+    let mut response = secure(
+        (StatusCode::OK, pages::checkout_page(attributes)).into_response(),
+        CHECKOUT_CSP,
+    );
+    let headers = response.headers_mut();
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin-allow-popups"),
+    );
+    response
 }
 
 /// The page that asks for the code a device shows.

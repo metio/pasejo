@@ -92,7 +92,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
- * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
@@ -121,6 +121,7 @@ export async function fakeServer(options = {}) {
     users: structuredClone(USERS),
     orgs: [{ id: ORG, name: "store" }],
     orgCreation: "allowed",
+    checkout: false,
     foundingRequest: undefined,
     foundingNotes: [],
     founded: new Map(),
@@ -203,6 +204,7 @@ export async function fakeServer(options = {}) {
       break_glass: true,
       emergency_until: state.emergencyUntil,
       policy: state.operatorPolicy,
+      checkout: state.checkout,
     }),
     { anonymous: true },
   );

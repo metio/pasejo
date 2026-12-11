@@ -205,6 +205,7 @@ pub fn router(state: AppState) -> Router {
             "/auth/passkey/recovery-codes",
             post(passkeys::replace_recovery_codes),
         )
+        .route("/checkout", get(billing::checkout))
         .route("/", get(console::root))
         .route("/console/", get(console::index))
         .route("/console/{*path}", get(console::file))

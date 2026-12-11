@@ -6,7 +6,9 @@
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::OrgCreation;
+use pasejo_server_core::billing::Subscription;
 use pasejo_server_core::founding::{Founder, may_create_org};
+use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{Directory, FoundingGrant};
 
 use crate::audit::{self, Event};
@@ -15,12 +17,37 @@ use crate::state::AppState;
 use crate::users;
 
 /// Whether `account`, whose email address is `email`, may found an
-/// organization. `GET /v1/me` and `POST /v1/orgs` both ask here.
+/// organization, as `GET /v1/me` reports it: by `[orgs]`, by the
+/// operator's grant, or by a paid subscription that pays for no
+/// organization yet.
 ///
 /// # Errors
 ///
 /// Fails when the database does.
 pub async fn verdict(state: &AppState, account: Id, email: &str) -> ApiResult<OrgCreation> {
+    let paid = state
+        .db
+        .subscriptions_of(account)
+        .await?
+        .iter()
+        .any(Subscription::may_found);
+    if paid {
+        return Ok(OrgCreation::Allowed);
+    }
+    granted_verdict(state, account, email).await
+}
+
+/// Whether `account`, whose email address is `email`, may found an
+/// organization without a subscription.
+///
+/// `[orgs]` or the operator's grant decide. `POST /v1/orgs` asks here once
+/// it found no subscription to claim for the organization
+/// (`billing::claim_founding`).
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn granted_verdict(state: &AppState, account: Id, email: &str) -> ApiResult<OrgCreation> {
     let granted = state.db.founding_granted(account).await?;
     Ok(may_create_org(
         Founder { email, granted },

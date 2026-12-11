@@ -9,7 +9,9 @@ use pasejo_protocol::envelope::PublicKey;
 
 use crate::policy::{OperatorTable, operator_settings};
 
-/// What a deployment says about itself.
+/// What a deployment says about itself. Each flag names a feature of its
+/// own, so they stay separate fields.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct ServerFacts<'a> {
     /// The public key checkpoints are signed with.
@@ -19,6 +21,8 @@ pub struct ServerFacts<'a> {
     pub break_glass: bool,
     pub emergency_until: Option<Millis>,
     pub operator: &'a OperatorTable,
+    /// Whether the server serves a checkout page.
+    pub checkout: bool,
 }
 
 /// `GET /v1/server`
@@ -32,5 +36,6 @@ pub fn server_info(facts: ServerFacts<'_>) -> ServerInfo {
         break_glass: facts.break_glass,
         emergency_until: facts.emergency_until,
         policy: operator_settings(facts.operator),
+        checkout: facts.checkout,
     }
 }

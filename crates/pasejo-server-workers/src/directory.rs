@@ -297,11 +297,11 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
     /// ([`crate::billing::reconcile_due`]) writes again.
     ///
     /// A founding claims a subscription without changing its stamp
-    /// ([`DirectoryDatabase::claim_subscription`]), so the stamp alone does
+    /// ([`BillingStorage::claim_subscription`]), so the stamp alone does
     /// not show the claim: a notification folded into the unclaimed copy
     /// would detach it again. An update therefore never takes a stored
     /// subscription away from its organization; only
-    /// [`DirectoryDatabase::release_subscription`] does.
+    /// [`BillingStorage::release_subscription`] does.
     async fn put_subscription(
         &self,
         subscription: &Subscription,
@@ -352,9 +352,7 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
         }
         Ok(true)
     }
-}
 
-impl<C: AsyncConnection> DirectoryDatabase<C> {
     /// Attaches the stored subscription `unclaimed` to `org`, in one
     /// statement that succeeds only while the stored subscription still pays
     /// for no organization and carries `unclaimed`'s stamp.
@@ -362,11 +360,7 @@ impl<C: AsyncConnection> DirectoryDatabase<C> {
     /// Answers `false` and writes nothing when another founding claimed the
     /// subscription, or a notification changed it, since `unclaimed` was
     /// read.
-    pub async fn claim_subscription(
-        &self,
-        unclaimed: &Subscription,
-        org: Id,
-    ) -> StorageResult<bool> {
+    async fn claim_subscription(&self, unclaimed: &Subscription, org: Id) -> StorageResult<bool> {
         let claimed = Subscription {
             org: Some(org),
             ..unclaimed.clone()
@@ -395,7 +389,7 @@ impl<C: AsyncConnection> DirectoryDatabase<C> {
     ///
     /// Answers `false` and writes nothing when the stored subscription
     /// changed since `claimed` was read.
-    pub async fn release_subscription(&self, claimed: &Subscription) -> StorageResult<bool> {
+    async fn release_subscription(&self, claimed: &Subscription) -> StorageResult<bool> {
         let Some(org) = claimed.org else {
             return Ok(true);
         };
@@ -421,7 +415,9 @@ impl<C: AsyncConnection> DirectoryDatabase<C> {
         .await?
         .is_empty())
     }
+}
 
+impl<C: AsyncConnection> DirectoryDatabase<C> {
     /// The plan record `org`'s subscription gives it.
     pub async fn org_plan(&self, org: Id) -> StorageResult<Option<PlanRecord>> {
         Ok(query_async(

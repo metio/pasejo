@@ -66,9 +66,9 @@ impl BillingStorage for Db {
     ) -> StorageResult<bool> {
         let mut transaction = self.begin().await?;
         let select = if self.is_sqlite() {
-            "SELECT occurred_at, event FROM subscriptions WHERE provider = ?1 AND id = ?2"
+            "SELECT occurred_at, event, org FROM subscriptions WHERE provider = ?1 AND id = ?2"
         } else {
-            "SELECT occurred_at, event FROM subscriptions WHERE provider = $1 AND id = $2 FOR UPDATE"
+            "SELECT occurred_at, event, org FROM subscriptions WHERE provider = $1 AND id = $2 FOR UPDATE"
         };
         let stored = sqlx::query(select)
             .bind(subscription.provider.clone())
@@ -76,13 +76,21 @@ impl BillingStorage for Db {
             .fetch_optional(&mut *transaction)
             .await?
             .map(|row| {
-                anyhow::Ok(EventStamp {
-                    occurred_at: db::uint(&row, "occurred_at")?,
-                    event: row.try_get("event")?,
-                })
+                anyhow::Ok((
+                    EventStamp {
+                        occurred_at: db::uint(&row, "occurred_at")?,
+                        event: row.try_get("event")?,
+                    },
+                    db::optional_id(&row, "org")?,
+                ))
             })
             .transpose()?;
-        if stored.as_ref() != replaces {
+        if stored.as_ref().map(|(stamp, _)| stamp) != replaces {
+            return Ok(false);
+        }
+        if let Some((_, Some(attached))) = stored
+            && subscription.org != Some(attached)
+        {
             return Ok(false);
         }
         sqlx::query(self.sql("DELETE FROM subscriptions WHERE provider = $1 AND id = $2"))
@@ -110,5 +118,38 @@ impl BillingStorage for Db {
         }
         transaction.commit().await?;
         Ok(true)
+    }
+
+    async fn claim_subscription(&self, unclaimed: &Subscription, org: Id) -> StorageResult<bool> {
+        let claimed = sqlx::query(self.sql(
+            "UPDATE subscriptions SET org = $3 WHERE provider = $1 AND id = $2 AND org IS NULL AND occurred_at = $4 AND event = $5",
+        ))
+        .bind(unclaimed.provider.clone())
+        .bind(unclaimed.id.clone())
+        .bind(org.to_string())
+        .bind(to_i64(unclaimed.stamp.occurred_at))
+        .bind(unclaimed.stamp.event.clone())
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        Ok(claimed == 1)
+    }
+
+    async fn release_subscription(&self, claimed: &Subscription) -> StorageResult<bool> {
+        let Some(org) = claimed.org else {
+            return Ok(true);
+        };
+        let released = sqlx::query(self.sql(
+            "UPDATE subscriptions SET org = NULL WHERE provider = $1 AND id = $2 AND org = $3 AND occurred_at = $4 AND event = $5",
+        ))
+        .bind(claimed.provider.clone())
+        .bind(claimed.id.clone())
+        .bind(org.to_string())
+        .bind(to_i64(claimed.stamp.occurred_at))
+        .bind(claimed.stamp.event.clone())
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        Ok(released == 1)
     }
 }
