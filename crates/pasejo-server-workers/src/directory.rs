@@ -291,6 +291,18 @@ impl<C: AsyncConnection> BillingStorage for DirectoryDatabase<C> {
         .collect::<anyhow::Result<_>>()?)
     }
 
+    async fn subscriptions_for(&self, org: Id) -> StorageResult<Vec<Subscription>> {
+        Ok(query_async(
+            &self.db,
+            "SELECT record FROM subscriptions WHERE org = $1 ORDER BY occurred_at, event",
+            params![org],
+        )
+        .await?
+        .iter()
+        .map(subscription)
+        .collect::<anyhow::Result<_>>()?)
+    }
+
     /// D1 runs one statement at a time, so the plan record is written after
     /// the subscription: should that write fail, the subscription is newer
     /// than its organization's record, which the daily reconciliation

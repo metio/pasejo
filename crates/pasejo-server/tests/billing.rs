@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Paddle notifications against the real router: the signature check, the
-//! subscription events from Paddle's documentation samples folded into
-//! subscriptions and plan records in any order, attaching a subscription
-//! to an organization, and an organization on an operator-set plan that no
-//! subscription pays for.
+//! subscription .all(|event|
+//! !event.detail.as_deref().unwrap_or_default().contains("customer-portal"))s
+//! from Paddle's documentation samples folded into subscriptions and plan
+//! records in any order, attaching a subscription to an organization, and an
+//! organization on an operator-set plan that no subscription pays for.
 //!
 //! The samples under `crates/pasejo-server-core/tests/fixtures/paddle` are
 //! reduced from the example payloads in Paddle's developer documentation,
@@ -15,10 +16,13 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+
 use common::{Harness, Options, Reply};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{CreateOrg, Me, OrgCreation};
-use pasejo_protocol::log::{Settings, genesis};
+use pasejo_protocol::api::{BillingPortal, CreateOrg, Me, OrgCreation};
+use pasejo_protocol::log::{RoleChange, Settings, genesis};
 use pasejo_server::billing::attach;
 use pasejo_server::plans::{delete_lapsed, set_plan, standing};
 use pasejo_server_core::billing::SubscriptionStatus;
@@ -681,4 +685,270 @@ async fn a_server_without_a_checkout_sells_nothing() {
     let alice = harness.member("alice").await;
     let page = get_page(&harness, &format!("/checkout?account={}", alice.user())).await;
     assert_eq!(page.status(), StatusCode::NOT_FOUND);
+}
+
+const API_KEY: &str = "pdl_sdbx_apikey_01testtesttesttesttesttestte_portalkeyfortests";
+const CUSTOMER: &str = "ctm_01hv6y1jedq4p1n0yqn5ba3ky4";
+
+/// A request the Paddle stand-in received: path, `Authorization` header and
+/// body.
+type Received = (String, Option<String>, Value);
+
+/// A stand-in for Paddle's API that answers portal session requests with
+/// the documentation sample, or with `status` when it is not `201`.
+struct PaddleApi {
+    url: String,
+    received: Arc<Mutex<Vec<Received>>>,
+    status: Arc<AtomicU16>,
+}
+
+impl PaddleApi {
+    async fn start() -> Self {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let status = Arc::new(AtomicU16::new(201));
+        let path = format!(
+            "{}/../pasejo-server-core/tests/fixtures/paddle/api.portal-session.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let answer = fixture["answer"].clone();
+        let app = axum::Router::new().route(
+            "/customers/{customer}/portal-sessions",
+            axum::routing::post({
+                let received = received.clone();
+                let status = status.clone();
+                move |uri: axum::http::Uri,
+                      headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<Value>| {
+                    let received = received.clone();
+                    let status = status.clone();
+                    let answer = answer.clone();
+                    async move {
+                        received.lock().unwrap().push((
+                            uri.path().to_owned(),
+                            headers
+                                .get("authorization")
+                                .map(|value| value.to_str().unwrap().to_owned()),
+                            body,
+                        ));
+                        let status =
+                            axum::http::StatusCode::from_u16(status.load(Ordering::SeqCst))
+                                .unwrap();
+                        (status, axum::Json(answer))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            url,
+            received,
+            status,
+        }
+    }
+
+    fn received(&self) -> Vec<Received> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+/// A server whose Paddle API is `api`, keeping the key file until it read
+/// it.
+async fn start_with_portal(plans: &str, api: &PaddleApi) -> Harness {
+    let keys = tempfile::tempdir().unwrap();
+    let key_file = keys.path().join("paddle-api.key");
+    std::fs::write(&key_file, format!("{API_KEY}\n")).unwrap();
+    let harness = start_with_billing(
+        plans,
+        &format!(
+            "[billing.paddle.api]\nurl = \"{}\"\nkey_file = \"{}\"\n",
+            api.url,
+            key_file.display()
+        ),
+    )
+    .await;
+    drop(keys);
+    harness
+}
+
+/// An organization `founder` founded and the sample subscription pays for.
+async fn billed_org(harness: &Harness, founder: &common::Member) -> Id {
+    delivered(harness, &bought_by("subscription.created", founder.user())).await;
+    let org = harness.org(founder, Settings::default()).await;
+    attach(&harness.state, org, "paddle", SUBSCRIPTION)
+        .await
+        .unwrap();
+    org
+}
+
+fn portal_path(org: Id) -> String {
+    format!("/v1/orgs/{org}/billing/portal")
+}
+
+#[tokio::test]
+async fn an_admin_opens_the_customer_portal_of_the_subscription_paying_for_the_organization() {
+    let api = PaddleApi::start().await;
+    let harness = start_with_portal(CATALOG, &api).await;
+    let info: pasejo_protocol::api::ServerInfo =
+        get_page(&harness, "/v1/server").await.json().await.unwrap();
+    assert!(info.billing_portal);
+    let alice = harness.member("alice").await;
+    let org = billed_org(&harness, &alice).await;
+
+    let portal: BillingPortal = alice.client.post_empty(&portal_path(org)).await.ok();
+    assert!(
+        portal
+            .overview
+            .starts_with("https://customer-portal.paddle.com/")
+    );
+    assert!(portal.overview.contains("action=overview"));
+    let links = portal.subscription.unwrap();
+    assert!(links.cancel.contains("action=cancel_subscription"));
+    assert!(
+        links
+            .update_payment_method
+            .contains("action=update_subscription_payment_method")
+    );
+    assert!(links.view.contains("action=view_subscription"));
+
+    assert_eq!(
+        api.received(),
+        vec![(
+            format!("/customers/{CUSTOMER}/portal-sessions"),
+            Some(format!("Bearer {API_KEY}")),
+            json!({ "subscription_ids": [SUBSCRIPTION] }),
+        )]
+    );
+    let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
+        .await
+        .unwrap();
+    let event = events
+        .iter()
+        .find(|event| event.action == "billing.portal")
+        .unwrap();
+    assert_eq!(event.detail, Some(format!("paddle {SUBSCRIPTION}")));
+    // The links sign the customer in, so the chain never holds them.
+    assert!(events.iter().all(|event| {
+        !event
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("customer-portal")
+    }));
+}
+
+#[tokio::test]
+async fn only_admins_open_the_customer_portal() {
+    let api = PaddleApi::start().await;
+    let harness = start_with_portal(CATALOG, &api).await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = billed_org(&harness, &alice).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+
+    bob.client
+        .post_empty(&portal_path(org))
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    let mallory = harness.member("mallory").await;
+    let refused = mallory.client.post_empty(&portal_path(org)).await;
+    assert!(refused.status.is_client_error(), "{}", refused.text());
+    assert_eq!(api.received(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_organization_no_subscription_pays_for_has_no_customer_portal() {
+    let api = PaddleApi::start().await;
+    let harness = start_with_portal(CATALOG, &api).await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    // Another account's subscription pays for no organization.
+    let bob = harness.member("bob").await;
+    delivered(&harness, &bought_by("subscription.created", bob.user())).await;
+    alice
+        .client
+        .post_empty(&portal_path(org))
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+    assert_eq!(api.received(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_server_without_the_paddle_api_opens_no_customer_portal() {
+    let harness = start().await;
+    let info: pasejo_protocol::api::ServerInfo =
+        get_page(&harness, "/v1/server").await.json().await.unwrap();
+    assert!(!info.billing_portal);
+    let alice = harness.member("alice").await;
+    let org = billed_org(&harness, &alice).await;
+    alice
+        .client
+        .post_empty(&portal_path(org))
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+}
+
+#[tokio::test]
+async fn a_failing_paddle_answers_unavailable_and_records_nothing() {
+    let api = PaddleApi::start().await;
+    let harness = start_with_portal(CATALOG, &api).await;
+    let alice = harness.member("alice").await;
+    let org = billed_org(&harness, &alice).await;
+    for status in [500, 403, 200] {
+        api.status.store(status, Ordering::SeqCst);
+        alice
+            .client
+            .post_empty(&portal_path(org))
+            .await
+            .expect(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
+        .await
+        .unwrap();
+    assert!(events.iter().all(|event| event.action != "billing.portal"));
+}
+
+#[tokio::test]
+async fn a_lapsed_and_a_disabled_organization_still_reach_the_customer_portal() {
+    let api = PaddleApi::start().await;
+    let harness = start_with_portal(CATALOG, &api).await;
+    let alice = harness.member("alice").await;
+    let org = billed_org(&harness, &alice).await;
+    // The operator marks it lapsed now, so the lapse clock starts today.
+    set_plan(&harness.state, org, None, Some(Status::Lapsed))
+        .await
+        .unwrap();
+    assert_eq!(
+        standing(&harness.state, org).await.unwrap().phase,
+        Phase::Lapsed
+    );
+    alice
+        .client
+        .post_empty(&portal_path(org))
+        .await
+        .ok::<BillingPortal>();
+
+    // Eight days later; the record is moved back rather than the clock, so
+    // the session outlives the lapse.
+    let mut record = harness.state.db.plan(org).await.unwrap().unwrap();
+    record.lapsed_at = record.lapsed_at.map(|at| at - 8 * 86_400_000);
+    harness.state.db.put_plan(org, &record).await.unwrap();
+    assert_eq!(
+        standing(&harness.state, org).await.unwrap().phase,
+        Phase::Disabled
+    );
+    alice
+        .client
+        .post_empty(&portal_path(org))
+        .await
+        .ok::<BillingPortal>();
+    // Anything but the export and the portal stays refused.
+    alice
+        .client
+        .get(&format!("/v1/orgs/{org}/audit"))
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_disabled");
+    assert_eq!(api.received().len(), 2);
 }

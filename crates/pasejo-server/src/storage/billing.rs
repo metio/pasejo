@@ -58,6 +58,19 @@ impl BillingStorage for Db {
             .collect::<anyhow::Result<_>>()?)
     }
 
+    async fn subscriptions_for(&self, org: Id) -> StorageResult<Vec<Subscription>> {
+        let rows = sqlx::query(self.sql(
+            "SELECT provider, id, customer, account, org, status, plan, seats, occurred_at, event FROM subscriptions WHERE org = $1 ORDER BY occurred_at, event",
+        ))
+            .bind(org.to_string())
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows
+            .iter()
+            .map(subscription)
+            .collect::<anyhow::Result<_>>()?)
+    }
+
     async fn put_subscription(
         &self,
         subscription: &Subscription,
