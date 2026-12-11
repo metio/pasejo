@@ -1740,9 +1740,15 @@ pub struct ExecArgs {
     #[arg(long = "env-field", value_name = "VARIABLE=SECRET=FIELD", value_parser = parser::env_field_assignment)]
     pub env_field: Vec<EnvAssignment>,
 
-    /// Replace the values in the command's output with ${VARIABLE}
+    /// Replace the values in the command's output with ${VARIABLE}, also
+    /// when stdout is a terminal
     #[arg(long)]
     pub redact: bool,
+
+    /// Pass the command's output through unchanged, also when stdout is not
+    /// a terminal
+    #[arg(long, conflicts_with = "redact")]
+    pub no_redact: bool,
 
     /// The command to run, followed by its arguments
     #[arg(

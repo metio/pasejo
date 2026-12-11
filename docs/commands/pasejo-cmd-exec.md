@@ -19,7 +19,9 @@ Options:
       --env-field <VARIABLE=SECRET=FIELD>
           Set VARIABLE to the value of the FIELD field of SECRET. Repeatable
       --redact
-          Replace the values in the command's output with ${VARIABLE}
+          Replace the values in the command's output with ${VARIABLE}, also when stdout is a terminal
+      --no-redact
+          Pass the command's output through unchanged, also when stdout is not a terminal
   -v, --verbose...
           Increase logging verbosity
   -q, --quiet...
@@ -35,9 +37,11 @@ Options:
 pasejo exec --env GITHUB_TOKEN=api/github.com/token --env-field DB_USER=db/prod=username -- ./deploy.sh
 ```
 
-The values are decrypted once, before the command starts, and pull hooks run as for any other read. On Unix, pasejo then replaces itself with the command, so the exit status, signals and terminal belong to the command alone. On Windows, pasejo runs the command as a child and exits with its exit code. In both cases the values stay in the command's environment while it runs: every process it starts inherits them, and on Linux any process of the same user can read them from `/proc/<pid>/environ`.
+The values are decrypted once, before the command starts, and pull hooks run as for any other read. When pasejo's stdout is a terminal, pasejo passes the command's output through unchanged: on Unix it replaces itself with the command, so the exit status, signals and terminal belong to the command alone, and on Windows it runs the command as a child and exits with its exit code. In both cases the values stay in the command's environment while it runs: every process it starts inherits them, and on Linux any process of the same user can read them from `/proc/<pid>/environ`.
 
-`--redact` keeps pasejo between the command and the terminal and replaces each value in the command's stdout and stderr with `${VARIABLE}`, which helps when sharing a screen or a log. Values shorter than 3 characters are left alone, with a warning. Output that begins like a value is held back until the next output, or the end of the stream, shows whether it is one. The replacement matches the exact bytes of each value, so a value the command prints in another form (base64, URL-encoded, split across lines) passes through unchanged. pasejo exits with the command's exit code, or with 128 plus the signal number when a signal ended the command. A Ctrl-C reaches pasejo as well and ends it, so output the command writes afterwards is discarded rather than shown unredacted. Stdin stays connected to the terminal.
+When pasejo's stdout is not a terminal, as when the output goes to a file, a pipe or a CI log, pasejo stays between the command and its output and replaces each value in the command's stdout and stderr with `${VARIABLE}`. `--redact` does the same when stdout is a terminal, which helps when sharing a screen, and `--no-redact` passes the output through unchanged when stdout is not one, for a command whose output is meant to carry a value, such as `pasejo exec --no-redact --env TOKEN=api/token -- sh -c 'printf %s "$TOKEN"' > token`. Only stdout decides: when only stderr is redirected, as in `2> errors.log`, the output passes through unchanged and the file can hold values, so add `--redact` there. Redacting puts a pipe in place of both streams, so a command that needs a terminal on stdout, such as an editor, loses it under `--redact`.
+
+Values shorter than 3 characters are left alone, with a warning. Output that begins like a value is held back until the next output, or the end of the stream, shows whether it is one. The replacement matches the exact bytes of each value, so a value the command prints in another form (base64, URL-encoded, split across lines) passes through unchanged. While redacting, pasejo runs the command as a child and exits with the command's exit code, or with 128 plus the signal number when a signal ended the command. A Ctrl-C reaches pasejo as well and ends it, so output the command writes afterwards is discarded rather than shown unredacted. Stdin stays connected to the terminal.
 
 [`secret resolve`](./pasejo-cmd-secret.md) offers the same lookup to other programs: it reads references as JSON and prints the values as JSON.
 
