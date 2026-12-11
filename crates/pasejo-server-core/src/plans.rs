@@ -222,7 +222,8 @@ impl Phase {
 pub enum Gate {
     /// Reads what the organization holds.
     Read,
-    /// Exports the organization's data.
+    /// Exports the organization's data, or opens the payment provider's
+    /// customer portal, where a lapsed or disabled organization pays again.
     Export,
     /// Protects what the organization holds: revocations, removals, key
     /// rotation and the uploads that complete them.
@@ -251,6 +252,7 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
         };
     }
     match rest {
+        ["billing", "portal"] => Gate::Export,
         ["stores", _, "objects" | "offline-reads"] => Gate::Read,
         ["log"]
         | ["log", "proposals"]
@@ -692,6 +694,7 @@ mod tests {
         assert_eq!(route_gate("GET", &["log"]), Gate::Export);
         assert_eq!(route_gate("GET", &["recovery"]), Gate::Export);
         assert_eq!(route_gate("GET", &["export"]), Gate::Export);
+        assert_eq!(route_gate("POST", &["billing", "portal"]), Gate::Export);
         assert_eq!(route_gate("GET", &["audit"]), Gate::Read);
         assert_eq!(route_gate("GET", &["stores", "s", "keys"]), Gate::Read);
         assert_eq!(route_gate("POST", &["stores", "s", "objects"]), Gate::Read);

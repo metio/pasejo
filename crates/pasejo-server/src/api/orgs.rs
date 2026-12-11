@@ -36,6 +36,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         emergency_until: emergency_until(&state).await?,
         operator: &state.config.policy,
         checkout: state.config.billing.checkout().is_some(),
+        billing_portal: state.paddle_portal.is_some(),
     })))
 }
 

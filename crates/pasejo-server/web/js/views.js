@@ -666,6 +666,17 @@ const TAB_VIEWS = {
   audit: auditTab,
 };
 
+/**
+ * The way to the payment provider's customer portal, for the admins of an
+ * organization on a server that opens one.
+ */
+function billing(t, model, handlers) {
+  if (!model.billingPortal || model.log.state.members.get(model.user) !== "admin") {
+    return null;
+  }
+  return h("p", { class: "actions" }, button(t("billing-open"), handlers.openBilling), " ", h("span", { class: "muted" }, t("billing-hint")));
+}
+
 export function organization(t, model, handlers) {
   return h(
     "main",
@@ -673,6 +684,7 @@ export function organization(t, model, handlers) {
     header(t, model.userName, handlers.signOut),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
+    billing(t, model, handlers),
     model.log.state.settings.device_approval === "automatic" ? h("p", { class: "notice error" }, t("org-automatic-approval")) : null,
     model.log.state.settings.offline_reads ? h("p", { class: "notice error" }, t("org-offline-reads")) : null,
     sectionError(t, model.usersError),

@@ -190,6 +190,7 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         emergency_until: None,
         operator: &OperatorTable::new(),
         checkout: false,
+        billing_portal: false,
     })
 }
 

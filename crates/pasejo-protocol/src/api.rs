@@ -148,6 +148,11 @@ pub struct ServerInfo {
     /// provider's checkout for that account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checkout: bool,
+    /// Whether the server opens the payment provider's customer portal
+    /// for an organization's admins at
+    /// `POST /v1/orgs/{org}/billing/portal`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billing_portal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +756,30 @@ pub struct ScimTokens {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookTarget {
     pub url: String,
+}
+
+/// `POST /v1/orgs/{org}/billing/portal`: links into the customer portal.
+///
+/// They lead to the payment provider's portal for the subscription that
+/// pays for the organization. The links sign the customer in and expire
+/// soon, so a client opens one right away and keeps none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingPortal {
+    /// The portal's overview: invoices, payment methods and every
+    /// subscription of the customer.
+    pub overview: String,
+    /// Links that open the organization's subscription with a form
+    /// already open, when the provider gives them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionLinks>,
+}
+
+/// Links into the customer portal for one subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionLinks {
+    pub view: String,
+    pub update_payment_method: String,
+    pub cancel: String,
 }
 
 /// An organization's webhook, without its secret.

@@ -122,6 +122,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(webhooks::delete),
         )
         .route("/orgs/{org}/webhook/rotate", post(webhooks::rotate))
+        .route("/orgs/{org}/billing/portal", post(billing::portal))
         .route("/audit", get(audit_api::server_events))
         .route("/audit/checkpoints", get(audit_api::server_checkpoints))
         .route("/audit/tree", get(audit_api::server_tree))

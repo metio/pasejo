@@ -350,6 +350,12 @@ impl Billing {
     pub fn checkout(&self) -> Option<&PaddleCheckout> {
         self.paddle.as_ref()?.checkout.as_ref()
     }
+
+    /// Paddle's API, when the server opens customer portal sessions.
+    #[must_use]
+    pub fn paddle_api(&self) -> Option<&PaddleApi> {
+        self.paddle.as_ref()?.api.as_ref()
+    }
 }
 
 /// A Paddle Billing notification destination.
@@ -370,6 +376,29 @@ pub struct Paddle {
     /// server sells nothing itself.
     #[serde(default)]
     pub checkout: Option<PaddleCheckout>,
+    /// Paddle's API, which opens customer portal sessions for the admins
+    /// of an organization a subscription pays for; without it, the server
+    /// links to no portal.
+    #[serde(default)]
+    pub api: Option<PaddleApi>,
+}
+
+/// Paddle's API and the key the server calls it with.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaddleApi {
+    /// The API's base URL: `https://api.paddle.com`, or
+    /// `https://sandbox-api.paddle.com` for Paddle's sandbox.
+    #[serde(default = "default_paddle_api_url")]
+    pub url: String,
+    /// The file holding the API key (`pdl_live_apikey_…` or
+    /// `pdl_sdbx_apikey_…`), which needs the permission
+    /// `customer_portal_session.write`.
+    pub key_file: PathBuf,
+}
+
+fn default_paddle_api_url() -> String {
+    "https://api.paddle.com".to_owned()
 }
 
 /// The Paddle checkout the `/checkout` page opens with Paddle.js.
@@ -389,6 +418,31 @@ impl PaddleCheckout {
     pub fn sandbox(&self) -> bool {
         self.client_token.starts_with("test_")
     }
+}
+
+/// Refuses a Paddle API base URL other than a bare `https` origin, or an
+/// `http` one on a loopback host, which only a local stand-in serves.
+fn check_paddle_api_url(text: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(text)
+        .map_err(|error| anyhow::anyhow!("billing.paddle.api.url {text}: {error}"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    };
+    let scheme = url.scheme() == "https" || (url.scheme() == "http" && loopback);
+    if !scheme
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        bail!("billing.paddle.api.url must be an https origin such as https://api.paddle.com");
+    }
+    Ok(())
 }
 
 const fn default_paddle_tolerance_seconds() -> u64 {
@@ -495,6 +549,9 @@ impl Config {
                         checkout.price
                     );
                 }
+            }
+            if let Some(api) = &paddle.api {
+                check_paddle_api_url(&api.url)?;
             }
         }
         if self.audit.checkpoint_every == 0 {
@@ -725,6 +782,36 @@ master_key_file = "k""#
             "client_token = \"test_abc\"\nprice = \"pri_2\"",
         ] {
             assert!(Config::parse(&format!("{MINIMAL}\n{paddle}\n{wrong}")).is_err());
+        }
+        let api = "[plans.catalog.team]\nseats = 5\n[billing.paddle]\nsecret_file = \"k\"\n[billing.paddle.api]\nkey_file = \"a\"";
+        let config = Config::parse(&format!("{MINIMAL}\n{api}")).unwrap();
+        assert_eq!(
+            config.billing.paddle_api().unwrap().url,
+            "https://api.paddle.com"
+        );
+        for url in [
+            "https://sandbox-api.paddle.com",
+            "https://sandbox-api.paddle.com/",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+        ] {
+            assert!(
+                Config::parse(&format!("{MINIMAL}\n{api}\nurl = \"{url}\"")).is_ok(),
+                "{url}"
+            );
+        }
+        for url in [
+            "http://api.paddle.com",
+            "https://api.paddle.com/v1",
+            "https://user@api.paddle.com",
+            "https://api.paddle.com/?x=1",
+            "ftp://api.paddle.com",
+            "api.paddle.com",
+        ] {
+            assert!(
+                Config::parse(&format!("{MINIMAL}\n{api}\nurl = \"{url}\"")).is_err(),
+                "{url}"
+            );
         }
     }
 
