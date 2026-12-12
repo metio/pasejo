@@ -237,14 +237,16 @@ pub fn with_candidates(
     request
 }
 
-/// The credential a fill releases.
+/// The credential a fill releases. Password and code are UTF-8 bytes, which
+/// the app fills with zeros once it handed them to the requesting app or
+/// page; a Kotlin or Swift string cannot be overwritten.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FillCredential {
     pub username: String,
-    pub password: String,
+    pub password: Vec<u8>,
     /// The current code of the TOTP entry of the same name, attached only
     /// when a URL field names the requested host itself.
-    pub totp: Option<String>,
+    pub totp: Option<Vec<u8>>,
     /// What became of the HOTP entry of the same name when the fill admits
     /// a code; `None` when it admits none, when there is no such entry, and
     /// for server stores, which never advance HOTP counters.
@@ -518,8 +520,8 @@ impl From<&Credential> for FillCredential {
     fn from(credential: &Credential) -> Self {
         Self {
             username: credential.username.clone(),
-            password: credential.password.clone(),
-            totp: credential.otp.clone(),
+            password: credential.password.as_bytes().to_vec(),
+            totp: credential.otp.as_ref().map(|code| code.as_bytes().to_vec()),
             hotp: None,
         }
     }
@@ -869,10 +871,10 @@ mod tests {
         assert_eq!(
             (
                 credential.username.as_str(),
-                credential.password.as_str(),
+                credential.password.as_slice(),
                 credential.totp.as_deref()
             ),
-            ("alice", "hunter2", Some("123456"))
+            ("alice", b"hunter2".as_slice(), Some(b"123456".as_slice()))
         );
         assert!(release("a", secret, "l", &settings, &web("attacker.com"), || None).is_none());
     }
@@ -905,7 +907,7 @@ mod tests {
             || None,
         )
         .unwrap();
-        assert_eq!(released.password, "pw");
+        assert_eq!(released.password, b"pw");
         assert!(
             release(
                 "a",
@@ -1063,7 +1065,7 @@ mod tests {
             assert_eq!(found[0].username, "alice");
             let credential =
                 release("saved", &secret, "Work", &settings, &request, || None).unwrap();
-            assert_eq!(credential.password, "hunter2", "{request:?}");
+            assert_eq!(credential.password, b"hunter2", "{request:?}");
         }
     }
 
@@ -1113,8 +1115,8 @@ mod tests {
             || Some("123456".into()),
         )
         .unwrap();
-        assert_eq!(credential.password, "hunter2");
-        assert_eq!(credential.totp.as_deref(), Some("123456"));
+        assert_eq!(credential.password, b"hunter2");
+        assert_eq!(credential.totp.as_deref(), Some(b"123456".as_slice()));
     }
 
     #[test]
@@ -1145,8 +1147,8 @@ mod tests {
     fn the_debug_form_of_a_credential_hides_the_password() {
         let credential = FillCredential {
             username: "alice".into(),
-            password: "hunter2".into(),
-            totp: Some("123456".into()),
+            password: b"hunter2".to_vec(),
+            totp: Some(b"123456".to_vec()),
             hotp: Some(HotpFill::Advanced),
         };
         let shown = format!("{credential:?}");

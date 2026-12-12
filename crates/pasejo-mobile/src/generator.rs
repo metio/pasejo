@@ -71,16 +71,17 @@ pub fn password_defaults() -> PasswordOptions {
     generator::PasswordOptions::DEFAULT.into()
 }
 
-/// One password following `options`.
+/// One password following `options`, as UTF-8 bytes the app fills with
+/// zeros once it no longer needs them.
 ///
 /// # Errors
 ///
 /// [`MobileError::Password`] naming the rule the options break.
 #[uniffi::export]
-pub fn generate_password(options: PasswordOptions) -> Result<String, MobileError> {
+pub fn generate_password(options: PasswordOptions) -> Result<Vec<u8>, MobileError> {
     generator::PasswordOptions::from(options)
         .generate()
-        .map(|password| password.as_str().to_owned())
+        .map(|password| password.as_bytes().to_vec())
         .map_err(|error| PasswordRefusal::from(error).into())
 }
 
@@ -113,7 +114,8 @@ mod tests {
             ..password_defaults()
         };
         assert_eq!(
-            generate_password(options).map(|password| password.chars().count()),
+            generate_password(options)
+                .map(|password| String::from_utf8_lossy(&password).chars().count()),
             Ok(40)
         );
     }
@@ -127,7 +129,8 @@ mod tests {
             uppercase_letters: false,
             ..password_defaults()
         };
-        let password = generate_password(options).unwrap_or_default();
+        let password =
+            String::from_utf8(generate_password(options).unwrap_or_default()).unwrap_or_default();
         assert_eq!(password.chars().count(), 30);
         assert!(password.chars().all(|c| c.is_ascii_digit()), "{password:?}");
     }

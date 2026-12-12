@@ -32,7 +32,7 @@ use crate::fill::{
 };
 use crate::google::{self, CsvExport, CsvImportOutcome, CsvImportPreview};
 use crate::keys::{DecryptionIdentity, Shared};
-use crate::otp::{TotpCode, now_seconds, totp_at};
+use crate::otp::{TotpCode, now_seconds, totp_at, totp_text_at};
 
 mod provider;
 
@@ -944,12 +944,15 @@ impl FileStores {
         Ok(opened.view(&id))
     }
 
+    /// The text of secret `name` as UTF-8 bytes, which the app fills with
+    /// zeros once it no longer shows or uses them.
+    ///
     /// # Errors
     ///
     /// Fails while locked and for unknown names.
-    pub fn reveal(&self, id: String, name: String) -> Result<String, MobileError> {
+    pub fn reveal(&self, id: String, name: String) -> Result<Vec<u8>, MobileError> {
         let mut files = self.lock_files();
-        file(&mut files, &id)?.secret(&name).cloned()
+        Ok(file(&mut files, &id)?.secret(&name)?.as_bytes().to_vec())
     }
 
     /// # Errors
@@ -987,8 +990,8 @@ impl FileStores {
         file(&mut files, &id)?.advance_hotp(&name)
     }
 
-    /// The code of HOTP entry `name`'s last advance, once its save is
-    /// written.
+    /// The code of HOTP entry `name`'s last advance as ASCII digits, once
+    /// its save is written.
     ///
     /// # Errors
     ///
@@ -996,11 +999,11 @@ impl FileStores {
     /// advance is not written, and with `HotpNotAdvanced` when the entry
     /// was not advanced since the store was opened or a merge overtook the
     /// advance with another device's higher counter.
-    pub fn hotp_code(&self, id: String, name: String) -> Result<String, MobileError> {
+    pub fn hotp_code(&self, id: String, name: String) -> Result<Vec<u8>, MobileError> {
         let mut files = self.lock_files();
         let opened = file(&mut files, &id)?;
         if let Some(code) = opened.released.get(&name) {
-            return Ok(code.to_string());
+            return Ok(code.as_bytes().to_vec());
         }
         if opened.held.contains_key(&name) {
             return Err(FileRefusal::HotpNotWritten.into());
@@ -1328,9 +1331,9 @@ impl FileStores {
                 });
                 return None;
             }
-            totp_at(&params(otp), now_seconds())
+            totp_text_at(&params(otp), now_seconds())
                 .ok()
-                .map(|code| code.code)
+                .map(|code| code.to_string())
         };
         let mut credential = fill::release(
             &name,
@@ -1439,7 +1442,7 @@ mod tests {
         let views = files.stores();
         assert_eq!(views[0].label, "personal");
         assert_eq!(views[0].secrets, vec!["mail"]);
-        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), "hunter2");
+        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), b"hunter2");
         assert_eq!(
             files.reveal("f".into(), "bank".into()),
             Err(MobileError::NotFound)
@@ -1749,7 +1752,7 @@ mod tests {
         files.committed("f".into(), next.clone()).unwrap();
         assert_eq!(
             files.hotp_code("f".into(), "bank".into()).unwrap(),
-            "755224"
+            b"755224"
         );
         files.advance_hotp("f".into(), "bank".into()).unwrap();
         assert_eq!(
@@ -1760,7 +1763,7 @@ mod tests {
         files.committed("f".into(), next).unwrap();
         assert_eq!(
             files.hotp_code("f".into(), "bank".into()).unwrap(),
-            "287082"
+            b"287082"
         );
     }
 
@@ -1790,7 +1793,7 @@ mod tests {
         let credential = files
             .fill(request.clone(), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.password, "hunter2");
+        assert_eq!(credential.password, b"hunter2");
         assert_eq!(
             files.fill(request, "f".into(), "shop".into()),
             Err(MobileError::NotFound)
@@ -1909,7 +1912,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             reopened.reveal("f".into(), "mail".into()).unwrap(),
-            "hunter2"
+            b"hunter2"
         );
     }
 
@@ -2301,7 +2304,7 @@ mod tests {
         let credential = files
             .fill(web("bank.example"), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.password, b"pw");
         assert_eq!(credential.totp, None);
         assert_eq!(credential.hotp, Some(HotpFill::Advanced));
         assert_eq!(
@@ -2317,7 +2320,7 @@ mod tests {
         files.committed("f".into(), next).unwrap();
         assert_eq!(
             files.hotp_code("f".into(), "bank".into()).unwrap(),
-            "755224"
+            b"755224"
         );
     }
 
@@ -2328,7 +2331,7 @@ mod tests {
         let credential = files
             .fill(web("www.bank.example"), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.password, b"pw");
         assert_eq!(credential.hotp, None);
         assert!(!files.edited("f".into()).unwrap());
         assert_eq!(
@@ -2366,7 +2369,7 @@ mod tests {
         let credential = files
             .fill(web("bank.example"), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.password, b"pw");
         assert_eq!(
             credential.hotp,
             Some(HotpFill::Refused {
@@ -2398,7 +2401,7 @@ mod tests {
         let credential = files
             .fill(web("bank.example"), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.password, "pw");
+        assert_eq!(credential.password, b"pw");
         assert_eq!(
             credential.hotp,
             Some(HotpFill::Refused {
@@ -2434,7 +2437,7 @@ mod tests {
         let credential = files
             .fill(web("bank.example"), "f".into(), "bank".into())
             .unwrap();
-        assert_eq!(credential.totp.as_deref().map(str::len), Some(6));
+        assert_eq!(credential.totp.as_deref().map(<[u8]>::len), Some(6));
         assert_eq!(credential.hotp, None);
         assert!(!files.edited("f".into()).unwrap());
     }
@@ -2473,7 +2476,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(view.secrets, vec!["mail"]);
-        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), "new");
+        assert_eq!(files.reveal("f".into(), "mail".into()).unwrap(), b"new");
         assert!(files.edited("f".into()).unwrap());
         assert_eq!(
             files.pending("f".into()).unwrap(),
@@ -2644,7 +2647,7 @@ mod tests {
         );
         assert_eq!(
             files.export_google_csv("f".into()).unwrap().csv,
-            "name,url,username,password,note\na,https://a.example,,pw,\n"
+            "name,url,username,password,note\na,https://a.example,,pw,\n".as_bytes()
         );
         files.set_policy(Some(crate::policy::view(
             &pasejo_protocol::policy::Policy {

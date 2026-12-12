@@ -42,7 +42,7 @@ use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult
 use crate::founding::{Founding, FoundingRefusal, FoundingRequestState};
 use crate::keys::{DecryptionIdentity, DeviceSigner, Shared};
 use crate::offline::{self, Record};
-use crate::otp::{TotpCode, now_seconds, totp_at};
+use crate::otp::{TotpCode, now_seconds, totp_at, totp_text_at};
 use crate::policy::{DeviceTier, PolicyEntry, PolicyView};
 
 /// The state's format. Version 1 states hold Ed25519 signing keys, which
@@ -1932,18 +1932,23 @@ impl Device {
         self.lock_inner().views()
     }
 
-    /// Fetches the text of one secret. The server records the read.
+    /// Fetches the text of one secret as UTF-8 bytes. The server records
+    /// the read.
+    ///
+    /// The value arrives as bytes because a Kotlin or Swift string cannot
+    /// be overwritten: the app fills the bytes with zeros once it no longer
+    /// shows or uses them.
     ///
     /// # Errors
     ///
     /// Fails while locked, for unknown names, and when the value does not
     /// verify.
-    pub fn reveal(&self, store: String, name: String) -> Result<String, MobileError> {
+    pub fn reveal(&self, store: String, name: String) -> Result<Vec<u8>, MobileError> {
         let store = parse_id(&store)?;
         let mut inner = self.lock_inner();
         inner.release(Action::Reveal)?;
         match &inner.read(store, Kind::Secret, &name)? {
-            ObjectPlain::Secret { secret } => Ok(secret.clone()),
+            ObjectPlain::Secret { secret } => Ok(secret.as_bytes().to_vec()),
             _ => Err(MobileError::verification("the object is not a secret")),
         }
     }
@@ -2015,7 +2020,9 @@ impl Device {
                 return None;
             }
             match &inner.read(store, Kind::Otp, &name).ok()? {
-                ObjectPlain::Otp { otp } => totp_at(otp, now_seconds()).ok().map(|code| code.code),
+                ObjectPlain::Otp { otp } => totp_text_at(otp, now_seconds())
+                    .ok()
+                    .map(|code| code.to_string()),
                 _ => None,
             }
         };

@@ -15,10 +15,21 @@ pub fn now_seconds() -> u64 {
 }
 
 /// A TOTP code and the seconds until the next one.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TotpCode {
-    pub code: String,
+    /// The code as ASCII digits, in bytes so the app can fill them with
+    /// zeros once it no longer shows them.
+    pub code: Vec<u8>,
     pub remaining_seconds: u64,
+}
+
+impl std::fmt::Debug for TotpCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TotpCode")
+            .field("remaining_seconds", &self.remaining_seconds)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The TOTP code of `params` at `time` seconds since the Unix epoch.
@@ -26,6 +37,21 @@ pub struct TotpCode {
 /// HOTP entries are refused: showing a code without storing the bumped
 /// counter would hand out the same code twice, which RFC 4226 forbids.
 pub fn totp_at(params: &OtpParams, time: u64) -> Result<TotpCode, MobileError> {
+    let (code, remaining_seconds) = generate(params, time)?;
+    Ok(TotpCode {
+        code: code.as_bytes().to_vec(),
+        remaining_seconds,
+    })
+}
+
+/// The TOTP code of `params` at `time` as text, which a fill credential
+/// carries through the matcher's credential.
+pub fn totp_text_at(params: &OtpParams, time: u64) -> Result<Zeroizing<String>, MobileError> {
+    generate(params, time).map(|(code, _)| code)
+}
+
+/// The code of `params` at `time` and the seconds until the next one.
+fn generate(params: &OtpParams, time: u64) -> Result<(Zeroizing<String>, u64), MobileError> {
     if params.otp_type != "totp" {
         return Err(MobileError::invalid(InvalidReason::OnlyTotp));
     }
@@ -48,11 +74,10 @@ pub fn totp_at(params: &OtpParams, time: u64) -> Result<TotpCode, MobileError> {
         .period(Period::new(params.period).map_err(|_| invalid())?)
         .skew(Skew::new(params.skew))
         .build();
-    let code = Zeroizing::new(totp.generate_string_at(time));
-    Ok(TotpCode {
-        code: code.to_string(),
-        remaining_seconds: totp.time_to_live_at(time),
-    })
+    Ok((
+        Zeroizing::new(totp.generate_string_at(time)),
+        totp.time_to_live_at(time),
+    ))
 }
 
 #[cfg(test)]
@@ -83,7 +108,7 @@ mod tests {
         ] {
             assert_eq!(
                 totp_at(&params("sha1", 8), time).unwrap().code,
-                code,
+                code.as_bytes(),
                 "{time}"
             );
         }
@@ -93,7 +118,7 @@ mod tests {
     fn six_digit_codes_keep_leading_zeros() {
         assert_eq!(
             totp_at(&params("sha1", 6), 1_111_111_109).unwrap().code,
-            "081804"
+            b"081804"
         );
     }
 
