@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! The WebAuthn client and authenticator the core is for the account
-//! passkey: it reads the server's options, builds the client data with the
+//! The WebAuthn client and authenticator the core is: for the account
+//! passkey it reads the server's options, builds the client data with the
 //! app's origin, and answers with a passkey kept in a file store, in the
-//! form `PublicKeyCredential.toJSON()` takes.
+//! form `PublicKeyCredential.toJSON()` takes. For the platform's credential
+//! provider it answers other relying parties the same way, over client data
+//! a browser built and hashed, or client data built here for an app.
 //!
 //! The authenticator primitives (authenticator data, attestation `none`,
 //! signatures) are `pasejo_protocol::passkey`'s, the same the browser host
@@ -25,6 +27,10 @@ pub struct Creation {
     pub user_handle: String,
     pub user_name: String,
     pub user_display_name: String,
+    /// The credentials the relying party already holds for this account,
+    /// base64url, which the authenticator must not create another one
+    /// beside.
+    pub exclude: Vec<String>,
     pub challenge: String,
     /// How long the relying party waits for the answer, in milliseconds,
     /// when the options say.
@@ -83,6 +89,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
             .unwrap_or(&user_name)
             .to_owned(),
         user_name,
+        exclude: credential_ids(options, "excludeCredentials"),
         challenge: text(options, "challenge")?.to_owned(),
         timeout: options.get("timeout").and_then(Value::as_u64),
     })
@@ -95,16 +102,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
 /// `Verification` for options that do not parse.
 pub fn request(options: &Value) -> Result<Request, MobileError> {
     let options = public_key(options);
-    let allow = options
-        .get("allowCredentials")
-        .and_then(Value::as_array)
-        .map_or_default(|credentials| {
-            credentials
-                .iter()
-                .filter_map(|credential| credential.get("id").and_then(Value::as_str))
-                .map(ToOwned::to_owned)
-                .collect()
-        });
+    let allow = credential_ids(options, "allowCredentials");
     Ok(Request {
         rp_id: text(options, "rpId")?.to_owned(),
         challenge: text(options, "challenge")?.to_owned(),
@@ -145,15 +143,75 @@ fn unusable(error: &pasejo_protocol::passkey::PasskeyError) -> MobileError {
     MobileError::key(error.to_string())
 }
 
-/// The registration of `passkey` for the client data `client_data`, as
-/// `PublicKeyCredential.toJSON()` writes it.
+/// The credential identifiers a list of credential descriptors names.
+fn credential_ids(options: &Value, key: &str) -> Vec<String> {
+    options
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or_default(|credentials| {
+            credentials
+                .iter()
+                .filter_map(|credential| credential.get("id").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+}
+
+/// A new passkey for what `creation` asks, created at `now` (milliseconds
+/// since the epoch).
+///
+/// # Errors
+///
+/// `Verification` for user fields a passkey cannot hold.
+pub fn generate(creation: &Creation, now: u64) -> Result<Passkey, MobileError> {
+    Passkey::generate(
+        &creation.rp_id,
+        &creation.user_handle,
+        &creation.user_name,
+        &creation.user_display_name,
+        now,
+    )
+    .map_err(|error| MobileError::verification(error.to_string()))
+}
+
+/// The client data a ceremony is answered over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientData<'a> {
+    /// Client data the core built, which the answer carries.
+    Json(&'a [u8]),
+    /// The SHA-256 of client data a browser built and keeps. The answer's
+    /// `clientDataJSON` is empty, since the core never saw the client
+    /// data; the browser answers the page with its own.
+    Hash(&'a [u8; 32]),
+}
+
+impl ClientData<'_> {
+    fn hash(self) -> [u8; 32] {
+        match self {
+            Self::Json(data) => sha256(data),
+            Self::Hash(hash) => *hash,
+        }
+    }
+
+    fn json(self) -> String {
+        match self {
+            Self::Json(data) => b64(data),
+            Self::Hash(_) => String::new(),
+        }
+    }
+}
+
+/// The registration of `passkey` for `client_data`, as
+/// `PublicKeyCredential.toJSON()` writes it. Attestation `none` signs
+/// nothing, so only the answer's `clientDataJSON` depends on the client
+/// data.
 ///
 /// # Errors
 ///
 /// A key error for a passkey that does not check.
 pub fn registration(
     passkey: &Passkey,
-    client_data: &[u8],
+    client_data: ClientData<'_>,
     user_verified: bool,
 ) -> Result<Value, MobileError> {
     let authenticator_data = passkey
@@ -168,7 +226,7 @@ pub fn registration(
         "rawId": passkey.credential_id,
         "type": "public-key",
         "response": {
-            "clientDataJSON": b64(client_data),
+            "clientDataJSON": client_data.json(),
             "attestationObject": b64(&attestation),
             "authenticatorData": b64(&authenticator_data),
             "publicKey": b64(&public_key),
@@ -188,18 +246,18 @@ pub fn registration(
 /// A key error for a passkey that does not check.
 pub fn assertion(
     passkey: &Passkey,
-    client_data: &[u8],
+    client_data: ClientData<'_>,
     user_verified: bool,
 ) -> Result<Value, MobileError> {
     let signed = passkey
-        .assert(&sha256(client_data), user_verified)
+        .assert(&client_data.hash(), user_verified)
         .map_err(|error| unusable(&error))?;
     Ok(json!({
         "id": passkey.credential_id,
         "rawId": passkey.credential_id,
         "type": "public-key",
         "response": {
-            "clientDataJSON": b64(client_data),
+            "clientDataJSON": client_data.json(),
             "authenticatorData": b64(&signed.authenticator_data),
             "signature": b64(&signed.signature),
             "userHandle": passkey.user_handle,
@@ -258,6 +316,7 @@ mod tests {
             "challenge": "Y2hhbGxlbmdl",
             "timeout": 300_000,
             "pubKeyCredParams": [{"type": "public-key", "alg": -8}, {"type": "public-key", "alg": -7}],
+            "excludeCredentials": [{"type": "public-key", "id": "AQ"}],
         }});
         assert_eq!(
             creation(&options).unwrap(),
@@ -266,6 +325,7 @@ mod tests {
                 user_handle: "BQUF".into(),
                 user_name: "Alice".into(),
                 user_display_name: "Alice A.".into(),
+                exclude: vec!["AQ".into()],
                 challenge: "Y2hhbGxlbmdl".into(),
                 timeout: Some(300_000),
             }
@@ -321,7 +381,7 @@ mod tests {
     fn a_registration_carries_the_attested_credential_in_its_authenticator_data() {
         let passkey = passkey();
         let data = client_data("webauthn.create", "Yw", origin());
-        let response = registration(&passkey, &data, true).unwrap();
+        let response = registration(&passkey, ClientData::Json(&data), true).unwrap();
         assert_eq!(field(&response, &["response", "clientDataJSON"]), data);
         let authenticator_data = field(&response, &["response", "authenticatorData"]);
         assert_eq!(authenticator_data[..32], sha256(b"app.pasejo.org"));
@@ -362,13 +422,13 @@ mod tests {
         let passkey = passkey();
         let registered = registration(
             &passkey,
-            &client_data("webauthn.create", "Yw", origin()),
+            ClientData::Json(&client_data("webauthn.create", "Yw", origin())),
             true,
         )
         .unwrap();
         let public_key = key(&field(&registered, &["response", "publicKey"]));
         let data = client_data("webauthn.get", "Zg", origin());
-        let response = assertion(&passkey, &data, false).unwrap();
+        let response = assertion(&passkey, ClientData::Json(&data), false).unwrap();
         let authenticator_data = field(&response, &["response", "authenticatorData"]);
         assert_eq!(authenticator_data.len(), 37);
         assert_eq!(authenticator_data[..32], sha256(b"app.pasejo.org"));
@@ -384,5 +444,31 @@ mod tests {
         other[0] ^= 1;
         assert!(public_key.verify(&other, &signature).is_err());
         assert_eq!(field(&response, &["response", "userHandle"]), vec![5; 16]);
+    }
+
+    #[test]
+    fn answers_over_a_browser_s_hash_sign_that_hash_and_carry_no_client_data() {
+        let passkey = passkey();
+        let registered = registration(&passkey, ClientData::Hash(&[9; 32]), true).unwrap();
+        assert_eq!(registered["response"]["clientDataJSON"], "");
+        let public_key = key(&field(&registered, &["response", "publicKey"]));
+        let browser_data =
+            br#"{"type":"webauthn.get","challenge":"Yw","origin":"https://example.com"}"#;
+        let hash = sha256(browser_data);
+        let response = assertion(&passkey, ClientData::Hash(&hash), true).unwrap();
+        assert_eq!(response["response"]["clientDataJSON"], "");
+        let authenticator_data = field(&response, &["response", "authenticatorData"]);
+        assert_eq!(authenticator_data[32], UP | UV | BE | BS);
+        let signature =
+            p256::ecdsa::Signature::from_der(&field(&response, &["response", "signature"]))
+                .unwrap();
+        let mut message = authenticator_data;
+        message.extend(hash);
+        assert!(public_key.verify(&message, &signature).is_ok());
+        let same = assertion(&passkey, ClientData::Json(browser_data), true).unwrap();
+        assert_eq!(
+            same["response"]["authenticatorData"],
+            response["response"]["authenticatorData"]
+        );
     }
 }

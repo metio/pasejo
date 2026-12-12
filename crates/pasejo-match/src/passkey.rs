@@ -15,6 +15,12 @@
 //! and `pasejo-confirm` policies apply to it. [`find_passkeys`] returns
 //! metadata only; [`select`] hands out a passkey only when [`find_passkeys`]
 //! returns it for the same relying party and origin.
+//!
+//! An app asking for a passkey has no web origin: the platform names it by
+//! its signing certificate, and the app answering it checks the relying
+//! party's Digital Asset Links before it asks. [`Caller::App`] matches by the
+//! relying party alone, and a login under `pasejo-fill: exact-host` offers
+//! its passkey to no app, since an app has no host to compare.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +98,36 @@ pub fn rp_id_permitted(rp_id: &str, origin: &str) -> bool {
         && (rp_id == registrable || rp_id.ends_with(&format!(".{registrable}")))
 }
 
+/// Who asks for a passkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// A page on this origin, which must be allowed to use the relying
+    /// party ([`rp_id_permitted`]).
+    Web(&'a str),
+    /// An app, whose association with the relying party the platform or
+    /// the app answering it checked; any valid relying party identifier
+    /// may be asked for.
+    App,
+}
+
+impl Caller<'_> {
+    /// Whether the caller may use `rp_id` at all.
+    fn admits(self, rp_id: &str) -> bool {
+        match self {
+            Self::Web(origin) => rp_id_permitted(rp_id, origin),
+            Self::App => is_rp_id(rp_id),
+        }
+    }
+
+    /// The page's host; an app has none.
+    fn host(self) -> Option<String> {
+        match self {
+            Self::Web(origin) => origin_host(origin),
+            Self::App => None,
+        }
+    }
+}
+
 /// The passkeys of `rp_id` a page on `origin` may use, sorted by name.
 ///
 /// Empty when the origin may not use `rp_id` at all. A non-empty
@@ -106,22 +142,46 @@ pub fn find_passkeys(
     origin: &str,
     allow_credentials: &[String],
 ) -> Vec<PasskeyMatch> {
-    if !rp_id_permitted(rp_id, origin) {
+    find_passkeys_for(
+        passkeys,
+        secrets,
+        store_name,
+        rp_id,
+        Caller::Web(origin),
+        allow_credentials,
+    )
+}
+
+/// The passkeys of `rp_id` that `caller` may use, sorted by name; see
+/// [`find_passkeys`].
+#[must_use]
+pub fn find_passkeys_for(
+    passkeys: &BTreeMap<String, Passkey>,
+    secrets: &BTreeMap<String, String>,
+    store_name: &str,
+    rp_id: &str,
+    caller: Caller<'_>,
+    allow_credentials: &[String],
+) -> Vec<PasskeyMatch> {
+    if !caller.admits(rp_id) {
         return vec![];
     }
+    let host = caller.host();
     passkeys
         .iter()
         .filter(|(_, passkey)| {
             allow_credentials.is_empty() || allow_credentials.contains(&passkey.credential_id)
         })
         .filter_map(|(name, passkey)| {
-            match_passkey(name, passkey, secrets, rp_id, origin).map(|policy| PasskeyMatch {
-                name: name.clone(),
-                store: store_name.to_owned(),
-                rp_id: passkey.rp_id.clone(),
-                user_name: passkey.user_name.clone(),
-                credential_id: passkey.credential_id.clone(),
-                confirm: policy.confirm,
+            match_passkey(name, passkey, secrets, rp_id, host.as_deref()).map(|policy| {
+                PasskeyMatch {
+                    name: name.clone(),
+                    store: store_name.to_owned(),
+                    rp_id: passkey.rp_id.clone(),
+                    user_name: passkey.user_name.clone(),
+                    credential_id: passkey.credential_id.clone(),
+                    confirm: policy.confirm,
+                }
             })
         })
         .collect()
@@ -137,11 +197,24 @@ pub fn select<'a>(
     origin: &str,
     name: &str,
 ) -> Option<&'a Passkey> {
-    if !rp_id_permitted(rp_id, origin) {
+    select_for(passkeys, secrets, rp_id, Caller::Web(origin), name)
+}
+
+/// The passkey `name`, when [`find_passkeys_for`] returns it for `rp_id`
+/// and `caller`.
+#[must_use]
+pub fn select_for<'a>(
+    passkeys: &'a BTreeMap<String, Passkey>,
+    secrets: &BTreeMap<String, String>,
+    rp_id: &str,
+    caller: Caller<'_>,
+    name: &str,
+) -> Option<&'a Passkey> {
+    if !caller.admits(rp_id) {
         return None;
     }
     let passkey = passkeys.get(name)?;
-    match_passkey(name, passkey, secrets, rp_id, origin).map(|_| passkey)
+    match_passkey(name, passkey, secrets, rp_id, caller.host().as_deref()).map(|_| passkey)
 }
 
 /// Stored relying parties that could be mistaken for the origin's host;
@@ -171,16 +244,17 @@ fn login_policy(secrets: &BTreeMap<String, String>, name: &str) -> Policy {
         .map_or_else(Policy::default, |secret| Policy::from_secret(secret))
 }
 
-/// One passkey against one request, shared by [`find_passkeys`] and
-/// [`select`] so the two cannot disagree. The caller has checked that the
-/// origin may use `rp_id`. Under `pasejo-fill: exact-host` the origin's host
-/// must be the relying party itself.
+/// One passkey against one request, shared by [`find_passkeys_for`] and
+/// [`select_for`] so the two cannot disagree. The caller has checked that
+/// the requester may use `rp_id`; `host` is the page's host, `None` for an
+/// app. Under `pasejo-fill: exact-host` the page's host must be the relying
+/// party itself.
 fn match_passkey(
     name: &str,
     passkey: &Passkey,
     secrets: &BTreeMap<String, String>,
     rp_id: &str,
-    origin: &str,
+    host: Option<&str>,
 ) -> Option<Policy> {
     if passkey.rp_id != rp_id {
         return None;
@@ -188,7 +262,7 @@ fn match_passkey(
     let policy = login_policy(secrets, name);
     match policy.fill {
         FillPolicy::Never => None,
-        FillPolicy::ExactHost if origin_host(origin).as_deref() != Some(rp_id) => None,
+        FillPolicy::ExactHost if host != Some(rp_id) => None,
         FillPolicy::AnyMatch | FillPolicy::ExactHost => Some(policy),
     }
 }
@@ -419,6 +493,71 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_app_finds_the_relying_party_s_passkeys_but_none_under_exact_host() {
+        let stored = passkeys(&[
+            ("plain", "example.com", "AQ"),
+            ("never", "example.com", "Ag"),
+            ("exact", "example.com", "Aw"),
+            ("confirm", "example.com", "BA"),
+            ("other", "example.org", "BQ"),
+        ]);
+        let logins = secrets(&[
+            ("never", "pw\npasejo-fill: never"),
+            ("exact", "pw\npasejo-fill: exact-host"),
+            ("confirm", "pw\npasejo-confirm: always"),
+        ]);
+        let found = find_passkeys_for(&stored, &logins, "s", "example.com", Caller::App, &[]);
+        assert_eq!(names(&found), ["confirm", "plain"]);
+        assert!(found[0].confirm);
+        let allowed = find_passkeys_for(
+            &stored,
+            &logins,
+            "s",
+            "example.com",
+            Caller::App,
+            &["AQ".into()],
+        );
+        assert_eq!(names(&allowed), ["plain"]);
+        for rp_id in ["com", "Example.com", "", "https://example.com"] {
+            assert!(
+                find_passkeys_for(&stored, &logins, "s", rp_id, Caller::App, &[]).is_empty(),
+                "{rp_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_for_an_app_hands_out_exactly_what_the_app_s_query_returns() {
+        let stored = passkeys(&[
+            ("plain", "example.com", "AQ"),
+            ("never", "example.com", "Ag"),
+            ("exact", "example.com", "Aw"),
+            ("other", "example.org", "BA"),
+        ]);
+        let logins = secrets(&[
+            ("never", "pw\npasejo-fill: never"),
+            ("exact", "pw\npasejo-fill: exact-host"),
+        ]);
+        for caller in [
+            Caller::App,
+            Caller::Web("https://example.com"),
+            Caller::Web("https://login.example.com"),
+            Caller::Web("https://example.org"),
+        ] {
+            for rp_id in ["example.com", "example.org", "com"] {
+                let found = find_passkeys_for(&stored, &logins, "s", rp_id, caller, &[]);
+                for name in stored.keys() {
+                    assert_eq!(
+                        select_for(&stored, &logins, rp_id, caller, name).is_some(),
+                        found.iter().any(|found| &found.name == name),
+                        "{name} for {rp_id} by {caller:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
