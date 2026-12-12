@@ -9,6 +9,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use pasejo_admin::{ClassicExposure, classic_exposure};
+use pasejo_protocol::device::{DeviceKind, post_quantum};
+use pasejo_protocol::log::OrgState;
 use pasejo_store::recipient::{Protection, protection};
 
 use crate::cli::i18n;
@@ -56,6 +59,41 @@ pub fn warn_if_classic(store_name: &str, recipients: &[Recipient]) {
 pub fn warn_if_remote_classic(store_name: &str, classic: bool) {
     if classic && !WARNED.swap(true, Ordering::Relaxed) {
         i18n::remote_store_has_classic_wrappings(store_name);
+    }
+}
+
+/// Refuses the classic device or recovery recipient `recipient` unless the
+/// person accepted classic keys with `--allow-classic`; `refusal` words the
+/// refusal for the command.
+///
+/// # Errors
+///
+/// Fails when `recipient` is classic and `allow_classic` is not set.
+pub fn require_post_quantum(
+    recipient: &str,
+    allow_classic: bool,
+    refusal: fn(&str) -> String,
+) -> anyhow::Result<()> {
+    if allow_classic || post_quantum(DeviceKind::Age, recipient) {
+        Ok(())
+    } else {
+        anyhow::bail!(refusal(&abbreviate(recipient)))
+    }
+}
+
+/// Warns the admin who changed the organization `org` at most once per
+/// process, together with [`warn_if_classic`], what in it still relies on
+/// classic keys and how to move it to post-quantum keys.
+pub fn warn_if_org_classic(org: &str, state: &OrgState) {
+    let Some(exposure) = classic_exposure(state) else {
+        return;
+    };
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    match exposure {
+        ClassicExposure::Keys { count } => i18n::remote_org_classic_keys(org, &count.to_string()),
+        ClassicExposure::Admitted => i18n::remote_org_admits_classic_keys(org),
     }
 }
 

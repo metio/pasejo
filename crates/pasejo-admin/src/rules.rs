@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
-use pasejo_protocol::device::DeviceRecord;
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
 use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
 use pasejo_protocol::policy::{self, KEYS, Scope, valid_key};
 use serde::{Deserialize, Serialize};
@@ -92,6 +92,46 @@ pub fn settings_warnings(state: &OrgState, settings: &Settings) -> Vec<SettingsW
         }
     }
     warnings
+}
+
+/// How far an organization still relies on classic keys, for the warning
+/// its admins see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "exposure", rename_all = "snake_case")]
+pub enum ClassicExposure {
+    /// Store keys still go to this many classic keys: active devices with
+    /// classic recipients, and a classic recovery recipient.
+    Keys { count: usize },
+    /// Every key that receives store keys is post-quantum, but the
+    /// organization still admits classic devices and recovery recipients.
+    Admitted,
+}
+
+/// What of `state` a quantum computer could break.
+///
+/// `None` once the organization requires post-quantum wrappings: from then
+/// on no classic key receives store keys, and older wrappings are a store's
+/// own warning.
+#[must_use]
+pub fn classic_exposure(state: &OrgState) -> Option<ClassicExposure> {
+    if state.settings.pq_wrappings {
+        return None;
+    }
+    let devices = state
+        .devices
+        .values()
+        .filter(|device| device.active && !device.record.post_quantum())
+        .count();
+    let recovery = state
+        .recovery
+        .as_deref()
+        .is_some_and(|recipient| !post_quantum(DeviceKind::Age, recipient));
+    let count = devices + usize::from(recovery);
+    Some(if count == 0 {
+        ClassicExposure::Admitted
+    } else {
+        ClassicExposure::Keys { count }
+    })
 }
 
 /// The body `operation` becomes when `author` makes it at `now`, after the

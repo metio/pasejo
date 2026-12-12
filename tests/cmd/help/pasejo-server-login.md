@@ -11,7 +11,9 @@ Options:
       --label <LABEL>
           The device label shown to approvers. Defaults to the host name
       --recipient <RECIPIENT>
-          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
+          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global post-quantum, X25519 or SSH identity
+      --allow-classic
+          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>
@@ -44,7 +46,9 @@ Options:
       --label <LABEL>
           The device label shown to approvers. Defaults to the host name
       --recipient <RECIPIENT>
-          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
+          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global post-quantum, X25519 or SSH identity
+      --allow-classic
+          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>
@@ -77,7 +81,9 @@ Options:
       --label <LABEL>
           The device label shown to approvers. Defaults to the host name
       --recipient <RECIPIENT>
-          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global X25519 identity
+          The age recipient the server encrypts store keys to. Defaults to the recipient of the first global post-quantum, X25519 or SSH identity
+      --allow-classic
+          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
       --workload-token <WORKLOAD_TOKEN>
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>

@@ -50,6 +50,11 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Recovery { command } => match command {
             OrgRecoveryCommands::Set(args) => {
                 crate::remote::funnel::validate_recipient(&args.recipient)?;
+                crate::recipients::protection::require_post_quantum(
+                    &args.recipient,
+                    args.allow_classic,
+                    i18n::error_classic_recovery_recipient_needs_allow_classic,
+                )?;
                 let mut org = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
                 org.change(&Operation::SetRecovery {
                     recipient: Some(args.recipient.clone()),
@@ -161,6 +166,10 @@ impl OrgContext {
             Ok(Changed::Recorded(_)) => {
                 self.remote.files.save_log(self.id(), &self.log)?;
                 i18n::remote_change_recorded(kind);
+                crate::recipients::protection::warn_if_org_classic(
+                    &self.org.name,
+                    self.log.state(),
+                );
                 Ok(Applied::Recorded)
             }
             Ok(Changed::Proposed(proposal)) => {

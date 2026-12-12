@@ -17,8 +17,8 @@ use pasejo_protocol::{Id, Millis, Rejection};
 use serde_json::json;
 
 use crate::{
-    Actor, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning, Signed, draft, finish,
-    settings_warnings, sign, signature,
+    Actor, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning,
+    Signed, classic_exposure, draft, finish, settings_warnings, sign, signature,
 };
 
 const TIME: Millis = 1_800_000_000_000;
@@ -1029,4 +1029,50 @@ fn operations_cross_bindings_as_json() {
         serde_json::from_value::<Operation>(json).unwrap(),
         operation
     );
+}
+
+#[test]
+fn admins_learn_what_still_relies_on_classic_keys() {
+    let mut org = Org::new();
+    assert_eq!(
+        classic_exposure(org.log.state()),
+        Some(ClassicExposure::Admitted)
+    );
+
+    let classic = DeviceRecord {
+        recipient: CLASSIC_RECIPIENT.into(),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: classic });
+    org.append_by_a(Body::RecoverySet {
+        recipient: Some(CLASSIC_RECIPIENT.into()),
+    });
+    assert_eq!(
+        classic_exposure(org.log.state()),
+        Some(ClassicExposure::Keys { count: 2 })
+    );
+
+    org.append_by_a(Body::RecoverySet {
+        recipient: Some(recipient()),
+    });
+    assert_eq!(
+        classic_exposure(org.log.state()),
+        Some(ClassicExposure::Keys { count: 1 })
+    );
+}
+
+#[test]
+fn an_organization_requiring_post_quantum_wrappings_is_not_exposed() {
+    let org = Org::new();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::ChangeSettings {
+            settings: SettingsPatch {
+                pq_wrappings: Some(true),
+                ..SettingsPatch::default()
+            },
+        },
+    );
+    assert_eq!(classic_exposure(log.state()), None);
 }

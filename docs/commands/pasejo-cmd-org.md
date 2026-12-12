@@ -76,7 +76,7 @@ A server that holds organizations to plans refuses what a plan does not allow. p
 
 With `--offline-reads true`, devices may keep an offline copy of secret values. A read from that copy reaches the audit log only when the device reports it after reconnecting, so a lost or compromised device leaves no trace of what it read, and removing a member leaves the copies on their devices. pasejo warns when the setting turns on, the console shows a warning while it is on, and `pasejo audit log` names every period in which offline reads were allowed. The CLI keeps no offline copy itself.
 
-With `--pq-wrappings true`, store keys reach only post-quantum recipients: devices and a recovery recipient whose key a quantum computer could break receive no store keys, the organization accepts no new classic device or recovery recipient, and servers refuse classic wrappings. pasejo names how many active devices are classic when the setting turns on; they change their keys with `pasejo server keys`. The setting cannot turn on while the recovery recipient is classic. A server operator can impose it on every organization with `require_pq_wrappings = true` under `[orgs]`. Existing classic wrappings stay on the server until `pasejo store purge` removes them.
+With `--pq-wrappings true`, store keys reach only post-quantum recipients: devices and a recovery recipient whose key a quantum computer could break receive no store keys, the organization accepts no new classic device or recovery recipient, and servers refuse classic wrappings. pasejo names how many active devices are classic when the setting turns on; they change their keys with `pasejo server keys`. The setting cannot turn on while the recovery recipient is classic. A server operator can impose it on every organization with `require_pq_wrappings = true` under `[orgs]`. Existing classic wrappings stay on the server until `pasejo store purge` removes them. Until the setting is on, every change an admin records ends with a warning, at most once per command: how many classic devices and recovery recipients still receive store keys and how to move them, or, when none does, that the organization still admits them.
 
 ## Policies
 
@@ -134,7 +134,7 @@ Events go out within seconds of being recorded, or within about a minute on a de
 
 ## Recovery
 
-`org recovery set RECIPIENT` sets the age recipient whose identity the organization keeps offline. After the next `org actions --run`, every store's keys are also wrapped for it.
+`org recovery set RECIPIENT` sets the age recipient whose identity the organization keeps offline. A classic recipient needs `--allow-classic`, because whoever breaks its key with a quantum computer could decrypt every store of the organization. After the next `org actions --run`, every store's keys are also wrapped for it.
 
 `org recover --identity FILE --output DIR` is for admins. It downloads every store and decrypts it with the recovery identity. It writes one file store per remote store to `DIR/<store>.age`, encrypted to the recovery recipient, so the data stays usable without the server: register a file with `pasejo store add` and the recovery identity with `pasejo identity add`.
 

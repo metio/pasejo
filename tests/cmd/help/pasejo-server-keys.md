@@ -9,6 +9,7 @@ Arguments:
 
 Options:
       --recipient <RECIPIENT>  The new age recipient. Defaults to the recipient of the first global identity
+      --allow-classic          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
   -v, --verbose...             Increase logging verbosity
   -q, --quiet...               Decrease logging verbosity
   -h, --help                   Print help
@@ -26,6 +27,7 @@ Arguments:
 
 Options:
       --recipient <RECIPIENT>  The new age recipient. Defaults to the recipient of the first global identity
+      --allow-classic          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
   -v, --verbose...             Increase logging verbosity
   -q, --quiet...               Decrease logging verbosity
   -h, --help                   Print help
@@ -43,6 +45,7 @@ Arguments:
 
 Options:
       --recipient <RECIPIENT>  The new age recipient. Defaults to the recipient of the first global identity
+      --allow-classic          Accept a classic recipient (age X25519, SSH, age1yubikey1, age1tag1), although whoever breaks its key with a quantum computer could decrypt every store key the device receives
   -v, --verbose...             Increase logging verbosity
   -q, --quiet...               Decrease logging verbosity
   -h, --help                   Print help

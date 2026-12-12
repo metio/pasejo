@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml は既に存在します。置き換えるには --force を指定してください。
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 受信者 'age1ql3z7hjy54pw3hyw…aqmcac8p' は従来型です。量子コンピュータでその鍵を破った者は、このデバイスが受け取るすべてのストアの鍵を復号できる可能性があります。ポスト量子のアイデンティティまたは受信者 (age1pq1..., age1tagpq1...) を使うか、'--allow-classic' で従来型のデバイスを受け入れてください。
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 復旧用の受信者 'age1ql3z7hjy54pw3hyw…aqmcac8p' は従来型です。量子コンピュータでその鍵を破った者は、組織のすべてのストアを復号できる可能性があります。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使うか、'--allow-classic' で従来型の復旧用受信者を受け入れてください。
+
 ```
