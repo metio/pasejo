@@ -12,15 +12,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
+use crate::access::{Authorized, Credentials, Refusal};
 use crate::bridge::{Bridge, Failure, Part};
 
 #[derive(Clone)]
 pub struct AppState {
     pub bridge: Arc<Mutex<Bridge>>,
-    /// `(token hash, tenant)` pairs.
-    pub credentials: Arc<Vec<([u8; 32], String)>>,
+    pub credentials: Arc<Credentials>,
 }
 
 /// The bridge's routes.
@@ -46,29 +45,41 @@ fn reply(status: StatusCode, body: &serde_json::Value) -> Response {
     response
 }
 
+/// The `code` of the refusal of a store missing from a credential's allow
+/// list. external-secrets-operator retries it and keeps its Secrets.
+pub const STORE_NOT_ALLOWED: &str = "store_not_allowed";
+
 fn error(status: StatusCode, message: &str) -> Response {
     reply(status, &json!({ "error": message }))
 }
 
-/// The tenant whose credential the request presents.
-fn tenant(state: &AppState, headers: &HeaderMap) -> Option<String> {
+/// Admits a request to read `store`: the bearer token names a credential
+/// whose allow list names the store. Every route that reads calls it before
+/// anything else happens, so a refused request never reaches the server.
+fn authorize(state: &AppState, headers: &HeaderMap, store: &str) -> Result<Authorized, Refusal> {
     let token = headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")?;
-    let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    let mut found = None;
-    for (candidate, tenant) in state.credentials.iter() {
-        let difference = candidate
-            .iter()
-            .zip(hash)
-            .fold(0, |difference, (left, right)| difference | (left ^ right));
-        if difference == 0 {
-            found = Some(tenant.clone());
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    state.credentials.authorize(token, store)
+}
+
+fn refused(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::Unauthenticated => {
+            error(StatusCode::UNAUTHORIZED, "unknown or missing credential")
+        }
+        Refusal::StoreNotAllowed { tenant, store } => {
+            tracing::warn!(%tenant, %store, "store not in the credential's allow list");
+            reply(
+                StatusCode::FORBIDDEN,
+                &json!({
+                    "error": format!("this credential may not read store '{store}'"),
+                    "code": STORE_NOT_ALLOWED,
+                }),
+            )
         }
     }
-    found
 }
 
 fn part(query: &HashMap<String, String>) -> Result<Part, &'static str> {
@@ -95,8 +106,9 @@ async fn secret(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(tenant) = tenant(&state, &headers) else {
-        return error(StatusCode::UNAUTHORIZED, "unknown or missing credential");
+    let authorized = match authorize(&state, &headers, &store) {
+        Ok(authorized) => authorized,
+        Err(refusal) => return refused(refusal),
     };
     let part = match part(&query) {
         Ok(part) => part,
@@ -107,7 +119,7 @@ async fn secret(
         let mut bridge = bridge
             .lock()
             .map_err(|_| Failure::Unavailable("the bridge failed earlier".to_owned()))?;
-        bridge.read(&store, &name, &part, &tenant)
+        bridge.read(&authorized, &name, &part)
     })
     .await;
     match outcome {

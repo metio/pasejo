@@ -3,9 +3,10 @@
 
 //! The Kubernetes bridge against a real server: enrollment through a
 //! workload token, approval, reads by store label or identifier with lines
-//! and fields, the status codes external-secrets-operator acts on, and the
-//! tenant label in the audit trail. Client calls run in `block_in_place`
-//! so the server keeps serving on the other runtime workers.
+//! and fields, the status codes external-secrets-operator acts on, each
+//! credential's store allow list, and the tenant label in the audit trail.
+//! Client calls run in `block_in_place` so the server keeps serving on the
+//! other runtime workers.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::too_many_lines)]
 // Classic keys stay supported next to post-quantum ones.
@@ -17,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::Harness;
+use pasejo_bridge::access::Authorized;
 use pasejo_bridge::bridge::{Bridge, Failure, Part};
 use pasejo_bridge::config::Settings;
 use pasejo_bridge::device::Device as BridgeDevice;
@@ -36,6 +38,10 @@ use pasejo_server::audit;
 use reqwest::StatusCode;
 use serde_json::Value;
 use tempfile::TempDir;
+
+fn authorized(settings: &Settings, token: &str, store: &str) -> Authorized {
+    settings.credentials.authorize(Some(token), store).unwrap()
+}
 
 fn sync<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
@@ -92,13 +98,17 @@ async fn admin(harness: &Harness) -> Admin {
     Admin { client, identity }
 }
 
-/// Alice's organization with a store labelled `prod` holding three secrets,
-/// and a bridge configured for it but not approved yet.
+/// Alice's organization with a store labelled `prod` holding two secrets
+/// and one labelled `billing` holding one, and a bridge configured for it
+/// but not approved yet. Tenant `team-a` may read `prod`, by label or
+/// identifier; tenant `team-b` may read `prod`, `billing` and `staging`,
+/// which does not exist.
 struct World {
     harness: Harness,
     alice: Admin,
     log: OrgLog,
     store: Id,
+    billing: Id,
     dir: TempDir,
     device_id: Id,
     settings_text: String,
@@ -124,6 +134,12 @@ async fn world_with(device: BridgeDevice) -> World {
     );
     changes.secrets.insert("api/key".into(), Some("k3y".into()));
     sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+    let (billing_ring, billing) = sync(|| alice.client.create_store(&mut log, "billing")).unwrap();
+    let mut changes = Changes::default();
+    changes
+        .secrets
+        .insert("invoices".into(), Some("b1ll".into()));
+    sync(|| alice.client.commit(&log, &billing_ring, &billing, &changes)).unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let device_id = device.id;
@@ -136,11 +152,12 @@ async fn world_with(device: BridgeDevice) -> World {
     let (team_a, hash_a) = pasejo_bridge::credential();
     let (team_b, hash_b) = pasejo_bridge::credential();
     let settings_text = format!(
-        "server = \"{}\"\norg = \"{org}\"\ngenesis = \"{}\"\ndevice_file = \"{}\"\nworkload_token_file = \"{}\"\nlabel = \"cluster-1\"\ntimeout_seconds = 5\n[[credentials]]\ntenant = \"team-a\"\ntoken_sha256 = \"{hash_a}\"\n[[credentials]]\ntenant = \"team-b\"\ntoken_sha256 = \"{hash_b}\"\n",
+        "server = \"{}\"\norg = \"{org}\"\ngenesis = \"{}\"\ndevice_file = \"{}\"\nworkload_token_file = \"{}\"\nlabel = \"cluster-1\"\ntimeout_seconds = 5\n[[credentials]]\ntenant = \"team-a\"\ntoken_sha256 = \"{hash_a}\"\nstores = [\"prod\", \"{}\"]\n[[credentials]]\ntenant = \"team-b\"\ntoken_sha256 = \"{hash_b}\"\nstores = [\"prod\", \"billing\", \"staging\"]\n",
         harness.url,
         b64(&log.genesis_hash().0),
         dir.path().join("device.json").display(),
         dir.path().join("token").display(),
+        snapshot.store,
     );
     let settings = Settings::parse(&settings_text).unwrap();
     let bridge = Bridge::new(
@@ -159,6 +176,7 @@ async fn world_with(device: BridgeDevice) -> World {
         alice,
         log,
         store: snapshot.store,
+        billing: billing.store,
         dir,
         device_id,
         settings_text,
@@ -194,7 +212,7 @@ impl World {
     }
 
     /// Alice makes the bridge's machine user a member, approves its
-    /// device, grants it `prod` and wraps the keys for it.
+    /// device, grants it `prod` and `billing` and wraps the keys for them.
     fn approve(&mut self) {
         let org = self.log.state().org;
         let enrollment = self
@@ -229,6 +247,7 @@ impl World {
             )
             .unwrap();
         self.grant(StoreRoleChange::Reader);
+        self.grant_store(self.billing, StoreRoleChange::Reader);
     }
 
     fn machine(&self) -> Id {
@@ -244,16 +263,14 @@ impl World {
     }
 
     fn grant(&mut self, role: StoreRoleChange) {
+        self.grant_store(self.store, role);
+    }
+
+    fn grant_store(&mut self, store: Id, role: StoreRoleChange) {
         let machine = self.machine();
         self.alice
             .client
-            .grant(
-                &mut self.log,
-                self.store,
-                Principal::User(machine),
-                role,
-                None,
-            )
+            .grant(&mut self.log, store, Principal::User(machine), role, None)
             .unwrap();
         self.alice
             .client
@@ -356,8 +373,9 @@ async fn the_bridge_enrolls_waits_for_approval_and_then_serves_values() {
         .get("/v1/secrets/prod/missing", Some(&world.team_a))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    // A store a credential lists but no store is called stays unavailable.
     let (status, body) = world
-        .get("/v1/secrets/staging/db", Some(&world.team_a))
+        .get("/v1/secrets/staging/db", Some(&world.team_b))
         .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(body["error"].as_str().unwrap().contains("'staging'"));
@@ -405,11 +423,12 @@ async fn an_unreachable_server_or_unreadable_token_is_unavailable() {
         .settings_text
         .replace(&world.harness.url, "http://127.0.0.1:9");
     let settings = Settings::parse(&unreachable).unwrap();
+    let read_prod = authorized(&settings, &world.team_a, "prod");
     let mut bridge = Bridge::new(
         &settings,
         BridgeDevice::load(&settings.config.device_file).unwrap(),
     );
-    let failure = sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap_err();
+    let failure = sync(|| bridge.read(&read_prod, "db", &Part::All)).unwrap_err();
     assert!(matches!(failure, Failure::Unavailable(_)), "{failure:?}");
 
     std::fs::remove_file(world.dir.path().join("token")).unwrap();
@@ -419,7 +438,7 @@ async fn an_unreachable_server_or_unreadable_token_is_unavailable() {
         BridgeDevice::load(&settings.config.device_file).unwrap(),
     );
     let Failure::Unavailable(message) =
-        sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap_err()
+        sync(|| bridge.read(&read_prod, "db", &Part::All)).unwrap_err()
     else {
         panic!("expected unavailable");
     };
@@ -432,6 +451,11 @@ async fn the_bridge_signs_in_with_a_token_command() {
     let mut world = world().await;
     let token = world.dir.path().join("token");
     let settings_text = world.settings_text.clone();
+    let read_prod = authorized(
+        &Settings::parse(&settings_text).unwrap(),
+        &world.team_a,
+        "prod",
+    );
     let with_command = |command: &str| {
         let text = settings_text.replace(
             &format!("workload_token_file = \"{}\"", token.display()),
@@ -447,18 +471,18 @@ async fn the_bridge_signs_in_with_a_token_command() {
 
     let mut bridge = with_command(&format!("[\"cat\", \"{}\"]", token.display()));
     let Failure::Unavailable(message) =
-        sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap_err()
+        sync(|| bridge.read(&read_prod, "db", &Part::All)).unwrap_err()
     else {
         panic!("expected unavailable");
     };
     assert!(message.contains("waits for approval"), "{message}");
     sync(|| world.approve());
-    let value = sync(|| bridge.read("prod", "db", &Part::All, "team-a")).unwrap();
+    let value = sync(|| bridge.read(&read_prod, "db", &Part::All)).unwrap();
     assert!(!value.is_empty());
 
     let mut failing = with_command("[\"sh\", \"-c\", \"exit 3\"]");
     let Failure::Unavailable(message) =
-        sync(|| failing.read("prod", "db", &Part::All, "team-a")).unwrap_err()
+        sync(|| failing.read(&read_prod, "db", &Part::All)).unwrap_err()
     else {
         panic!("expected unavailable");
     };
@@ -540,4 +564,68 @@ async fn bridge_devices_sign_with_their_composite_key() {
     let record = log.state().active_device(world.device_id).unwrap();
     assert_eq!(record.signing_key, device.signer().public_key());
     assert_eq!(record.signing_key.algorithm(), "mldsa87-p384");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_credential_reads_only_the_stores_it_lists() {
+    let mut world = world().await;
+    let refused = |status: StatusCode, body: &Value, store: &str| {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{store}: {body}");
+        assert_eq!(body["code"], "store_not_allowed", "{store}: {body}");
+        assert_eq!(
+            body["error"],
+            format!("this credential may not read store '{store}'"),
+            "{body}"
+        );
+    };
+
+    // The allow list is checked before the device is even approved.
+    let (status, body) = world
+        .get("/v1/secrets/billing/invoices", Some(&world.team_a))
+        .await;
+    refused(status, &body, "billing");
+
+    let _ = world.get("/v1/secrets/prod/db", Some(&world.team_a)).await;
+    sync(|| world.approve());
+
+    // A listed store still works, by label and by the identifier it lists.
+    assert_eq!(world.value("/v1/secrets/prod/api/key").await, "k3y");
+    assert_eq!(
+        world
+            .value(&format!("/v1/secrets/{}/api/key", world.store))
+            .await,
+        "k3y"
+    );
+    let (status, body) = world
+        .get("/v1/secrets/billing/invoices", Some(&world.team_b))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["value"], "b1ll");
+
+    // Tenant A cannot read tenant B's store, by label or by identifier,
+    // although the bridge holds its keys; a store nobody holds is refused
+    // the same way, and so is a listed store's identifier a credential
+    // lists only by label.
+    let reads = world.tenant_reads().await.len();
+    let billing = world.billing.to_string();
+    let prod = world.store.to_string();
+    for (token, store) in [
+        (&world.team_a, "billing"),
+        (&world.team_a, billing.as_str()),
+        (&world.team_a, "nowhere"),
+        (&world.team_a, "staging"),
+        (&world.team_b, "nowhere"),
+        (&world.team_b, prod.as_str()),
+    ] {
+        let (status, body) = world
+            .get(&format!("/v1/secrets/{store}/invoices"), Some(token))
+            .await;
+        refused(status, &body, store);
+    }
+    // A refused request never reaches the server.
+    assert_eq!(world.tenant_reads().await.len(), reads);
+
+    // Credentials still come first.
+    let (status, _) = world.get("/v1/secrets/billing/invoices", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

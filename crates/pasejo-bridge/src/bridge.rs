@@ -21,6 +21,7 @@ use pasejo_protocol::store::{ObjectPlain, Pin};
 use pasejo_protocol::{Hash, Id};
 use zeroize::Zeroizing;
 
+use crate::access::Authorized;
 use crate::config::{Settings, TokenSource};
 use crate::device::Device;
 
@@ -245,20 +246,23 @@ impl Bridge {
         }
     }
 
-    /// Reads `part` of secret `name` in `store` on behalf of `tenant`.
+    /// Reads `part` of secret `name` in the store `authorized` names, on
+    /// behalf of its tenant. Only [`crate::access::Credentials::authorize`]
+    /// grants an [`Authorized`], so every read passed a credential's allow
+    /// list.
     ///
     /// # Errors
     ///
     /// See [`Failure`].
     pub fn read(
         &mut self,
-        store: &str,
+        authorized: &Authorized,
         name: &str,
         part: &Part,
-        tenant: &str,
     ) -> Outcome<Zeroizing<String>> {
+        let tenant = authorized.tenant();
         let log = self.ready()?.clone();
-        let (ring, snapshot) = self.resolve(&log, store)?;
+        let (ring, snapshot) = self.resolve(&log, authorized.store())?;
         if !snapshot.plain.secrets.contains_key(name) {
             return Err(Failure::NotFound);
         }

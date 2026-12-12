@@ -4,10 +4,11 @@
 //! The Kubernetes bridge: a machine device of one organization that serves
 //! single secret values to external-secrets-operator's webhook provider.
 //! Callers authenticate with bearer tokens, each mapped to a tenant label
-//! the server records with every read.
+//! the server records with every read and to the stores the tenant may read.
 
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod bridge;
 pub mod config;
 pub mod device;
