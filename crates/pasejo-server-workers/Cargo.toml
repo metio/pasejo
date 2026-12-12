@@ -44,4 +44,4 @@ pasejo-server-core = { path = "../pasejo-server-core", features = ["testing"] }
 # Key generation for rsa 0.10, which takes a rand_core 0.10 generator.
 rand = { version = "0.10.1" }
 # The same libsqlite3-sys as sqlx, which links SQLite once per build.
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
