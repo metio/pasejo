@@ -33,7 +33,7 @@ concurrency:
 jobs:
   breto:
     name: Breto
-    uses: metio/ci/.github/workflows/warm-cache.yml@4c9199e7b8e721e5d3e519c48debc382e5c75cce # 2026.12.1220427
+    uses: metio/ci/.github/workflows/warm-cache.yml@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
     with:
       # The server, model, dependencies and git jobs, and web-extension-e2e.
       combinations: |
@@ -137,7 +137,7 @@ jobs:
           name: server
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true'
-        uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Build the server's tests
@@ -178,7 +178,7 @@ jobs:
         with:
           name: model
           lookup-only: true
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Install Quint
@@ -209,7 +209,7 @@ jobs:
           lockfiles: crates/pasejo-git/Cargo.lock
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true'
-        uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+        uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Lint and build the tests as the git job does

@@ -172,7 +172,7 @@ jobs:
           name: server
       # Node from the @lint group runs the console's tests and its end-to-end
       # test in tests/console.rs, which fails without Node because CI is set.
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Test the console
@@ -230,7 +230,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
           name: model
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Install Quint
@@ -278,7 +278,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Check the workspace
@@ -308,7 +308,7 @@ jobs:
           name: git
           target-dir: crates/pasejo-git/target
           lockfiles: crates/pasejo-git/Cargo.lock
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           registries: github:metio/toolchains
       - name: Install rustfmt and clippy
@@ -502,7 +502,7 @@ jobs:
           path: web-extension
           persist-credentials: false
       # The extension's .breto.edn names the node version its suite runs on.
-      - uses: metio/ci/breto@ea51f93c544bfae83c8aaa180ea6c5ff2e8da2b3 # 2026.11.29225659
+      - uses: metio/ci/breto@f4ff5769f3d4c96be8169e0baa2679d428f9aa3f # 2026.12.12130023
         with:
           project: web-extension
           registries: github:metio/toolchains
