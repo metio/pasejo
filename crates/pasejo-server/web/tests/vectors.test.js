@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
 import { parseEnvelope, parsePublicKey, Context, envelopeJson, seal, sign, verify } from "../js/envelope.js";
-import { OrgLog, defaultSettings, entitled, entryJson, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
+import { OrgLog, defaultSettings, entitled, entryJson, foundingSettings, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
@@ -257,11 +257,18 @@ test("session claims: the sealed claim matches the Rust one", async () => {
   await assertSameEnvelope(ours, envelope, Context.Token, browser.signingPublic);
 });
 
+test("founding settings: the console founds with the settings of `org create`", () => {
+  assert.deepEqual(settingsJson(defaultSettings()), vectors.founding_settings);
+  assert.equal(foundingSettings({ kind: "age", recipient: "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq" }).pq_wrappings, true);
+});
+
 test("browser genesis: the console's genesis matches the Rust one and founds the log", async () => {
   const { seed, device, org, name, time, envelope } = vectors.browser_genesis;
   const browser = await vectorDevice(device.id, seed, { label: device.label, hpkePublic: unb64(device.recipient) });
   assert.deepEqual(parsePublicKey(device.signing_key), browser.signingPublic);
-  const entry = genesisEntry(org, name, deviceRecord(browser, device.user), defaultSettings(), time);
+  const record = deviceRecord(browser, device.user);
+  assert.equal(foundingSettings(record).pq_wrappings, false);
+  const entry = genesisEntry(org, name, record, foundingSettings(record), time);
   const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, signerOf(browser));
   await assertSameEnvelope(envelopeJson(sealed), envelope, Context.LogEntry, browser.signingPublic);
   const log = await OrgLog.genesis(sealed);

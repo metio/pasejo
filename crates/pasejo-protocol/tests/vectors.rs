@@ -68,6 +68,10 @@ fn the_committed_vectors_verify() {
     let vectors: Value = serde_json::from_str(&std::fs::read_to_string(PATH).unwrap()).unwrap();
     verify_scenarios(&vectors["scenarios"]);
     verify_policy_vectors(&vectors["policy"]);
+    assert_eq!(
+        serde_json::from_value::<Settings>(vectors["founding_settings"].clone()).unwrap(),
+        Settings::founding()
+    );
     verify_geneses(&vectors["geneses"]);
     verify_browser_genesis(&vectors["browser_genesis"]);
     verify_store(&vectors["store"]);
@@ -2058,8 +2062,9 @@ fn geneses() -> Value {
     )
 }
 
-/// A genesis founded by a browser device, as the console builds it: an HPKE
-/// device declaring browser protection, under the default settings.
+/// A genesis founded by a browser device, as the console builds it: a classic
+/// HPKE device declaring browser protection, which the console founds without
+/// post-quantum wrappings, under the default settings.
 fn browser_genesis() -> Value {
     let mut browser = Dev::new(21, user(1), DeviceKind::Hpke);
     browser.record.label = "Firefox".into();
@@ -2848,6 +2853,7 @@ fn generate() -> Value {
             post_quantum_scenario(),
         ],
         "policy": policy_vectors(),
+        "founding_settings": Settings::founding(),
         "geneses": geneses(),
         "browser_genesis": browser_genesis(),
         "store": store(),

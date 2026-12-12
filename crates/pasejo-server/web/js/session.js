@@ -10,7 +10,7 @@ import { ApiError } from "./api.js";
 import { b64, randomId, sha256 } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, seal } from "./envelope.js";
 import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
-import { OrgLog, ProtocolError, Rejection, defaultSettings, entryJson, genesisEntry, nextEntry, parseEntry } from "./log.js";
+import { OrgLog, ProtocolError, Rejection, entryJson, foundingSettings, genesisEntry, nextEntry, parseEntry } from "./log.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
 import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
@@ -57,7 +57,8 @@ export async function serverKey(api, store) {
  * refuse.
  */
 export async function createOrg(api, device, name, org = randomId()) {
-  const entry = genesisEntry(org, name, deviceRecord(device, api.session.user), defaultSettings(), api.now());
+  const record = deviceRecord(device, api.session.user);
+  const entry = genesisEntry(org, name, record, foundingSettings(record), api.now());
   const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
   const log = await OrgLog.genesis(envelope);
   const summary = await api.post("/v1/orgs", { genesis: envelopeJson(envelope) });
