@@ -2116,6 +2116,29 @@ fl_string!(
     error_remote_classic_recipient,
     "error-remote-classic-recipient"
 );
+fl_string!(
+    error_classic_device_recipient_needs_allow_classic,
+    "error-classic-device-recipient-needs-allow-classic",
+    recipient
+);
+fl_string!(
+    error_classic_recovery_recipient_needs_allow_classic,
+    "error-classic-recovery-recipient-needs-allow-classic",
+    recipient
+);
+fl_log!(
+    warn,
+    remote_org_classic_keys,
+    "remote-org-classic-keys",
+    org,
+    count
+);
+fl_log!(
+    warn,
+    remote_org_admits_classic_keys,
+    "remote-org-admits-classic-keys",
+    org
+);
 
 // Paper devices
 fl_log!(

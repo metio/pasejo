@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml exists. Pass --force to replace it.
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: The recipient 'age1ql3z7hjy54pw3hyw…aqmcac8p' is classic: whoever breaks its key with a quantum computer could decrypt every store key this device receives. Use a post-quantum identity or recipient (age1pq1..., age1tagpq1...) or accept a classic device with '--allow-classic'.
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: The recovery recipient 'age1ql3z7hjy54pw3hyw…aqmcac8p' is classic: whoever breaks its key with a quantum computer could decrypt every store of the organization. Use a post-quantum recipient (age1pq1..., age1tagpq1...) or accept a classic recovery recipient with '--allow-classic'.
+
 ```

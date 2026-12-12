@@ -18,6 +18,7 @@ use pasejo_protocol::device::org_fingerprint;
 use crate::cli::i18n;
 use crate::models::cli::{ServerCommands, ServerKeysArgs, ServerLoginArgs, ServerLogoutArgs};
 use crate::models::configuration::{CheckpointPin, Configuration, ServerRegistration};
+use crate::recipients::protection;
 use crate::remote::connect::{
     self, Remote, normalize_url, parse_hash, split_workload_token_command,
 };
@@ -43,6 +44,11 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
         None => derive_recipient(configuration)?,
     };
     crate::remote::funnel::validate_recipient(&recipient)?;
+    protection::require_post_quantum(
+        &recipient,
+        args.allow_classic,
+        i18n::error_classic_device_recipient_needs_allow_classic,
+    )?;
     let server = connect::server(configuration, args.url.as_deref())?;
     let url = server.url.clone();
     for org in &server.orgs {
@@ -184,6 +190,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
         };
         crate::remote::funnel::validate_recipient(&recipient)?;
         let attestation = attestation(args, &recipient)?;
+        protection::require_post_quantum(
+            &recipient,
+            args.allow_classic,
+            i18n::error_classic_device_recipient_needs_allow_classic,
+        )?;
         let device = Id::random();
         DeviceFiles::new(device)?.create_signing_key()?;
         configuration.servers.push(ServerRegistration {

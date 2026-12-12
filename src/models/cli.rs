@@ -171,6 +171,12 @@ pub struct ServerKeysArgs {
     /// identity
     #[arg(long)]
     pub recipient: Option<String>,
+
+    /// Accept a classic recipient (age X25519, SSH, age1yubikey1,
+    /// age1tag1), although whoever breaks its key with a quantum computer
+    /// could decrypt every store key the device receives
+    #[arg(long)]
+    pub allow_classic: bool,
 }
 
 #[derive(Args)]
@@ -184,9 +190,16 @@ pub struct ServerLoginArgs {
     pub label: Option<String>,
 
     /// The age recipient the server encrypts store keys to. Defaults to
-    /// the recipient of the first global X25519 identity
+    /// the recipient of the first global post-quantum, X25519 or SSH
+    /// identity
     #[arg(long)]
     pub recipient: Option<String>,
+
+    /// Accept a classic recipient (age X25519, SSH, age1yubikey1,
+    /// age1tag1), although whoever breaks its key with a quantum computer
+    /// could decrypt every store key the device receives
+    #[arg(long)]
+    pub allow_classic: bool,
 
     /// Sign in as a machine with the workload token in this file, read
     /// again whenever the session expires
@@ -214,7 +227,7 @@ pub struct ServerLoginArgs {
 
     /// Sign in with this device's key while the server's emergency window
     /// is open, without the identity provider
-    #[arg(long, conflicts_with_all = ["label", "recipient", "workload_token", "workload_token_command", "attestation"])]
+    #[arg(long, conflicts_with_all = ["label", "recipient", "allow_classic", "workload_token", "workload_token_command", "attestation"])]
     pub emergency: bool,
 }
 
@@ -652,6 +665,12 @@ pub enum OrgRecoveryCommands {
 pub struct OrgRecoverySetArgs {
     /// The age recipient
     pub recipient: String,
+
+    /// Accept a classic recipient (age X25519, SSH, age1yubikey1,
+    /// age1tag1), although whoever breaks its key with a quantum computer
+    /// could decrypt every store of the organization
+    #[arg(long)]
+    pub allow_classic: bool,
 
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,

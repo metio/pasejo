@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml 已存在。传入 --force 以替换它。
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 接收者 'age1ql3z7hjy54pw3hyw…aqmcac8p' 是传统接收者：任何用量子计算机破解其密钥的人都可能解密此设备收到的每个存储密钥。请使用后量子身份或接收者（age1pq1...、age1tagpq1...），或使用 '--allow-classic' 接受传统设备。
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 恢复接收者 'age1ql3z7hjy54pw3hyw…aqmcac8p' 是传统接收者：任何用量子计算机破解其密钥的人都可能解密该组织的每个存储。请使用后量子接收者（age1pq1...、age1tagpq1...），或使用 '--allow-classic' 接受传统恢复接收者。
+
 ```

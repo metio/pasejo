@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml이(가) 이미 있습니다. 바꾸려면 --force를 지정하세요.
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 수신자 'age1ql3z7hjy54pw3hyw…aqmcac8p'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 이 장치가 받는 모든 저장소 키를 복호화할 수 있습니다. 양자 내성 신원 또는 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 장치를 허용하세요.
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: 복구 수신자 'age1ql3z7hjy54pw3hyw…aqmcac8p'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 조직의 모든 저장소를 복호화할 수 있습니다. 양자 내성 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 복구 수신자를 허용하세요.
+
 ```

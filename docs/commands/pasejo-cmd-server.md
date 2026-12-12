@@ -22,7 +22,7 @@ Options:
 
 ```
 
-`server login URL` creates the device on first use: a random device identifier, an Ed25519 signing key kept mode `0600` in the data directory, and the age recipient the server encrypts store keys to. The recipient is `--recipient`, or else the recipient of the first global identity pasejo can derive one from (an X25519 identity, or an SSH key with a `.pub` file beside it); X25519, SSH and plugin recipients are accepted. `--label` names the device for approvers and defaults to the host name.
+`server login URL` creates the device on first use: a random device identifier, a composite ML-DSA-87 and ECDSA P-384 signing key kept mode `0600` in the data directory, and the age recipient the server encrypts store keys to. The recipient is `--recipient`, or else the recipient of the first global identity pasejo can derive one from (a post-quantum or X25519 identity, or an SSH key with a `.pub` file beside it). A post-quantum recipient (`age1pq1...`, `age1tagpq1...`) is taken as it is. A classic one (X25519, SSH, `age1yubikey1...` and other plugin recipients) needs `--allow-classic`, because whoever breaks its key with a quantum computer could decrypt every store key the device receives, and organizations that require post-quantum wrappings refuse such a device. `--label` names the device for approvers and defaults to the host name.
 
 `--attestation FILE` attests an age-plugin-yubikey recipient for organizations that set `attestation_required=hardware`. The file holds two PEM certificates: the attestation certificate of the slot that holds the identity, then the YubiKey's own attestation certificate from slot `f9`. With [ykman](https://developers.yubico.com/yubikey-manager/), for the identity in retired slot 1 (`82`, the slot `age-plugin-yubikey --list` calls `Slot: 1`; `ykman piv info` lists the slots with the names age-plugin-yubikey gave them):
 
@@ -30,7 +30,7 @@ Options:
 ykman piv keys attest 82 slot.pem
 ykman piv certificates export f9 f9.pem
 cat slot.pem f9.pem > attestation.pem
-pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation attestation.pem
+pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation attestation.pem --allow-classic
 ```
 
 pasejo checks the chain against Yubico's PIV anchors and refuses a file that attests another key than the recipient. The attestation is kept with the server registration and goes with every later `org create` and `org join`; passing `--attestation` to `server login` for a registered server replaces it. Enrollments made before keep the attestation they carried.
@@ -38,7 +38,7 @@ pasejo checks the chain against Yubico's PIV anchors and refuses a file that att
 `--attestation-from-yubikey` records the same chain directly: pasejo finds the connected YubiKey slot holding the recipient's key, asks the YubiKey to attest it, reads the `f9` certificate and checks the chain as it checks a file. It needs neither ykman nor a PIN, but it needs `pcscd` running and a pasejo built with the `yubikey` feature (`cargo install pasejo --features yubikey`; on Linux the build links libpcsclite, found through pkg-config). The release archives are built without it and refuse the flag with a message naming the ykman route.
 
 ```shell
-pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation-from-yubikey
+pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation-from-yubikey --allow-classic
 ```
 
 Without `--workload-token` or `--workload-token-command`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the device's fingerprint, which an approver compares before admitting the device to an organization. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
@@ -57,7 +57,7 @@ The first sign-in pins the server's checkpoint key. A later sign-in that sees a 
 
 `server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it.
 
-`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A recorded hardware attestation is dropped with the old recipient.
+`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A classic recipient needs `--allow-classic`, as at `server login`. A recorded hardware attestation is dropped with the old recipient.
 
 ## Files
 

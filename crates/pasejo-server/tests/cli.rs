@@ -221,7 +221,14 @@ impl Installation {
     /// following the link the CLI prints and approving the device there.
     async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) {
         let mut child = self
-            .command(&["server", "login", &self.url, "--label", label])
+            .command(&[
+                "server",
+                "login",
+                &self.url,
+                "--label",
+                label,
+                "--allow-classic",
+            ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -419,7 +426,7 @@ async fn a_denied_sign_in_fails_without_a_session() {
     let harness = Harness::start().await;
     let alice = Installation::new(&harness);
     let mut child = alice
-        .command(&["server", "login", &harness.url])
+        .command(&["server", "login", &harness.url, "--allow-classic"])
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -1160,7 +1167,7 @@ async fn a_device_moves_to_post_quantum_keys_and_the_purge_retires_classic_wrapp
         "{pq}"
     );
     let classic = age::x25519::Identity::generate().to_public().to_string();
-    let refused = alice.fails(&["server", "keys", "--recipient", &classic]);
+    let refused = alice.fails(&["server", "keys", "--recipient", &classic, "--allow-classic"]);
     assert!(
         refused.contains("requires post-quantum wrappings"),
         "{refused}"
@@ -1247,7 +1254,24 @@ async fn the_recovery_identity_decrypts_every_store() {
     assert!(none.contains("no recovery recipient"), "{none}");
     let invalid = alice.fails(&["org", "recovery", "set", "not-a-recipient"]);
     assert!(invalid.contains("not-a-recipient"), "{invalid}");
-    alice.ok(&["org", "recovery", "set", &recovery.to_public().to_string()]);
+    let classic = alice.fails(&["org", "recovery", "set", &recovery.to_public().to_string()]);
+    assert!(
+        classic.contains("is classic") && classic.contains("--allow-classic"),
+        "{classic}"
+    );
+    let recorded = alice
+        .ok(&[
+            "org",
+            "recovery",
+            "set",
+            &recovery.to_public().to_string(),
+            "--allow-classic",
+        ])
+        .all();
+    assert!(
+        recorded.contains("still gives store keys to 2 classic keys"),
+        "{recorded}"
+    );
     alice.ok(&["org", "actions", "--run"]);
     let recovered = alice
         .ok(&[
@@ -1403,6 +1427,7 @@ async fn a_machine_signs_in_with_a_workload_token() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token",
         token.to_str().unwrap(),
         "--label",
@@ -1434,6 +1459,7 @@ async fn a_machine_signs_in_with_a_workload_token() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token",
         bad.to_str().unwrap(),
     ]);
@@ -1447,6 +1473,7 @@ async fn a_machine_signs_in_with_a_workload_token() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token",
         "/nonexistent/token",
     ]);
@@ -1478,6 +1505,7 @@ async fn a_machine_signs_in_with_a_workload_token_command() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token-command",
         &command,
         "--label",
@@ -1526,6 +1554,7 @@ async fn a_machine_signs_in_with_a_workload_token_command() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token-command",
         "sh -c 'echo partial; exit 7'",
     ]);
@@ -1537,6 +1566,7 @@ async fn a_machine_signs_in_with_a_workload_token_command() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token-command",
         "true",
     ]);
@@ -1987,6 +2017,7 @@ async fn machines_are_named_with_their_rule_name() {
         "server",
         "login",
         &harness.url,
+        "--allow-classic",
         "--workload-token",
         token.to_str().unwrap(),
         "--label",
@@ -2928,4 +2959,15 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
     assert_eq!(moved.stores, archived.stores);
     assert_eq!(moved.stores[0].id.to_string(), alice.store_id("team"));
     assert!(!moved.stores[0].objects.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_classic_device_registers_only_when_it_accepts_classic_keys() {
+    let harness = Harness::start().await;
+    let alice = Installation::new(&harness);
+    let refused = alice.fails(&["server", "login", &harness.url, "--label", "laptop"]);
+    assert!(
+        refused.contains("is classic") && refused.contains("--allow-classic"),
+        "{refused}"
+    );
 }

@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml existiert. Übergeben Sie --force, um die Datei zu ersetzen.
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: Der Empfänger 'age1ql3z7hjy54pw3hyw…aqmcac8p' ist klassisch: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte jeden Speicherschlüssel entschlüsseln, den dieses Gerät erhält. Verwenden Sie eine Post-Quanten-Identität oder einen Post-Quanten-Empfänger (age1pq1..., age1tagpq1...) oder akzeptieren Sie ein klassisches Gerät mit '--allow-classic'.
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: Der Wiederherstellungsempfänger 'age1ql3z7hjy54pw3hyw…aqmcac8p' ist klassisch: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte jeden Speicher der Organisation entschlüsseln. Verwenden Sie einen Post-Quanten-Empfänger (age1pq1..., age1tagpq1...) oder akzeptieren Sie einen klassischen Wiederherstellungsempfänger mit '--allow-classic'.
+
 ```

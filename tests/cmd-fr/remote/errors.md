@@ -83,4 +83,12 @@ $ pasejo org export --output config.toml
 ? 1
 Error: config.toml existe. Passez --force pour le remplacer.
 
+$ pasejo server login https://classic.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: Le destinataire 'age1ql3z7hjy54pw3hyw…aqmcac8p' est classique : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer chaque clé de coffre que reçoit cet appareil. Utilisez une identité ou un destinataire post-quantique (age1pq1..., age1tagpq1...) ou acceptez un appareil classique avec '--allow-classic'.
+
+$ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+? 1
+Error: Le destinataire de récupération 'age1ql3z7hjy54pw3hyw…aqmcac8p' est classique : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer chaque coffre de l'organisation. Utilisez un destinataire post-quantique (age1pq1..., age1tagpq1...) ou acceptez un destinataire de récupération classique avec '--allow-classic'.
+
 ```
