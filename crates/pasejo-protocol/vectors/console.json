@@ -738,6 +738,12 @@
     "recovery": "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg",
     "recovery_id": "b7950d166d085d87d073f3d83b307bcd"
   },
+  "founding_settings": {
+    "auto_join": false,
+    "device_approval": "manual",
+    "pq_wrappings": true,
+    "two_admin": false
+  },
   "geneses": [
     {
       "genesis": {

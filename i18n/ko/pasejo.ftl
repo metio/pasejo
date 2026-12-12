@@ -478,6 +478,7 @@ error-remote-purge-classic-devices = 저장소 '{ $store_name }'은(는) 아직 
 error-remote-classic-recipient = 조직이 포스트 양자 래핑을 요구합니다. 포스트 양자 수신자(age1pq1..., age1tagpq1...)를 사용하세요.
 error-classic-device-recipient-needs-allow-classic = 수신자 '{ $recipient }'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 이 장치가 받는 모든 저장소 키를 복호화할 수 있습니다. 양자 내성 신원 또는 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 장치를 허용하세요.
 error-classic-recovery-recipient-needs-allow-classic = 복구 수신자 '{ $recipient }'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 조직의 모든 저장소를 복호화할 수 있습니다. 양자 내성 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 복구 수신자를 허용하세요.
+error-founder-classic-recipient-needs-pq-wrappings-false = 이 장치의 수신자 '{ $recipient }'은(는) 기존 방식인데, 새 조직은 양자 내성 장치만 받습니다. 'pasejo server keys --recipient age1pq1...'로 이 장치의 키를 바꾸거나 '--pq-wrappings false'로 기존 방식 키를 허용하는 조직을 만드세요.
 remote-org-classic-keys = 조직 '{ $org }'은(는) 장치 또는 복구 수신자의 기존 방식 키 { $count }개에 아직 저장소 키를 주고 있습니다. 양자 컴퓨터로 그중 하나를 깨는 사람은 그 키가 받는 저장소를 복호화할 수 있습니다. 'pasejo server keys --recipient age1pq1...'로 장치를, 'pasejo org recovery set age1pq1...'로 복구 수신자를 옮긴 다음 'pasejo org settings --pq-wrappings true'로 양자 내성 래핑을 요구하고 'pasejo store purge'로 이전 래핑을 삭제하세요.
 remote-org-admits-classic-keys = 조직 '{ $org }'은(는) 기존 방식 키를 가진 장치와 복구 수신자를 아직 허용합니다. 'pasejo org settings --pq-wrappings true'로 양자 내성 래핑을 요구하세요.
 error-org-export-output-exists = { $path }이(가) 이미 있습니다. 바꾸려면 --force를 지정하세요.

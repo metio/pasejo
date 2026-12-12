@@ -8,10 +8,11 @@ Arguments:
   <NAME>  The organization's name
 
 Options:
-      --server <SERVER>  The server's base URL. Defaults to the only registered server
-  -v, --verbose...       Increase logging verbosity
-  -q, --quiet...         Decrease logging verbosity
-  -h, --help             Print help
+      --server <SERVER>              The server's base URL. Defaults to the only registered server
+      --pq-wrappings <PQ_WRAPPINGS>  Whether store keys reach only post-quantum recipients. Found with `false` to admit devices or a recovery recipient with classic keys [default: true] [possible values: true, false]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
 
 ```
 
@@ -25,10 +26,11 @@ Arguments:
   <NAME>  The organization's name
 
 Options:
-      --server <SERVER>  The server's base URL. Defaults to the only registered server
-  -v, --verbose...       Increase logging verbosity
-  -q, --quiet...         Decrease logging verbosity
-  -h, --help             Print help
+      --server <SERVER>              The server's base URL. Defaults to the only registered server
+      --pq-wrappings <PQ_WRAPPINGS>  Whether store keys reach only post-quantum recipients. Found with `false` to admit devices or a recovery recipient with classic keys [default: true] [possible values: true, false]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
 
 ```
 
@@ -42,9 +44,10 @@ Arguments:
   <NAME>  The organization's name
 
 Options:
-      --server <SERVER>  The server's base URL. Defaults to the only registered server
-  -v, --verbose...       Increase logging verbosity
-  -q, --quiet...         Decrease logging verbosity
-  -h, --help             Print help
+      --server <SERVER>              The server's base URL. Defaults to the only registered server
+      --pq-wrappings <PQ_WRAPPINGS>  Whether store keys reach only post-quantum recipients. Found with `false` to admit devices or a recovery recipient with classic keys [default: true] [possible values: true, false]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
 
 ```

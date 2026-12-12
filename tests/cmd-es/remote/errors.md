@@ -91,4 +91,8 @@ $ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9
 ? 1
 Error: El destinatario de recuperación 'age1ql3z7hjy54pw3hyw…aqmcac8p' es clásico: quien rompa su clave con un ordenador cuántico podría descifrar cada almacén de la organización. Use un destinatario poscuántico (age1pq1..., age1tagpq1...) o acepte un destinatario de recuperación clásico con '--allow-classic'.
 
+$ pasejo org create founded
+? 1
+Error: El destinatario de este dispositivo 'age1ql3z7hjy54pw3hyw…aqmcac8p' es clásico, y una organización nueva solo acepta dispositivos poscuánticos. Cambie las claves de este dispositivo con 'pasejo server keys --recipient age1pq1...' o funde una organización que admita claves clásicas con '--pq-wrappings false'.
+
 ```

@@ -2126,6 +2126,11 @@ fl_string!(
     "error-classic-recovery-recipient-needs-allow-classic",
     recipient
 );
+fl_string!(
+    error_founder_classic_recipient_needs_pq_wrappings_false,
+    "error-founder-classic-recipient-needs-pq-wrappings-false",
+    recipient
+);
 fl_log!(
     warn,
     remote_org_classic_keys,
