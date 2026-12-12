@@ -189,6 +189,7 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         break_glass: false,
         emergency_until: None,
         operator: &OperatorTable::new(),
+        checkout: false,
     })
 }
 

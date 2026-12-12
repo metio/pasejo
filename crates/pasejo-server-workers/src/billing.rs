@@ -301,7 +301,7 @@ pub enum Claim {
 /// A subscription already attached to `org` is held again, so a repeated
 /// founding keeps it. Otherwise the oldest subscription that pays for no
 /// organization yet is claimed in one conditional write
-/// ([`DirectoryDatabase::claim_subscription`]); when a concurrent founding
+/// ([`BillingStorage::claim_subscription`]); when a concurrent founding
 /// or a notification wins that write, the subscriptions are read again.
 /// An account founding by the operator's grant (`granted`) claims a free
 /// subscription too, and founds without one when it holds none; under

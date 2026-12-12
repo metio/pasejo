@@ -51,6 +51,7 @@ export class Console {
     schedule = (step, ms) => setTimeout(step, ms),
     cancel = (handle) => clearTimeout(handle),
     copy = () => Promise.reject(new Error("no clipboard")),
+    navigate = (location) => globalThis.location.assign(location),
   }) {
     this.t = t;
     this.api = api;
@@ -61,6 +62,8 @@ export class Console {
     this.schedule = schedule;
     this.cancel = cancel;
     this.copy = copy;
+    this.navigate = navigate;
+    this.checkout = false;
     this.lockTimer = null;
     this.operator = {};
     this.model = { screen: "loading" };
@@ -99,6 +102,8 @@ export class Console {
           create: (name) => this.createOrganization(name),
           copyAccount: () => this.copyAccount(),
           requestFounding: (note) => this.requestFounding(note),
+          checkout: this.checkout && !model.me.invite_only ? () => this.openCheckout() : null,
+          checkAgain: () => this.organizations(),
           signOut: () => this.signOut(),
         });
       case "confirm":
@@ -155,6 +160,7 @@ export class Console {
       const pinned = await serverKey(this.api, this.kv);
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
+      this.checkout = pinned.info.checkout === true;
       await this.session();
       await this.organizations();
     });
@@ -215,6 +221,15 @@ export class Console {
       this.set({ me: this.me });
       return this.t("start-request-sent");
     });
+  }
+
+  /**
+   * Leaves for the server's checkout page, which sells this account an
+   * organization; once the payment is recorded, `GET /v1/me` lets the
+   * account found one.
+   */
+  openCheckout() {
+    this.navigate(`/checkout?account=${encodeURIComponent(this.model.me.user)}`);
   }
 
   /**

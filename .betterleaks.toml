@@ -59,3 +59,8 @@ regexes = ['''^browser-log-kind-password = ''']
 description = "Subjects the server tests sign in as at the mock identity provider; they are user names, not passwords"
 regexTarget = "line"
 regexes = ['''\.login\(&harness, "[a-z]+"\)''']
+
+[[allowlists]]
+description = "Made-up Paddle client-side tokens of the checkout tests; Paddle never issued them, and real client-side tokens are public by design"
+regexTarget = "line"
+regexes = ['''(test|live)_(7d279f61a3499fed520f7cd8c08|not_a_real_client_token)''']

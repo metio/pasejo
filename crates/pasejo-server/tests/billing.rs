@@ -17,12 +17,14 @@ mod common;
 
 use common::{Harness, Options, Reply};
 use pasejo_protocol::Id;
-use pasejo_protocol::log::Settings;
+use pasejo_protocol::api::{CreateOrg, Me, OrgCreation};
+use pasejo_protocol::log::{Settings, genesis};
 use pasejo_server::billing::attach;
 use pasejo_server::plans::{delete_lapsed, set_plan, standing};
 use pasejo_server_core::billing::SubscriptionStatus;
 use pasejo_server_core::billing::paddle::{ACCOUNT_KEY, sign};
 use pasejo_server_core::plans::{Limits, Phase, Status};
+use pasejo_server_core::storage::Directory;
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::time::parse_rfc3339_micros;
@@ -62,12 +64,18 @@ async fn start() -> Harness {
 }
 
 async fn start_with_plans(plans: &str) -> Harness {
+    start_with_billing(plans, "").await
+}
+
+/// A server with `plans` and Paddle billing, `billing` appended after the
+/// price table.
+async fn start_with_billing(plans: &str, billing: &str) -> Harness {
     let secrets = tempfile::tempdir().unwrap();
     let secret_file = secrets.path().join("paddle.key");
     std::fs::write(&secret_file, format!("{SECRET}\n")).unwrap();
     let harness = Harness::start_with(Options {
         extra: format!(
-            "{plans}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\npri_01gsz8x8sawmvhz1pv30nge1ke = \"team\"\n",
+            "{plans}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\npri_01gsz8x8sawmvhz1pv30nge1ke = \"team\"\n{billing}",
             secret_file.display()
         ),
         ..Options::default()
@@ -225,11 +233,9 @@ async fn a_checkout_entitles_its_account_until_the_subscription_pays_for_an_orga
     assert_eq!(bought[0].plan, "team");
     assert_eq!(bought[0].seats, Some(10));
 
+    // Founding claims the subscription for the new organization.
     let org = harness.org(&alice, Settings::default()).await;
-    assert_eq!(harness.state.db.plan(org).await.unwrap(), None);
-    let record = attach(&harness.state, org, "paddle", SUBSCRIPTION)
-        .await
-        .unwrap();
+    let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.plan, "team");
     assert_eq!(record.status, Status::Active);
     assert_eq!(record.seats, Some(10));
@@ -411,4 +417,268 @@ async fn attaching_a_subscription_is_the_only_way_billing_changes_a_manual_organ
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Lapsed);
     assert_eq!(record.lapsed_at, Some(millis_of(&canceled)));
+}
+
+/// A server where nobody founds an organization without a subscription,
+/// and founding without one is capped at none per account.
+const CLOSED: &str = "[orgs]
+creation = \"nobody\"
+[plans]
+orgs_per_account = 0
+[plans.catalog.team]
+seats = 2
+";
+
+/// The `POST /v1/orgs` body of a genesis naming `founder` as founder of
+/// `org`, signed with `signer`'s key.
+fn founding(
+    harness: &Harness,
+    org: Id,
+    founder: &common::Member,
+    signer: &common::Member,
+) -> CreateOrg {
+    CreateOrg {
+        genesis: genesis(
+            org,
+            "Paid",
+            founder.record.clone(),
+            Settings::default(),
+            harness.now(),
+            &signer.client.key,
+        )
+        .unwrap(),
+    }
+}
+
+async fn org_creation(member: &common::Member) -> Option<OrgCreation> {
+    let me: Me = member.client.get("/v1/me").await.ok();
+    me.org_creation
+}
+
+#[tokio::test]
+async fn a_paid_subscription_founds_one_organization_and_pays_for_it() {
+    let harness = start_with_plans(CLOSED).await;
+    let alice = harness.member("alice").await;
+    assert_eq!(org_creation(&alice).await, Some(OrgCreation::Forbidden));
+    alice
+        .client
+        .post(
+            "/v1/orgs",
+            &founding(&harness, Id::random(), &alice, &alice),
+        )
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    for name in ["subscription.created", "subscription.activated"] {
+        delivered(&harness, &bought_by(name, alice.user())).await;
+    }
+    assert_eq!(org_creation(&alice).await, Some(OrgCreation::Allowed));
+    // Neither `[orgs]` nor `orgs_per_account` holds back a paid founding.
+    let org = harness.org(&alice, Settings::default()).await;
+    let stored = harness
+        .state
+        .db
+        .subscription("paddle", SUBSCRIPTION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.org, Some(org));
+    let record = harness.state.db.plan(org).await.unwrap().unwrap();
+    assert_eq!(record.plan, "team");
+    assert_eq!(record.status, Status::Active);
+    assert_eq!(record.seats, Some(10));
+    let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|event| event.action == "plan.set"));
+
+    // The subscription pays for that organization only.
+    assert_eq!(org_creation(&alice).await, Some(OrgCreation::Forbidden));
+    alice
+        .client
+        .post(
+            "/v1/orgs",
+            &founding(&harness, Id::random(), &alice, &alice),
+        )
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn two_concurrent_foundings_share_no_subscription() {
+    let harness = start_with_plans(CLOSED).await;
+    let alice = harness.member("alice").await;
+    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    let first = founding(&harness, Id::random(), &alice, &alice);
+    let second = founding(&harness, Id::random(), &alice, &alice);
+    let (first, second) = tokio::join!(
+        alice.client.post("/v1/orgs", &first),
+        alice.client.post("/v1/orgs", &second)
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::CREATED, StatusCode::FORBIDDEN]);
+    assert_eq!(harness.state.db.orgs().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_founding_releases_the_subscription_it_claimed() {
+    let harness = start_with_plans(CLOSED).await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    // A readable genesis naming bob, which the founding refuses after the
+    // subscription was claimed for its organization.
+    alice
+        .client
+        .post("/v1/orgs", &founding(&harness, Id::random(), &bob, &alice))
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    let stored = harness
+        .state
+        .db
+        .subscription("paddle", SUBSCRIPTION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.may_found(), "{stored:?}");
+    let org = harness.org(&alice, Settings::default()).await;
+    assert!(harness.state.db.plan(org).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_notification_never_detaches_a_claimed_subscription() {
+    let harness = start().await;
+    let alice = harness.member("alice").await;
+    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    let unclaimed = harness
+        .state
+        .db
+        .subscription("paddle", SUBSCRIPTION)
+        .await
+        .unwrap()
+        .unwrap();
+    let org = Id::random();
+    assert!(
+        harness
+            .state
+            .db
+            .claim_subscription(&unclaimed, org)
+            .await
+            .unwrap()
+    );
+    // A second claim of the copy read before the first fails.
+    assert!(
+        !harness
+            .state
+            .db
+            .claim_subscription(&unclaimed, Id::random())
+            .await
+            .unwrap()
+    );
+    // A write of that copy, as a notification folded in meanwhile would
+    // store it, leaves the claim in place.
+    assert!(
+        !harness
+            .state
+            .db
+            .put_subscription(&unclaimed, Some(&unclaimed.stamp), None)
+            .await
+            .unwrap()
+    );
+    let stored = harness
+        .state
+        .db
+        .subscription("paddle", SUBSCRIPTION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.org, Some(org));
+    assert!(
+        harness
+            .state
+            .db
+            .release_subscription(&stored)
+            .await
+            .unwrap()
+    );
+    assert!(
+        harness
+            .state
+            .db
+            .subscription("paddle", SUBSCRIPTION)
+            .await
+            .unwrap()
+            .unwrap()
+            .may_found()
+    );
+}
+
+const CHECKOUT: &str = "[billing.paddle.checkout]
+client_token = \"test_not_a_real_client_token\"
+price = \"pri_01gsz8x8sawmvhz1pv30nge1ke\"
+";
+
+async fn get_page(harness: &Harness, path: &str) -> reqwest::Response {
+    harness
+        .http
+        .get(format!("{}{path}", harness.url))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_checkout_page_opens_paddle_for_a_known_account() {
+    let harness = start_with_billing(CLOSED, CHECKOUT).await;
+    let info: pasejo_protocol::api::ServerInfo =
+        get_page(&harness, "/v1/server").await.json().await.unwrap();
+    assert!(info.checkout);
+    let alice = harness.member("alice").await;
+
+    let page = get_page(&harness, &format!("/checkout?account={}", alice.user())).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let headers = page.headers().clone();
+    assert_eq!(
+        headers["content-security-policy"],
+        pasejo_server_core::pages::CHECKOUT_CSP
+    );
+    assert_eq!(headers["referrer-policy"], "strict-origin");
+    let body = page.text().await.unwrap();
+    for attribute in [
+        "src=\"/console/js/checkout-main.js\"".to_owned(),
+        "data-provider=\"paddle\"".to_owned(),
+        "data-token=\"test_not_a_real_client_token\"".to_owned(),
+        "data-sandbox=\"true\"".to_owned(),
+        "data-price=\"pri_01gsz8x8sawmvhz1pv30nge1ke\"".to_owned(),
+        format!("data-account=\"{}\"", alice.user()),
+        format!("data-custom-key=\"{ACCOUNT_KEY}\""),
+    ] {
+        assert!(body.contains(&attribute), "{attribute} missing from {body}");
+    }
+
+    for (path, status) in [
+        ("/checkout".to_owned(), StatusCode::BAD_REQUEST),
+        (
+            "/checkout?account=nonsense".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/checkout?account={}", Id::random()),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(get_page(&harness, &path).await.status(), status, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_without_a_checkout_sells_nothing() {
+    let harness = start().await;
+    let info: pasejo_protocol::api::ServerInfo =
+        get_page(&harness, "/v1/server").await.json().await.unwrap();
+    assert!(!info.checkout);
+    let alice = harness.member("alice").await;
+    let page = get_page(&harness, &format!("/checkout?account={}", alice.user())).await;
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
 }

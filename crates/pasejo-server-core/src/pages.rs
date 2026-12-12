@@ -16,6 +16,14 @@
 /// come from.
 pub const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
+/// The policy of the checkout page: the console's, plus Paddle.js from
+/// Paddle's CDN and the frames, requests, styles and images it brings.
+///
+/// The page is a document of its own, so Paddle.js never runs in the
+/// console's document, which holds the session and the device keys in
+/// memory. It still runs on the server's origin.
+pub const CHECKOUT_CSP: &str = "default-src 'none'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.paddle.com; img-src 'self' data: https://*.paddle.com; font-src https://cdn.paddle.com; connect-src 'self' https://*.paddle.com; frame-src https://*.paddle.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
 /// The policy of a page without script.
 pub const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -77,6 +85,19 @@ pub fn user_code_form() -> String {
 /// `attributes`.
 #[must_use]
 pub fn module_page(attributes: &[(&str, String)]) -> String {
+    module_document("/console/js/passkey-main.js", "passkey", attributes)
+}
+
+/// The page that opens a payment provider's checkout, configured by its
+/// `data-` `attributes`; it is served under [`CHECKOUT_CSP`].
+#[must_use]
+pub fn checkout_page(attributes: &[(&str, String)]) -> String {
+    module_document("/console/js/checkout-main.js", "checkout", attributes)
+}
+
+/// A page whose `main` element `id`, carrying the `data-` `attributes`, the
+/// module `script` fills.
+fn module_document(script: &str, id: &str, attributes: &[(&str, String)]) -> String {
     let mut data = String::new();
     for (name, value) in attributes {
         data.push(' ');
@@ -86,7 +107,7 @@ pub fn module_page(attributes: &[(&str, String)]) -> String {
         data.push('"');
     }
     format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>pasejo</title><link rel=\"stylesheet\" href=\"/console/style.css\"><script type=\"module\" src=\"/console/js/passkey-main.js\"></script></head><body><main class=\"auth\" id=\"passkey\"{data}></main></body></html>"
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>pasejo</title><link rel=\"stylesheet\" href=\"/console/style.css\"><script type=\"module\" src=\"{script}\"></script></head><body><main class=\"auth\" id=\"{id}\"{data}></main></body></html>"
     )
 }
 

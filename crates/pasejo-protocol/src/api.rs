@@ -126,6 +126,9 @@ pub struct ErrorBody {
     pub policy: Option<String>,
 }
 
+/// `GET /v1/server`: what a server says about itself. Each flag names a
+/// feature of its own, so they stay separate fields.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub version: String,
@@ -140,6 +143,11 @@ pub struct ServerInfo {
     /// server is held to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub policy: BTreeMap<String, crate::log::PolicySetting>,
+    /// Whether the server sells organizations: its `/checkout` page takes
+    /// an account identifier as `?account=` and opens the payment
+    /// provider's checkout for that account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkout: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

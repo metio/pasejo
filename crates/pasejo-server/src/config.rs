@@ -344,6 +344,14 @@ pub struct Billing {
     pub paddle: Option<Paddle>,
 }
 
+impl Billing {
+    /// The checkout the server offers, if any.
+    #[must_use]
+    pub fn checkout(&self) -> Option<&PaddleCheckout> {
+        self.paddle.as_ref()?.checkout.as_ref()
+    }
+}
+
 /// A Paddle Billing notification destination.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -358,6 +366,29 @@ pub struct Paddle {
     /// `plans.catalog` it sells.
     #[serde(default)]
     pub prices: std::collections::BTreeMap<String, String>,
+    /// The checkout of the server's `/checkout` page; without it, the
+    /// server sells nothing itself.
+    #[serde(default)]
+    pub checkout: Option<PaddleCheckout>,
+}
+
+/// The Paddle checkout the `/checkout` page opens with Paddle.js.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaddleCheckout {
+    /// The client-side token Paddle.js is initialized with: `live_…`, or
+    /// `test_…` for Paddle's sandbox. Paddle meant it to be public.
+    pub client_token: String,
+    /// The price the checkout sells, one of `billing.paddle.prices`.
+    pub price: String,
+}
+
+impl PaddleCheckout {
+    /// Whether the token is one of Paddle's sandbox.
+    #[must_use]
+    pub fn sandbox(&self) -> bool {
+        self.client_token.starts_with("test_")
+    }
 }
 
 const fn default_paddle_tolerance_seconds() -> u64 {
@@ -449,6 +480,19 @@ impl Config {
                 if !self.plans.catalog.contains_key(plan) {
                     bail!(
                         "billing.paddle.prices maps {price} to {plan}, which plans.catalog lacks"
+                    );
+                }
+            }
+            if let Some(checkout) = &paddle.checkout {
+                if !(checkout.client_token.starts_with("live_")
+                    || checkout.client_token.starts_with("test_"))
+                {
+                    bail!("billing.paddle.checkout.client_token must start with live_ or test_");
+                }
+                if !paddle.prices.contains_key(&checkout.price) {
+                    bail!(
+                        "billing.paddle.checkout.price {} is not in billing.paddle.prices",
+                        checkout.price
                     );
                 }
             }
@@ -660,6 +704,28 @@ master_key_file = "k""#
             ))
             .is_err()
         );
+        let paddle = "[plans.catalog.team]\nseats = 5\n[billing.paddle]\nsecret_file = \"k\"\n[billing.paddle.prices]\npri_1 = \"team\"\n[billing.paddle.checkout]";
+        let checkout = Config::parse(&format!(
+            "{MINIMAL}\n{paddle}\nclient_token = \"test_abc\"\nprice = \"pri_1\""
+        ))
+        .unwrap();
+        assert!(checkout.billing.checkout().unwrap().sandbox());
+        assert!(
+            !Config::parse(&format!(
+                "{MINIMAL}\n{paddle}\nclient_token = \"live_abc\"\nprice = \"pri_1\""
+            ))
+            .unwrap()
+            .billing
+            .checkout()
+            .unwrap()
+            .sandbox()
+        );
+        for wrong in [
+            "client_token = \"pdl_abc\"\nprice = \"pri_1\"",
+            "client_token = \"test_abc\"\nprice = \"pri_2\"",
+        ] {
+            assert!(Config::parse(&format!("{MINIMAL}\n{paddle}\n{wrong}")).is_err());
+        }
     }
 
     #[test]

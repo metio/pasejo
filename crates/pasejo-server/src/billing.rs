@@ -11,11 +11,12 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
-use pasejo_server_core::billing::paddle::Paddle;
+use pasejo_server_core::billing::paddle::{ACCOUNT_KEY, Paddle};
 use pasejo_server_core::billing::{Notification, Provider, Subscription, Update, reconcile};
 use pasejo_server_core::plans::PlanRecord;
 use pasejo_server_core::storage::Directory;
@@ -25,6 +26,7 @@ use pasejo_server_core::storage::plans::PlanStorage;
 use crate::audit::{self, Event};
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
+use crate::html;
 use crate::state::{AppState, RequestCtx};
 
 /// How often a notification is folded in again when another notification
@@ -215,4 +217,163 @@ pub async fn attach(state: &AppState, org: Id, provider: &str, id: &str) -> ApiR
     }
     record(state, None, &attached, Some(&plan)).await?;
     Ok(plan)
+}
+
+/// The subscription a founding holds while its organization is founded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// This founding attached the subscription to the organization; a
+    /// founding that fails releases it again.
+    Claimed(Subscription),
+    /// An earlier attempt of the same founding attached the subscription,
+    /// and it stays attached whatever this attempt's outcome.
+    Held(Subscription),
+}
+
+impl Claim {
+    const fn subscription(&self) -> &Subscription {
+        match self {
+            Self::Claimed(subscription) | Self::Held(subscription) => subscription,
+        }
+    }
+}
+
+/// Attaches a subscription of `account` to `org` before `org`'s genesis is
+/// stored, so two foundings never share one subscription.
+///
+/// A subscription already attached to `org` is held again, so a repeated
+/// founding keeps it. Otherwise the oldest subscription that pays for no
+/// organization yet is claimed in one conditional write; when a concurrent
+/// founding or a notification wins that write, the subscriptions are read
+/// again. Answers `None` when the account holds no subscription free to pay
+/// for `org`.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn claim_founding(state: &AppState, account: Id, org: Id) -> ApiResult<Option<Claim>> {
+    for _ in 0..ATTEMPTS {
+        let mut subscriptions = state.db.subscriptions_of(account).await?;
+        if let Some(held) = subscriptions
+            .iter()
+            .find(|subscription| subscription.org == Some(org))
+        {
+            return Ok(Some(Claim::Held(held.clone())));
+        }
+        subscriptions.sort_by(|a, b| a.stamp.cmp(&b.stamp));
+        let Some(free) = subscriptions.into_iter().find(Subscription::may_found) else {
+            return Ok(None);
+        };
+        if state.db.claim_subscription(&free, org).await? {
+            return Ok(Some(Claim::Claimed(Subscription {
+                org: Some(org),
+                ..free
+            })));
+        }
+    }
+    Ok(None)
+}
+
+/// Releases the subscription a founding claimed, after the founding
+/// failed; a held subscription stays.
+///
+/// # Errors
+///
+/// Fails with `conflict` when notifications about the subscription kept
+/// arriving in between, and when the database does.
+pub async fn release_claim(state: &AppState, claim: &Claim) -> ApiResult<()> {
+    let Claim::Claimed(claimed) = claim else {
+        return Ok(());
+    };
+    for _ in 0..ATTEMPTS {
+        let Some(stored) = state
+            .db
+            .subscription(&claimed.provider, &claimed.id)
+            .await?
+        else {
+            return Ok(());
+        };
+        if stored.org != claimed.org || state.db.release_subscription(&stored).await? {
+            return Ok(());
+        }
+    }
+    Err(ApiError::new(
+        ErrorCode::Conflict,
+        "the subscription changed while its claim was released",
+    ))
+}
+
+/// Writes the plan record `claim` gives `org` once `org`'s genesis is
+/// stored, and records it in `org`'s audit chain.
+///
+/// The subscription is read again, so a notification folded in since the
+/// claim sets the record.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn settle_founded(
+    state: &AppState,
+    ctx: Option<&RequestCtx>,
+    claim: &Claim,
+    org: Id,
+) -> ApiResult<PlanRecord> {
+    let claimed = claim.subscription();
+    let stored = state
+        .db
+        .subscription(&claimed.provider, &claimed.id)
+        .await?
+        .filter(|stored| stored.org == Some(org))
+        .unwrap_or_else(|| claimed.clone());
+    let current = state.db.plan(org).await?;
+    let plan = stored.plan_record(current.as_ref());
+    state.db.put_plan(org, &plan).await?;
+    record(state, ctx, &stored, Some(&plan)).await?;
+    Ok(plan)
+}
+
+/// `GET /checkout?account=…`: the page that opens Paddle's checkout for
+/// `account`, whose identifier the checkout's custom data carries, so the
+/// subscription it starts lets that account found an organization.
+///
+/// The page needs no session: paying for an account is all it does. It
+/// answers `404` on a server that sells nothing and for an account the
+/// server does not know.
+pub async fn checkout(
+    State(state): State<AppState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(checkout) = state.config.billing.checkout() else {
+        return html::message(
+            StatusCode::NOT_FOUND,
+            "Not found",
+            "This server sells nothing.",
+        );
+    };
+    let Some(Ok(account)) = query.get("account").map(|account| account.parse::<Id>()) else {
+        return html::message(
+            StatusCode::BAD_REQUEST,
+            "Checkout",
+            "The link names no account.",
+        );
+    };
+    match crate::users::summary(&state, account).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return html::message(
+                StatusCode::NOT_FOUND,
+                "Checkout",
+                "There is no such account.",
+            );
+        }
+        Err(error) => return error.into_response(),
+    }
+    html::checkout_page(&[
+        ("data-provider", "paddle".to_owned()),
+        ("data-token", checkout.client_token.clone()),
+        ("data-sandbox", checkout.sandbox().to_string()),
+        ("data-price", checkout.price.clone()),
+        ("data-account", account.to_string()),
+        ("data-custom-key", ACCOUNT_KEY.to_owned()),
+    ])
 }

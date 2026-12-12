@@ -234,6 +234,33 @@ describe("founding an organization", () => {
     assert.match(text(view()), /Create organization/);
   });
 
+  test("an account that may not found one is offered the server's checkout for its own account", async () => {
+    const context = await setup({ orgs: [], orgCreation: "forbidden", checkout: true });
+    const navigated = [];
+    context.app.navigate = (location) => navigated.push(location);
+    await context.app.start();
+    assert.match(text(context.view()), /You can buy an organization/);
+    assert.doesNotMatch(text(context.view()), /does not let your account create organizations/);
+    await click(context.view(), "Buy an organization");
+    assert.deepEqual(navigated, [`/checkout?account=${ADMIN}`]);
+
+    // Once the payment is recorded, looking again leads to the form.
+    context.server.state.orgCreation = "allowed";
+    await click(context.view(), "Check again");
+    assert.equal(findAll(context.view(), (node) => node.tag === "form").length, 1);
+    assert.doesNotMatch(text(context.view()), /Buy an organization/);
+  });
+
+  test("no checkout is offered on a server that sells nothing or admits by invitation only", async () => {
+    const plain = await setup({ orgs: [], orgCreation: "forbidden" });
+    await plain.app.start();
+    assert.doesNotMatch(text(plain.view()), /Buy an organization/);
+    const invited = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "none", checkout: true });
+    await invited.app.start();
+    assert.doesNotMatch(text(invited.view()), /Buy an organization/);
+    assert.match(text(invited.view()), /organizations are created by invitation/);
+  });
+
   test("a refusal of the server is explained on the start screen", async () => {
     const { app, server, view } = await setup({ orgs: [], forbid: new Set(["POST /v1/orgs"]) });
     await app.start();
