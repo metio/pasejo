@@ -28,9 +28,12 @@ pub const PROTOCOL_VERSION: u32 = 4;
 /// Optional parts of the protocol this host serves, listed in
 /// `ListStoresResponse::features`. `passkeys` stands for the
 /// `passkey_query`, `passkey_get` and `passkey_create` actions and their
-/// error kinds. [`USER_VERIFICATION`] joins them while this host can verify
-/// the person on this machine.
-pub const FEATURES: &[&str] = &["passkeys"];
+/// error kinds. `passkeys-ml-dsa` says `passkey_create` creates ML-DSA-87
+/// and ML-DSA-65 passkeys for relying parties that offer them, and
+/// `passkey_get` signs with them; a host without it creates ES256 only.
+/// [`USER_VERIFICATION`] joins them while this host can verify the person on
+/// this machine.
+pub const FEATURES: &[&str] = &["passkeys", "passkeys-ml-dsa"];
 
 /// The feature a host lists while its passkey actions can verify the person
 /// (`user_verification`), so the extension can send it requests that

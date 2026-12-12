@@ -1228,7 +1228,8 @@ fn host_answers_callers_among_its_allowed_callers() {
             serde_json::from_str(&read_response(&mut stdout)).unwrap();
         let features = response["features"].as_array().unwrap();
         assert!(
-            features == &["passkeys"] || features == &["passkeys", "passkeys-user-verification"],
+            features == &["passkeys", "passkeys-ml-dsa"]
+                || features == &["passkeys", "passkeys-ml-dsa", "passkeys-user-verification"],
             "{browser_args:?}: {response}"
         );
         assert_eq!(

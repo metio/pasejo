@@ -2003,7 +2003,15 @@ mod tests {
     }
 
     fn account_passkey() -> Passkey {
-        Passkey::generate("app.pasejo.org", "BQUFBQ", "Alice", "Alice", 1).unwrap()
+        Passkey::generate(
+            "app.pasejo.org",
+            "BQUFBQ",
+            "Alice",
+            "Alice",
+            pasejo_protocol::passkey::ES256,
+            1,
+        )
+        .unwrap()
     }
 
     #[test]

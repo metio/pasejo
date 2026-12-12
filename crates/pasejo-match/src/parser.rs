@@ -186,8 +186,9 @@ mod tests {
 
     #[test]
     fn line_without_colon_space_is_not_a_field() {
-        // The parser specifically looks for ": " (colon + space), so "user:alice"
-        // is treated as the password (first non-field line), not a field.
+        // The parser specifically looks for ": " (colon + space), so
+        // "user:alice" is treated as the password (first non-field line), not a
+        // field.
         let parsed = parse_secret("user:alice", &[], &[]);
         assert_eq!(parsed.password.as_deref(), Some("user:alice"));
         assert!(parsed.fields.is_empty());

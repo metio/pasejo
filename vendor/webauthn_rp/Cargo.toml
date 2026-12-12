@@ -75,6 +75,10 @@ version = "2.1.1"
 features = ["fast"]
 default-features = false
 
+[dependencies.ml-dsa]
+version = "=0.1.2"
+default-features = false
+
 [dependencies.p256]
 version = "0.13.2"
 features = ["ecdsa"]

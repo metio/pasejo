@@ -369,12 +369,19 @@ impl<'a: 'b, 'b> From<Username<'a>> for Cow<'b, str> {
 ///
 /// Note the order of variants is the following:
 ///
-/// [`Self::Eddsa`] `<` [`Self::Es256`] `<` [`Self::Es384`] `<` [`Self::Rs256`].
+/// [`Self::MlDsa87`] `<` [`Self::MlDsa65`] `<` [`Self::Eddsa`] `<` [`Self::Es256`] `<` [`Self::Es384`] `<`
+/// [`Self::Rs256`].
 ///
 /// This is relevant for [`CoseAlgorithmIdentifiers`]. For example a `CoseAlgorithmIdentifiers`
 /// that contains `Self::Eddsa` will prioritize it over all others.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum CoseAlgorithmIdentifier {
+    /// [ML-DSA-87](https://www.iana.org/assignments/cose/cose.xhtml#algorithms) with an `AKP` key per
+    /// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964).
+    MlDsa87,
+    /// [ML-DSA-65](https://www.iana.org/assignments/cose/cose.xhtml#algorithms) with an `AKP` key per
+    /// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964).
+    MlDsa65,
     /// [EdDSA](https://www.iana.org/assignments/cose/cose.xhtml#algorithms) with the added requirement that
     /// Ed25519 be used for `crv` parameter [per the spec](https://www.w3.org/TR/webauthn-3/#sctn-alg-identifier).
     Eddsa,
@@ -397,6 +404,8 @@ impl CoseAlgorithmIdentifier {
             Self::Es256 => 2,
             Self::Es384 => 4,
             Self::Rs256 => 8,
+            Self::MlDsa87 => 16,
+            Self::MlDsa65 => 32,
         }
     }
 }
@@ -418,6 +427,8 @@ pub struct CoseAlgorithmIdentifiers(u8);
 impl CoseAlgorithmIdentifiers {
     /// Contains all [`CoseAlgorithmIdentifiers`].
     pub const ALL: Self = Self(0)
+        .add(CoseAlgorithmIdentifier::MlDsa87)
+        .add(CoseAlgorithmIdentifier::MlDsa65)
         .add(CoseAlgorithmIdentifier::Eddsa)
         .add(CoseAlgorithmIdentifier::Es256)
         .add(CoseAlgorithmIdentifier::Es384)
@@ -446,12 +457,13 @@ impl CoseAlgorithmIdentifiers {
         self.0 & val == val
     }
     /// Validates `other` is allowed based on `self`.
-    const fn validate(self, other: UncompressedPubKey<'_>) -> Result<(), RegCeremonyErr> {
+    fn validate(self, other: UncompressedPubKey<'_>) -> Result<(), RegCeremonyErr> {
         if match other {
             UncompressedPubKey::Ed25519(_) => self.contains(CoseAlgorithmIdentifier::Eddsa),
             UncompressedPubKey::P256(_) => self.contains(CoseAlgorithmIdentifier::Es256),
             UncompressedPubKey::P384(_) => self.contains(CoseAlgorithmIdentifier::Es384),
             UncompressedPubKey::Rsa(_) => self.contains(CoseAlgorithmIdentifier::Rs256),
+            UncompressedPubKey::MlDsa(k) => self.contains(k.param().algorithm()),
         } {
             Ok(())
         } else {
