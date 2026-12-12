@@ -33,6 +33,8 @@ jobs:
       container: ${{ steps.detect.outputs.container }}
       build: ${{ steps.detect.outputs.build }}
       web-extension-e2e: ${{ steps.detect.outputs.web-extension-e2e }}
+      build-targets: ${{ steps.targets.outputs.build }}
+      windows-e2e-targets: ${{ steps.targets.outputs.windows-e2e }}
     steps:
       # A pull request checks out its merge commit, whose first parent is
       # the base branch it merges into.
@@ -51,6 +53,38 @@ jobs:
           else
             python3 dev/ci_changes.py --all
           fi
+      # The release targets of the build and windows-e2e jobs. A pull
+      # request builds one target per operating system (macOS in the macos
+      # job) and runs the Windows one end to end; the merge queue builds
+      # every target the release ships, so a target that no longer builds
+      # still blocks the merge.
+      - name: Select the release targets
+        id: targets
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          build='[
+            {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-latest"},
+            {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-latest"},
+            {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest", "pull_request": true},
+            {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
+            {"target": "x86_64-pc-windows-gnu", "os": "windows-latest"},
+            {"target": "aarch64-pc-windows-msvc", "os": "windows-latest"},
+            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "pull_request": true}
+          ]'
+          e2e='[
+            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "pull_request": true},
+            {"target": "x86_64-pc-windows-gnu", "os": "windows-latest"},
+            {"target": "aarch64-pc-windows-msvc", "os": "windows-11-arm"}
+          ]'
+          pick() {
+            jq -c --arg event "${EVENT}" \
+              '[.[] | select($event != "pull_request" or .pull_request) | del(.pull_request)]'
+          }
+          {
+            echo "build=$(echo "${build}" | pick)"
+            echo "windows-e2e=$(echo "${e2e}" | pick)"
+          } | tee -a "${GITHUB_OUTPUT}"
   check:
     name: Check ${{ matrix.target }}
     needs: changes
@@ -317,21 +351,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-          - target: x86_64-pc-windows-gnu
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-latest
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
+        include: ${{ fromJSON(needs.changes.outputs.build-targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -383,8 +403,10 @@ jobs:
   # merge-queue run, each half only for its own selection, and a macOS
   # failure shows on the pull request without blocking it. The check steps
   # test the workspace on aarch64-apple-darwin as the check job does on its
-  # targets; the build steps build both Apple targets in release mode as the
-  # build job does, x86_64-apple-darwin cross-compiled on the arm64 runner.
+  # targets; the build steps build the Apple targets in release mode as the
+  # build job does: aarch64-apple-darwin always, and x86_64-apple-darwin,
+  # cross-compiled on the arm64 runner, outside pull requests, which build
+  # one target per operating system.
   # One target directory holds all three, so the release builds share their
   # build scripts and procedural macros, and one cache keeps it.
   macos:
@@ -396,6 +418,7 @@ jobs:
     env:
       CHECK: ${{ needs.changes.outputs.check }}
       BUILD: ${{ needs.changes.outputs.build }}
+      EVERY_TARGET: ${{ github.event_name != 'pull_request' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -421,27 +444,21 @@ jobs:
         if: env.BUILD == 'true'
         run: cargo build --release --target aarch64-apple-darwin
       - name: Build x86_64-apple-darwin
-        if: env.BUILD == 'true'
+        if: env.BUILD == 'true' && env.EVERY_TARGET == 'true'
         run: cargo build --release --target x86_64-apple-darwin
   # Runs each Windows release binary, built as the release builds it, on a
   # runner of its architecture: file stores, secrets, exec, and the
   # native-messaging host started through the .cmd wrapper that
   # install-manifest writes for Chrome, Edge and Firefox. What still needs a
   # person is listed in docs/windows-verification-checklist.md. It runs
-  # whenever the build does.
+  # whenever the build does, for the Windows targets the build builds.
   windows-e2e:
     name: Windows end-to-end ${{ matrix.target }}
-    needs: build
+    needs: [changes, build]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: x86_64-pc-windows-gnu
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
+        include: ${{ fromJSON(needs.changes.outputs.windows-e2e-targets) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
