@@ -29,7 +29,6 @@ use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, PublicKey, Signer};
 use pasejo_protocol::log::{OrgLog, PolicySetting, Settings, StoreRole, StoreState};
-use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
 use pasejo_protocol::{Id, Millis};
@@ -1280,16 +1279,13 @@ impl Device {
             return Err(PasskeyRefusal::RelyingParty.into());
         }
         let now = inner.client.now();
-        let passkey = Passkey::generate(
-            &creation.rp_id,
-            &creation.user_handle,
-            &creation.user_name,
-            &creation.user_display_name,
-            now,
-        )
-        .map_err(|error| MobileError::verification(error.to_string()))?;
+        let passkey = authenticator::generate(&creation, now)?;
         let data = authenticator::client_data("webauthn.create", &creation.challenge, origin);
-        let credential = authenticator::registration(&passkey, &data, client.user_verified)?;
+        let credential = authenticator::registration(
+            &passkey,
+            authenticator::ClientData::Json(&data),
+            client.user_verified,
+        )?;
         let credential_id = passkey.credential_id.clone();
         let edited = passkeys.add_passkey(&store, &name, passkey)?;
         let save = match passkeys.save(store.clone(), current, identity) {
@@ -1497,7 +1493,11 @@ impl Device {
             return Err(PasskeyRefusal::NotAccepted.into());
         }
         let data = authenticator::client_data("webauthn.get", &request.challenge, origin);
-        let credential = authenticator::assertion(&passkey, &data, client.user_verified)?;
+        let credential = authenticator::assertion(
+            &passkey,
+            authenticator::ClientData::Json(&data),
+            client.user_verified,
+        )?;
         let session = inner
             .client
             .passkey_sign_in(&login, &ceremony, &credential)

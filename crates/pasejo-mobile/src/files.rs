@@ -34,6 +34,10 @@ use crate::google::{self, CsvExport, CsvImportOutcome, CsvImportPreview};
 use crate::keys::{DecryptionIdentity, Shared};
 use crate::otp::{TotpCode, now_seconds, totp_at};
 
+mod provider;
+
+pub use provider::{PasskeyCaller, PasskeyOffer};
+
 /// An entry both the file and this device changed differently since the
 /// device last read it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -150,6 +154,10 @@ pub struct FilePasskey {
     /// The relying party the passkey signs in to, a domain.
     pub rp_id: String,
     pub user_name: String,
+    pub user_display_name: String,
+    /// The credential identifier, base64url, which relying parties list in
+    /// `allowCredentials` and `excludeCredentials`.
+    pub credential_id: String,
 }
 
 /// A recipient of a store file.
@@ -173,6 +181,9 @@ pub struct FileStores {
     /// Whether that policy allows exports; `true` while it is signed in to
     /// none.
     exports: Mutex<bool>,
+    /// Registrations of passkeys created for a relying party, by store and
+    /// name, released once the save holding the passkey is written.
+    created: Mutex<BTreeMap<(String, String), provider::Created>>,
 }
 
 impl FileStores {
@@ -293,6 +304,12 @@ impl FileStores {
 
     fn lock_files(&self) -> MutexGuard<'_, BTreeMap<String, OpenFile>> {
         self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lock_created(&self) -> MutexGuard<'_, BTreeMap<(String, String), provider::Created>> {
+        self.created
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -543,6 +560,7 @@ impl FileStores {
             files: Mutex::new(BTreeMap::new()),
             allowed: Mutex::new(true),
             exports: Mutex::new(true),
+            created: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -805,11 +823,13 @@ impl FileStores {
     /// Forgets every open store, with edits that were not saved.
     pub fn lock(&self) {
         self.lock_files().clear();
+        self.lock_created().clear();
     }
 
     /// Forgets one open store.
     pub fn close(&self, id: String) {
         self.lock_files().remove(&id);
+        self.lock_created().retain(|(store, _), _| *store != id);
     }
 
     #[must_use]
@@ -1003,6 +1023,8 @@ impl FileStores {
                 name: name.clone(),
                 rp_id: passkey.rp_id.clone(),
                 user_name: passkey.user_name.clone(),
+                user_display_name: passkey.user_display_name.clone(),
+                credential_id: passkey.credential_id.clone(),
             })
             .collect())
     }
@@ -1608,7 +1630,8 @@ mod tests {
         let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
         let mut file = store(&[&phone.recipient], &[("mail", "x")]);
         let (files, bytes) = opened(&phone, &file);
-        // The CLI wrote the plugin's stanza; only the recipient list matters here.
+        // The CLI wrote the plugin's stanza; only the recipient list matters
+        // here.
         file.recipients.push(Recipient {
             name: "token".into(),
             public_key: plugin.clone(),
@@ -2001,6 +2024,8 @@ mod tests {
                 name: "account".into(),
                 rp_id: "app.pasejo.org".into(),
                 user_name: "Alice".into(),
+                user_display_name: "Alice".into(),
+                credential_id: passkey.credential_id.clone(),
             }]
         );
         let written = written(files.save("f".into(), bytes, None).unwrap());

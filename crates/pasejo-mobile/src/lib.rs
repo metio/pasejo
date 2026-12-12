@@ -46,7 +46,9 @@ pub use error::{
     FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,
     PlanRefusal, TransferRefusal, WriteRefusal,
 };
-pub use files::{FileConflict, FilePasskey, FileRecipient, FileStores, SaveOutcome};
+pub use files::{
+    FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,
+};
 pub use fill::{
     AppRequest, DomainVerifier, FillCredential, FillMatch, FillRequest, QueryResult,
     autofill_secret, package_domains,

@@ -104,6 +104,17 @@ pub enum PasskeyRefusal {
     /// save was never written or the file was replaced since. The sign-up
     /// is over and no account exists.
     NotSaved,
+    /// A browser's origin may not use the relying party it names: the
+    /// relying party is neither the origin's host nor a registrable domain
+    /// above it.
+    OriginMismatch,
+    /// An open store holds a passkey the relying party lists in
+    /// `excludeCredentials`: the account has a passkey here already.
+    Excluded,
+    /// The passkey is not among those a query offers this request: another
+    /// relying party, missing from `allowCredentials`, or hidden by its
+    /// login's `pasejo-fill` policy.
+    NotOffered,
 }
 
 impl From<PasskeyRefusal> for MobileError {
