@@ -13,7 +13,9 @@ use anyhow::{Context, Result};
 use pasejo_protocol::api::valid_tenant;
 use pasejo_protocol::encoding::unb64;
 use pasejo_protocol::{Hash, Id};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::access::{Access, Credentials};
 
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([0, 0, 0, 0], 8080))
@@ -59,18 +61,53 @@ pub struct Config {
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
     /// The bearer tokens callers present, each mapped to the tenant label
-    /// the server records with its reads.
+    /// the server records with its reads and to the stores it may read.
     #[serde(default)]
     pub credentials: Vec<Credential>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Credential {
     pub tenant: String,
     /// Lowercase hex SHA-256 of the bearer token, as `pasejo-bridge
     /// credential` prints it.
     pub token_sha256: String,
+    /// The stores this credential may read, each by identifier or label
+    /// exactly as requests name it. Required and never empty: a credential
+    /// reads nothing it does not list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores: Option<Vec<String>>,
+}
+
+/// The `[[credentials]]` entry granting `tenant` the token with SHA-256
+/// `hash` and `stores`, checked as [`Settings::parse`] checks it.
+///
+/// # Errors
+///
+/// Fails for a malformed tenant label and for stores [`Settings::parse`]
+/// refuses.
+pub fn credential_entry(tenant: &str, hash: &str, stores: &[String]) -> Result<String> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        credentials: [&'a Credential; 1],
+    }
+    if !valid_tenant(tenant) {
+        anyhow::bail!(
+            "a tenant label has 1 to {} ASCII letters, digits, '-', '.', '_' or '/'",
+            pasejo_protocol::api::MAX_TENANT_LEN
+        );
+    }
+    check_stores(tenant, Some(stores))?;
+    let credential = Credential {
+        tenant: tenant.to_owned(),
+        token_sha256: hash.to_owned(),
+        stores: Some(stores.to_vec()),
+    };
+    toml::to_string(&Entry {
+        credentials: [&credential],
+    })
+    .context("cannot write the credential entry")
 }
 
 /// Where the bridge's workload token comes from.
@@ -86,8 +123,7 @@ pub struct Settings {
     pub token: TokenSource,
     pub org: Id,
     pub genesis: Hash,
-    /// `(token hash, tenant)` pairs.
-    pub credentials: Vec<([u8; 32], String)>,
+    pub credentials: Credentials,
 }
 
 impl Settings {
@@ -107,8 +143,9 @@ impl Settings {
     /// # Errors
     ///
     /// Fails for malformed TOML, identifiers, hashes, tenant labels or token
-    /// hashes, for repeated tenants or tokens, and when no credential is
-    /// configured.
+    /// hashes, for repeated tenants or tokens, when no credential is
+    /// configured, and for a credential without stores or with a malformed
+    /// or repeated store.
     pub fn parse(text: &str) -> Result<Self> {
         let config: Config = toml::from_str(text).context("malformed configuration")?;
         let org = Id::from_str(&config.org).context("malformed organization identifier")?;
@@ -146,16 +183,39 @@ impl Settings {
             if !hashes.insert(hash) {
                 anyhow::bail!("two tenants share one token");
             }
-            credentials.push((hash, credential.tenant.clone()));
+            let stores = check_stores(&credential.tenant, credential.stores.as_deref())?;
+            credentials.push((hash, Access::new(credential.tenant.clone(), stores)));
         }
         Ok(Self {
             config,
             token,
             org,
             genesis: Hash(genesis),
-            credentials,
+            credentials: Credentials::new(credentials),
         })
     }
+}
+
+/// The allow list of `tenant`'s credential. A store appears once, is not
+/// empty and holds no control character and no `/`, since a request names
+/// it in one path segment.
+fn check_stores(tenant: &str, stores: Option<&[String]>) -> Result<BTreeSet<String>> {
+    let stores = match stores {
+        Some(stores) if !stores.is_empty() => stores,
+        _ => anyhow::bail!(
+            "the credential of tenant '{tenant}' names no stores; list the stores it may read"
+        ),
+    };
+    let mut allowed = BTreeSet::new();
+    for store in stores {
+        if store.is_empty() || store.contains('/') || store.chars().any(char::is_control) {
+            anyhow::bail!("malformed store '{store}' for tenant '{tenant}'");
+        }
+        if !allowed.insert(store.clone()) {
+            anyhow::bail!("store '{store}' appears twice for tenant '{tenant}'");
+        }
+    }
+    Ok(allowed)
 }
 
 fn parse_hex(text: &str) -> Option<[u8; 32]> {
@@ -196,7 +256,13 @@ mod tests {
     }
 
     fn credential(tenant: &str, hash: &str) -> String {
-        format!("[[credentials]]\ntenant = \"{tenant}\"\ntoken_sha256 = \"{hash}\"\n")
+        format!(
+            "[[credentials]]\ntenant = \"{tenant}\"\ntoken_sha256 = \"{hash}\"\nstores = [\"{tenant}-store\"]\n"
+        )
+    }
+
+    fn credential_with(tenant: &str, hash: &str, stores: &str) -> String {
+        format!("[[credentials]]\ntenant = \"{tenant}\"\ntoken_sha256 = \"{hash}\"\n{stores}")
     }
 
     #[test]
@@ -207,7 +273,13 @@ mod tests {
         assert_eq!(settings.config.timeout_seconds, 10);
         assert_eq!(settings.config.label, "pasejo-bridge");
         assert_eq!(settings.genesis, Hash([7; 32]));
-        assert_eq!(settings.credentials, vec![([1; 32], "team-a".to_owned())]);
+        assert_eq!(
+            settings.credentials,
+            Credentials::new(vec![(
+                [1; 32],
+                Access::new("team-a".to_owned(), ["team-a-store".to_owned()].into())
+            )])
+        );
         assert_eq!(settings.token, TokenSource::File("/var/run/token".into()));
     }
 
@@ -276,6 +348,24 @@ mod tests {
                 "bad org",
                 config(&credential("a", &good)).replace("org = \"", "org = \"x"),
             ),
+            ("no stores", config(&credential_with("a", &good, ""))),
+            ("empty stores", config(&credential_with("a", &good, "stores = []\n"))),
+            (
+                "empty store",
+                config(&credential_with("a", &good, "stores = [\"\"]\n")),
+            ),
+            (
+                "store with a slash",
+                config(&credential_with("a", &good, "stores = [\"a/b\"]\n")),
+            ),
+            (
+                "store with a control character",
+                config(&credential_with("a", &good, "stores = [\"a\\nb\"]\n")),
+            ),
+            (
+                "repeated store",
+                config(&credential_with("a", &good, "stores = [\"x\", \"x\"]\n")),
+            ),
             (
                 "bad genesis",
                 config(&credential("a", &good)).replace("genesis = \"", "genesis = \"!"),
@@ -283,6 +373,24 @@ mod tests {
         ] {
             assert!(Settings::parse(&text).is_err(), "{case}");
         }
+    }
+
+    #[test]
+    fn credential_entries_parse_back() {
+        let hash = hex(&[3; 32]);
+        let stores = ["prod".to_owned(), "it's \"odd\"".to_owned()];
+        let entry = credential_entry("ns/team-a", &hash, &stores).unwrap();
+        let settings = Settings::parse(&config(&entry)).unwrap();
+        assert_eq!(
+            settings.credentials,
+            Credentials::new(vec![(
+                [3; 32],
+                Access::new("ns/team-a".to_owned(), stores.into_iter().collect())
+            )])
+        );
+        assert!(credential_entry("team a", &hash, &["prod".to_owned()]).is_err());
+        assert!(credential_entry("team-a", &hash, &[]).is_err());
+        assert!(credential_entry("team-a", &hash, &["a/b".to_owned()]).is_err());
     }
 
     #[test]

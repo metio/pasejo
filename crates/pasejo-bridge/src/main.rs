@@ -36,6 +36,10 @@ enum Command {
         /// the Kubernetes namespace.
         #[arg(long)]
         tenant: String,
+        /// A store the tenant may read, by identifier or label exactly as
+        /// its requests name it. Repeat for several stores.
+        #[arg(long = "store", required = true)]
+        stores: Vec<String>,
     },
     /// Serves the API.
     Serve {
@@ -63,16 +67,11 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Command::Credential { tenant } => {
-            if !pasejo_protocol::api::valid_tenant(&tenant) {
-                anyhow::bail!(
-                    "a tenant label has 1 to {} ASCII letters, digits, '-', '.', '_' or '/'",
-                    pasejo_protocol::api::MAX_TENANT_LEN
-                );
-            }
+        Command::Credential { tenant, stores } => {
             let (token, hash) = pasejo_bridge::credential();
+            let entry = pasejo_bridge::config::credential_entry(&tenant, &hash, &stores)?;
             println!(
-                "# The bearer token for tenant {tenant}; store it in the tenant's webhook Secret.\n{}\n\n# Add to the bridge configuration:\n[[credentials]]\ntenant = \"{tenant}\"\ntoken_sha256 = \"{hash}\"",
+                "# The bearer token for tenant {tenant}; store it in the tenant's webhook Secret.\n{}\n\n# Add to the bridge configuration:\n{entry}",
                 token.as_str()
             );
             Ok(())
