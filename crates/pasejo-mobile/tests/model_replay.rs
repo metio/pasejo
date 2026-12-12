@@ -274,7 +274,10 @@ impl Replay {
         assert_eq!(files.pending(STORE.into()), Ok(pending), "{at}: pending");
         let store = secrets(&state["store"]);
         for name in NAMES {
-            let expected = store.get(name).cloned().ok_or(MobileError::NotFound);
+            let expected = store
+                .get(name)
+                .map(|secret| secret.as_bytes().to_vec())
+                .ok_or(MobileError::NotFound);
             assert_eq!(
                 files.reveal(STORE.into(), name.into()),
                 expected,
@@ -283,7 +286,7 @@ impl Replay {
         }
         let released = int(&state["released"]);
         let expected = if released >= 0 {
-            Ok(code(released))
+            Ok(code(released).into_bytes())
         } else if int(&state["held"]) >= 0 {
             Err(MobileError::File {
                 refusal: FileRefusal::HotpNotWritten,

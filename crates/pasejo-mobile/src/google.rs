@@ -83,15 +83,28 @@ pub struct CsvImportOutcome {
 }
 
 /// A store as Google Password Manager's CSV, with what it leaves out.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CsvExport {
-    pub csv: String,
+    /// The file in UTF-8, holding every password of the store; the app
+    /// fills it with zeros once it wrote it.
+    pub csv: Vec<u8>,
     /// Secrets without a password, which have no row.
     pub without_password: Vec<String>,
     /// Rows without a URL, which Google Password Manager skips.
     pub without_url: Vec<String>,
     /// One-time passwords, which the format has no column for.
     pub one_time_passwords: Vec<String>,
+}
+
+impl std::fmt::Debug for CsvExport {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CsvExport")
+            .field("without_password", &self.without_password)
+            .field("without_url", &self.without_url)
+            .field("one_time_passwords", &self.one_time_passwords)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The secrets of a file, and what the file holds that they do not.
@@ -324,7 +337,7 @@ pub fn export(store: &PasswordStore) -> CsvExport {
     );
     let (csv, without_url) = google_csv::write(&entries);
     CsvExport {
-        csv: csv.to_string(),
+        csv: csv.as_bytes().to_vec(),
         without_password,
         without_url,
         one_time_passwords: store.otp.keys().cloned().collect(),
@@ -543,7 +556,7 @@ mod tests {
         let export = export(&store);
         assert_eq!(
             export.csv,
-            "name,url,username,password,note\nbank,https://bank.example,me,pw,pin: 1234\nbare,,,pw,\n"
+            "name,url,username,password,note\nbank,https://bank.example,me,pw,pin: 1234\nbare,,,pw,\n".as_bytes()
         );
         assert_eq!(export.without_password, ["empty"]);
         assert_eq!(export.without_url, ["bare"]);

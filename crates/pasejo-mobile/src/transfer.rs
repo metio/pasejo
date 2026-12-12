@@ -504,10 +504,10 @@ mod tests {
                 save: vec!["b".into()]
             }
         );
-        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), "hunter2");
+        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), b"hunter2");
         assert_eq!(
             files.reveal("b".into(), "shared/mail".into()).unwrap(),
-            "hunter2"
+            b"hunter2"
         );
         assert!(!files.edited("a".into()).unwrap());
         assert!(files.edited("b".into()).unwrap());
@@ -538,7 +538,7 @@ mod tests {
             panic!("a move into a store file waits for its save");
         };
         assert_eq!(target, "b");
-        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), "hunter2");
+        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), b"hunter2");
 
         // Not saved yet, and saved but not reported as written.
         assert_eq!(
@@ -584,7 +584,7 @@ mod tests {
             files.finish_move(pending),
             Err(TransferRefusal::TargetNotSaved.into())
         );
-        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), "changed");
+        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), b"changed");
     }
 
     #[test]
@@ -600,14 +600,14 @@ mod tests {
         );
         assert_eq!(
             files.reveal("b".into(), "shared/mail".into()).unwrap(),
-            "theirs"
+            b"theirs"
         );
         let mut overwrite = request(TransferEntry::Secret, TransferMode::Copy);
         overwrite.overwrite = true;
         files.transfer(overwrite).unwrap();
         assert_eq!(
             files.reveal("b".into(), "shared/mail".into()).unwrap(),
-            "hunter2"
+            b"hunter2"
         );
     }
 
@@ -624,7 +624,7 @@ mod tests {
             files.transfer(request(TransferEntry::Secret, TransferMode::Move)),
             Err(crate::error::FileRefusal::SaveNotWritten.into())
         );
-        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), "hunter2");
+        assert_eq!(files.reveal("a".into(), "mail".into()).unwrap(), b"hunter2");
         assert!(!files.edited("a".into()).unwrap());
     }
 

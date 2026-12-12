@@ -175,7 +175,7 @@ async fn a_phone_signs_in_enrolls_and_reads_its_stores() {
     assert_eq!(phone.stores(), stores);
 
     let text = sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
-    assert_eq!(text, "hunter2\nurl: https://example.com\nuser: alice");
+    assert_eq!(text, b"hunter2\nurl: https://example.com\nuser: alice");
     let code = sync(|| phone.totp(w.store.to_string(), "example".into())).unwrap();
     assert_eq!(code.code.len(), 6);
     assert!((1..=30).contains(&code.remaining_seconds));
@@ -215,15 +215,15 @@ async fn autofill_queries_without_reading_values_and_fills_one_match() {
     let credential =
         sync(|| phone.fill(web("example.com"), w.store.to_string(), "example".into())).unwrap();
     assert_eq!(
-        (credential.username.as_str(), credential.password.as_str()),
-        ("alice", "hunter2")
+        (credential.username.as_str(), credential.password.as_slice()),
+        ("alice", b"hunter2".as_slice())
     );
-    assert_eq!(credential.totp.as_deref().map(str::len), Some(6));
+    assert_eq!(credential.totp.as_deref().map(<[u8]>::len), Some(6));
 
     // A registrable-domain match fills without the TOTP code.
     let login =
         sync(|| phone.fill(web("example.com"), w.store.to_string(), "login".into())).unwrap();
-    assert_eq!(login.password, "pw2");
+    assert_eq!(login.password, b"pw2");
     assert_eq!(login.totp, None);
 
     // A secret that does not match the request is never released, and
@@ -278,8 +278,8 @@ async fn apps_fill_only_with_their_pinned_certificate() {
     })
     .unwrap();
     assert_eq!(
-        (credential.username.as_str(), credential.password.as_str()),
-        ("bob", "mailpw")
+        (credential.username.as_str(), credential.password.as_slice()),
+        ("bob", b"mailpw".as_slice())
     );
 
     let forged = "AB".repeat(32);
@@ -312,7 +312,7 @@ async fn the_state_restores_the_signed_in_device() {
     sync(|| restored.unlock(Arc::clone(&w.phone.identity))).unwrap();
     assert_eq!(
         sync(|| restored.reveal(w.store.to_string(), "example".into())).unwrap(),
-        "hunter2\nurl: https://example.com\nuser: alice"
+        b"hunter2\nurl: https://example.com\nuser: alice"
     );
 }
 
@@ -569,7 +569,7 @@ async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
     sync(|| phone.device.unlock(Arc::clone(&phone.identity))).unwrap();
     let store = phone.device.stores()[0].id.clone();
     let value = sync(|| phone.device.reveal(store, "example".into())).unwrap();
-    assert!(value.starts_with("hunter2"));
+    assert!(value.starts_with(b"hunter2"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -809,7 +809,7 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
     assert_eq!(stores[0].otp, ["example"]);
     assert_eq!(
         sync(|| away.reveal(store.clone(), "example".into())).unwrap(),
-        "hunter2\nurl: https://example.com\nuser: alice"
+        b"hunter2\nurl: https://example.com\nuser: alice"
     );
     assert_eq!(
         sync(|| away.reveal(store.clone(), "mail".into())).err(),
@@ -819,7 +819,7 @@ async fn values_read_while_offline_reads_are_allowed_open_without_network_and_ar
     assert_eq!(found.matches[0].name, "example");
     let credential =
         sync(|| away.fill(web("example.com"), store.clone(), "example".into())).unwrap();
-    assert_eq!(credential.password, "hunter2");
+    assert_eq!(credential.password, b"hunter2");
     assert_eq!(credential.totp.unwrap().len(), 6);
     assert_eq!(journal_len(&away), 3);
     assert_eq!(audited(&w, "object.read"), 3);
@@ -931,7 +931,7 @@ async fn an_app_matches_hosts_whose_statement_file_names_it() {
         )
     })
     .unwrap();
-    assert_eq!(credential.password, "webpw");
+    assert_eq!(credential.password, b"webpw");
     assert_eq!(credential.username, "carol");
     assert_eq!(
         sync(|| phone.fill(request, w.store.to_string(), "webmail".into())).err(),
@@ -1300,7 +1300,11 @@ async fn a_phone_set_up_again_with_its_keys_resumes_its_device() {
     assert_eq!(again.device.device_id(), w.phone.device.device_id());
     sync(|| again.device.unlock(Arc::clone(&again.identity))).unwrap();
     let secret = sync(|| again.device.reveal(w.store.to_string(), "example".into())).unwrap();
-    assert!(secret.starts_with("hunter2"), "{secret}");
+    assert!(
+        secret.starts_with(b"hunter2"),
+        "{}",
+        String::from_utf8_lossy(&secret)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1439,7 +1443,7 @@ async fn a_phone_writes_renames_and_removes_secrets_another_device_reads() {
     // The phone reads its own writes and lists the new names.
     assert_eq!(
         sync(|| phone.reveal(store.clone(), "bank".into())).unwrap(),
-        "s3cret\nuser: alice"
+        b"s3cret\nuser: alice"
     );
     assert_eq!(
         phone.stores()[0].secrets,
@@ -1587,7 +1591,7 @@ async fn a_reader_cannot_write_and_a_writer_can() {
     assert!(
         sync(|| reader.device.reveal(store.clone(), "example".into()))
             .unwrap()
-            .starts_with("hunter2")
+            .starts_with(b"hunter2")
     );
     assert_eq!(
         sync(|| reader
@@ -1685,7 +1689,7 @@ async fn a_secret_saved_from_autofill_is_found_again_by_query() {
     );
     assert_eq!(found.matches[0].username, "dave");
     let credential = sync(|| phone.fill(found.request, store.clone(), "chat".into())).unwrap();
-    assert_eq!(credential.password, "chatpw");
+    assert_eq!(credential.password, b"chatpw");
     assert!(
         sync(|| phone.query(app("com.example.chat", &"AB".repeat(32)), None))
             .unwrap()
@@ -1701,8 +1705,8 @@ async fn a_secret_saved_from_autofill_is_found_again_by_query() {
     assert!(found.matches[0].exact);
     let credential = sync(|| phone.fill(shop, store.clone(), "shop".into())).unwrap();
     assert_eq!(
-        (credential.username.as_str(), credential.password.as_str()),
-        ("erin", "shoppw")
+        (credential.username.as_str(), credential.password.as_slice()),
+        ("erin", b"shoppw".as_slice())
     );
 }
 
@@ -1740,11 +1744,11 @@ async fn writes_keep_the_offline_copy_current_and_need_the_server() {
     assert!(
         sync(|| away.reveal(store.clone(), "example".into()))
             .unwrap()
-            .starts_with("hunter3\n")
+            .starts_with(b"hunter3\n")
     );
     let credential =
         sync(|| away.fill(web("example.com"), store.clone(), "example".into())).unwrap();
-    assert_eq!(credential.password, "hunter3");
+    assert_eq!(credential.password, b"hunter3");
     assert_eq!(
         sync(|| away.set_secret(store.clone(), "bank".into(), "x".into())).err(),
         Some(refused(WriteRefusal::Offline))
@@ -2551,7 +2555,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
     assert!(
         sync(|| phone.reveal(ops.clone(), "login".into()))
             .unwrap()
-            .starts_with("pw2\n")
+            .starts_with(b"pw2\n")
     );
 
     // A one-time password copies into the store file with its parameters.
@@ -2619,7 +2623,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
         files
             .reveal("f".into(), "mail".into())
             .unwrap()
-            .starts_with("mailpw\n")
+            .starts_with(b"mailpw\n")
     );
 
     // Out of the store file into a server store the move is immediate,
@@ -2650,7 +2654,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
     assert!(
         sync(|| phone.reveal(ops.clone(), "mail".into()))
             .unwrap()
-            .starts_with("mailpw\n")
+            .starts_with(b"mailpw\n")
     );
 
     // A taken name stays unless the request overwrites it.
@@ -2670,7 +2674,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
     );
     assert_eq!(
         sync(|| phone.reveal(ops.clone(), "example".into())).unwrap(),
-        "ops"
+        b"ops"
     );
     sync(|| {
         phone.transfer(
@@ -2685,7 +2689,7 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
     assert!(
         sync(|| phone.reveal(ops.clone(), "example".into()))
             .unwrap()
-            .starts_with("hunter2\n")
+            .starts_with(b"hunter2\n")
     );
 
     // Leaving the organization's stores for a store file is an export.

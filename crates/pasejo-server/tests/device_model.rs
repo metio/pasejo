@@ -350,7 +350,12 @@ impl Replay {
                         || versions(&state["version"])[name],
                         |copy| versions(copy)[name],
                     );
-                    assert_eq!(secret, value(version), "{}, state {at}", self.trace);
+                    assert_eq!(
+                        secret,
+                        value(version).into_bytes(),
+                        "{}, state {at}",
+                        self.trace
+                    );
                 }
             }
             "signOut" => self.outcome(at, &sync(|| device.sign_out()), expected),
