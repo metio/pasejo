@@ -146,8 +146,8 @@ impl AsyncConnection for D1 {
                             .map(Value::Integer)
                             .ok_or_else(|| anyhow!("real value {number}")),
                         serde_json::Value::String(text) => Ok(Value::Text(text)),
-                        // The directory stores no blobs, whose shape in D1's
-                        // raw results this adapter does not read.
+                        // The directory stores no blobs, whose shape in D1's raw
+                        // results this adapter does not read.
                         other => Err(anyhow!("unexpected value {other}")),
                     })
                     .collect::<anyhow::Result<_>>()?;

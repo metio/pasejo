@@ -195,8 +195,7 @@ async fn devices_co_sign_checkpoints() {
             .status,
         StatusCode::NO_CONTENT
     );
-    // A co-signature under another device's name, or by the wrong key, is
-    // refused.
+    // A co-signature under another device's name, or by the wrong key, is refused.
     bob.client
         .post(&path, &Cosign { signature })
         .await

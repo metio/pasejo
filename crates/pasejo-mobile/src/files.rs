@@ -1608,8 +1608,7 @@ mod tests {
         let plugin = bech32::encode::<bech32::Bech32>(hrp, &[7; 32]).unwrap();
         let mut file = store(&[&phone.recipient], &[("mail", "x")]);
         let (files, bytes) = opened(&phone, &file);
-        // The CLI wrote the plugin's stanza; only the recipient list matters
-        // here.
+        // The CLI wrote the plugin's stanza; only the recipient list matters here.
         file.recipients.push(Recipient {
             name: "token".into(),
             public_key: plugin.clone(),
