@@ -12,7 +12,7 @@ const ACCOUNT = "0123456789abcdef0123456789abcdef";
 
 const DATASET = {
   provider: "paddle",
-  token: "test_7d279f61a3499fed520f7cd8c08",
+  token: "test_not_a_real_client_token",
   sandbox: "true",
   price: "pri_01gsz8x8sawmvhz1pv30nge1ke",
   account: ACCOUNT,
@@ -58,7 +58,7 @@ describe("the checkout page", () => {
   });
 
   test("a live token leaves Paddle's environment alone", async () => {
-    const { paddle } = await started({ ...DATASET, token: "live_7d279f61a3499fed520f7cd8c08", sandbox: "false" });
+    const { paddle } = await started({ ...DATASET, token: "live_not_a_real_client_token", sandbox: "false" });
     assert.equal(paddle.environment, null);
     assert.equal(paddle.opened.length, 1);
   });

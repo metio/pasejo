@@ -615,7 +615,7 @@ async fn a_notification_never_detaches_a_claimed_subscription() {
 }
 
 const CHECKOUT: &str = "[billing.paddle.checkout]
-client_token = \"test_7d279f61a3499fed520f7cd8c08\"
+client_token = \"test_not_a_real_client_token\"
 price = \"pri_01gsz8x8sawmvhz1pv30nge1ke\"
 ";
 
@@ -648,7 +648,7 @@ async fn the_checkout_page_opens_paddle_for_a_known_account() {
     for attribute in [
         "src=\"/console/js/checkout-main.js\"".to_owned(),
         "data-provider=\"paddle\"".to_owned(),
-        "data-token=\"test_7d279f61a3499fed520f7cd8c08\"".to_owned(),
+        "data-token=\"test_not_a_real_client_token\"".to_owned(),
         "data-sandbox=\"true\"".to_owned(),
         "data-price=\"pri_01gsz8x8sawmvhz1pv30nge1ke\"".to_owned(),
         format!("data-account=\"{}\"", alice.user()),
