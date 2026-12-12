@@ -602,7 +602,7 @@ error-invalid-passkey = パスキー '{ $name }' は使用できません: { $re
     [credential-id] 認証情報 ID が base64url の 1〜1023 バイトではありません。
     [user-handle] ユーザーハンドルが base64url の 1〜64 バイトではありません。
     [user-name] ユーザー名に制御文字が含まれるか、1024 文字を超えています。
-    [algorithm] アルゴリズムが ES256 でも EdDSA でもありません。
+    [algorithm] アルゴリズムが ML-DSA-87、ML-DSA-65、ES256、EdDSA のいずれでもありません。
    *[key] 鍵がそのアルゴリズムの秘密鍵ではありません。
 }
 error-store-format = このストアは、このバージョンの pasejo が知らない形式で書かれているか、内容が形式と矛盾しています。pasejo を更新してください。

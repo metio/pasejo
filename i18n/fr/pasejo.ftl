@@ -602,7 +602,7 @@ error-invalid-passkey = La clé d'accès '{ $name }' est inutilisable : { $reaso
     [credential-id] son identifiant d'identifiant n'est pas de 1 à 1023 octets en base64url.
     [user-handle] son identifiant utilisateur n'est pas de 1 à 64 octets en base64url.
     [user-name] un nom d'utilisateur contient des caractères de contrôle ou plus de 1024 caractères.
-    [algorithm] son algorithme n'est ni ES256 ni EdDSA.
+    [algorithm] son algorithme n'est ni ML-DSA-87, ni ML-DSA-65, ni ES256, ni EdDSA.
    *[key] sa clé n'est pas une clé privée de son algorithme.
 }
 error-store-format = Le coffre est écrit dans un format que cette version de pasejo ne connaît pas, ou son contenu contredit son format. Mettez pasejo à jour.

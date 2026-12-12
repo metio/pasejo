@@ -1285,6 +1285,7 @@ impl Device {
             &creation.user_handle,
             &creation.user_name,
             &creation.user_display_name,
+            creation.algorithm,
             now,
         )
         .map_err(|error| MobileError::verification(error.to_string()))?;

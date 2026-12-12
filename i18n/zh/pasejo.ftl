@@ -602,7 +602,7 @@ error-invalid-passkey = 通行密钥 '{ $name }' 不可用：{ $reason ->
     [credential-id] 其凭据 ID 不是 1 到 1023 字节的 base64url。
     [user-handle] 其用户句柄不是 1 到 64 字节的 base64url。
     [user-name] 用户名包含控制字符或超过 1024 个字符。
-    [algorithm] 其算法既不是 ES256 也不是 EdDSA。
+    [algorithm] 其算法不是 ML-DSA-87、ML-DSA-65、ES256 或 EdDSA 中的任何一种。
    *[key] 其密钥不是该算法的私钥。
 }
 error-store-format = 此存储使用的格式此版本的 pasejo 无法识别，或其内容与格式矛盾。请更新 pasejo。

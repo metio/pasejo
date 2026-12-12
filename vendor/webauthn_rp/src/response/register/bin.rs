@@ -10,7 +10,7 @@ use super::{
     AuthenticatorExtensionOutputMetadata, AuthenticatorExtensionOutputStaticState, Backup,
     ClientExtensionsOutputs, CompressedP256PubKey, CompressedP384PubKey, CompressedPubKey,
     CredentialPropertiesOutput, CredentialProtectionPolicy, DynamicState, Ed25519PubKey, Metadata,
-    ResidentKeyRequirement, RsaPubKey, StaticState, UncompressedP256PubKey, UncompressedP384PubKey,
+    MlDsaPubKey, ResidentKeyRequirement, RsaPubKey, StaticState, UncompressedP256PubKey, UncompressedP384PubKey,
     UncompressedPubKey,
 };
 use core::{
@@ -163,6 +163,21 @@ impl EncodeBuffer for RsaPubKey<&[u8]> {
         self.1.encode_into_buffer(buffer);
     }
 }
+impl EncodeBuffer for MlDsaPubKey<&[u8]> {
+    #[expect(clippy::unreachable, reason = "we want to crash when there is a bug")]
+    fn encode_into_buffer(&self, buffer: &mut Vec<u8>) {
+        // Max length is 2592, so this won't error.
+        self.0
+            .encode_into_buffer(buffer)
+            .unwrap_or_else(|_e| unreachable!("there is a bug in [u8]::encode_into_buffer"));
+    }
+}
+impl<'a> DecodeBuffer<'a> for MlDsaPubKey<Vec<u8>> {
+    type Err = EncDecErr;
+    fn decode_from_buffer(data: &mut &'a [u8]) -> Result<Self, Self::Err> {
+        Vec::decode_from_buffer(data).and_then(|key| Self::try_from(key).map_err(|_e| EncDecErr))
+    }
+}
 impl<'a> DecodeBuffer<'a> for RsaPubKey<Vec<u8>> {
     type Err = EncDecErr;
     // We don't verify `Self` is in fact "valid" (i.e., we don't call
@@ -205,6 +220,10 @@ impl EncodeBuffer for UncompressedPubKey<'_> {
                 3u8.encode_into_buffer(buffer);
                 key.encode_into_buffer(buffer);
             }
+            Self::MlDsa(key) => {
+                4u8.encode_into_buffer(buffer);
+                key.encode_into_buffer(buffer);
+            }
         }
     }
 }
@@ -229,6 +248,7 @@ impl<'a> DecodeBuffer<'a>
             1 => CompressedP256PubKey::decode_from_buffer(data).map(Self::P256),
             2 => CompressedP384PubKey::decode_from_buffer(data).map(Self::P384),
             3 => RsaPubKey::decode_from_buffer(data).map(Self::Rsa),
+            4 => MlDsaPubKey::decode_from_buffer(data).map(Self::MlDsa),
             _ => Err(EncDecErr),
         })
     }
@@ -469,13 +489,14 @@ impl Encode for StaticState<UncompressedPubKey<'_>> {
     #[inline]
     fn encode(&self) -> Result<Self::Output<'_>, Self::Err> {
         let mut buffer = Vec::with_capacity(
-            // The maximum value is 1 + 2 + 2048 + 4 + 1 + 1 + 1 = 2058 so overflow cannot happen.
-            // `key.0.len() <= MAX_RSA_N_BYTES` which is 2048.
+            // The maximum value is 1 + 2 + 2592 + 1 + 1 + 1 = 2598 so overflow cannot happen.
+            // `key.0.len() <= MAX_RSA_N_BYTES` which is 2048, and an ML-DSA key is at most 2592 bytes.
             match self.credential_public_key {
                 UncompressedPubKey::Ed25519(_) => 33,
                 UncompressedPubKey::P256(_) => 34,
                 UncompressedPubKey::P384(_) => 50,
                 UncompressedPubKey::Rsa(key) => 1 + 2 + key.0.len() + 4,
+                UncompressedPubKey::MlDsa(key) => 1 + 2 + key.0.len(),
             } + 1
                 + 1
                 + usize::from(self.extensions.hmac_secret.is_some()),

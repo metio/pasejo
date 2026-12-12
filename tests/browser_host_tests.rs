@@ -1225,7 +1225,7 @@ fn host_answers_callers_among_its_allowed_callers() {
         let response = read_response(&mut stdout);
         assert_eq!(
             response,
-            r#"{"request_id":1,"protocol_version":4,"features":["passkeys"],"stores":[{"name":"test","default":true}]}"#,
+            r#"{"request_id":1,"protocol_version":4,"features":["passkeys","passkeys-ml-dsa"],"stores":[{"name":"test","default":true}]}"#,
             "{browser_args:?}"
         );
         drop(stdin);

@@ -12,7 +12,7 @@
 //! differs, and [`AppOrigin`] names the platforms the core knows.
 
 use pasejo_protocol::encoding::{b64, sha256};
-use pasejo_protocol::passkey::{AppOrigin, ES256, Passkey};
+use pasejo_protocol::passkey::{self, AppOrigin, Passkey};
 use serde_json::{Value, json};
 
 use crate::error::{MobileError, PasskeyRefusal};
@@ -25,6 +25,9 @@ pub struct Creation {
     pub user_handle: String,
     pub user_name: String,
     pub user_display_name: String,
+    /// The algorithm of the new passkey: the first one the relying party
+    /// offers that pasejo creates ([`passkey::select`]).
+    pub algorithm: i64,
     pub challenge: String,
     /// How long the relying party waits for the answer, in milliseconds,
     /// when the options say.
@@ -54,25 +57,26 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, MobileError> {
     value.get(key).and_then(Value::as_str).ok_or_else(malformed)
 }
 
-/// Reads creation options, refusing ones that offer no ES256.
+/// Reads creation options, choosing the first algorithm they offer that
+/// pasejo creates.
 ///
 /// # Errors
 ///
 /// `Verification` for options that do not parse, and
-/// [`PasskeyRefusal::Algorithm`] without ES256.
+/// [`PasskeyRefusal::Algorithm`] when they offer none of
+/// [`passkey::CREATED`].
 pub fn creation(options: &Value) -> Result<Creation, MobileError> {
     let options = public_key(options);
     let rp = options.get("rp").ok_or_else(malformed)?;
     let user = options.get("user").ok_or_else(malformed)?;
-    let offers_es256 = options
+    let offered: Vec<i64> = options
         .get("pubKeyCredParams")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?
         .iter()
-        .any(|param| param.get("alg").and_then(Value::as_i64) == Some(ES256));
-    if !offers_es256 {
-        return Err(PasskeyRefusal::Algorithm.into());
-    }
+        .filter_map(|param| param.get("alg").and_then(Value::as_i64))
+        .collect();
+    let algorithm = passkey::select(&offered).ok_or(PasskeyRefusal::Algorithm)?;
     let user_name = text(user, "name")?.to_owned();
     Ok(Creation {
         rp_id: text(rp, "id")?.to_owned(),
@@ -83,6 +87,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
             .unwrap_or(&user_name)
             .to_owned(),
         user_name,
+        algorithm,
         challenge: text(options, "challenge")?.to_owned(),
         timeout: options.get("timeout").and_then(Value::as_u64),
     })
@@ -233,7 +238,15 @@ mod tests {
     }
 
     fn passkey() -> Passkey {
-        Passkey::generate("app.pasejo.org", &b64(&[5; 16]), "Alice", "Alice", 1).unwrap()
+        Passkey::generate(
+            "app.pasejo.org",
+            &b64(&[5; 16]),
+            "Alice",
+            "Alice",
+            passkey::ES256,
+            1,
+        )
+        .unwrap()
     }
 
     fn field(value: &Value, path: &[&str]) -> Vec<u8> {
@@ -251,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn creation_options_name_the_account_and_need_es256() {
+    fn creation_options_name_the_account_and_the_first_algorithm_pasejo_creates() {
         let options = json!({"publicKey": {
             "rp": {"id": "app.pasejo.org", "name": "pasejo"},
             "user": {"id": "BQUF", "name": "Alice", "displayName": "Alice A."},
@@ -266,10 +279,18 @@ mod tests {
                 user_handle: "BQUF".into(),
                 user_name: "Alice".into(),
                 user_display_name: "Alice A.".into(),
+                algorithm: passkey::ES256,
                 challenge: "Y2hhbGxlbmdl".into(),
                 timeout: Some(300_000),
             }
         );
+        let mut ml_dsa = options.clone();
+        ml_dsa["publicKey"]["pubKeyCredParams"] = json!([
+            {"type": "public-key", "alg": -49},
+            {"type": "public-key", "alg": -50},
+            {"type": "public-key", "alg": -7},
+        ]);
+        assert_eq!(creation(&ml_dsa).unwrap().algorithm, passkey::ML_DSA_65);
         let mut eddsa_only = options.clone();
         eddsa_only["publicKey"]["pubKeyCredParams"] = json!([{"type": "public-key", "alg": -8}]);
         assert_eq!(creation(&eddsa_only), Err(PasskeyRefusal::Algorithm.into()));

@@ -182,17 +182,20 @@ pub fn merge_recipients(
         } else if current_has_exact_match {
             // current has recipient, but other might have changed it
             if let Some(other_recipient) = other_recipient {
-                // other has recipient with the same public key but different name
+                // other has recipient with the same public key but different
+                // name
                 resulting_recipients.push(other_recipient.clone());
             }
         } else if other_has_exact_match {
             // other has recipient, but current might have changed it
             if let Some(current_recipient) = current_recipient {
-                // current has recipient with the same public key but different name
+                // current has recipient with the same public key but different
+                // name
                 resulting_recipients.push(current_recipient.clone());
             }
         } else {
-            // both current and other might have changed or removed the recipient
+            // both current and other might have changed or removed the
+            // recipient
             match (current_recipient, other_recipient) {
                 (Some(current_recipient), Some(other_recipient)) => {
                     // both have a recipient with the same public key
@@ -242,8 +245,8 @@ pub fn merge_recipients(
             .iter()
             .any(|item| item.public_key == recipient.public_key)
         {
-            // If the recipient is not in the common ancestor, it was added in the current
-            // version
+            // If the recipient is not in the common ancestor, it was added in
+            // the current version
             resulting_recipients.push(recipient.clone());
         }
     }
@@ -253,17 +256,17 @@ pub fn merge_recipients(
             .iter()
             .any(|item| item.public_key == recipient.public_key)
         {
-            // If the recipient is not in the common ancestor, it was added in the other
-            // version Check if we already have this recipient in the resulting
-            // recipients
+            // If the recipient is not in the common ancestor, it was added in
+            // the other version Check if we already have this recipient in the
+            // resulting recipients
             let already_added_recipient = resulting_recipients
                 .iter()
                 .find(|item| item.public_key == recipient.public_key);
 
             if let Some(already_added_recipient) = already_added_recipient {
                 if already_added_recipient.name != recipient.name {
-                    // If the recipient is already added but with a different name, we have a
-                    // conflict
+                    // If the recipient is already added but with a different
+                    // name, we have a conflict
                     conflict(
                         &recipient.public_key,
                         ConflictReason::RecipientNamesDiffer {
@@ -521,7 +524,8 @@ mod tests {
 
         #[test]
         fn change_on_one_side_only_takes_that_change() {
-            // current edits, other leaves it at the ancestor value → current wins.
+            // current edits, other leaves it at the ancestor value → current
+            // wins.
             assert_eq!(
                 merge(&[("a", 1)], &[("a", 2)], &[("a", 1)]).unwrap(),
                 map(&[("a", 2)])

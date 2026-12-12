@@ -3739,10 +3739,12 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
 dependencies = [
+ "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
  "hybrid-array",
  "module-lattice",
+ "pkcs8 0.11.0",
  "shake",
  "signature 3.0.0",
  "zeroize",
@@ -7696,6 +7698,7 @@ version = "0.3.0"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
+ "ml-dsa",
  "p256 0.13.2",
  "p384 0.13.1",
  "precis-profiles",

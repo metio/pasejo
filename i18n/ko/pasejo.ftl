@@ -602,7 +602,7 @@ error-invalid-passkey = 패스키 '{ $name }'을(를) 사용할 수 없습니다
     [credential-id] 자격 증명 ID가 base64url 1~1023바이트가 아닙니다.
     [user-handle] 사용자 핸들이 base64url 1~64바이트가 아닙니다.
     [user-name] 사용자 이름에 제어 문자가 있거나 1024자를 넘습니다.
-    [algorithm] 알고리즘이 ES256도 EdDSA도 아닙니다.
+    [algorithm] 알고리즘이 ML-DSA-87, ML-DSA-65, ES256, EdDSA 중 어느 것도 아닙니다.
    *[key] 키가 해당 알고리즘의 개인 키가 아닙니다.
 }
 error-store-format = 저장소가 이 버전의 pasejo가 모르는 형식으로 작성되었거나, 내용이 형식과 맞지 않습니다. pasejo를 업데이트하세요.

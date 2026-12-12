@@ -602,7 +602,7 @@ error-invalid-passkey = La llave de acceso '{ $name }' no es utilizable: { $reas
     [credential-id] su identificador de credencial no son de 1 a 1023 bytes en base64url.
     [user-handle] su identificador de usuario no son de 1 a 64 bytes en base64url.
     [user-name] un nombre de usuario contiene caracteres de control o más de 1024 caracteres.
-    [algorithm] su algoritmo no es ES256 ni EdDSA.
+    [algorithm] su algoritmo no es ML-DSA-87, ML-DSA-65, ES256 ni EdDSA.
    *[key] su clave no es una clave privada de su algoritmo.
 }
 error-store-format = El almacén está escrito en un formato que esta versión de pasejo no conoce, o su contenido contradice su formato. Actualiza pasejo.

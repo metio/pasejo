@@ -602,7 +602,7 @@ error-invalid-passkey = Der Passkey '{ $name }' ist unbrauchbar: { $reason ->
     [credential-id] seine Credential-ID besteht nicht aus 1 bis 1023 Bytes base64url.
     [user-handle] sein User-Handle besteht nicht aus 1 bis 64 Bytes base64url.
     [user-name] ein Benutzername enthält Steuerzeichen oder mehr als 1024 Zeichen.
-    [algorithm] sein Algorithmus ist weder ES256 noch EdDSA.
+    [algorithm] sein Algorithmus ist keiner von ML-DSA-87, ML-DSA-65, ES256 und EdDSA.
    *[key] sein Schlüssel ist kein privater Schlüssel seines Algorithmus.
 }
 error-store-format = Der Store ist in einem Format geschrieben, das diese Version von pasejo nicht kennt, oder sein Inhalt widerspricht seinem Format. Aktualisieren Sie pasejo.

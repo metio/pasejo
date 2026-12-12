@@ -521,6 +521,19 @@ impl<const USER_LEN: usize, const DISCOVERABLE: bool> AuthResponse
                                     })
                                     .map_err(|_e| AuthRespErr::Signature)
                             }),
+                        CompressedPubKey::MlDsa(k) => k
+                            .validate()
+                            .map_err(AuthRespErr::PubKey)
+                            .and_then(|()| {
+                                if k.verify(
+                                    self.authenticator_data_and_c_data_hash.as_slice(),
+                                    self.signature.as_slice(),
+                                ) {
+                                    Ok(())
+                                } else {
+                                    Err(AuthRespErr::Signature)
+                                }
+                            }),
                     }
                     .map(|()| (client_data_json, val.data))
                 })

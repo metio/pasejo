@@ -602,7 +602,7 @@ error-invalid-passkey = La passkey '{ $name }' non è utilizzabile: { $reason ->
     [credential-id] il suo identificativo di credenziale non è di 1-1023 byte in base64url.
     [user-handle] il suo identificativo utente non è di 1-64 byte in base64url.
     [user-name] un nome utente contiene caratteri di controllo o più di 1024 caratteri.
-    [algorithm] il suo algoritmo non è né ES256 né EdDSA.
+    [algorithm] il suo algoritmo non è né ML-DSA-87, né ML-DSA-65, né ES256, né EdDSA.
    *[key] la sua chiave non è una chiave privata del suo algoritmo.
 }
 error-store-format = L'archivio è scritto in un formato che questa versione di pasejo non conosce, oppure il suo contenuto contraddice il suo formato. Aggiorna pasejo.

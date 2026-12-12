@@ -29,7 +29,7 @@ use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, Unexpec
 /// the public key in the attestation object.
 mod spki {
     use super::super::{
-        Ed25519PubKey, RsaPubKey, RsaPubKeyErr, UncompressedP256PubKey, UncompressedP384PubKey,
+        Ed25519PubKey, MlDsaParam, MlDsaPubKey, RsaPubKey, RsaPubKeyErr, UncompressedP256PubKey, UncompressedP384PubKey,
         UncompressedPubKey,
     };
     use core::fmt::{self, Display, Formatter};
@@ -136,6 +136,8 @@ mod spki {
         RsaExponentTooLarge,
         /// The DER-encoded RSA key was not a valid [`RsaPubKey`].
         RsaPubKey(RsaPubKeyErr),
+        /// The header of the DER-encoded ML-DSA key was invalid.
+        MlDsaHeader,
     }
     impl Display for SubjectPublicKeyInfoErr {
         fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -163,6 +165,7 @@ mod spki {
                 Self::RsaPubKey(err) => {
                     write!(f, "the DER-encoded RSA public was not valid: {err}")
                 }
+                Self::MlDsaHeader => f.write_str("header of the DER-encoded ML-DSA key was invalid"),
             }
         }
     }
@@ -646,9 +649,80 @@ mod spki {
                 })
         }
     }
+    /// Length of the header before the encoded key in a DER-encoded ASN.1 `SubjectPublicKeyInfo` for an ML-DSA
+    /// public key.
+    const ML_DSA_HEADER_LEN: usize = 22;
+    impl MlDsaParam {
+        /// The DER-encoded `SubjectPublicKeyInfo` of a public key of this parameter set up to the key.
+        ///
+        /// [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) defines the OIDs 2.16.840.1.101.3.4.3.18
+        /// (ML-DSA-65) and 2.16.840.1.101.3.4.3.19 (ML-DSA-87), requires parameters to be absent, and puts the
+        /// encoded public key in the bitstring. Both keys are longer than 255 and shorter than 65536 bytes, so
+        /// every length takes two bytes.
+        #[expect(
+            clippy::big_endian_bytes,
+            reason = "DER encodes lengths in big-endian"
+        )]
+        fn spki_header(self) -> [u8; ML_DSA_HEADER_LEN] {
+            let key_len = self.public_key_len();
+            let last_oid_arc = match self {
+                Self::MlDsa65 => 18,
+                Self::MlDsa87 => 19,
+            };
+            // The bitstring holds the number of unused bits before the key.
+            let bitstring_len = u16::try_from(key_len + 1).unwrap_or(u16::MAX).to_be_bytes();
+            // The AlgorithmIdentifier takes 13 bytes and the bitstring's tag and length 4.
+            let total_len = u16::try_from(13 + 4 + key_len + 1).unwrap_or(u16::MAX).to_be_bytes();
+            [
+                CONSTRUCTED_SEQUENCE,
+                0x82,
+                total_len[0],
+                total_len[1],
+                CONSTRUCTED_SEQUENCE,
+                9 + 2,
+                OID,
+                9,
+                96,
+                134,
+                72,
+                1,
+                101,
+                3,
+                4,
+                3,
+                last_oid_arc,
+                BITSTRING,
+                0x82,
+                bitstring_len[0],
+                bitstring_len[1],
+                // The number of unused bits.
+                0,
+            ]
+        }
+    }
+    impl<'a> SubjectPublicKeyInfo<'a> for MlDsaPubKey<&'a [u8]> {
+        fn from_der<'b: 'a>(der: &'b [u8]) -> Result<Self, SubjectPublicKeyInfoErr> {
+            [MlDsaParam::MlDsa65, MlDsaParam::MlDsa87]
+                .into_iter()
+                .find(|param| der.len() == ML_DSA_HEADER_LEN + param.public_key_len())
+                .ok_or(SubjectPublicKeyInfoErr::Len)
+                .and_then(|param| {
+                    der.split_at_checked(ML_DSA_HEADER_LEN)
+                        .filter(|&(header, _)| header == param.spki_header())
+                        .ok_or(SubjectPublicKeyInfoErr::MlDsaHeader)
+                        .and_then(|(_, key)| {
+                            Self::try_from(key).map_err(|_e| SubjectPublicKeyInfoErr::MlDsaHeader)
+                        })
+                })
+        }
+    }
     impl<'a> SubjectPublicKeyInfo<'a> for UncompressedPubKey<'a> {
         fn from_der<'b: 'a>(der: &'b [u8]) -> Result<Self, SubjectPublicKeyInfoErr> {
-            // The lengths of the three key types do not overlap.
+            // An ML-DSA key's length lies in the range of RSA keys, so its header decides first.
+            if let Ok(key) = MlDsaPubKey::from_der(der) {
+                return Ok(Self::MlDsa(key));
+            }
+            // The lengths of the other key types do not overlap.
             match der.len() {
                 // The minimum modulus we support for RSA is 2048 bits which is 256 bytes;
                 // thus clearly its encoding will be at least 256 which is greater than
@@ -917,6 +991,7 @@ impl<'d, const R: bool> Visitor<'d> for AuthenticatorAttestationVisitor<R> {
                                     UncompressedPubKey::P256(_) => CoseAlgorithmIdentifier::Es256,
                                     UncompressedPubKey::P384(_) => CoseAlgorithmIdentifier::Es384,
                                     UncompressedPubKey::Rsa(_) => CoseAlgorithmIdentifier::Rs256,
+                                    UncompressedPubKey::MlDsa(k) => k.param().algorithm(),
                                     // Overflow won't occur since this is correct as
                                     // `AttestedCredentialData::from_cbor` would have erred if not.
                                 }, cred_id_start, cred_id_start + attested_data.credential_id.0.len()))))
@@ -972,6 +1047,7 @@ impl<'d, const R: bool> Visitor<'d> for AuthenticatorAttestationVisitor<R> {
                                     UncompressedPubKey::P256(_) => CoseAlgorithmIdentifier::Es256,
                                     UncompressedPubKey::P384(_) => CoseAlgorithmIdentifier::Es384,
                                     UncompressedPubKey::Rsa(_) => CoseAlgorithmIdentifier::Rs256,
+                                    UncompressedPubKey::MlDsa(k) => k.param().algorithm(),
                                 }, start, last)))
                             })
                         }
@@ -994,6 +1070,7 @@ impl<'d, const R: bool> Visitor<'d> for AuthenticatorAttestationVisitor<R> {
                                             UncompressedPubKey::P256(_) => CoseAlgorithmIdentifier::Es256,
                                             UncompressedPubKey::P384(_) => CoseAlgorithmIdentifier::Es384,
                                             UncompressedPubKey::Rsa(_) => CoseAlgorithmIdentifier::Rs256,
+                                            UncompressedPubKey::MlDsa(k) => k.param().algorithm(),
                                         };
                                         if alg == att_obj_alg {
                                             // This won't overflow since `AttestationObject::parse_data` succeeded and `auth_idx`

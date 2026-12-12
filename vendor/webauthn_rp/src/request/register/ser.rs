@@ -68,6 +68,10 @@ const ES256: i16 = -7i16;
 const ES384: i16 = -35i16;
 /// [RS256](https://www.iana.org/assignments/cose/cose.xhtml#algorithms)
 const RS256: i16 = -257i16;
+/// [ML-DSA-65](https://www.iana.org/assignments/cose/cose.xhtml#algorithms)
+const ML_DSA_65: i16 = -49i16;
+/// [ML-DSA-87](https://www.iana.org/assignments/cose/cose.xhtml#algorithms)
+const ML_DSA_87: i16 = -50i16;
 impl Serialize for CoseAlgorithmIdentifier {
     /// Serializes `self` into a `struct` based on
     /// [`PublicKeyCredentialParameters`](https://www.w3.org/TR/webauthn-3/#dictdef-publickeycredentialparameters).
@@ -87,6 +91,8 @@ impl Serialize for CoseAlgorithmIdentifier {
                             Self::Es256 => ES256,
                             Self::Es384 => ES384,
                             Self::Rs256 => RS256,
+                            Self::MlDsa65 => ML_DSA_65,
+                            Self::MlDsa87 => ML_DSA_87,
                         },
                     )
                     .and_then(|()| ser.end())
@@ -104,11 +110,11 @@ impl Serialize for CoseAlgorithmIdentifiers {
     /// # use webauthn_rp::request::register::{CoseAlgorithmIdentifier,CoseAlgorithmIdentifiers};
     /// assert_eq!(
     ///     serde_json::to_string(&CoseAlgorithmIdentifiers::ALL)?,
-    ///     r#"[{"type":"public-key","alg":-8},{"type":"public-key","alg":-7},{"type":"public-key","alg":-35},{"type":"public-key","alg":-257}]"#
+    ///     r#"[{"type":"public-key","alg":-50},{"type":"public-key","alg":-49},{"type":"public-key","alg":-8},{"type":"public-key","alg":-7},{"type":"public-key","alg":-35},{"type":"public-key","alg":-257}]"#
     /// );
     /// assert_eq!(
     ///     serde_json::to_string(&CoseAlgorithmIdentifiers::default().remove(CoseAlgorithmIdentifier::Es384))?,
-    ///     r#"[{"type":"public-key","alg":-8},{"type":"public-key","alg":-7},{"type":"public-key","alg":-257}]"#
+    ///     r#"[{"type":"public-key","alg":-50},{"type":"public-key","alg":-49},{"type":"public-key","alg":-8},{"type":"public-key","alg":-7},{"type":"public-key","alg":-257}]"#
     /// );
     /// # Ok::<_, serde_json::Error>(())
     /// ```
@@ -121,38 +127,23 @@ impl Serialize for CoseAlgorithmIdentifiers {
     where
         S: Serializer,
     {
-        // `self.0.count_ones()` is at most 4 which is guaranteed to be a valid `usize`.
-        serializer
-            .serialize_seq(Some(self.0.count_ones() as usize))
-            .and_then(|mut ser| {
-                if self.contains(CoseAlgorithmIdentifier::Eddsa) {
-                    ser.serialize_element(&CoseAlgorithmIdentifier::Eddsa)
-                } else {
-                    Ok(())
-                }
-                .and_then(|()| {
-                    if self.contains(CoseAlgorithmIdentifier::Es256) {
-                        ser.serialize_element(&CoseAlgorithmIdentifier::Es256)
-                    } else {
-                        Ok(())
-                    }
-                    .and_then(|()| {
-                        if self.contains(CoseAlgorithmIdentifier::Es384) {
-                            ser.serialize_element(&CoseAlgorithmIdentifier::Es384)
-                        } else {
-                            Ok(())
-                        }
-                        .and_then(|()| {
-                            if self.contains(CoseAlgorithmIdentifier::Rs256) {
-                                ser.serialize_element(&CoseAlgorithmIdentifier::Rs256)
-                            } else {
-                                Ok(())
-                            }
-                            .and_then(|()| ser.end())
-                        })
-                    })
-                })
-            })
+        /// Every algorithm in the order of [`CoseAlgorithmIdentifier`], which is the order of preference.
+        const ORDER: [CoseAlgorithmIdentifier; 6] = [
+            CoseAlgorithmIdentifier::MlDsa87,
+            CoseAlgorithmIdentifier::MlDsa65,
+            CoseAlgorithmIdentifier::Eddsa,
+            CoseAlgorithmIdentifier::Es256,
+            CoseAlgorithmIdentifier::Es384,
+            CoseAlgorithmIdentifier::Rs256,
+        ];
+        // `self.0.count_ones()` is at most 6 which is guaranteed to be a valid `usize`.
+        let mut ser = serializer.serialize_seq(Some(self.0.count_ones() as usize))?;
+        for alg in ORDER {
+            if self.contains(alg) {
+                ser.serialize_element(&alg)?;
+            }
+        }
+        ser.end()
     }
 }
 /// `"name"`.
@@ -879,9 +870,11 @@ impl<'de> Deserialize<'de> for CoseAlgorithmIdentifier {
                     ES256 => Ok(CoseAlgorithmIdentifier::Es256),
                     ES384 => Ok(CoseAlgorithmIdentifier::Es384),
                     RS256 => Ok(CoseAlgorithmIdentifier::Rs256),
+                    ML_DSA_65 => Ok(CoseAlgorithmIdentifier::MlDsa65),
+                    ML_DSA_87 => Ok(CoseAlgorithmIdentifier::MlDsa87),
                     _ => Err(E::invalid_value(
                         Unexpected::Signed(i64::from(v)),
-                        &format!("{EDDSA}, {ES256}, {ES384}, or {RS256}").as_str(),
+                        &format!("{ML_DSA_87}, {ML_DSA_65}, {EDDSA}, {ES256}, {ES384}, or {RS256}").as_str(),
                     )),
                 }
             }

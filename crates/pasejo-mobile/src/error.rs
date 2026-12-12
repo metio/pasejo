@@ -82,7 +82,8 @@ pub enum PasskeyRefusal {
     /// The server's relying party is neither its own host nor a domain
     /// above it.
     RelyingParty,
-    /// The server offers no algorithm the core creates keys for (ES256).
+    /// The server offers no algorithm the core creates keys for (ML-DSA-87,
+    /// ML-DSA-65 or ES256).
     Algorithm,
     /// The store does not accept passkeys, because more than one person
     /// reads it and its setting does not allow them.

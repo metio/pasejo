@@ -11,7 +11,7 @@ use super::{
     register::bin::MetadataOwned,
 };
 use super::{
-    super::request::register::ResidentKeyRequirement,
+    super::request::register::{CoseAlgorithmIdentifier, ResidentKeyRequirement},
     AuthData, AuthDataContainer, AuthExtOutput, AuthRespErr, AuthResponse, AuthTransports,
     AuthenticatorAttachment, Backup, CborSuccess, ClientDataJsonParser as _, CollectedClientData,
     CredentialId, Flag, FromCbor, LimitedVerificationParser, ParsedAuthData, Response,
@@ -1234,6 +1234,158 @@ impl<T: PartialEq<T2>, T2: PartialEq<T>> PartialEq<&RsaPubKey<T>> for RsaPubKey<
     }
 }
 impl<T: Eq> Eq for RsaPubKey<T> {}
+/// An ML-DSA parameter set of [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204) that a COSE algorithm of
+/// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964) names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MlDsaParam {
+    /// ML-DSA-65, COSE algorithm -49.
+    MlDsa65,
+    /// ML-DSA-87, COSE algorithm -50.
+    MlDsa87,
+}
+impl MlDsaParam {
+    /// The length of an encoded public key.
+    #[inline]
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::MlDsa65 => 1952,
+            Self::MlDsa87 => 2592,
+        }
+    }
+    /// The parameter set whose encoded public keys are `len` bytes long.
+    const fn of_public_key_len(len: usize) -> Option<Self> {
+        match len {
+            1952 => Some(Self::MlDsa65),
+            2592 => Some(Self::MlDsa87),
+            _ => None,
+        }
+    }
+    /// The [`CoseAlgorithmIdentifier`] of the parameter set.
+    #[inline]
+    #[must_use]
+    pub const fn algorithm(self) -> CoseAlgorithmIdentifier {
+        match self {
+            Self::MlDsa65 => CoseAlgorithmIdentifier::MlDsa65,
+            Self::MlDsa87 => CoseAlgorithmIdentifier::MlDsa87,
+        }
+    }
+}
+/// An alleged ML-DSA public key: the encoded public key of [`MlDsaParam::MlDsa65`] or
+/// [`MlDsaParam::MlDsa87`], whose lengths differ, so the length names the parameter set.
+#[derive(Clone, Copy, Debug)]
+pub struct MlDsaPubKey<T>(T);
+impl<T> MlDsaPubKey<T> {
+    /// Returns the encoded public key.
+    #[inline]
+    pub const fn key(&self) -> &T {
+        &self.0
+    }
+    /// Returns the encoded public key consuming `self`.
+    #[inline]
+    pub fn into_key(self) -> T {
+        self.0
+    }
+}
+impl<T: AsRef<[u8]>> MlDsaPubKey<T> {
+    /// The parameter set of the key.
+    #[inline]
+    pub fn param(&self) -> MlDsaParam {
+        // `Self::try_from` admits only lengths `MlDsaParam::of_public_key_len` knows.
+        MlDsaParam::of_public_key_len(self.0.as_ref().len()).unwrap_or(MlDsaParam::MlDsa87)
+    }
+    /// Validates `self` is in fact a valid ML-DSA public key. Every byte string of an encoded public key's
+    /// length decodes to a public key (FIPS 204, algorithm 23), so this checks the length alone.
+    ///
+    /// # Errors
+    ///
+    /// Errors iff `self` is not a valid ML-DSA public key.
+    #[inline]
+    pub fn validate(&self) -> Result<(), PubKeyErr> {
+        MlDsaParam::of_public_key_len(self.0.as_ref().len())
+            .map(|_| ())
+            .ok_or(PubKeyErr::MlDsa)
+    }
+    /// Verifies `sig` over `msg` with ML-DSA.Verify and an empty context string, as
+    /// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964) specifies for COSE.
+    pub(super) fn verify(&self, msg: &[u8], sig: &[u8]) -> bool {
+        /// Verifies with parameter set `P`.
+        fn verify_with<P: ml_dsa::MlDsaParams>(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+            ml_dsa::EncodedVerifyingKey::<P>::try_from(key).is_ok_and(|encoded| {
+                ml_dsa::Signature::<P>::try_from(sig).is_ok_and(|signature| {
+                    ml_dsa::VerifyingKey::<P>::decode(&encoded).verify_with_context(msg, &[], &signature)
+                })
+            })
+        }
+        match MlDsaParam::of_public_key_len(self.0.as_ref().len()) {
+            Some(MlDsaParam::MlDsa65) => verify_with::<ml_dsa::MlDsa65>(self.0.as_ref(), msg, sig),
+            Some(MlDsaParam::MlDsa87) => verify_with::<ml_dsa::MlDsa87>(self.0.as_ref(), msg, sig),
+            None => false,
+        }
+    }
+}
+impl<'a: 'b, 'b> TryFrom<&'a [u8]> for MlDsaPubKey<&'b [u8]> {
+    type Error = PubKeyErr;
+    /// Interprets `key` as an encoded ML-DSA public key.
+    #[inline]
+    fn try_from(key: &'a [u8]) -> Result<Self, Self::Error> {
+        MlDsaParam::of_public_key_len(key.len())
+            .map(|_| Self(key))
+            .ok_or(PubKeyErr::MlDsa)
+    }
+}
+impl TryFrom<Vec<u8>> for MlDsaPubKey<Vec<u8>> {
+    type Error = PubKeyErr;
+    /// Similar to [`MlDsaPubKey::try_from`] except `key` is a `Vec`.
+    #[inline]
+    fn try_from(key: Vec<u8>) -> Result<Self, Self::Error> {
+        MlDsaParam::of_public_key_len(key.len())
+            .map(|_| Self(key))
+            .ok_or(PubKeyErr::MlDsa)
+    }
+}
+impl<T: PartialEq<T2>, T2: PartialEq<T>> PartialEq<MlDsaPubKey<T>> for MlDsaPubKey<T2> {
+    #[inline]
+    fn eq(&self, other: &MlDsaPubKey<T>) -> bool {
+        self.0 == other.0
+    }
+}
+impl<T: Eq> Eq for MlDsaPubKey<T> {}
+/// `AKP` COSE key type as defined by
+/// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964).
+const AKP: u8 = cbor::SEVEN;
+/// `ML-DSA-65` COSE algorithm, -49, encoded in CBOR as |-49| - 1 = 48 after `cbor::NEG_INFO_24`.
+const ML_DSA_65: u8 = 48;
+/// `ML-DSA-87` COSE algorithm, -50, encoded in CBOR as |-50| - 1 = 49 after `cbor::NEG_INFO_24`.
+const ML_DSA_87: u8 = 49;
+impl<'a> FromCbor<'a> for MlDsaPubKey<&'a [u8]> {
+    type Err = CoseKeyErr;
+    fn from_cbor(cbor: &'a [u8]) -> Result<CborSuccess<'a, Self>, Self::Err> {
+        /// `pub` COSE key type parameter for [`AKP`] as defined by
+        /// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964).
+        const PUB: u8 = cbor::NEG_ONE;
+        // {kty:AKP,alg:ML-DSA-65|ML-DSA-87,pub:<encoded public key>}, in the canonical order the other keys
+        // use. Both public key lengths take two bytes after `cbor::BYTES_INFO_25`.
+        cbor.split_at_checked(10).ok_or(CoseKeyErr::Len).and_then(|(header, rem)| {
+            let param = match header[..6] {
+                [cbor::MAP_3, KTY, AKP, ALG, cbor::NEG_INFO_24, ML_DSA_65] => MlDsaParam::MlDsa65,
+                [cbor::MAP_3, KTY, AKP, ALG, cbor::NEG_INFO_24, ML_DSA_87] => MlDsaParam::MlDsa87,
+                _ => return Err(CoseKeyErr::MlDsaCoseEncoding),
+            };
+            let len = param.public_key_len();
+            let expected = [PUB, cbor::BYTES_INFO_25];
+            if header[6..8] != expected || usize::from(u16::from_be_bytes([header[8], header[9]])) != len {
+                return Err(CoseKeyErr::MlDsaCoseEncoding);
+            }
+            rem.split_at_checked(len)
+                .ok_or(CoseKeyErr::Len)
+                .map(|(key, remaining)| CborSuccess {
+                    value: Self(key),
+                    remaining,
+                })
+        })
+    }
+}
 /// `kty` COSE key common parameter as defined by
 /// [IANA](https://www.iana.org/assignments/cose/cose.xhtml#key-common-parameters).
 const KTY: u8 = cbor::ONE;
@@ -1620,6 +1772,8 @@ pub enum UncompressedPubKey<'a> {
     P384(UncompressedP384PubKey<'a>),
     /// An alleged RSA public key.
     Rsa(RsaPubKey<&'a [u8]>),
+    /// An alleged ML-DSA public key.
+    MlDsa(MlDsaPubKey<&'a [u8]>),
 }
 impl UncompressedPubKey<'_> {
     /// Validates `self` is in fact a valid public key.
@@ -1634,6 +1788,7 @@ impl UncompressedPubKey<'_> {
             Self::P256(k) => k.validate(),
             Self::P384(k) => k.validate(),
             Self::Rsa(k) => k.validate(),
+            Self::MlDsa(k) => k.validate(),
         }
     }
 }
@@ -1645,6 +1800,7 @@ impl PartialEq<UncompressedPubKey<'_>> for UncompressedPubKey<'_> {
             Self::P256(k) => matches!(*other, UncompressedPubKey::P256(k2) if k == k2),
             Self::P384(k) => matches!(*other, UncompressedPubKey::P384(k2) if k == k2),
             Self::Rsa(k) => matches!(*other, UncompressedPubKey::Rsa(k2) if k == k2),
+            Self::MlDsa(k) => matches!(*other, UncompressedPubKey::MlDsa(k2) if k == k2),
         }
     }
 }
@@ -1674,6 +1830,8 @@ pub enum CompressedPubKey<T, T2, T3, T4> {
     P384(CompressedP384PubKey<T3>),
     /// An alleged RSA public key.
     Rsa(RsaPubKey<T4>),
+    /// An alleged ML-DSA public key, held in the same container as [`Self::Rsa`]'s modulus.
+    MlDsa(MlDsaPubKey<T4>),
 }
 impl CompressedPubKey<&[u8], &[u8], &[u8], &[u8]> {
     /// Validates `self` is in fact a valid public key.
@@ -1688,6 +1846,7 @@ impl CompressedPubKey<&[u8], &[u8], &[u8], &[u8]> {
             Self::P256(k) => k.validate(),
             Self::P384(k) => k.validate(),
             Self::Rsa(k) => k.validate(),
+            Self::MlDsa(k) => k.validate(),
         }
     }
 }
@@ -1708,6 +1867,7 @@ impl<'a: 'b, 'b, T: AsRef<[u8]>, T2: AsRef<[u8]>, T3: AsRef<[u8]>, T4: AsRef<[u8
                 y_is_odd: val.y_is_odd,
             }),
             CompressedPubKey::Rsa(ref val) => Self::Rsa(RsaPubKey(val.0.as_ref(), val.1)),
+            CompressedPubKey::MlDsa(ref val) => Self::MlDsa(MlDsaPubKey(val.0.as_ref())),
         }
     }
 }
@@ -1735,6 +1895,9 @@ impl<
                 matches!(*other, CompressedPubKey::P384(ref val2) if val == val2)
             }
             Self::Rsa(ref val) => matches!(*other, CompressedPubKey::Rsa(ref val2) if val == val2),
+            Self::MlDsa(ref val) => {
+                matches!(*other, CompressedPubKey::MlDsa(ref val2) if val == val2)
+            }
         }
     }
 }
@@ -1798,6 +1961,10 @@ impl<'a> FromCbor<'a> for UncompressedPubKey<'a> {
                 }),
                 RSA => RsaPubKey::from_cbor(cbor).map(|key| CborSuccess {
                     value: Self::Rsa(key.value),
+                    remaining: key.remaining,
+                }),
+                AKP => MlDsaPubKey::from_cbor(cbor).map(|key| CborSuccess {
+                    value: Self::MlDsa(key.value),
                     remaining: key.remaining,
                 }),
                 _ => Err(CoseKeyErr::CoseKeyType),
@@ -2681,6 +2848,14 @@ impl AuthResponse for AuthenticatorAttestation {
                                     Sig::Rs256(sig) => pkcs1v15::Signature::try_from(sig).map_err(|_e| AuthRespErr::Signature).and_then(|s| ver_key.verify(val.auth_data_and_32_trailing_bytes, &s).map_err(|_e| AuthRespErr::Signature)),
                                     Sig::Ed25519(_) | Sig::P256(_) | Sig::P384(_) => unreachable!("there is a bug in AttestationObject::from_data"),
                                 }
+                            }
+                        }),
+                        // `AttestationObject::from_data` refuses packed self-attestation for an ML-DSA key, since
+                        // no `Sig` is one.
+                        UncompressedPubKey::MlDsa(key) => key.validate().map_err(AuthRespErr::PubKey).and_then(|()| {
+                            match val.data.attestation {
+                                AttestationFormat::None => Ok(()),
+                                AttestationFormat::Packed(_) => unreachable!("there is a bug in AttestationObject::from_data"),
                             }
                         }),
                     }.map(|()| (client_data_json, val.data))
