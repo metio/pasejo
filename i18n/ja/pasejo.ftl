@@ -478,6 +478,7 @@ error-remote-purge-classic-devices = ストア '{ $store_name }' はまだ従来
 error-remote-classic-recipient = 組織はポスト量子ラッピングを必須としています。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使用してください。
 error-classic-device-recipient-needs-allow-classic = 受信者 '{ $recipient }' は従来型です。量子コンピュータでその鍵を破った者は、このデバイスが受け取るすべてのストアの鍵を復号できる可能性があります。ポスト量子のアイデンティティまたは受信者 (age1pq1..., age1tagpq1...) を使うか、'--allow-classic' で従来型のデバイスを受け入れてください。
 error-classic-recovery-recipient-needs-allow-classic = 復旧用の受信者 '{ $recipient }' は従来型です。量子コンピュータでその鍵を破った者は、組織のすべてのストアを復号できる可能性があります。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使うか、'--allow-classic' で従来型の復旧用受信者を受け入れてください。
+error-founder-classic-recipient-needs-pq-wrappings-false = このデバイスの受信者 '{ $recipient }' は従来型ですが、新しい組織はポスト量子のデバイスしか受け入れません。'pasejo server keys --recipient age1pq1...' でこのデバイスの鍵を変更するか、'--pq-wrappings false' で従来型の鍵を受け入れる組織を設立してください。
 remote-org-classic-keys = 組織 '{ $org }' は、デバイスまたは復旧用受信者の従来型の鍵 { $count } 個にまだストアの鍵を渡しています。量子コンピュータでそのいずれかを破った者は、それが受け取るストアを復号できる可能性があります。'pasejo server keys --recipient age1pq1...' でデバイスを、'pasejo org recovery set age1pq1...' で復旧用受信者を移行し、'pasejo org settings --pq-wrappings true' でポスト量子のラッピングを必須にしてから、'pasejo store purge' で古いラッピングを削除してください。
 remote-org-admits-classic-keys = 組織 '{ $org }' は、従来型の鍵を持つデバイスと復旧用受信者をまだ受け入れています。'pasejo org settings --pq-wrappings true' でポスト量子のラッピングを必須にしてください。
 error-org-export-output-exists = { $path } は既に存在します。置き換えるには --force を指定してください。

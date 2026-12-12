@@ -91,4 +91,8 @@ $ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9
 ? 1
 Error: 恢复接收者 'age1ql3z7hjy54pw3hyw…aqmcac8p' 是传统接收者：任何用量子计算机破解其密钥的人都可能解密该组织的每个存储。请使用后量子接收者（age1pq1...、age1tagpq1...），或使用 '--allow-classic' 接受传统恢复接收者。
 
+$ pasejo org create founded
+? 1
+Error: 此设备的接收者 'age1ql3z7hjy54pw3hyw…aqmcac8p' 是传统接收者，而新组织只接受后量子设备。请用 'pasejo server keys --recipient age1pq1...' 更改此设备的密钥，或用 '--pq-wrappings false' 创建一个接受传统密钥的组织。
+
 ```

@@ -91,4 +91,8 @@ $ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9
 ? 1
 Error: 復旧用の受信者 'age1ql3z7hjy54pw3hyw…aqmcac8p' は従来型です。量子コンピュータでその鍵を破った者は、組織のすべてのストアを復号できる可能性があります。ポスト量子の受信者 (age1pq1..., age1tagpq1...) を使うか、'--allow-classic' で従来型の復旧用受信者を受け入れてください。
 
+$ pasejo org create founded
+? 1
+Error: このデバイスの受信者 'age1ql3z7hjy54pw3hyw…aqmcac8p' は従来型ですが、新しい組織はポスト量子のデバイスしか受け入れません。'pasejo server keys --recipient age1pq1...' でこのデバイスの鍵を変更するか、'--pq-wrappings false' で従来型の鍵を受け入れる組織を設立してください。
+
 ```

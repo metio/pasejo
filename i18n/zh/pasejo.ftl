@@ -478,6 +478,7 @@ error-remote-purge-classic-devices = 存储 '{ $store_name }' 仍为经典接收
 error-remote-classic-recipient = 组织要求后量子包装：请使用后量子接收者（age1pq1...、age1tagpq1...）。
 error-classic-device-recipient-needs-allow-classic = 接收者 '{ $recipient }' 是传统接收者：任何用量子计算机破解其密钥的人都可能解密此设备收到的每个存储密钥。请使用后量子身份或接收者（age1pq1...、age1tagpq1...），或使用 '--allow-classic' 接受传统设备。
 error-classic-recovery-recipient-needs-allow-classic = 恢复接收者 '{ $recipient }' 是传统接收者：任何用量子计算机破解其密钥的人都可能解密该组织的每个存储。请使用后量子接收者（age1pq1...、age1tagpq1...），或使用 '--allow-classic' 接受传统恢复接收者。
+error-founder-classic-recipient-needs-pq-wrappings-false = 此设备的接收者 '{ $recipient }' 是传统接收者，而新组织只接受后量子设备。请用 'pasejo server keys --recipient age1pq1...' 更改此设备的密钥，或用 '--pq-wrappings false' 创建一个接受传统密钥的组织。
 remote-org-classic-keys = 组织 '{ $org }' 仍向设备或其恢复接收者的 { $count } 个传统密钥提供存储密钥：用量子计算机破解其中之一的人可能解密它收到的存储。请用 'pasejo server keys --recipient age1pq1...' 迁移设备，用 'pasejo org recovery set age1pq1...' 迁移恢复接收者，然后用 'pasejo org settings --pq-wrappings true' 要求后量子包装，并用 'pasejo store purge' 删除旧包装。
 remote-org-admits-classic-keys = 组织 '{ $org }' 仍接受使用传统密钥的设备和恢复接收者。请用 'pasejo org settings --pq-wrappings true' 要求后量子包装。
 error-org-export-output-exists = { $path } 已存在。传入 --force 以替换它。
