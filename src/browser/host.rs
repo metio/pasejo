@@ -17,8 +17,10 @@ use crate::browser::protocol::{
     PasskeyAssertion, PasskeyCreateRequest, PasskeyCreateResponse, PasskeyGetResponse,
     PasskeyQueryResponse, PasskeyRegistration, PolicyRefusal, QueryResponse, Request,
     RequestEnvelope, ResponseEnvelope, ResponsePayload, RevealResponse, StoreEntry,
+    USER_VERIFICATION,
 };
 use crate::browser::release_log::{Release, ReleaseLog};
+use crate::browser::verification::{self, Platform, Refusal, Requirement, UserVerifier};
 use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::hooks::executor::HookExecutor;
@@ -76,6 +78,9 @@ pub struct HostContext {
     /// Every released credential is recorded here before it is sent.
     /// `None` only in tests that do not exercise the log.
     pub release_log: Option<ReleaseLog>,
+    /// Verifies the person before a passkey operation that asks for it.
+    /// `None` has no verifier, as in tests that do not exercise one.
+    pub verifier: Option<Arc<dyn UserVerifier>>,
 }
 
 impl HostContext {
@@ -86,6 +91,7 @@ impl HostContext {
             caller: caller_from_browser_args(&args.browser_args),
             allowed_callers: args.allowed_callers.clone(),
             release_log: Some(release_log),
+            verifier: Some(Arc::new(Platform)),
         }
     }
 
@@ -157,7 +163,9 @@ pub fn handle_request(
             origin.as_str(),
             offline,
         ),
-        Request::ListStores => ResponsePayload::ListStores(list_stores_response(configuration)),
+        Request::ListStores => {
+            ResponsePayload::ListStores(list_stores_response(configuration, context))
+        }
         Request::PasskeyQuery {
             origin,
             rp_id,
@@ -177,6 +185,7 @@ pub fn handle_request(
             origin,
             rp_id,
             client_data_hash,
+            user_verification,
         } => handle_passkey_get(
             configuration,
             context,
@@ -185,11 +194,14 @@ pub fn handle_request(
                 name,
                 origin,
                 rp_id,
+                user_verification: *user_verification,
             },
             client_data_hash,
             offline,
         ),
-        Request::PasskeyCreate(request) => handle_passkey_create(configuration, request, offline),
+        Request::PasskeyCreate(request) => {
+            handle_passkey_create(configuration, context, request, offline)
+        }
     }
 }
 
@@ -199,6 +211,18 @@ struct PasskeyUse<'a> {
     name: &'a str,
     origin: &'a str,
     rp_id: &'a str,
+    user_verification: Requirement,
+}
+
+/// The reply to a passkey operation whose verification the person did not
+/// pass or the host could not run. The extension words it by kind.
+fn verification_refusal(refused: Refusal, store: Option<&str>) -> ResponsePayload {
+    let error = match refused {
+        Refusal::Unavailable => ErrorKind::UserVerificationUnavailable,
+        Refusal::Cancelled => ErrorKind::UserVerificationCancelled,
+        Refusal::Failed => ErrorKind::UserVerificationFailed,
+    };
+    refusal(error, store, None)
 }
 
 fn refusal(error: ErrorKind, store: Option<&str>, hint: Option<String>) -> ResponsePayload {
@@ -244,9 +268,11 @@ fn handle_passkey_query(
 /// Opens the store again and re-runs the passkey query for the request's
 /// relying party and origin, as `reveal` does, so the host signs only with
 /// a passkey the query would offer on that page. The private key never
-/// leaves the host: the reply carries the signature. The desktop host
-/// cannot verify the person, so the assertion never sets UV. Each assertion
-/// is recorded in the release log before the reply is sent.
+/// leaves the host: the reply carries the signature. UV is set only when the
+/// operating system verified the person for this assertion, which happens
+/// after the passkey is chosen so the dialog names the relying party it
+/// signs for; a dismissed or failed dialog signs nothing. Each assertion is
+/// recorded in the release log before the reply is sent.
 fn handle_passkey_get(
     configuration: &Configuration,
     context: &HostContext,
@@ -275,7 +301,15 @@ fn handle_passkey_get(
     ) else {
         return refusal(ErrorKind::NotMatched, Some(&registration.name), None);
     };
-    let assertion = match passkey.assert(&client_data_hash.0, false) {
+    let user_verified = match verification::verify(
+        request.user_verification,
+        context.verifier.as_deref(),
+        || i18n::prompt_passkey_verify_sign_in(request.rp_id, request.name),
+    ) {
+        Ok(verified) => verified,
+        Err(refused) => return verification_refusal(refused, Some(&registration.name)),
+    };
+    let assertion = match passkey.assert(&client_data_hash.0, user_verified) {
         Ok(assertion) => assertion,
         Err(err) => {
             return refusal(
@@ -317,9 +351,12 @@ fn handle_passkey_get(
 /// Creates an ES256 passkey and writes it to the store before answering
 /// its registration, so the relying party never holds a credential the
 /// store lacks. A store that refuses passkeys, a name already taken and a
-/// credential `excludeCredentials` lists write nothing.
+/// credential `excludeCredentials` lists write nothing. The person is
+/// verified, when the request asks for it, before the store is opened, so no
+/// store lock is held while the dialog waits.
 fn handle_passkey_create(
     configuration: &Configuration,
+    context: &HostContext,
     request: &PasskeyCreateRequest,
     offline: bool,
 ) -> ResponsePayload {
@@ -337,6 +374,14 @@ fn handle_passkey_create(
             Some("name must not be empty".to_owned()),
         );
     }
+    let user_verified = match verification::verify(
+        request.user_verification,
+        context.verifier.as_deref(),
+        || i18n::prompt_passkey_verify_create(&request.rp_id),
+    ) {
+        Ok(verified) => verified,
+        Err(refused) => return verification_refusal(refused, store_name),
+    };
     let created = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -358,7 +403,7 @@ fn handle_passkey_create(
             );
         }
     };
-    let registration_reply = match registration_of(&passkey, request) {
+    let registration_reply = match registration_of(&passkey, request, user_verified) {
         Ok(reply) => reply,
         Err(err) => {
             return refusal(
@@ -395,13 +440,14 @@ fn handle_passkey_create(
 fn registration_of(
     passkey: &Passkey,
     request: &PasskeyCreateRequest,
+    user_verified: bool,
 ) -> Result<PasskeyRegistration, pasejo_protocol::passkey::PasskeyError> {
     Ok(PasskeyRegistration {
         name: request.name.clone(),
         store: request.store.clone(),
         credential_id: passkey.credential_id.clone(),
-        attestation_object: b64(&passkey.attestation_object(false)?),
-        authenticator_data: b64(&passkey.registration_authenticator_data(false)?),
+        attestation_object: b64(&passkey.attestation_object(user_verified)?),
+        authenticator_data: b64(&passkey.registration_authenticator_data(user_verified)?),
         public_key: b64(&passkey.public_key_der()?),
         public_key_algorithm: passkey.algorithm,
     })
@@ -921,11 +967,25 @@ const fn no_store_configured_error() -> ErrorResponse {
     }
 }
 
-pub fn list_stores_response(configuration: &Configuration) -> ListStoresResponse {
+/// The stores and what this host serves. User verification is listed only
+/// while the verifier can ask the person on this machine, so the extension
+/// sends requests requiring it only to a host that can answer them.
+pub fn list_stores_response(
+    configuration: &Configuration,
+    context: &HostContext,
+) -> ListStoresResponse {
     let default_name = configuration.select_store(None).map(|r| r.name.as_str());
+    let mut features = FEATURES.to_vec();
+    if context
+        .verifier
+        .as_ref()
+        .is_some_and(|verifier| verifier.available())
+    {
+        features.push(USER_VERIFICATION);
+    }
     ListStoresResponse {
         protocol_version: PROTOCOL_VERSION,
-        features: FEATURES.to_vec(),
+        features,
         stores: configuration
             .stores
             .iter()
@@ -1512,7 +1572,7 @@ mod tests {
     #[test]
     fn list_stores_empty_configuration_returns_empty_list() {
         let cfg = configuration_with(&[], None);
-        let response = list_stores_response(&cfg);
+        let response = list_stores_response(&cfg, &HostContext::default());
         assert!(response.stores.is_empty());
     }
 
@@ -1522,7 +1582,7 @@ mod tests {
             return;
         }
         let cfg = configuration_with(&["personal", "work"], None);
-        let response = list_stores_response(&cfg);
+        let response = list_stores_response(&cfg, &HostContext::default());
         assert_eq!(response.stores.len(), 2);
         assert!(
             response
@@ -1545,7 +1605,7 @@ mod tests {
     #[test]
     fn list_stores_marks_config_default_store_as_default() {
         let cfg = configuration_with(&["personal", "work"], Some("work"));
-        let response = list_stores_response(&cfg);
+        let response = list_stores_response(&cfg, &HostContext::default());
         assert!(
             response
                 .stores
@@ -1664,7 +1724,7 @@ mod tests {
     #[test]
     fn protocol_version_in_list_stores_is_two() {
         let cfg = configuration_with(&["personal"], None);
-        let response = list_stores_response(&cfg);
+        let response = list_stores_response(&cfg, &HostContext::default());
         assert_eq!(response.protocol_version, PROTOCOL_VERSION);
         assert_eq!(PROTOCOL_VERSION, 4);
     }
@@ -2393,6 +2453,7 @@ mod tests {
             origin: origin.into(),
             rp_id: rp_id.into(),
             client_data_hash: ClientDataHash(pasejo_protocol::encoding::sha256(b"client data")),
+            user_verification: Requirement::Discouraged,
         }
     }
 
@@ -2407,6 +2468,7 @@ mod tests {
             user_display_name: "Alice".into(),
             algorithms: vec![-8, ES256],
             exclude_credentials: vec![],
+            user_verification: Requirement::Discouraged,
         }
     }
 
@@ -2539,7 +2601,7 @@ mod tests {
             data[..32],
             pasejo_protocol::encoding::sha256(b"example.com")
         );
-        assert_eq!(data[32] & 0x04, 0, "the host never sets UV");
+        assert_eq!(data[32] & 0x04, 0, "UV without verification");
         let mut message = data;
         message.extend(pasejo_protocol::encoding::sha256(b"client data"));
         let signature = p256::ecdsa::Signature::from_der(
@@ -2778,7 +2840,219 @@ mod tests {
     #[test]
     fn list_stores_announces_the_passkey_actions() {
         let cfg = configuration_with(&["personal"], None);
-        let response = list_stores_response(&cfg);
+        let response = list_stores_response(&cfg, &HostContext::default());
         assert_eq!(response.features, ["passkeys"]);
+    }
+
+    // --- user verification --------------------------------------------------
+
+    use crate::browser::verification::Outcome;
+    use crate::browser::verification::fake::Fake;
+
+    fn verifying_context(temp: &assert_fs::TempDir, verifier: &Arc<Fake>) -> HostContext {
+        HostContext {
+            verifier: Some(verifier.clone() as Arc<dyn UserVerifier>),
+            ..logging_context(temp)
+        }
+    }
+
+    fn uv_flag(authenticator_data: &str) -> bool {
+        pasejo_protocol::encoding::unb64(authenticator_data).unwrap()[32] & 0x04 != 0
+    }
+
+    #[test]
+    fn list_stores_announces_user_verification_only_while_a_verifier_is_available() {
+        let cfg = configuration_with(&["personal"], None);
+        for (available, features) in [
+            (true, vec!["passkeys", USER_VERIFICATION]),
+            (false, vec!["passkeys"]),
+        ] {
+            let context = HostContext {
+                verifier: Some(Arc::new(Fake::new(available, Outcome::Verified))),
+                ..HostContext::default()
+            };
+            assert_eq!(list_stores_response(&cfg, &context).features, features);
+        }
+    }
+
+    #[test]
+    fn passkey_get_sets_uv_after_the_person_verified() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", new_passkey("example.com"))], &[]),
+        );
+        let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+        let context = verifying_context(&temp, &verifier);
+        let mut request = passkey_get("example", ORIGIN, "example.com");
+        if let Request::PasskeyGet {
+            user_verification, ..
+        } = &mut request
+        {
+            *user_verification = Requirement::Required;
+        }
+        let response = handle_request(&request, &cfg, &context, true);
+        let ResponsePayload::PasskeyGet(get) = &response else {
+            panic!("expected a passkey get response, got {response:?}");
+        };
+        assert!(uv_flag(&get.assertion.authenticator_data));
+        assert_eq!(verifier.asked(), 1);
+        let entries = context.release_log.as_ref().unwrap().read().unwrap();
+        assert_eq!(entries.releases.len(), 1);
+    }
+
+    #[test]
+    fn passkey_get_refuses_when_verification_is_cancelled_failed_or_unavailable() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", new_passkey("example.com"))], &[]),
+        );
+        for (verifier, requirement, kind) in [
+            (
+                Fake::new(true, Outcome::Cancelled),
+                Requirement::Required,
+                ErrorKind::UserVerificationCancelled,
+            ),
+            (
+                Fake::new(true, Outcome::Cancelled),
+                Requirement::Preferred,
+                ErrorKind::UserVerificationCancelled,
+            ),
+            (
+                Fake::new(true, Outcome::Failed),
+                Requirement::Required,
+                ErrorKind::UserVerificationFailed,
+            ),
+            (
+                Fake::new(false, Outcome::Verified),
+                Requirement::Required,
+                ErrorKind::UserVerificationUnavailable,
+            ),
+        ] {
+            let verifier = Arc::new(verifier);
+            let context = verifying_context(&temp, &verifier);
+            let request = Request::PasskeyGet {
+                store: "personal".into(),
+                name: "example".into(),
+                origin: ORIGIN.into(),
+                rp_id: "example.com".into(),
+                client_data_hash: ClientDataHash([7; 32]),
+                user_verification: requirement,
+            };
+            let response = handle_request(&request, &cfg, &context, true);
+            assert_eq!(error_kind(&response), Some(kind), "{verifier:?}");
+            let entries = context.release_log.as_ref().unwrap().read().unwrap();
+            assert!(entries.releases.is_empty(), "{verifier:?}");
+        }
+    }
+
+    #[test]
+    fn passkey_get_asks_nobody_for_a_passkey_it_would_not_sign_with() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", new_passkey("example.com"))], &[]),
+        );
+        let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+        let context = verifying_context(&temp, &verifier);
+        let mut request = passkey_get("ghost", ORIGIN, "example.com");
+        if let Request::PasskeyGet {
+            user_verification, ..
+        } = &mut request
+        {
+            *user_verification = Requirement::Required;
+        }
+        let response = handle_request(&request, &cfg, &context, true);
+        assert_eq!(error_kind(&response), Some(ErrorKind::NotMatched));
+        assert_eq!(verifier.asked(), 0);
+    }
+
+    #[test]
+    fn passkey_get_signs_preferred_requests_without_uv_where_nobody_can_verify() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", new_passkey("example.com"))], &[]),
+        );
+        let verifier = Arc::new(Fake::new(false, Outcome::Verified));
+        let context = verifying_context(&temp, &verifier);
+        let mut request = passkey_get("example", ORIGIN, "example.com");
+        if let Request::PasskeyGet {
+            user_verification, ..
+        } = &mut request
+        {
+            *user_verification = Requirement::Preferred;
+        }
+        let response = handle_request(&request, &cfg, &context, true);
+        let ResponsePayload::PasskeyGet(get) = &response else {
+            panic!("expected a passkey get response, got {response:?}");
+        };
+        assert!(!uv_flag(&get.assertion.authenticator_data));
+        assert_eq!(verifier.asked(), 0);
+    }
+
+    #[test]
+    fn passkey_create_sets_uv_after_the_person_verified() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(&temp, PasswordStore::default());
+        let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+        let mut request = passkey_create("example");
+        request.user_verification = Requirement::Required;
+        let response = handle_request(
+            &Request::PasskeyCreate(request),
+            &cfg,
+            &verifying_context(&temp, &verifier),
+            true,
+        );
+        let ResponsePayload::PasskeyCreate(created) = &response else {
+            panic!("expected a passkey create response, got {response:?}");
+        };
+        assert!(uv_flag(&created.registration.authenticator_data));
+        let passkey = &read_back(&cfg).passkeys["example"];
+        assert_eq!(
+            created.registration.attestation_object,
+            b64(&passkey.attestation_object(true).unwrap())
+        );
+        assert_eq!(verifier.asked(), 1);
+    }
+
+    #[test]
+    fn passkey_create_writes_nothing_when_verification_is_not_passed() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(&temp, PasswordStore::default());
+        let before = std::fs::read(cfg.stores[0].path()).unwrap();
+        for (verifier, kind) in [
+            (
+                Fake::new(true, Outcome::Cancelled),
+                ErrorKind::UserVerificationCancelled,
+            ),
+            (
+                Fake::new(true, Outcome::Failed),
+                ErrorKind::UserVerificationFailed,
+            ),
+            (
+                Fake::new(false, Outcome::Verified),
+                ErrorKind::UserVerificationUnavailable,
+            ),
+        ] {
+            let verifier = Arc::new(verifier);
+            let mut request = passkey_create("example");
+            request.user_verification = Requirement::Required;
+            let response = handle_request(
+                &Request::PasskeyCreate(request),
+                &cfg,
+                &verifying_context(&temp, &verifier),
+                true,
+            );
+            assert_eq!(error_kind(&response), Some(kind), "{verifier:?}");
+        }
+        assert_eq!(std::fs::read(cfg.stores[0].path()).unwrap(), before);
     }
 }

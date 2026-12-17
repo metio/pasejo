@@ -42,6 +42,7 @@ class Paths(unittest.TestCase):
                 "design/server.md",
                 "vhs/demo.tape",
                 "dev/systemd/pasejo-credentials.socket",
+                "dev/polkit/wtf.metio.pasejo.verify-user.policy",
                 "REUSE.toml",
             ),
             set(),

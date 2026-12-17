@@ -120,12 +120,26 @@ libc = { version = "0.2.186" }
 # The Secret Service exists on Linux desktops only; `secret-service serve`
 # hosts it over store files.
 pasejo-secret-service = { path = "crates/pasejo-secret-service", version = "=1.0.0" }
+# polkit asks the session's authentication agent to verify the person before
+# the browser host signs a passkey assertion that requires it.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Windows registers native-messaging hosts via the registry rather than a
 # file in a known directory, so `browser::install_manifest` writes an HKCU
 # key there. Used exclusively by the `#[cfg(windows)]` registration path.
 [target.'cfg(windows)'.dependencies]
 winreg = { version = "0.55.0" }
+# Windows Hello verifies the person before the browser host signs a passkey
+# assertion that requires it.
+windows = { version = "0.62.2", features = ["Foundation", "Security_Credentials_UI"] }
+
+# LocalAuthentication (Touch ID or the account password) verifies the person
+# before the browser host signs a passkey assertion that requires it.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6.2" }
+objc2 = { version = "0.6.5" }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 # Every crate carries the workspace version, and the published crates require
 # each other at exactly that version; dev/set-version.sh changes all of them.

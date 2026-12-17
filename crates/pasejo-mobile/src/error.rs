@@ -115,6 +115,10 @@ pub enum PasskeyRefusal {
     /// relying party, missing from `allowCredentials`, or hidden by its
     /// login's `pasejo-fill` policy.
     NotOffered,
+    /// The relying party requires user verification and the app did not
+    /// verify the person for this operation: the prompt was cancelled or
+    /// failed, or the app did not show one. Nothing was signed or created.
+    VerificationRequired,
 }
 
 impl From<PasskeyRefusal> for MobileError {

@@ -6,6 +6,7 @@ use pasejo_match::passkey::PasskeyMatch;
 use serde::{Deserialize, Serialize};
 
 use crate::browser::matcher::{Credential, Match, find_lookalikes, find_matches};
+use crate::browser::verification::Requirement;
 use crate::models::password_store::PasswordStore;
 
 /// Wire-format version emitted in `ListStoresResponse::protocol_version`.
@@ -27,8 +28,15 @@ pub const PROTOCOL_VERSION: u32 = 4;
 /// Optional parts of the protocol this host serves, listed in
 /// `ListStoresResponse::features`. `passkeys` stands for the
 /// `passkey_query`, `passkey_get` and `passkey_create` actions and their
-/// error kinds.
+/// error kinds. [`USER_VERIFICATION`] joins them while this host can verify
+/// the person on this machine.
 pub const FEATURES: &[&str] = &["passkeys"];
+
+/// The feature a host lists while its passkey actions can verify the person
+/// (`user_verification`), so the extension can send it requests that
+/// require verification. Older hosts ignore the field and would sign
+/// without the UV flag, so the extension must see this feature first.
+pub const USER_VERIFICATION: &str = "passkeys-user-verification";
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -69,6 +77,9 @@ pub enum Request {
         origin: String,
         rp_id: String,
         client_data_hash: ClientDataHash,
+        /// The relying party's `userVerification`.
+        #[serde(default)]
+        user_verification: Requirement,
     },
     /// Creates a passkey under `name` and answers its registration.
     PasskeyCreate(PasskeyCreateRequest),
@@ -94,6 +105,9 @@ pub struct PasskeyCreateRequest {
     /// Credential identifiers from `excludeCredentials`.
     #[serde(default)]
     pub exclude_credentials: Vec<String>,
+    /// The relying party's `authenticatorSelection.userVerification`.
+    #[serde(default)]
+    pub user_verification: Requirement,
 }
 
 /// The origin of the page a `query` or `reveal` is for
@@ -442,6 +456,15 @@ pub enum ErrorKind {
     /// The store refuses new passkeys, by its setting or because more than
     /// one person reads it.
     PasskeysRefused,
+    /// A passkey request required user verification and this host has no
+    /// verifier on this machine.
+    UserVerificationUnavailable,
+    /// The person dismissed the verification dialog; nothing was signed or
+    /// written.
+    UserVerificationCancelled,
+    /// The person did not pass the verification; nothing was signed or
+    /// written.
+    UserVerificationFailed,
 }
 
 #[cfg(test)]

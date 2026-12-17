@@ -1254,6 +1254,17 @@ fl_string!(
 );
 fl_string!(prompt_browser_host_pinentry, "prompt-browser-host-pinentry");
 fl_string!(
+    prompt_passkey_verify_sign_in,
+    "prompt-passkey-verify-sign-in",
+    rp_id,
+    name
+);
+fl_string!(
+    prompt_passkey_verify_create,
+    "prompt-passkey-verify-create",
+    rp_id
+);
+fl_string!(
     error_browser_message_too_large,
     "error-browser-message-too-large",
     length,
