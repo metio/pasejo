@@ -443,6 +443,10 @@ jobs:
       - name: Build aarch64-apple-darwin
         if: env.BUILD == 'true'
         run: cargo build --release --target aarch64-apple-darwin
+      # The release ships pasejo-server for Apple silicon too.
+      - name: Build pasejo-server aarch64-apple-darwin
+        if: env.BUILD == 'true'
+        run: cargo build --release --package pasejo-server --target aarch64-apple-darwin
       - name: Build x86_64-apple-darwin
         if: env.BUILD == 'true' && env.EVERY_TARGET == 'true'
         run: cargo build --release --target x86_64-apple-darwin
