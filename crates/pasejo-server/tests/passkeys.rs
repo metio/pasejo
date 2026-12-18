@@ -110,7 +110,7 @@ async fn the_passkey_page_runs_one_same_origin_module_under_the_console_policy()
         .iter()
         .map(|param| param["alg"].as_i64().unwrap())
         .collect();
-    assert_eq!(algorithms, [-8, -7, -257]);
+    assert_eq!(algorithms, [-50, -49, -8, -7, -257]);
     assert_eq!(options["options"]["attestation"], "none");
 }
 

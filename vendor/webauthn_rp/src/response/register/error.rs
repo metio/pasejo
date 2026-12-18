@@ -131,6 +131,8 @@ pub enum PubKeyErr {
     P384,
     /// Error when [`RsaPubKey`] is not valid.
     Rsa,
+    /// Error when [`MlDsaPubKey`] is not valid.
+    MlDsa,
 }
 impl Display for PubKeyErr {
     #[inline]
@@ -140,6 +142,7 @@ impl Display for PubKeyErr {
             Self::P256 => "P-256 public key is invalid",
             Self::P384 => "P-384 public key is invalid",
             Self::Rsa => "RSA public key is invalid",
+            Self::MlDsa => "ML-DSA public key is invalid",
         })
     }
 }
@@ -200,7 +203,7 @@ impl Error for AuthenticatorExtensionOutputErr {}
 pub enum CoseKeyErr {
     /// The `slice` had an invalid length.
     Len,
-    /// The COSE Key type was not `OKP`, `EC2`, or `RSA`.
+    /// The COSE Key type was not `OKP`, `EC2`, `RSA`, or `AKP`.
     CoseKeyType,
     /// The `slice` was malformed and did not conform to an Ed25519 public key encoded as a COSE Key per
     /// [RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) and [RFC 9053](https://www.rfc-editor.org/rfc/rfc9053).
@@ -220,13 +223,16 @@ pub enum CoseKeyErr {
     RsaExponentTooLarge,
     /// The RSA public key was invalid.
     RsaPubKey(RsaPubKeyErr),
+    /// The `slice` was malformed and did not conform to an ML-DSA public key encoded as a COSE Key per
+    /// [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964).
+    MlDsaCoseEncoding,
 }
 impl Display for CoseKeyErr {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Len => f.write_str("COSE key data had an invalid length"),
-            Self::CoseKeyType => f.write_str("COSE key type was not 'OKP', 'EC2', or 'RSA'"),
+            Self::CoseKeyType => f.write_str("COSE key type was not 'OKP', 'EC2', 'RSA', or 'AKP'"),
             Self::Ed25519CoseEncoding => f.write_str("Ed25519 COSE key was not encoded correctly"),
             Self::P256CoseEncoding => {
                 f.write_str("ECDSA with P-256 and SHA-256 COSE key was not encoded correctly")
@@ -239,6 +245,7 @@ impl Display for CoseKeyErr {
             }
             Self::RsaExponentTooLarge => f.write_str("RSA public key exponent is too large"),
             Self::RsaPubKey(err) => err.fmt(f),
+            Self::MlDsaCoseEncoding => f.write_str("ML-DSA COSE key was not encoded correctly"),
         }
     }
 }

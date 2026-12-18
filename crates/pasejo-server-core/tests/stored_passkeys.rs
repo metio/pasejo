@@ -6,7 +6,7 @@
 //! independently of the authenticator code in `pasejo_protocol::passkey`.
 
 use pasejo_protocol::encoding::{b64, random, sha256};
-use pasejo_protocol::passkey::{EDDSA, ES256, Passkey};
+use pasejo_protocol::passkey::{EDDSA, ES256, ML_DSA_65, ML_DSA_87, Passkey};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::passkeys::{
     Assertion, RelyingParty, StoredCredential, finish_assertion, finish_registration,
@@ -195,4 +195,85 @@ fn only_app_origins_are_accepted_as_app_origins() {
             "{refused}"
         );
     }
+}
+
+/// A new passkey of `algorithm` for `user`.
+fn generated(user: Id, algorithm: i64) -> Passkey {
+    Passkey::generate(
+        "example.com",
+        &b64(user.as_bytes()),
+        "alice",
+        "Alice",
+        algorithm,
+        NOW,
+    )
+    .unwrap()
+}
+
+#[test]
+fn ml_dsa_passkeys_register_and_sign_in_and_refuse_altered_answers() {
+    let party = party();
+    for algorithm in [ML_DSA_87, ML_DSA_65] {
+        let user = Id::random();
+        let passkey = generated(user, algorithm);
+        let stored = register(&party, user, &passkey);
+        assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
+        assert!(!sign_in(&party, &passkey, &stored, |data, _| data[0] ^= 1));
+        assert!(!sign_in(&party, &passkey, &stored, |_, signature| {
+            signature[0] ^= 1;
+        }));
+        assert!(!sign_in(&party, &passkey, &stored, |_, signature| {
+            signature.pop();
+        }));
+        let other = generated(user, algorithm);
+        let mut impostor = passkey.clone();
+        impostor.key.clone_from(&other.key);
+        assert!(!sign_in(&party, &impostor, &stored, |_, _| {}));
+    }
+}
+
+/// The browser host and the mobile core answer with the public key in DER
+/// form and its algorithm beside the attestation object, as
+/// `PublicKeyCredential.toJSON()` does.
+#[test]
+fn ml_dsa_registrations_carrying_the_public_key_and_its_algorithm_verify() {
+    let party = party();
+    for algorithm in [ML_DSA_87, ML_DSA_65] {
+        let user = Id::random();
+        let passkey = generated(user, algorithm);
+        let registration = |public_key_algorithm: i64| {
+            let started = start_registration(&party, user, "alice", &[], NOW).unwrap();
+            let response = json!({
+                "id": passkey.credential_id,
+                "rawId": passkey.credential_id,
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": b64(&client_data("webauthn.create", &started.options, ORIGIN)),
+                    "attestationObject": b64(&passkey.attestation_object(true).unwrap()),
+                    "authenticatorData": b64(&passkey.registration_authenticator_data(true).unwrap()),
+                    "publicKey": b64(&passkey.public_key_der().unwrap()),
+                    "publicKeyAlgorithm": public_key_algorithm,
+                    "transports": ["internal", "hybrid"],
+                },
+                "clientExtensionResults": {},
+            });
+            finish_registration(&party, &started.state, response.to_string().as_bytes(), NOW)
+        };
+        assert!(registration(algorithm).is_ok(), "{algorithm}");
+        assert!(registration(ES256).is_err(), "{algorithm}");
+    }
+}
+
+#[test]
+fn the_server_offers_ml_dsa_before_the_classic_algorithms() {
+    let started = start_registration(&party(), Id::random(), "alice", &[], NOW).unwrap();
+    let options = started.options.get("publicKey").unwrap_or(&started.options);
+    let offered: Vec<i64> = options["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param["alg"].as_i64().unwrap())
+        .collect();
+    assert_eq!(offered, [ML_DSA_87, ML_DSA_65, EDDSA, ES256, -257]);
+    assert_eq!(pasejo_protocol::passkey::select(&offered), Some(ML_DSA_87));
 }

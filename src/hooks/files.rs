@@ -265,7 +265,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&file, now_seconds().to_string()).unwrap();
 
-        // Default interval is 24 hours — a fresh marker should not trigger execution.
+        // Default interval is 24 hours — a fresh marker should not trigger
+        // execution.
         let executed = should_execute(None, Some((dir, file))).unwrap();
         assert!(!executed);
     }

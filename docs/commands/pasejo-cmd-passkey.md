@@ -21,7 +21,7 @@ Options:
 
 ```
 
-A passkey reaches a store through `pasejo import bitwarden`, which keeps the passkey of a login under the login's name; `pasejo export bitwarden --passkeys` writes it back, private key included. pasejo stores ES256 and EdDSA passkeys and marks them as synced passkeys, with a signature counter of 0.
+A passkey reaches a store through `pasejo import bitwarden`, which keeps the passkey of a login under the login's name; `pasejo export bitwarden --passkeys` writes it back, private key included. pasejo stores ML-DSA-87, ML-DSA-65, ES256 and EdDSA passkeys and marks them as synced passkeys, with a signature counter of 0.
 
 `passkey list` prints each passkey's name, relying party and user name; the private key is never printed. `passkey remove` takes a passkey out of the store, but the relying party accepts it until you delete it in your account there.
 

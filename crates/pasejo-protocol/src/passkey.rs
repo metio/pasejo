@@ -32,6 +32,32 @@ pub const AAGUID: [u8; 16] = [
 pub const ES256: i64 = -7;
 /// COSE algorithm identifier of `EdDSA`, here Ed25519.
 pub const EDDSA: i64 = -8;
+/// COSE algorithm identifier of ML-DSA-65 (RFC 9964).
+pub const ML_DSA_65: i64 = -49;
+/// COSE algorithm identifier of ML-DSA-87 (RFC 9964).
+pub const ML_DSA_87: i64 = -50;
+
+/// The algorithms pasejo creates passkeys with. [`EDDSA`] passkeys come
+/// only from imports.
+pub const CREATED: [i64; 3] = [ML_DSA_87, ML_DSA_65, ES256];
+
+/// The algorithm of a new passkey for a relying party offering `offered`.
+///
+/// It is the first one in the relying party's order that pasejo creates,
+/// as WebAuthn's authenticators choose, and `None` when it offers none of
+/// [`CREATED`].
+#[must_use]
+pub fn select(offered: &[i64]) -> Option<i64> {
+    offered
+        .iter()
+        .copied()
+        .find(|algorithm| CREATED.contains(algorithm))
+}
+
+/// The COSE key type of algorithm key pairs (RFC 9964).
+const KTY_AKP: i64 = 7;
+/// The length of an ML-DSA seed, the private key a passkey keeps.
+const ML_DSA_SEED: usize = 32;
 
 /// The longest credential identifier WebAuthn allows, in bytes.
 const MAX_CREDENTIAL_ID: usize = 1023;
@@ -61,9 +87,11 @@ pub struct Passkey {
     pub user_name: String,
     #[serde(default)]
     pub user_display_name: String,
-    /// The COSE algorithm of the key: [`ES256`] or [`EDDSA`].
+    /// The COSE algorithm of the key: [`ML_DSA_87`], [`ML_DSA_65`],
+    /// [`ES256`] or [`EDDSA`].
     pub algorithm: i64,
-    /// The private key as base64url PKCS#8 DER.
+    /// The private key as base64url PKCS#8 DER; ML-DSA keys in the
+    /// seed-only form of RFC 9881.
     pub key: String,
     /// When the passkey was created, in milliseconds since the Unix epoch.
     #[serde(default)]
@@ -102,7 +130,9 @@ pub enum PasskeyError {
     UserHandle,
     #[error("a user name is longer than 1024 characters or holds control characters")]
     UserName,
-    #[error("the algorithm {0} is neither ES256 (-7) nor EdDSA (-8)")]
+    #[error(
+        "the algorithm {0} is none of ML-DSA-87 (-50), ML-DSA-65 (-49), ES256 (-7) and EdDSA (-8)"
+    )]
     Algorithm(i64),
     #[error("the key is not a PKCS#8 private key of the passkey's algorithm")]
     Key,
@@ -134,40 +164,132 @@ fn is_name(value: &str) -> bool {
     value.chars().count() <= MAX_NAME && !value.chars().any(char::is_control)
 }
 
-/// A private key ready to sign.
+/// A private key ready to sign. ML-DSA keys stay seeds and are expanded
+/// for each use, since an expanded key is many kilobytes.
 enum SigningKey {
     Es256(p256::ecdsa::SigningKey),
     EdDsa(ed25519_dalek::SigningKey),
+    MlDsa65(Zeroizing<[u8; ML_DSA_SEED]>),
+    MlDsa87(Zeroizing<[u8; ML_DSA_SEED]>),
+}
+
+/// The ML-DSA operations of a passkey, for one parameter set.
+mod ml_dsa_key {
+    use ml_dsa::{
+        MlDsaParams, SigningKey,
+        pkcs8::{
+            DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _, der::AnyRef,
+            spki::AssociatedAlgorithmIdentifier,
+        },
+    };
+    use zeroize::Zeroizing;
+
+    use super::{ML_DSA_SEED, PasskeyError};
+
+    fn expand<P: MlDsaParams>(seed: &[u8; ML_DSA_SEED]) -> SigningKey<P> {
+        SigningKey::from_seed(&(*seed).into())
+    }
+
+    /// The seed of a seed-only PKCS#8 private key (RFC 9881).
+    pub fn from_pkcs8<P>(der: &[u8]) -> Result<Zeroizing<[u8; ML_DSA_SEED]>, PasskeyError>
+    where
+        P: MlDsaParams + AssociatedAlgorithmIdentifier<Params = AnyRef<'static>>,
+    {
+        let key = SigningKey::<P>::from_pkcs8_der(der).map_err(|_| PasskeyError::Key)?;
+        Ok(Zeroizing::new((*key.as_seed()).into()))
+    }
+
+    /// The seed-only PKCS#8 form of the key of `seed`.
+    pub fn to_pkcs8<P>(seed: &[u8; ML_DSA_SEED]) -> Result<Zeroizing<Vec<u8>>, PasskeyError>
+    where
+        P: MlDsaParams + AssociatedAlgorithmIdentifier<Params = AnyRef<'static>>,
+    {
+        let document = expand::<P>(seed)
+            .to_pkcs8_der()
+            .map_err(|_| PasskeyError::Key)?;
+        Ok(Zeroizing::new(document.as_bytes().to_vec()))
+    }
+
+    /// The encoded public key.
+    pub fn public_key<P: MlDsaParams>(seed: &[u8; ML_DSA_SEED]) -> Vec<u8> {
+        expand::<P>(seed)
+            .expanded_key()
+            .verifying_key()
+            .encode()
+            .to_vec()
+    }
+
+    /// The public key as DER `SubjectPublicKeyInfo`.
+    pub fn public_key_der<P>(seed: &[u8; ML_DSA_SEED]) -> Result<Vec<u8>, PasskeyError>
+    where
+        P: MlDsaParams + AssociatedAlgorithmIdentifier<Params = AnyRef<'static>>,
+    {
+        expand::<P>(seed)
+            .expanded_key()
+            .verifying_key()
+            .to_public_key_der()
+            .map(|document| document.as_bytes().to_vec())
+            .map_err(|_| PasskeyError::Key)
+    }
+
+    /// Signs `message` with an empty context string, hedged, as RFC 9964
+    /// specifies for COSE.
+    pub fn sign<P: MlDsaParams>(seed: &[u8; ML_DSA_SEED], message: &[u8]) -> Vec<u8> {
+        // ML-DSA.Sign builds 0x00 ‖ len(ctx) ‖ ctx ‖ M before
+        // ML-DSA.Sign_internal (FIPS 204, algorithm 2, line 10).
+        let rnd = crate::encoding::random::<32>();
+        expand::<P>(seed)
+            .expanded_key()
+            .sign_internal(&[&[0, 0], message], &rnd.into())
+            .encode()
+            .to_vec()
+    }
+
+    /// A fresh random seed.
+    pub fn generate() -> Zeroizing<[u8; ML_DSA_SEED]> {
+        Zeroizing::new(crate::encoding::random::<ML_DSA_SEED>())
+    }
 }
 
 impl Passkey {
-    /// A new ES256 passkey for `rp_id` with a random 16-byte credential
-    /// identifier, holding the user fields the relying party sent.
+    /// A new passkey of `algorithm`, one of [`CREATED`], for `rp_id` with a
+    /// random 16-byte credential identifier, holding the user fields the
+    /// relying party sent.
     ///
     /// # Errors
     ///
-    /// The first [`PasskeyError`] of [`Self::check`] for the given fields.
+    /// [`PasskeyError::Algorithm`] for an algorithm outside [`CREATED`], or
+    /// the first [`PasskeyError`] of [`Self::check`] for the given fields.
     pub fn generate(
         rp_id: &str,
         user_handle: &str,
         user_name: &str,
         user_display_name: &str,
+        algorithm: i64,
         created: u64,
     ) -> Result<Self, PasskeyError> {
         use p256::pkcs8::EncodePrivateKey as _;
         use rand_core::RngCore as _;
         let mut credential_id = [0; 16];
         rand_core::OsRng.fill_bytes(&mut credential_id);
-        let secret = p256::SecretKey::random(&mut rand_core::OsRng);
-        let der = secret.to_pkcs8_der().map_err(|_| PasskeyError::Key)?;
+        let der = match algorithm {
+            ES256 => {
+                let secret = p256::SecretKey::random(&mut rand_core::OsRng);
+                let document = secret.to_pkcs8_der().map_err(|_| PasskeyError::Key)?;
+                Zeroizing::new(document.as_bytes().to_vec())
+            }
+            ML_DSA_65 => ml_dsa_key::to_pkcs8::<ml_dsa::MlDsa65>(&ml_dsa_key::generate())?,
+            ML_DSA_87 => ml_dsa_key::to_pkcs8::<ml_dsa::MlDsa87>(&ml_dsa_key::generate())?,
+            other => return Err(PasskeyError::Algorithm(other)),
+        };
         let passkey = Self {
             rp_id: rp_id.to_owned(),
             credential_id: crate::encoding::b64(&credential_id),
             user_handle: user_handle.to_owned(),
             user_name: user_name.to_owned(),
             user_display_name: user_display_name.to_owned(),
-            algorithm: ES256,
-            key: crate::encoding::b64(der.as_bytes()),
+            algorithm,
+            key: crate::encoding::b64(&der),
             created,
         };
         passkey.check()?;
@@ -216,6 +338,8 @@ impl Passkey {
             EDDSA => ed25519_dalek::SigningKey::from_pkcs8_der(&der)
                 .map(SigningKey::EdDsa)
                 .map_err(|_| PasskeyError::Key),
+            ML_DSA_65 => ml_dsa_key::from_pkcs8::<ml_dsa::MlDsa65>(&der).map(SigningKey::MlDsa65),
+            ML_DSA_87 => ml_dsa_key::from_pkcs8::<ml_dsa::MlDsa87>(&der).map(SigningKey::MlDsa87),
             other => Err(PasskeyError::Algorithm(other)),
         }
     }
@@ -251,6 +375,12 @@ impl Passkey {
                     Cbor::Bytes(key.verifying_key().to_bytes().to_vec()),
                 ),
             ],
+            SigningKey::MlDsa65(seed) => {
+                akp(ML_DSA_65, ml_dsa_key::public_key::<ml_dsa::MlDsa65>(&seed))
+            }
+            SigningKey::MlDsa87(seed) => {
+                akp(ML_DSA_87, ml_dsa_key::public_key::<ml_dsa::MlDsa87>(&seed))
+            }
         };
         Ok(Cbor::Map(map).encode())
     }
@@ -308,6 +438,12 @@ impl Passkey {
                 p256::PublicKey::from(key.verifying_key()).to_public_key_der()
             }
             SigningKey::EdDsa(key) => key.verifying_key().to_public_key_der(),
+            SigningKey::MlDsa65(seed) => {
+                return ml_dsa_key::public_key_der::<ml_dsa::MlDsa65>(&seed);
+            }
+            SigningKey::MlDsa87(seed) => {
+                return ml_dsa_key::public_key_der::<ml_dsa::MlDsa87>(&seed);
+            }
         };
         document
             .map(|document| document.as_bytes().to_vec())
@@ -338,6 +474,8 @@ impl Passkey {
                 use ed25519_dalek::Signer as _;
                 key.sign(&message).to_bytes().to_vec()
             }
+            SigningKey::MlDsa65(seed) => ml_dsa_key::sign::<ml_dsa::MlDsa65>(&seed, &message),
+            SigningKey::MlDsa87(seed) => ml_dsa_key::sign::<ml_dsa::MlDsa87>(&seed, &message),
         };
         Ok(Assertion {
             authenticator_data,
@@ -350,8 +488,19 @@ impl Passkey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assertion {
     pub authenticator_data: Vec<u8>,
-    /// DER for ES256, the 64 raw bytes for `EdDSA`.
+    /// DER for ES256, the 64 raw bytes for `EdDSA`, the encoded FIPS 204
+    /// signature for ML-DSA.
     pub signature: Vec<u8>,
+}
+
+/// An algorithm key pair's COSE public key (RFC 9964): key type, algorithm
+/// and the encoded public key.
+fn akp(algorithm: i64, public_key: Vec<u8>) -> Vec<(Cbor, Cbor)> {
+    vec![
+        (Cbor::Int(1), Cbor::Int(KTY_AKP)),
+        (Cbor::Int(3), Cbor::Int(algorithm)),
+        (Cbor::Int(-1), Cbor::Bytes(public_key)),
+    ]
 }
 
 /// User presence always, user verification when the client verified the
@@ -662,25 +811,141 @@ mod tests {
     }
 
     #[test]
-    fn generated_passkeys_are_es256_with_random_credential_identifiers() {
+    fn generated_passkeys_have_the_algorithm_asked_for_and_random_credential_identifiers() {
         let user_handle = b64(&[9; 16]);
-        let first = Passkey::generate("example.com", &user_handle, "alice", "Alice", 5).unwrap();
-        let second = Passkey::generate("example.com", &user_handle, "alice", "Alice", 5).unwrap();
-        assert_eq!(first.check(), Ok(()));
-        assert_eq!(first.algorithm, ES256);
-        assert_eq!(unb64(&first.credential_id).unwrap().len(), 16);
-        assert_ne!(first.credential_id, second.credential_id);
-        assert_ne!(first.key, second.key);
-        assert_eq!(first.user_handle, user_handle);
-        assert_eq!(first.created, 5);
+        for algorithm in CREATED {
+            let first =
+                Passkey::generate("example.com", &user_handle, "alice", "Alice", algorithm, 5)
+                    .unwrap();
+            let second =
+                Passkey::generate("example.com", &user_handle, "alice", "Alice", algorithm, 5)
+                    .unwrap();
+            assert_eq!(first.check(), Ok(()));
+            assert_eq!(first.algorithm, algorithm);
+            assert_eq!(unb64(&first.credential_id).unwrap().len(), 16);
+            assert_ne!(first.credential_id, second.credential_id);
+            assert_ne!(first.key, second.key);
+            assert_eq!(first.user_handle, user_handle);
+            assert_eq!(first.created, 5);
+        }
         assert_eq!(
-            Passkey::generate("Example.com", &user_handle, "", "", 0),
+            Passkey::generate("example.com", &user_handle, "", "", EDDSA, 0),
+            Err(PasskeyError::Algorithm(EDDSA))
+        );
+        assert_eq!(
+            Passkey::generate("Example.com", &user_handle, "", "", ES256, 0),
             Err(PasskeyError::RpId)
         );
         assert_eq!(
-            Passkey::generate("example.com", "", "", "", 0),
+            Passkey::generate("example.com", "", "", "", ML_DSA_87, 0),
             Err(PasskeyError::UserHandle)
         );
+    }
+
+    #[test]
+    fn the_relying_party_s_first_created_algorithm_is_selected() {
+        assert_eq!(select(&[ML_DSA_87, ML_DSA_65, ES256]), Some(ML_DSA_87));
+        assert_eq!(select(&[ML_DSA_65, ML_DSA_87, ES256]), Some(ML_DSA_65));
+        assert_eq!(select(&[ES256, ML_DSA_87]), Some(ES256));
+        assert_eq!(select(&[EDDSA, ES256, -257]), Some(ES256));
+        assert_eq!(select(&[-48, ML_DSA_87]), Some(ML_DSA_87));
+        assert_eq!(select(&[EDDSA, -257]), None);
+        assert_eq!(select(&[]), None);
+    }
+
+    /// An ML-DSA passkey of `algorithm` with a fixed seed.
+    fn ml_dsa(algorithm: i64) -> Passkey {
+        let der = match algorithm {
+            ML_DSA_65 => ml_dsa_key::to_pkcs8::<ml_dsa::MlDsa65>(&[3; 32]),
+            _ => ml_dsa_key::to_pkcs8::<ml_dsa::MlDsa87>(&[3; 32]),
+        }
+        .unwrap();
+        with(|passkey| {
+            passkey.algorithm = algorithm;
+            passkey.key = b64(&der);
+        })
+    }
+
+    #[test]
+    fn ml_dsa_keys_are_kept_as_seed_only_pkcs8() {
+        // RFC 9881: PrivateKeyInfo with the algorithm's OID and the seed as
+        // the [0] IMPLICIT choice, 54 bytes in all.
+        for (algorithm, oid_last) in [(ML_DSA_65, 0x12), (ML_DSA_87, 0x13)] {
+            let der = unb64(&ml_dsa(algorithm).key).unwrap();
+            let mut expected = vec![
+                0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+                0x03, 0x04, 0x03, oid_last, 0x04, 0x22, 0x80, 0x20,
+            ];
+            expected.extend([3; 32]);
+            assert_eq!(der, expected);
+        }
+        let other = with(|passkey| {
+            passkey.algorithm = ML_DSA_65;
+            passkey.key = ml_dsa(ML_DSA_87).key.clone();
+        });
+        assert_eq!(other.check(), Err(PasskeyError::Key));
+        assert_eq!(
+            with(|passkey| passkey.algorithm = ML_DSA_87).check(),
+            Err(PasskeyError::Key)
+        );
+    }
+
+    #[test]
+    fn ml_dsa_public_keys_are_akp_cose_keys_and_spki() {
+        use ml_dsa::pkcs8::DecodePublicKey as _;
+        for (algorithm, length) in [(ML_DSA_65, 1952), (ML_DSA_87, 2592)] {
+            let passkey = ml_dsa(algorithm);
+            let cose = passkey.cose_public_key().unwrap();
+            // {1: 7, 3: algorithm, -1: h'…'}
+            let mut prefix = vec![0xa3, 0x01, 0x07, 0x03, 0x38, (-1 - algorithm) as u8];
+            prefix.extend([0x20, 0x59]);
+            prefix.extend(u16::try_from(length).unwrap().to_be_bytes());
+            assert_eq!(&cose[..prefix.len()], prefix.as_slice());
+            assert_eq!(cose.len(), prefix.len() + length);
+            let der = passkey.public_key_der().unwrap();
+            let public = &cose[prefix.len()..];
+            match algorithm {
+                ML_DSA_65 => assert_eq!(
+                    ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::from_public_key_der(&der)
+                        .unwrap()
+                        .encode()
+                        .as_slice(),
+                    public
+                ),
+                _ => assert_eq!(
+                    ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::from_public_key_der(&der)
+                        .unwrap()
+                        .encode()
+                        .as_slice(),
+                    public
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn ml_dsa_assertions_verify_with_an_empty_context() {
+        for algorithm in [ML_DSA_65, ML_DSA_87] {
+            let passkey = ml_dsa(algorithm);
+            let hash = sha256(b"client data");
+            let assertion = passkey.assert(&hash, true).unwrap();
+            let mut message = assertion.authenticator_data.clone();
+            message.extend(hash);
+            let cose = passkey.cose_public_key().unwrap();
+            let public = &cose[10..];
+            let verified = match algorithm {
+                ML_DSA_65 => verify::<ml_dsa::MlDsa65>(public, &message, &assertion.signature),
+                _ => verify::<ml_dsa::MlDsa87>(public, &message, &assertion.signature),
+            };
+            assert!(verified);
+            assert_ne!(passkey.assert(&hash, true).unwrap(), assertion, "hedged");
+        }
+    }
+
+    fn verify<P: ml_dsa::MlDsaParams>(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        let key = ml_dsa::VerifyingKey::<P>::decode(&public.try_into().unwrap());
+        let signature = ml_dsa::Signature::<P>::try_from(signature).unwrap();
+        key.verify_with_context(message, &[], &signature)
     }
 
     #[test]

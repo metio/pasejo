@@ -68,7 +68,15 @@ fn open(
 }
 
 fn passkey(rp_id: &str, user: &str) -> Passkey {
-    Passkey::generate(rp_id, &b64(user.as_bytes()), user, &format!("{user} A."), 1).unwrap()
+    Passkey::generate(
+        rp_id,
+        &b64(user.as_bytes()),
+        user,
+        &format!("{user} A."),
+        pasejo_protocol::passkey::ES256,
+        1,
+    )
+    .unwrap()
 }
 
 fn app_origin() -> String {

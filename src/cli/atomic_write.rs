@@ -101,14 +101,14 @@ fn resolve_symlinks(path: &Path) -> PathBuf {
 
 fn temp_path(path: &Path) -> PathBuf {
     // Uniqueness comes from three independent sources, layered defensively:
-    //   * `process::id()` disambiguates concurrent pasejo invocations writing to
-    //     the same directory.
+    //   * `process::id()` disambiguates concurrent pasejo invocations writing
+    //     to the same directory.
     //   * `SystemTime::now()` (nanos since the epoch) disambiguates sequential
-    //     calls in different moments. Falls back to 0 if the clock is before the
-    //     epoch — implausible on a real system, but the counter below still keeps
-    //     things unique if it happens.
-    //   * An atomic counter disambiguates rapid calls within a single process where
-    //     the clock hasn't ticked.
+    //     calls in different moments. Falls back to 0 if the clock is before
+    //     the epoch — implausible on a real system, but the counter below still
+    //     keeps things unique if it happens.
+    //   * An atomic counter disambiguates rapid calls within a single process
+    //     where the clock hasn't ticked.
     // `OpenOptions::create_new(true)` in `open_temp` is the actual
     // safety net: if the temp path *did* collide, the open fails rather
     // than overwriting. The pieces above just keep that path unlikely.

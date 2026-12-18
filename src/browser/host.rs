@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use pasejo_protocol::encoding::b64;
-use pasejo_protocol::passkey::{ES256, Passkey};
+use pasejo_protocol::passkey::Passkey;
 
 use crate::browser::matcher::reveal;
 use crate::browser::protocol::{
@@ -348,12 +348,13 @@ fn handle_passkey_get(
     })
 }
 
-/// Creates an ES256 passkey and writes it to the store before answering
-/// its registration, so the relying party never holds a credential the
-/// store lacks. A store that refuses passkeys, a name already taken and a
-/// credential `excludeCredentials` lists write nothing. The person is
-/// verified, when the request asks for it, before the store is opened, so no
-/// store lock is held while the dialog waits.
+/// Creates a passkey of the first algorithm the relying party offers that
+/// pasejo creates ([`pasejo_protocol::passkey::select`]) and writes it to the
+/// store before answering its registration, so the relying party never holds a
+/// credential the store lacks. A store that refuses passkeys, a name already
+/// taken and a credential `excludeCredentials` lists write nothing. The person
+/// is verified, when the request asks for it, before the store is opened, so
+/// no store lock is held while the dialog waits.
 fn handle_passkey_create(
     configuration: &Configuration,
     context: &HostContext,
@@ -364,9 +365,9 @@ fn handle_passkey_create(
     if !pasejo_match::passkey::rp_id_permitted(&request.rp_id, &request.origin) {
         return refusal(ErrorKind::OriginMismatch, store_name, None);
     }
-    if !request.algorithms.contains(&ES256) {
+    let Some(algorithm) = pasejo_protocol::passkey::select(&request.algorithms) else {
         return refusal(ErrorKind::AlgorithmUnsupported, store_name, None);
-    }
+    };
     if request.name.trim().is_empty() {
         return refusal(
             ErrorKind::DecodeError,
@@ -392,6 +393,7 @@ fn handle_passkey_create(
         &request.user_handle,
         &request.user_name,
         &request.user_display_name,
+        algorithm,
         created,
     ) {
         Ok(passkey) => passkey,
@@ -1233,6 +1235,8 @@ mod tests {
     #![allow(deprecated)]
 
     use std::io::Cursor;
+
+    use pasejo_protocol::passkey::ES256;
 
     use super::*;
     use crate::browser::protocol::PageOrigin;
@@ -2406,7 +2410,15 @@ mod tests {
     const ORIGIN: &str = "https://login.example.com";
 
     fn new_passkey(rp_id: &str) -> Passkey {
-        Passkey::generate(rp_id, &b64(&[9; 16]), "alice@example.com", "Alice", 1).unwrap()
+        Passkey::generate(
+            rp_id,
+            &b64(&[9; 16]),
+            "alice@example.com",
+            "Alice",
+            ES256,
+            1,
+        )
+        .unwrap()
     }
 
     /// A store file encrypted to one generated identity, which is also its
@@ -2755,6 +2767,36 @@ mod tests {
     }
 
     #[test]
+    fn passkey_create_uses_the_first_algorithm_the_relying_party_offers_that_pasejo_creates() {
+        use pasejo_protocol::passkey::{ML_DSA_65, ML_DSA_87};
+        crate::cli::i18n::init_for_tests();
+        for (algorithms, expected) in [
+            (vec![ML_DSA_87, ML_DSA_65, ES256], ML_DSA_87),
+            (vec![-8, ML_DSA_65, ES256], ML_DSA_65),
+            (vec![ES256, ML_DSA_87], ES256),
+        ] {
+            let temp = assert_fs::TempDir::new().unwrap();
+            let cfg = configuration_with_store(&temp, store_with_passkeys(&[], &[]));
+            let mut request = passkey_create("example");
+            request.algorithms = algorithms;
+            let response = handle_request(
+                &Request::PasskeyCreate(request),
+                &cfg,
+                &empty_context(),
+                true,
+            );
+            let ResponsePayload::PasskeyCreate(created) = &response else {
+                panic!("expected a passkey create response, got {response:?}");
+            };
+            assert_eq!(created.registration.public_key_algorithm, expected);
+            let stored = read_back(&cfg);
+            let passkey = &stored.passkeys["example"];
+            assert_eq!(passkey.algorithm, expected);
+            assert_eq!(passkey.check(), Ok(()));
+        }
+    }
+
+    #[test]
     fn passkey_create_refuses_and_writes_nothing() {
         crate::cli::i18n::init_for_tests();
         let temp = assert_fs::TempDir::new().unwrap();
@@ -2841,7 +2883,7 @@ mod tests {
     fn list_stores_announces_the_passkey_actions() {
         let cfg = configuration_with(&["personal"], None);
         let response = list_stores_response(&cfg, &HostContext::default());
-        assert_eq!(response.features, ["passkeys"]);
+        assert_eq!(response.features, ["passkeys", "passkeys-ml-dsa"]);
     }
 
     // --- user verification --------------------------------------------------
@@ -2864,8 +2906,8 @@ mod tests {
     fn list_stores_announces_user_verification_only_while_a_verifier_is_available() {
         let cfg = configuration_with(&["personal"], None);
         for (available, features) in [
-            (true, vec!["passkeys", USER_VERIFICATION]),
-            (false, vec!["passkeys"]),
+            (true, vec!["passkeys", "passkeys-ml-dsa", USER_VERIFICATION]),
+            (false, vec!["passkeys", "passkeys-ml-dsa"]),
         ] {
             let context = HostContext {
                 verifier: Some(Arc::new(Fake::new(available, Outcome::Verified))),
