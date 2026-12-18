@@ -107,7 +107,7 @@ rexpect = { version = "0.7.1" }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 async-io = { version = "2.6.0" }
 futures-lite = { version = "2.6.1" }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "6.0.0", default-features = false, features = ["async-io"] }
 
 # Landlock is a Linux-only Linux Security Module (kernel 5.13+). It is used
 # in the QR-code import path to fork a child process that restricts itself
@@ -122,7 +122,7 @@ libc = { version = "0.2.186" }
 pasejo-secret-service = { path = "crates/pasejo-secret-service", version = "=1.0.0" }
 # polkit asks the session's authentication agent to verify the person before
 # the browser host signs a passkey assertion that requires it.
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.0.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Windows registers native-messaging hosts via the registry rather than a
 # file in a known directory, so `browser::install_manifest` writes an HKCU
