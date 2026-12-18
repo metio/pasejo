@@ -1106,9 +1106,20 @@ export function parseIndexPayload(payload) {
   }
 }
 
-/** The settings an organization starts with, as `pasejo_protocol::log::Settings::default`. */
+/** The settings an organization is founded with, as `pasejo_protocol::log::Settings::founding`. */
 export function defaultSettings() {
-  return { device_approval: "manual", two_admin: false, auto_join: false, offline_reads: false, pq_wrappings: false };
+  return { device_approval: "manual", two_admin: false, auto_join: false, offline_reads: false, pq_wrappings: true };
+}
+
+/**
+ * The settings a browser founds an organization with: `defaultSettings()`, or
+ * with `pq_wrappings` off when the founding device is classic, since the log
+ * refuses a genesis naming a classic device under `pq_wrappings` and the
+ * console cannot change a device's keys.
+ */
+export function foundingSettings(device) {
+  const settings = defaultSettings();
+  return { ...settings, pq_wrappings: settings.pq_wrappings && postQuantum(device.kind, device.recipient) };
 }
 
 /** The genesis entry founding `org`, with `device` as its founder's first device. */
