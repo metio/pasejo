@@ -155,6 +155,8 @@ NO_JOB_PATHS = (
     "dev/winget/*",
     # Example units for `pasejo systemd-credential serve`.
     "dev/systemd/*",
+    # The polkit action the browser host verifies the person with on Linux.
+    "dev/polkit/*",
 )
 
 

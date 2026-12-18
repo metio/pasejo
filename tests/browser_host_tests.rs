@@ -1222,10 +1222,23 @@ fn host_answers_callers_among_its_allowed_callers() {
         let mut stdin = child.stdin.take().unwrap();
         let mut stdout = child.stdout.take().unwrap();
         write_request(&mut stdin, br#"{"request_id":1,"action":"list_stores"}"#);
-        let response = read_response(&mut stdout);
+        // User verification is listed only on machines whose operating
+        // system can verify the person, so it may or may not be present.
+        let response: serde_json::Value =
+            serde_json::from_str(&read_response(&mut stdout)).unwrap();
+        let features = response["features"].as_array().unwrap();
+        assert!(
+            features == &["passkeys"] || features == &["passkeys", "passkeys-user-verification"],
+            "{browser_args:?}: {response}"
+        );
         assert_eq!(
             response,
-            r#"{"request_id":1,"protocol_version":4,"features":["passkeys"],"stores":[{"name":"test","default":true}]}"#,
+            serde_json::json!({
+                "request_id": 1,
+                "protocol_version": 4,
+                "features": features,
+                "stores": [{"name": "test", "default": true}],
+            }),
             "{browser_args:?}"
         );
         drop(stdin);

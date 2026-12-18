@@ -237,8 +237,10 @@ impl FileStores {
     /// `Passkey` with `OriginMismatch` for a browser origin that may not use
     /// the relying party, `AppOrigin` for an app origin the core does not
     /// know, and `NotOffered` for a passkey [`Self::query_passkeys`] would
-    /// not offer this request; `Verification` for a request that does not
-    /// parse or a hash that is not 32 bytes.
+    /// not offer this request; `VerificationRequired` for a request whose
+    /// `userVerification` is `required` without `user_verified`;
+    /// `Verification` for a request that does not parse or a hash that is
+    /// not 32 bytes.
     pub fn assert_passkey(
         &self,
         store: String,
@@ -265,6 +267,9 @@ impl FileStores {
             }
         }
         let request = authenticator::request(&options)?;
+        if request.verification_required && !user_verified {
+            return Err(PasskeyRefusal::VerificationRequired.into());
+        }
         let checked = Checked::new(caller, &rp_id)?;
         let passkey = {
             let mut files = self.lock_files();
@@ -310,7 +315,9 @@ impl FileStores {
     ///
     /// `Passkey` with `OriginMismatch` or `AppOrigin` for a caller as in
     /// [`Self::assert_passkey`], `Algorithm` for options offering no
-    /// algorithm the core creates, `Excluded` when an open store holds a
+    /// algorithm the core creates, `VerificationRequired` for options
+    /// requiring user verification without `user_verified`, `Excluded`
+    /// when an open store holds a
     /// credential the options exclude, and `StoreRefuses` for a store that
     /// takes no passkeys; `File` for a name that is empty or taken and a
     /// store this device cannot write. Nothing stays in the store on
@@ -328,6 +335,9 @@ impl FileStores {
     ) -> Result<SaveOutcome, MobileError> {
         self.require_allowed()?;
         let creation = authenticator::creation(&parse(&options)?)?;
+        if creation.verification_required && !user_verified {
+            return Err(PasskeyRefusal::VerificationRequired.into());
+        }
         let checked = Checked::new(caller, &creation.rp_id)?;
         if self.excluded(&creation) {
             return Err(PasskeyRefusal::Excluded.into());

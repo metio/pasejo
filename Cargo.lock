@@ -4056,6 +4056,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "object"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4253,6 +4264,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bech32",
+ "block2",
  "clap",
  "clap-verbosity-flag",
  "clap_complete",
@@ -4269,6 +4281,9 @@ dependencies = [
  "libc",
  "log",
  "notify-rust",
+ "objc2",
+ "objc2-foundation",
+ "objc2-local-authentication",
  "otp-std",
  "p256 0.13.2",
  "pasejo-admin",
@@ -4303,6 +4318,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "windows",
  "winreg",
  "x509-cert",
  "yubikey",
@@ -6652,7 +6668,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: The pasejo Authors
+SPDX-License-Identifier: 0BSD
+
+The action `pasejo browser host` checks before it signs a passkey assertion
+or creates a passkey whose relying party requires user verification. Install
+it as /usr/share/polkit-1/actions/wtf.metio.pasejo.verify-user.policy.
+
+Every default is auth_self, never auth_self_keep, so the session's
+authentication agent asks for the user's own password (or whatever PAM offers
+for the polkit-1 service, such as a fingerprint) on every check. The host
+refuses to treat an action the system grants without asking as verification,
+so a rule that answers `yes` for this action turns verification off instead
+of skipping it.
+-->
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>pasejo</vendor>
+  <vendor_url>https://pasejo.org</vendor_url>
+  <action id="wtf.metio.pasejo.verify-user">
+    <description>Verify your identity for a passkey</description>
+    <message>pasejo needs to verify that it is you before it uses a passkey.</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

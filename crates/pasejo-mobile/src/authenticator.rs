@@ -35,6 +35,8 @@ pub struct Creation {
     /// How long the relying party waits for the answer, in milliseconds,
     /// when the options say.
     pub timeout: Option<u64>,
+    /// Whether `authenticatorSelection.userVerification` is `required`.
+    pub verification_required: bool,
 }
 
 /// What request options ask the authenticator for.
@@ -45,6 +47,8 @@ pub struct Request {
     /// The credentials the server accepts, base64url; empty for a
     /// discoverable sign-in.
     pub allow: Vec<String>,
+    /// Whether `userVerification` is `required`.
+    pub verification_required: bool,
 }
 
 fn malformed() -> MobileError {
@@ -92,6 +96,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
         exclude: credential_ids(options, "excludeCredentials"),
         challenge: text(options, "challenge")?.to_owned(),
         timeout: options.get("timeout").and_then(Value::as_u64),
+        verification_required: requires_verification(options.get("authenticatorSelection")),
     })
 }
 
@@ -107,7 +112,17 @@ pub fn request(options: &Value) -> Result<Request, MobileError> {
         rp_id: text(options, "rpId")?.to_owned(),
         challenge: text(options, "challenge")?.to_owned(),
         allow,
+        verification_required: requires_verification(Some(options)),
     })
+}
+
+/// Whether `userVerification` of `options` is `required`. `preferred`, the
+/// default, and `discouraged` leave the choice to the authenticator.
+fn requires_verification(options: Option<&Value>) -> bool {
+    options
+        .and_then(|options| options.get("userVerification"))
+        .and_then(Value::as_str)
+        == Some("required")
 }
 
 /// The app origin `origin` names.
@@ -328,8 +343,12 @@ mod tests {
                 exclude: vec!["AQ".into()],
                 challenge: "Y2hhbGxlbmdl".into(),
                 timeout: Some(300_000),
+                verification_required: false,
             }
         );
+        let mut required = options.clone();
+        required["publicKey"]["authenticatorSelection"] = json!({"userVerification": "required"});
+        assert!(creation(&required).unwrap().verification_required);
         let mut eddsa_only = options.clone();
         eddsa_only["publicKey"]["pubKeyCredParams"] = json!([{"type": "public-key", "alg": -8}]);
         assert_eq!(creation(&eddsa_only), Err(PasskeyRefusal::Algorithm.into()));
@@ -350,10 +369,12 @@ mod tests {
                 rp_id: "app.pasejo.org".into(),
                 challenge: "Yw".into(),
                 allow: Vec::new(),
+                verification_required: true,
             }
         );
         let listed = json!({"rpId": "a.org", "challenge": "Yw", "allowCredentials": [{"type": "public-key", "id": "AQ"}]});
         assert_eq!(request(&listed).unwrap().allow, vec!["AQ"]);
+        assert!(!request(&listed).unwrap().verification_required);
     }
 
     #[test]

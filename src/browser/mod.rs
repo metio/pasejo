@@ -6,3 +6,4 @@ pub mod install_manifest;
 pub mod matcher;
 pub mod protocol;
 pub mod release_log;
+pub mod verification;

@@ -710,3 +710,113 @@ fn locking_forgets_registrations_that_wait_for_their_save() {
         Err(MobileError::NotFound)
     );
 }
+
+fn required(options: &str, at: Option<&str>) -> String {
+    let mut options: Value = serde_json::from_str(options).unwrap();
+    let target = match at {
+        Some(key) => &mut options[key],
+        None => &mut options,
+    };
+    target["userVerification"] = json!("required");
+    options.to_string()
+}
+
+#[test]
+fn an_assertion_requiring_verification_is_refused_unless_the_app_verified_the_person() {
+    let phone = identity();
+    let files = FileStores::new();
+    let alice = passkey("example.com", "alice");
+    open(
+        &files,
+        &phone,
+        "personal",
+        &store(&[phone.recipient()], &[("alice", alice.clone())], &[]),
+    );
+    let options = required(&request("example.com", &[]), None);
+    assert_eq!(
+        refusal(files.assert_passkey(
+            "personal".into(),
+            "alice".into(),
+            options.clone(),
+            app(),
+            false,
+        )),
+        PasskeyRefusal::VerificationRequired
+    );
+    let answer: Value = serde_json::from_str(
+        &files
+            .assert_passkey("personal".into(), "alice".into(), options, app(), true)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        field(&answer, &["response", "authenticatorData"])[32] & UV,
+        UV
+    );
+    let preferred: Value = serde_json::from_str(
+        &files
+            .assert_passkey(
+                "personal".into(),
+                "alice".into(),
+                request("example.com", &[]),
+                app(),
+                false,
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        field(&preferred, &["response", "authenticatorData"])[32] & UV,
+        0
+    );
+}
+
+#[test]
+fn a_creation_requiring_verification_is_refused_unless_the_app_verified_the_person() {
+    let phone = identity();
+    let files = FileStores::new();
+    let bytes = open(
+        &files,
+        &phone,
+        "personal",
+        &store(&[phone.recipient()], &[], &[]),
+    );
+    let mut options: Value = serde_json::from_str(&creation_options("example.com", &[])).unwrap();
+    options["authenticatorSelection"] = json!({});
+    let options = required(&options.to_string(), Some("authenticatorSelection"));
+    assert_eq!(
+        refusal(files.create_passkey(
+            "personal".into(),
+            "bob".into(),
+            options.clone(),
+            app(),
+            false,
+            bytes.clone(),
+            None,
+        )),
+        PasskeyRefusal::VerificationRequired
+    );
+    assert!(files.passkeys("personal".into()).unwrap().is_empty());
+    let save = files
+        .create_passkey(
+            "personal".into(),
+            "bob".into(),
+            options,
+            app(),
+            true,
+            bytes,
+            None,
+        )
+        .unwrap();
+    files.committed("personal".into(), written(save)).unwrap();
+    let registration: Value = serde_json::from_str(
+        &files
+            .passkey_registration("personal".into(), "bob".into())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        field(&registration, &["response", "authenticatorData"])[32] & UV,
+        UV
+    );
+}
