@@ -92,7 +92,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
- * `checkpoints`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
@@ -125,6 +125,8 @@ export async function fakeServer(options = {}) {
     foundingRequest: undefined,
     foundingNotes: [],
     founded: new Map(),
+    scimTokens: [],
+    webhook: null,
     trees: [],
     tamperProof: (proof) => proof,
     ...options,
@@ -326,6 +328,27 @@ export async function fakeServer(options = {}) {
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/keys`, () => vectors.store.keys);
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/index`, () => ({ index: state.index }));
   route(`GET /v1/orgs/${ORG}/actions`, () => ({ actions: state.actions }));
+  route(`GET /v1/orgs/${ORG}/scim-tokens`, () => ({ tokens: state.scimTokens }));
+  route(`POST /v1/orgs/${ORG}/scim-tokens`, () => {
+    const id = String(state.scimTokens.length + 1).repeat(32);
+    state.scimTokens.push({ id, created: NOW });
+    return json(201, { id, token: `pasejo-scim-secret-${id.slice(0, 1)}` });
+  });
+  route(`DELETE /v1/orgs/${ORG}/scim-tokens/${"1".repeat(32)}`, () => {
+    state.scimTokens = state.scimTokens.filter((token) => token.id !== "1".repeat(32));
+    return undefined;
+  });
+  route(`GET /v1/orgs/${ORG}/webhook`, () => state.webhook ?? errorResponse(404, "not_found", "the organization has no webhook"));
+  route(`PUT /v1/orgs/${ORG}/webhook`, (request, body) => {
+    const fresh = state.webhook === null;
+    state.webhook = { url: body.url, created: state.webhook?.created ?? NOW, rotated: state.webhook?.rotated ?? NOW };
+    return fresh ? { url: body.url, secret: "whsec-first" } : { url: body.url };
+  });
+  route(`POST /v1/orgs/${ORG}/webhook/rotate`, () => (state.webhook ? { url: state.webhook.url, secret: "whsec-second" } : errorResponse(404, "not_found", "the organization has no webhook")));
+  route(`DELETE /v1/orgs/${ORG}/webhook`, () => {
+    state.webhook = null;
+    return undefined;
+  });
   route(`GET /v1/orgs/${ORG}/reviews`, () => ({ reviews: state.reviews }));
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/rotation`, () => state.rotation);
   route(`GET /v1/orgs/${ORG}/audit`, (request) => {

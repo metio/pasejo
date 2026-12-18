@@ -627,6 +627,58 @@ describe("access reviews", () => {
   });
 });
 
+describe("integrations", () => {
+  test("a SCIM token is shown once, listed without its secret and revoked", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Integrations");
+    assert.ok(text(view()).includes("No SCIM tokens."));
+    await click(view(), "Create token");
+    assert.ok(text(view()).includes("pasejo-scim-secret-1"));
+    assert.ok(text(view()).includes("never shows it again"));
+    let copied = null;
+    context.app.copy = async (value) => {
+      copied = value;
+    };
+    await click(view(), "Copy");
+    assert.equal(copied, "pasejo-scim-secret-1");
+    await click(view(), "Members");
+    await click(view(), "Integrations");
+    assert.ok(!text(view()).includes("pasejo-scim-secret-1"));
+    assert.ok(text(view()).includes("1".repeat(32)));
+    await click(view(), "Revoke");
+    assert.deepEqual(server.state.scimTokens, []);
+    assert.ok(text(view()).includes("Token revoked."));
+    assert.ok(text(view()).includes("No SCIM tokens."));
+  });
+
+  test("the audit webhook is set, changed, rotated and removed, its secret shown only when generated", async () => {
+    const { server, view } = await opened();
+    await click(view(), "Integrations");
+    assert.ok(text(view()).includes("The organization has no audit webhook."));
+    await submit(view(), { url: " https://audit.example.com/hook " });
+    assert.equal(server.state.webhook.url, "https://audit.example.com/hook");
+    assert.ok(text(view()).includes("whsec-first"));
+    await submit(view(), { url: "https://audit.example.com/other" });
+    assert.ok(text(view()).includes("the signing secret stays the same"));
+    assert.ok(text(view()).includes("https://audit.example.com/other"));
+    await click(view(), "Rotate secret");
+    assert.ok(text(view()).includes("whsec-second"));
+    assert.ok(!text(view()).includes("whsec-first"));
+    await click(view(), "Hide");
+    assert.ok(!text(view()).includes("whsec-second"));
+    await click(view(), "Remove webhook");
+    assert.equal(server.state.webhook, null);
+    assert.ok(text(view()).includes("The organization has no audit webhook."));
+  });
+
+  test("a member who is no admin sees the server's refusal", async () => {
+    const { view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/scim-tokens`, `GET /v1/orgs/${ORG}/webhook`]) });
+    await click(view(), "Integrations");
+    assert.deepEqual(alerts(view()), ["You may not see this.", "You may not see this."]);
+  });
+});
+
 describe("the audit log", () => {
   test("verifies the hash chain before showing events", async () => {
     const { view } = await opened({ events: vectors.audit.events });

@@ -201,7 +201,7 @@ export function pending(t, org, device, fingerprint, onCheck) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "policies", "actions", "reviews", "audit"];
+export const TABS = ["members", "teams", "devices", "stores", "policies", "actions", "reviews", "integrations", "audit"];
 
 function tabs(t, current, onSelect) {
   return h(
@@ -655,6 +655,94 @@ function auditTab(t, model, handlers) {
   );
 }
 
+/** A secret the server answered once, with the warning that it is not shown again. */
+function revealedSecret(t, secret, handlers) {
+  return h(
+    "div",
+    { class: "card", role: "status" },
+    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`)),
+    h("p", {}, code(secret.value)),
+    h("p", { class: "actions" }, button(t("secret-copy"), handlers.copySecret), " ", button(t("secret-hide"), handlers.hideSecret)),
+  );
+}
+
+function scimSection(t, integrations, handlers) {
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("scim-title")),
+    h("p", { class: "muted" }, t("scim-intro")),
+    integrations.secret?.kind === "scim" ? revealedSecret(t, integrations.secret, handlers) : null,
+    sectionError(t, integrations.tokensError),
+    integrations.tokens.length === 0
+      ? h("p", {}, t("scim-none"))
+      : table(
+          [t("col-token"), t("col-created"), ""],
+          integrations.tokens.map((token) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, code(token.id)),
+              h("td", {}, t.date(token.created)),
+              h("td", {}, button(t("scim-revoke"), () => handlers.revokeScimToken(token.id), { class: "danger" })),
+            ),
+          ),
+        ),
+    h("p", {}, button(t("scim-create"), handlers.createScimToken, { class: "primary" })),
+  );
+}
+
+function webhookSection(t, integrations, handlers) {
+  const webhook = integrations.webhook;
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("webhook-title")),
+    h("p", { class: "muted" }, t("webhook-intro")),
+    integrations.secret?.kind === "webhook" ? revealedSecret(t, integrations.secret, handlers) : null,
+    sectionError(t, integrations.webhookError),
+    webhook
+      ? h(
+          "div",
+          {},
+          h("p", {}, t("webhook-url"), " ", code(webhook.url)),
+          h("p", { class: "muted" }, t("webhook-dates", { created: t.date(webhook.created), rotated: t.date(webhook.rotated) })),
+          h(
+            "p",
+            { class: "actions" },
+            button(t("webhook-rotate"), handlers.rotateWebhook),
+            " ",
+            button(t("webhook-remove"), handlers.removeWebhook, { class: "danger" }),
+          ),
+        )
+      : integrations.webhookError
+        ? null
+        : h("p", {}, t("webhook-none")),
+    h(
+      "form",
+      {
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            return handlers.setWebhook(fieldValue(event, "url"));
+          },
+        },
+      },
+      h("label", {}, t("webhook-url"), " ", h("input", { name: "url", type: "url", required: true, maxlength: 2048, placeholder: "https://", value: webhook?.url ?? "" })),
+      " ",
+      h("button", { type: "submit", class: "primary" }, t(webhook ? "webhook-change" : "webhook-set")),
+    ),
+  );
+}
+
+function integrationsTab(t, model, handlers) {
+  const integrations = model.integrations;
+  if (integrations === null) {
+    return h("p", { class: "muted" }, t("loading"));
+  }
+  return h("div", {}, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
+}
+
 const TAB_VIEWS = {
   members: membersTab,
   teams: teamsTab,
@@ -663,6 +751,7 @@ const TAB_VIEWS = {
   policies: policiesTab,
   actions: actionsTab,
   reviews: reviewsTab,
+  integrations: integrationsTab,
   audit: auditTab,
 };
 

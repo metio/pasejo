@@ -78,6 +78,13 @@ export class Console {
       loadAudit: () => this.loadAudit(),
       unlockNames: () => this.unlockNames(),
       copyStoreId: (store) => this.copyStoreId(store),
+      createScimToken: () => this.createScimToken(),
+      revokeScimToken: (id) => this.revokeScimToken(id),
+      setWebhook: (url) => this.setWebhook(url),
+      rotateWebhook: () => this.rotateWebhook(),
+      removeWebhook: () => this.removeWebhook(),
+      copySecret: () => this.copySecret(),
+      hideSecret: () => this.hideSecret(),
     };
   }
 
@@ -315,6 +322,7 @@ export class Console {
       reviewsError: null,
       rotation: null,
       audit: { state: "idle" },
+      integrations: null,
     };
     const [directory, stores, fingerprints] = await Promise.all([
       this.users(org.id),
@@ -412,6 +420,10 @@ export class Console {
 
   selectTab(tab) {
     this.set({ tab, notice: null });
+    this.hideSecret();
+    if (tab === "integrations" && this.model.integrations === null) {
+      return this.loadIntegrations();
+    }
     if (tab === "actions" && this.model.actions === null) {
       return this.loadActions();
     }
@@ -587,6 +599,111 @@ export class Console {
         }
         this.set({ audit: { state: "error", error } });
       }
+    });
+  }
+
+  /**
+   * Reads the organization's SCIM tokens and its audit webhook, neither
+   * with a secret: the server answers a secret only when it generates one.
+   */
+  loadIntegrations() {
+    const org = this.model.org.id;
+    return this.guard(async () => {
+      const [tokens, webhook] = await Promise.allSettled([this.api.get(`/v1/orgs/${org}/scim-tokens`), this.api.get(`/v1/orgs/${org}/webhook`)]);
+      for (const result of [tokens, webhook]) {
+        if (result.status === "rejected" && unauthorized(result.reason)) {
+          throw result.reason;
+        }
+      }
+      const noWebhook = webhook.status === "rejected" && webhook.reason.status === 404;
+      this.set({
+        integrations: {
+          tokens: tokens.status === "fulfilled" ? tokens.value.tokens : [],
+          tokensError: tokens.status === "rejected" ? tokens.reason : null,
+          webhook: webhook.status === "fulfilled" ? webhook.value : null,
+          webhookError: webhook.status === "rejected" && !noWebhook ? webhook.reason : null,
+          secret: this.model.integrations?.secret ?? null,
+        },
+      });
+    });
+  }
+
+  /** Shows a secret the server answered once, until the tab changes or the person hides it. */
+  revealSecret(kind, value) {
+    this.model.integrations = { ...this.model.integrations, secret: { kind, value } };
+  }
+
+  hideSecret() {
+    if (this.model.integrations?.secret) {
+      this.set({ integrations: { ...this.model.integrations, secret: null } });
+    }
+  }
+
+  async copySecret() {
+    const secret = this.model.integrations?.secret;
+    if (!secret) {
+      return;
+    }
+    try {
+      await this.copy(secret.value);
+      this.set({ notice: { text: this.t("secret-copied"), error: false } });
+    } catch {
+      this.set({ notice: { text: this.t("copy-failed"), error: true } });
+    }
+  }
+
+  createScimToken() {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      const { token } = await this.api.post(`/v1/orgs/${org}/scim-tokens`);
+      this.revealSecret("scim", token);
+      await this.loadIntegrations();
+      return this.t("scim-token-created");
+    });
+  }
+
+  revokeScimToken(id) {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      await this.api.delete(`/v1/orgs/${org}/scim-tokens/${id}`);
+      await this.loadIntegrations();
+      return this.t("scim-token-revoked");
+    });
+  }
+
+  setWebhook(url) {
+    const org = this.model.org.id;
+    const target = url.trim();
+    if (target === "") {
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      const { secret } = await this.api.put(`/v1/orgs/${org}/webhook`, { url: target });
+      if (secret) {
+        this.revealSecret("webhook", secret);
+      }
+      await this.loadIntegrations();
+      return this.t(secret ? "webhook-created" : "webhook-updated");
+    });
+  }
+
+  rotateWebhook() {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      const { secret } = await this.api.post(`/v1/orgs/${org}/webhook/rotate`);
+      this.revealSecret("webhook", secret);
+      await this.loadIntegrations();
+      return this.t("webhook-rotated");
+    });
+  }
+
+  removeWebhook() {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      await this.api.delete(`/v1/orgs/${org}/webhook`);
+      this.model.integrations = { ...this.model.integrations, secret: null };
+      await this.loadIntegrations();
+      return this.t("webhook-removed");
     });
   }
 }
