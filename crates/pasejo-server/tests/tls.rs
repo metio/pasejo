@@ -112,6 +112,17 @@ fn serve_once(
             stream.conn.complete_io(&mut stream.sock).unwrap();
         }
         let group = stream.conn.negotiated_key_exchange_group().unwrap().name();
+        // Closing a socket that holds unread data resets the connection, and
+        // macOS delivers that reset before the answer the client has not read
+        // yet, so the request head is read before answering.
+        let mut head = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => head.extend_from_slice(&buffer[..read]),
+            }
+        }
         let _ = stream.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
         );
