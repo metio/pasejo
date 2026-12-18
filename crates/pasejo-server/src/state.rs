@@ -188,6 +188,9 @@ pub struct Inner {
     pub attestation: pasejo_protocol::attestation::Anchors,
     /// The payment providers whose notifications set plan records.
     pub billing: crate::billing::Providers,
+    /// Paddle's API for customer portal sessions, when
+    /// `[billing.paddle.api]` configures it.
+    pub paddle_portal: Option<crate::billing::PaddlePortal>,
 }
 
 #[derive(Clone)]
@@ -238,6 +241,7 @@ impl AppState {
             .collect();
         let audit = crate::audit::Audit::new(&config.audit);
         let billing = crate::billing::Providers::from_config(&config)?;
+        let paddle_portal = crate::billing::PaddlePortal::from_config(&config, http.clone())?;
         let passkeys = config
             .passkeys
             .enabled
@@ -260,6 +264,7 @@ impl AppState {
             maintenance: tokio::sync::Mutex::default(),
             attestation: pasejo_protocol::attestation::Anchors::bundled(),
             billing,
+            paddle_portal,
         })))
     }
 

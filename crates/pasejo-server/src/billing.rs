@@ -10,24 +10,28 @@
 
 use std::sync::Arc;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::ErrorCode;
-use pasejo_server_core::billing::paddle::{ACCOUNT_KEY, Paddle};
+use pasejo_protocol::api::{BillingPortal, ErrorCode};
+use pasejo_protocol::log::Role;
+use pasejo_server_core::billing::paddle::{self, ACCOUNT_KEY, Paddle};
 use pasejo_server_core::billing::{Notification, Provider, Subscription, Update, reconcile};
 use pasejo_server_core::plans::PlanRecord;
 use pasejo_server_core::storage::Directory;
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
+use zeroize::Zeroizing;
 
 use crate::audit::{self, Event};
+use crate::auth::{Authed, OrgAccess};
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
 use crate::html;
-use crate::state::{AppState, RequestCtx};
+use crate::state::{AppState, RequestCtx, parse_id};
 
 /// How often a notification is folded in again when another notification
 /// about the same subscription was stored in between.
@@ -376,4 +380,127 @@ pub async fn checkout(
         ("data-account", account.to_string()),
         ("data-custom-key", ACCOUNT_KEY.to_owned()),
     ])
+}
+
+/// Paddle's API with the key the server opens customer portal sessions
+/// with.
+pub struct PaddlePortal {
+    url: String,
+    key: Zeroizing<String>,
+    http: reqwest::Client,
+}
+
+impl PaddlePortal {
+    /// The portal `config` configures, with its key read, calling Paddle
+    /// through `http`; `None` when `[billing.paddle.api]` is absent.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the key file cannot be read or is empty.
+    pub fn from_config(config: &Config, http: reqwest::Client) -> anyhow::Result<Option<Self>> {
+        let Some(api) = config.billing.paddle_api() else {
+            return Ok(None);
+        };
+        let key = Zeroizing::new(std::fs::read_to_string(&api.key_file).map_err(|error| {
+            anyhow::anyhow!(
+                "cannot read billing.paddle.api.key_file {}: {error}",
+                api.key_file.display()
+            )
+        })?);
+        let key = Zeroizing::new(key.trim().to_owned());
+        if key.is_empty() {
+            anyhow::bail!(
+                "billing.paddle.api.key_file {} is empty",
+                api.key_file.display()
+            );
+        }
+        Ok(Some(Self {
+            url: api.url.trim_end_matches('/').to_owned(),
+            key,
+            http,
+        }))
+    }
+
+    /// Opens a portal session for `customer` with deep links into
+    /// `subscription`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `unavailable` when Paddle cannot be reached, answers
+    /// anything but `201`, or answers no portal session, and with
+    /// `internal` for a customer identifier that may not stand in a path.
+    async fn session(&self, customer: &str, subscription: &str) -> ApiResult<BillingPortal> {
+        let path = paddle::portal_path(customer).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::Internal,
+                "the subscription names no Paddle customer",
+            )
+        })?;
+        let unavailable =
+            |error: String| ApiError::new(ErrorCode::Unavailable, format!("Paddle: {error}"));
+        let response = self
+            .http
+            .post(format!("{}{path}", self.url))
+            .bearer_auth(self.key.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(paddle::portal_request(subscription))
+            .send()
+            .await
+            .map_err(|error| unavailable(error.without_url().to_string()))?;
+        if response.status() != reqwest::StatusCode::CREATED {
+            return Err(unavailable(format!("answered {}", response.status())));
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|error| unavailable(error.without_url().to_string()))?;
+        paddle::portal(&body, subscription)
+    }
+}
+
+/// `POST /v1/orgs/{org}/billing/portal`: links into Paddle's customer
+/// portal for the newest subscription that pays for the organization, for
+/// its admins.
+///
+/// The links sign the customer in and expire soon, so they are answered
+/// once and kept nowhere; the audit event names the subscription only.
+/// Answers `not_found` on a server without `[billing.paddle.api]` and for
+/// an organization no Paddle subscription pays for.
+///
+/// # Errors
+///
+/// Fails as [`OrgAccess::load`] does, with `forbidden` for anyone but an
+/// admin, and as the session request does.
+pub async fn portal(
+    State(state): State<AppState>,
+    Path(org): Path<String>,
+    authed: Authed,
+) -> ApiResult<Json<BillingPortal>> {
+    let org = parse_id(&org)?;
+    OrgAccess::load(&state, &authed, org)
+        .await?
+        .require(&[Role::Admin])?;
+    let api = state
+        .paddle_portal
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("this server opens no billing portal"))?;
+    let subscription = state
+        .db
+        .subscriptions_for(org)
+        .await?
+        .into_iter()
+        .rfind(|subscription| subscription.provider == "paddle")
+        .ok_or_else(|| ApiError::not_found("no subscription pays for this organization"))?;
+    let portal = api
+        .session(&subscription.customer, &subscription.id)
+        .await?;
+    audit::record(
+        &state,
+        Some(&authed.ctx),
+        Event::ok("billing.portal")
+            .org(org)
+            .detail(format!("{} {}", subscription.provider, subscription.id)),
+    )
+    .await?;
+    Ok(Json(portal))
 }
