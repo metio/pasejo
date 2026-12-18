@@ -2095,6 +2095,13 @@ fl_log!(
 );
 fl_log!(
     warn,
+    remote_classic_key_exchange,
+    "remote-classic-key-exchange",
+    server,
+    group
+);
+fl_log!(
+    warn,
     remote_store_has_classic_wrappings,
     "remote-store-has-classic-wrappings",
     store_name

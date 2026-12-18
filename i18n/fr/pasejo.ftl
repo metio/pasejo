@@ -472,6 +472,7 @@ remote-store-migrated = { $count } entrées de '{ $name }' copiées sur le serve
 remote-store-recovered = { $count } entrées de { $label } récupérées dans { $path }.
 remote-store-rekeyed = { $count } entrées réécrites avec les clés actuelles.
 remote-pq-wrappings-classic-devices = { $count } appareils actifs ont des destinataires classiques et ne reçoivent aucune clé de coffre tant qu'ils ne changent pas leurs clés avec 'pasejo server keys --recipient age1pq1...'.
+remote-classic-key-exchange = Le serveur '{ $server }' a convenu de l'échange de clés classique { $group } : quiconque enregistre la connexion pourrait la déchiffrer avec un ordinateur quantique. Demandez à son opérateur de proposer X25519MLKEM768, ou refusez de telles connexions avec 'pasejo config set require-post-quantum-tls true'.
 remote-store-has-classic-wrappings = Le serveur détient encore des enveloppes des clés du coffre distant '{ $store_name }' qu'une clé classique ouvre : quiconque casse cette clé avec un ordinateur quantique pourrait déchiffrer le coffre. Supprimez-les avec 'pasejo store purge'.
 remote-store-purged = { $wrappings } enveloppes classiques et { $objects } versions d'objets du coffre '{ $store_name }' supprimées.
 remote-device-keys-changed = Les clés de coffre de cet appareil dans l'organisation '{ $org }' vont désormais au nouveau destinataire ; les coffres dont il détenait les clés reçoivent de nouvelles clés dès que leurs actions en attente s'exécutent.

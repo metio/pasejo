@@ -34,6 +34,12 @@ pub struct SshKeys {
     /// The host's public key in OpenSSH form, as [`ssh_host_key`] returned
     /// it on first use or the person supplied it.
     pub host_key: String,
+    /// Refuses a host without the hybrid post-quantum key exchange
+    /// `mlkem768x25519-sha256`, whose sessions a recording attacker could
+    /// otherwise decrypt once a quantum computer exists. Off by default,
+    /// because many git hosts offer only classic key exchanges.
+    #[uniffi(default = false)]
+    pub post_quantum_only: bool,
 }
 
 impl std::fmt::Debug for SshKeys {
@@ -121,7 +127,7 @@ impl GitStores {
     /// `RepositoryFailed`; `Unreachable` when the host cannot be reached and
     /// nothing was fetched before.
     pub fn open(&self, id: String, remote: GitRemote, keys: SshKeys) -> Result<GitHead, GitError> {
-        let credentials = Credentials::new(&keys.seed, &keys.host_key)?;
+        let credentials = Credentials::new(&keys.seed, &keys.host_key, keys.post_quantum_only)?;
         let mut opened: Box<dyn Repository> = Box::new(GitRepository::open(
             &self.directory_of(&id),
             &remote.url,
