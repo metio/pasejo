@@ -54,6 +54,7 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-latest
             cross: false
+            server: true
           - target: x86_64-apple-darwin
             os: macos-latest
             cross: false
@@ -154,6 +155,27 @@ jobs:
         with:
           name: ${{ steps.archive.outputs.name }}
           path: ${{ steps.archive.outputs.file }}
+          if-no-files-found: error
+      # pasejo-server runs natively on Apple silicon from the same archive
+      # layout as its Linux musl archives of the container job: the binary
+      # and the AGPL licence as LICENSE.txt. The release job writes its SBOM
+      # and covers it with the signed SHA256SUMS.
+      - name: Build pasejo-server
+        if: matrix.server
+        run: cargo build --release --package pasejo-server --target "$TARGET"
+      - name: Archive pasejo-server
+        if: matrix.server
+        run: |
+          mkdir server
+          mv "target/$TARGET/release/pasejo-server" server/pasejo-server
+          cp LICENSES/AGPL-3.0-or-later.txt server/LICENSE.txt
+          tar --create --gzip --file "pasejo-server-$TARGET.tar.gz" \
+            --directory server pasejo-server LICENSE.txt
+      - if: matrix.server
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pasejo-server-${{ matrix.target }}
+          path: pasejo-server-${{ matrix.target }}.tar.gz
           if-no-files-found: error
   # Signs pasejo.exe of every Windows target with Authenticode, then zips it;
   # Explorer opens zip files without extra tools and winget installs them as
