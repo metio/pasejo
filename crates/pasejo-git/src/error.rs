@@ -24,6 +24,11 @@ pub enum GitError {
     /// nothing was sent to the host.
     #[error("the git host presented another key")]
     HostKeyMismatch { presented: String },
+    /// The device requires the hybrid post-quantum key exchange
+    /// `mlkem768x25519-sha256` and the host offers none of it; nothing was
+    /// authenticated or sent.
+    #[error("the git host offers no post-quantum key exchange")]
+    KeyExchangeRefused,
     /// The remote has no such branch.
     #[error("the branch is missing")]
     BranchMissing,
