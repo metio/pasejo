@@ -158,7 +158,8 @@ impl Remote {
         Ok(Self {
             server: server.clone(),
             client: Client::new(&server.url, device, system_clock(), DEFAULT_TIMEOUT)
-                .identify_as(kind),
+                .identify_as(kind)
+                .key_exchange(&key_exchange(&server.url)),
             files,
         })
     }
@@ -514,4 +515,36 @@ mod tests {
         assert!(error.contains("cannot be started"), "{error}");
         assert!(error.contains("/nonexistent/pasejo-token"), "{error}");
     }
+}
+
+/// The key exchanges a connection to the server at `url` accepts: the
+/// hybrid group alone under `require_post_quantum_tls`, otherwise every
+/// group, with a warning the first time a handshake with `url` settles on a
+/// classic one.
+#[must_use]
+pub fn key_exchange(url: &str) -> pasejo_client::tls::KeyExchange {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use pasejo_client::tls::KeyExchange;
+
+    static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    if crate::models::configuration::Configuration::cached()
+        .ok()
+        .and_then(|configuration| configuration.require_post_quantum_tls)
+        .unwrap_or(crate::models::configuration::DEFAULT_REQUIRE_POST_QUANTUM_TLS)
+    {
+        return KeyExchange::PostQuantum;
+    }
+    let server = url.to_owned();
+    KeyExchange::Observed(Arc::new(move |group| {
+        let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+        if warned
+            .get_or_insert_with(HashSet::new)
+            .insert(server.clone())
+        {
+            crate::cli::i18n::remote_classic_key_exchange(&server, &format!("{group:?}"));
+        }
+    }))
 }

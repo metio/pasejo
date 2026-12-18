@@ -472,6 +472,7 @@ remote-store-migrated = Copiate { $count } voci di '{ $name }' sul server. L'arc
 remote-store-recovered = Recuperate { $count } voci di { $label } in { $path }.
 remote-store-rekeyed = Riscritte { $count } voci con le chiavi attuali.
 remote-pq-wrappings-classic-devices = { $count } dispositivi attivi hanno destinatari classici e non ricevono chiavi di archivio finché non cambiano le loro chiavi con 'pasejo server keys --recipient age1pq1...'.
+remote-classic-key-exchange = Il server '{ $server }' ha concordato lo scambio di chiavi classico { $group }: chi registra la connessione potrebbe decifrarla con un computer quantistico. Chiedi al suo operatore di offrire X25519MLKEM768, oppure rifiuta tali connessioni con 'pasejo config set require-post-quantum-tls true'.
 remote-store-has-classic-wrappings = Il server conserva ancora involucri delle chiavi dell'archivio remoto '{ $store_name }' che una chiave classica apre: chi rompe quella chiave con un computer quantistico potrebbe decifrare l'archivio. Eliminali con 'pasejo store purge'.
 remote-store-purged = Eliminati { $wrappings } involucri classici e { $objects } versioni di oggetti dell'archivio '{ $store_name }'.
 remote-device-keys-changed = Le chiavi di archivio di questo dispositivo nell'organizzazione '{ $org }' vanno ora al nuovo destinatario; gli archivi di cui teneva le chiavi ricevono nuove chiavi non appena vengono eseguite le loro azioni in sospeso.

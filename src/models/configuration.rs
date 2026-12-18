@@ -26,6 +26,7 @@ static CACHED_CONFIGURATION: OnceLock<Configuration> = OnceLock::new();
 pub const DEFAULT_IGNORE_MISSING_IDENTITIES: bool = true;
 pub const DEFAULT_CLIPBOARD_TIMEOUT_SECONDS: u64 = 45;
 pub const DEFAULT_CLIPBOARD_NOTIFY: bool = true;
+pub const DEFAULT_REQUIRE_POST_QUANTUM_TLS: bool = false;
 pub const DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS: u64 = 30;
 pub const DEFAULT_HOOK_INTERVAL_SECONDS: u64 = 60 * 60 * 24;
 pub const DEFAULT_SECRET_SERVICE_LOCK_AFTER_SECONDS: u64 = 15 * 60;
@@ -77,6 +78,13 @@ pub struct Configuration {
 
     /// Time in seconds between automated execution of configured push commands
     pub push_interval_seconds: Option<u64>,
+
+    /// Whether connections to pasejo servers refuse a TLS handshake that
+    /// settles on a classic key exchange. Defaults to `false`, which connects
+    /// and warns, because a server operator may need time to upgrade; a
+    /// recorded classic session is decryptable once a quantum computer
+    /// exists.
+    pub require_post_quantum_tls: Option<bool>,
 
     /// Global pull commands used for all stores
     #[serde(default)]

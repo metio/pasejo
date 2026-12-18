@@ -100,10 +100,26 @@ pub struct Client {
     session: Option<Session>,
     user_agent: String,
     operator: std::sync::OnceLock<pasejo_protocol::policy::Policy>,
+    timeout: Duration,
+    roots: Vec<Vec<u8>>,
 }
 
 /// The default time limit of one request.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn agent(
+    timeout: Duration,
+    roots: &[Vec<u8>],
+    key_exchange: &crate::tls::KeyExchange,
+) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .tls_config(crate::tls::config_with(roots, key_exchange))
+        .build()
+        .into()
+}
 
 impl Client {
     /// A client for the server at `base_url` that trusts the certificate
@@ -124,16 +140,11 @@ impl Client {
         timeout: Duration,
         roots: &[Vec<u8>],
     ) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .tls_config(crate::tls::config(roots))
-            .build()
-            .into();
         Self {
             base: base_url.trim_end_matches('/').to_owned(),
-            agent,
+            agent: agent(timeout, roots, &crate::tls::KeyExchange::Classic),
+            timeout,
+            roots: roots.to_vec(),
             clock,
             device,
             session: None,
@@ -171,6 +182,19 @@ impl Client {
             pasejo_protocol::policy::Policy::from_log(log),
             self.operator_policy()?.clone(),
         ]))
+    }
+
+    /// Accepts the key exchanges `key_exchange` names in every later
+    /// connection; a client otherwise accepts classic ones silently.
+    #[must_use]
+    pub fn key_exchange(mut self, key_exchange: &crate::tls::KeyExchange) -> Self {
+        self.set_key_exchange(key_exchange);
+        self
+    }
+
+    /// [`Self::key_exchange`] in place.
+    pub fn set_key_exchange(&mut self, key_exchange: &crate::tls::KeyExchange) {
+        self.agent = agent(self.timeout, &self.roots, key_exchange);
     }
 
     /// Names the program in every request's `User-Agent`; a client

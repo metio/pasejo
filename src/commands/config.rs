@@ -8,7 +8,7 @@ use crate::models::cli::{ConfigCommands, ConfigurationOption, OptionValueKind};
 use crate::models::configuration::{
     Configuration, DEFAULT_CLIPBOARD_NOTIFY, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS,
     DEFAULT_HOOK_INTERVAL_SECONDS, DEFAULT_IGNORE_MISSING_IDENTITIES,
-    DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS,
+    DEFAULT_KEY_DOWNLOAD_TIMEOUT_SECONDS, DEFAULT_REQUIRE_POST_QUANTUM_TLS,
 };
 
 pub fn dispatch(command: &ConfigCommands, configuration: &Configuration) -> anyhow::Result<()> {
@@ -61,6 +61,12 @@ fn get(configuration: &Configuration, option: ConfigurationOption) {
             configuration
                 .push_interval_seconds
                 .unwrap_or(DEFAULT_HOOK_INTERVAL_SECONDS)
+        ),
+        ConfigurationOption::RequirePostQuantumTls => println!(
+            "{}",
+            configuration
+                .require_post_quantum_tls
+                .unwrap_or(DEFAULT_REQUIRE_POST_QUANTUM_TLS)
         ),
     }
 }
@@ -153,6 +159,7 @@ mod tests {
             key_download_timeout_seconds: Some(1),
             pull_interval_seconds: Some(1),
             push_interval_seconds: Some(1),
+            require_post_quantum_tls: Some(true),
             ..Configuration::default()
         };
         let serialized = toml::to_string(&configuration).unwrap();

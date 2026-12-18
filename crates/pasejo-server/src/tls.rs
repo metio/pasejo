@@ -34,6 +34,15 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
     })
 }
 
+/// aws-lc-rs with `X25519MLKEM768` as its only key exchange.
+#[must_use]
+pub fn post_quantum_provider() -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768],
+        ..aws_lc_rs::default_provider()
+    })
+}
+
 /// Installs [`crypto_provider`] as the process default, unless a provider is
 /// installed already.
 pub fn install_default() {
@@ -42,20 +51,34 @@ pub fn install_default() {
 }
 
 /// The listener's configuration: the certificate chain and private key from
-/// PEM files, TLS 1.3 and 1.2, and ALPN for HTTP/2 and HTTP/1.1.
+/// PEM files and ALPN for HTTP/2 and HTTP/1.1.
+///
+/// Without `classic_key_exchange` it speaks TLS 1.3 with `X25519MLKEM768` only,
+/// so a client lacking the hybrid group fails the handshake instead of getting
+/// a session a quantum computer could later decrypt; with it, TLS 1.3 and 1.2
+/// and the classic groups after the hybrid one.
 ///
 /// # Errors
 ///
 /// Fails when a file cannot be read or parsed, or when the key does not
 /// match the certificate.
-pub fn server_config(certificate: &Path, key: &Path) -> anyhow::Result<Arc<ServerConfig>> {
+pub fn server_config(
+    certificate: &Path,
+    key: &Path,
+    classic_key_exchange: bool,
+) -> anyhow::Result<Arc<ServerConfig>> {
     let chain = CertificateDer::pem_file_iter(certificate)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .with_context(|| format!("cannot read the certificate {}", certificate.display()))?;
     let key = PrivateKeyDer::from_pem_file(key)
         .with_context(|| format!("cannot read the private key {}", key.display()))?;
-    let mut config = ServerConfig::builder_with_provider(crypto_provider())
-        .with_safe_default_protocol_versions()
+    let builder = if classic_key_exchange {
+        ServerConfig::builder_with_provider(crypto_provider()).with_safe_default_protocol_versions()
+    } else {
+        ServerConfig::builder_with_provider(post_quantum_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+    };
+    let mut config = builder
         .context("the TLS provider supports no protocol version")?
         .with_no_client_auth()
         .with_single_cert(chain, key)

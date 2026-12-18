@@ -211,7 +211,7 @@ async fn serve(state: AppState) -> anyhow::Result<()> {
     match tls {
         Some(tls) => {
             let rustls = axum_server::tls_rustls::RustlsConfig::from_config(
-                tls::server_config(&tls.certificate, &tls.key)
+                tls::server_config(&tls.certificate, &tls.key, tls.classic_key_exchange)
                     .context("cannot load the TLS certificate and key")?,
             );
             axum_server::bind_rustls(listen, rustls)
