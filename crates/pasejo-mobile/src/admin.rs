@@ -14,15 +14,16 @@
 
 use std::collections::BTreeMap;
 
+use pasejo_admin::stores::{ClassicKey, store_of};
 use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
-use pasejo_client::actions::Outcome;
+use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Action, Enrollment, ReplaceReason, UserSummary};
+use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{
-    Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole,
+    Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
 };
 use pasejo_protocol::policy::{Action as PolicyAction, Scope};
 
@@ -237,6 +238,26 @@ impl From<StoreRole> for StoreRoleKind {
     }
 }
 
+/// A store role to grant, or removing the grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum StoreRoleChoice {
+    Reader,
+    Writer,
+    Admin,
+    Remove,
+}
+
+impl From<StoreRoleChoice> for StoreRoleChange {
+    fn from(role: StoreRoleChoice) -> Self {
+        match role {
+            StoreRoleChoice::Reader => Self::Reader,
+            StoreRoleChoice::Writer => Self::Writer,
+            StoreRoleChoice::Admin => Self::Admin,
+            StoreRoleChoice::Remove => Self::None,
+        }
+    }
+}
+
 /// Who holds a store grant.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum GrantHolder {
@@ -353,6 +374,19 @@ pub enum OrgChange {
     SetRecovery {
         recipient: Option<String>,
     },
+    /// Grants a user or team a role on a store, or removes the grant with
+    /// [`StoreRoleChoice::Remove`]. `expires` is in milliseconds since the
+    /// epoch.
+    GrantStore {
+        store: String,
+        holder: GrantHolder,
+        role: StoreRoleChoice,
+        expires: Option<u64>,
+    },
+    /// Deletes a store; no device opens it again.
+    DeleteStore {
+        store: String,
+    },
 }
 
 /// What became of a change.
@@ -421,6 +455,19 @@ pub enum AdminRefusal {
     UnknownProposal {
         proposal: String,
     },
+    /// A store needs a label.
+    EmptyLabel,
+    /// Classic keys are entitled to the store, so its classic wrappings
+    /// cannot be purged: the labels of the classic devices, and whether
+    /// the recovery recipient is one.
+    ClassicKeys {
+        devices: Vec<String>,
+        recovery: bool,
+    },
+    /// The server still finds classic wrappings of the current epoch, or
+    /// entries sealed under an older one; settling and purging again
+    /// clears them.
+    PurgePending,
 }
 
 impl From<AdminRefusal> for MobileError {
@@ -455,6 +502,17 @@ impl From<Refusal> for AdminRefusal {
             Refusal::UnknownPolicyKey(key) => Self::UnknownPolicyKey { key },
             Refusal::InvalidPolicyValue(key) => Self::InvalidPolicyValue { key },
             Refusal::RepeatedPolicyKey(key) => Self::RepeatedPolicyKey { key },
+            Refusal::ClassicKeys(keys) => {
+                let mut devices = Vec::new();
+                let mut recovery = false;
+                for key in keys {
+                    match key {
+                        ClassicKey::Device { label, .. } => devices.push(label),
+                        ClassicKey::Recovery => recovery = true,
+                    }
+                }
+                Self::ClassicKeys { devices, recovery }
+            }
             // The client turns these two into their own errors before they
             // reach the app; mapped for completeness.
             Refusal::Policy(_) | Refusal::Log(_) | Refusal::BadSignature => Self::BadSignature,
@@ -588,15 +646,114 @@ impl From<&Action> for PendingAction {
     }
 }
 
-/// How running a pending action ended.
+/// Why an action was left for a person.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ActionSkip {
+    /// Approval is manual: a person compares the fingerprint first.
+    CompareFingerprint { fingerprint: String },
+    /// The device's user is not a member of the organization.
+    NotMember,
+    /// The device falls short of the attestation the organization
+    /// requires.
+    Attestation,
+    /// The checkpoint names a log head this device never saw.
+    UnseenLogHead,
+    /// The device falls short of `key_protection`: an admin removes it
+    /// and its owner enrolls one that meets the policy.
+    ReplaceDevice { device: String },
+}
+
+impl From<&Skip> for ActionSkip {
+    fn from(skip: &Skip) -> Self {
+        match skip {
+            Skip::CompareFingerprint { fingerprint } => Self::CompareFingerprint {
+                fingerprint: fingerprint.clone(),
+            },
+            Skip::NotMember => Self::NotMember,
+            Skip::Attestation(_) => Self::Attestation,
+            Skip::UnseenLogHead => Self::UnseenLogHead,
+            Skip::ReplaceDevice { device } => Self::ReplaceDevice {
+                device: device.to_string(),
+            },
+        }
+    }
+}
+
+/// Why an action failed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ActionFailure {
+    /// The server could not be reached.
+    Network,
+    /// The server refused this device the action.
+    Forbidden,
+    /// Another change came first; running the actions again picks it up.
+    Conflict,
+    /// The server or the log's rules refused the action.
+    Refused,
+    /// This device holds no keys of the store that open it, or not the
+    /// current epoch's.
+    Keys,
+    /// The log entitles the device to no keys of the store.
+    NotEntitled {
+        device: String,
+    },
+    Plan {
+        refusal: crate::error::PlanRefusal,
+    },
+    Policy {
+        denial: crate::policy::PolicyDenial,
+    },
+    /// Something the server returned failed verification.
+    Verification,
+    Other,
+}
+
+impl ActionFailure {
+    /// The failure of `error`, classified like the [`MobileError`] the
+    /// same error becomes, and told apart further where an app words
+    /// actions differently.
+    #[must_use]
+    pub fn of(error: pasejo_client::Error) -> Self {
+        use pasejo_client::{Error, Unavailable};
+        match error {
+            error if error.is(ErrorCode::Forbidden) => Self::Forbidden,
+            error if error.is(ErrorCode::Conflict) => Self::Conflict,
+            Error::Unavailable(Unavailable::DeviceNotEntitled(device)) => Self::NotEntitled {
+                device: device.to_string(),
+            },
+            Error::Unavailable(
+                Unavailable::CurrentEpochKeys
+                | Unavailable::NamesOnlyKeys
+                | Unavailable::NoWrapping
+                | Unavailable::EpochKeys(_)
+                | Unavailable::StoreWithoutKeys
+                | Unavailable::OnlyAgeDevices,
+            ) => Self::Keys,
+            error => match MobileError::from(error) {
+                MobileError::Network { .. } => Self::Network,
+                MobileError::Refused { .. } | MobileError::Admin { .. } => Self::Refused,
+                MobileError::Plan { refusal } => Self::Plan { refusal },
+                MobileError::Policy { denial } => Self::Policy { denial },
+                MobileError::Verification { .. } | MobileError::Outdated => Self::Verification,
+                MobileError::Key { .. } => Self::Keys,
+                _ => Self::Other,
+            },
+        }
+    }
+}
+
+/// How running a pending action ended. `reason` is an English diagnostic
+/// for logs; apps word the codes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ActionResult {
     Done,
-    /// Left for a person, with the client's reason.
+    /// Left for a person.
     Skipped {
+        skip: ActionSkip,
         reason: String,
     },
     Failed {
+        failure: ActionFailure,
         reason: String,
     },
 }
@@ -615,24 +772,25 @@ impl From<Outcome> for ActionOutcome {
                 action: (&action).into(),
                 result: ActionResult::Done,
             },
-            Outcome::Skipped(action, reason) => Self {
+            Outcome::Skipped(action, skip) => Self {
                 action: (&action).into(),
-                result: ActionResult::Skipped { reason },
-            },
-            Outcome::Failed(action, error) => Self {
-                action: (&action).into(),
-                result: ActionResult::Failed {
-                    reason: error.to_string(),
+                result: ActionResult::Skipped {
+                    skip: (&skip).into(),
+                    reason: skip.to_string(),
                 },
             },
+            Outcome::Failed(action, error) => {
+                let reason = error.to_string();
+                Self {
+                    action: (&action).into(),
+                    result: ActionResult::Failed {
+                        failure: ActionFailure::of(error),
+                        reason,
+                    },
+                }
+            }
         }
     }
-}
-
-/// Whether this device runs `action` from [`Device::run_org_actions`]:
-/// every action that needs no store keys.
-const fn organization_action(action: &Action) -> bool {
-    !matches!(action, Action::RotateEpoch { .. } | Action::WrapKeys { .. })
 }
 
 /// The fingerprint without separators or case, as a person types it.
@@ -843,6 +1001,23 @@ pub fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Opera
                 .as_ref()
                 .map(|recipient| recipient.trim().to_owned()),
         },
+        OrgChange::GrantStore {
+            store,
+            holder,
+            role,
+            expires,
+        } => Operation::GrantStore {
+            store: parse_id(store)?,
+            principal: match holder {
+                GrantHolder::User { user } => Principal::User(parse_id(user)?),
+                GrantHolder::Team { team } => Principal::Team(parse_id(team)?),
+            },
+            role: (*role).into(),
+            expires: *expires,
+        },
+        OrgChange::DeleteStore { store } => Operation::DeleteStore {
+            store: parse_id(store)?,
+        },
     })
 }
 
@@ -913,11 +1088,15 @@ impl Device {
             Vec::new()
         };
         let operation = operation(&change, &enrollments)?;
-        self.administer(|client, log, policy, facts| {
+        let outcome = self.administer(|client, log, policy, facts| {
             client
                 .change(log, policy, facts, &operation)
                 .map(ChangeOutcome::from)
-        })
+        })?;
+        if outcome == ChangeOutcome::Recorded {
+            self.forget_deleted(&change)?;
+        }
+        Ok(outcome)
     }
 
     /// The changes the server computed and waits for an admin's client to
@@ -955,7 +1134,7 @@ impl Device {
                 .decide(PolicyAction::Administer, &facts)
                 .map_err(|denial| pasejo_client::Error::Declined(Refusal::Policy(denial)))?;
             Ok(client
-                .run_actions_where(log, &[], &server_key, organization_action)?
+                .run_actions_where(log, &[], &server_key, |action| store_of(action).is_none())?
                 .into_iter()
                 .map(ActionOutcome::from)
                 .collect())
@@ -1268,5 +1447,157 @@ mod tests {
                 refusal: AdminRefusal::Unchanged
             }
         );
+    }
+    #[test]
+    fn store_grants_and_deletions_become_their_operations() {
+        let (store, user, team) = (Id::random(), Id::random(), Id::random());
+        assert_eq!(
+            operation(
+                &OrgChange::GrantStore {
+                    store: store.to_string(),
+                    holder: GrantHolder::User {
+                        user: user.to_string()
+                    },
+                    role: StoreRoleChoice::Writer,
+                    expires: Some(TIME),
+                },
+                &[]
+            ),
+            Ok(Operation::GrantStore {
+                store,
+                principal: Principal::User(user),
+                role: StoreRoleChange::Writer,
+                expires: Some(TIME),
+            })
+        );
+        assert_eq!(
+            operation(
+                &OrgChange::GrantStore {
+                    store: store.to_string(),
+                    holder: GrantHolder::Team {
+                        team: team.to_string()
+                    },
+                    role: StoreRoleChoice::Remove,
+                    expires: None,
+                },
+                &[]
+            ),
+            Ok(Operation::GrantStore {
+                store,
+                principal: Principal::Team(team),
+                role: StoreRoleChange::None,
+                expires: None,
+            })
+        );
+        assert_eq!(
+            operation(
+                &OrgChange::DeleteStore {
+                    store: store.to_string()
+                },
+                &[]
+            ),
+            Ok(Operation::DeleteStore { store })
+        );
+    }
+
+    #[test]
+    fn classic_keys_name_devices_and_the_recovery_recipient() {
+        let device = Id::random();
+        assert_eq!(
+            AdminRefusal::from(Refusal::ClassicKeys(vec![
+                ClassicKey::Device {
+                    device,
+                    label: "old phone".into()
+                },
+                ClassicKey::Recovery,
+            ])),
+            AdminRefusal::ClassicKeys {
+                devices: vec!["old phone".into()],
+                recovery: true
+            }
+        );
+    }
+
+    #[test]
+    fn skips_cross_as_codes_with_the_english_reason_beside_them() {
+        let device = Id::random();
+        let action = Action::ReplaceDevice {
+            device,
+            user: Id::random(),
+            reason: ReplaceReason::default(),
+        };
+        let outcome = ActionOutcome::from(Outcome::Skipped(action, Skip::ReplaceDevice { device }));
+        let ActionResult::Skipped { skip, reason } = outcome.result else {
+            panic!("not skipped");
+        };
+        assert_eq!(
+            skip,
+            ActionSkip::ReplaceDevice {
+                device: device.to_string()
+            }
+        );
+        assert!(reason.contains(&device.to_string()), "{reason}");
+        assert_eq!(
+            ActionSkip::from(&Skip::CompareFingerprint {
+                fingerprint: "ab-cd".into()
+            }),
+            ActionSkip::CompareFingerprint {
+                fingerprint: "ab-cd".into()
+            }
+        );
+    }
+
+    fn api(code: ErrorCode, status: u16) -> pasejo_client::Error {
+        pasejo_client::Error::Api {
+            status,
+            code: Some(code),
+            message: String::new(),
+            current_version: None,
+            policy: None,
+        }
+    }
+
+    #[test]
+    fn failures_cross_as_codes() {
+        use pasejo_client::Unavailable;
+        let device = Id::random();
+        for (error, failure) in [
+            (
+                pasejo_client::Error::Transport("down".into()),
+                ActionFailure::Network,
+            ),
+            (api(ErrorCode::Forbidden, 403), ActionFailure::Forbidden),
+            (api(ErrorCode::Conflict, 409), ActionFailure::Conflict),
+            (
+                api(ErrorCode::PlanLimit, 402),
+                ActionFailure::Plan {
+                    refusal: crate::error::PlanRefusal::Limit,
+                },
+            ),
+            (
+                pasejo_client::Error::Unavailable(Unavailable::NoWrapping),
+                ActionFailure::Keys,
+            ),
+            (
+                pasejo_client::Error::Unavailable(Unavailable::CurrentEpochKeys),
+                ActionFailure::Keys,
+            ),
+            (
+                pasejo_client::Error::Unavailable(Unavailable::DeviceNotEntitled(device)),
+                ActionFailure::NotEntitled {
+                    device: device.to_string(),
+                },
+            ),
+            (
+                pasejo_client::Error::Refused(pasejo_protocol::Rejection::LastStoreAdmin),
+                ActionFailure::Refused,
+            ),
+            (
+                pasejo_client::Error::Verification("bad".into()),
+                ActionFailure::Verification,
+            ),
+        ] {
+            assert_eq!(ActionFailure::of(error), failure);
+        }
     }
 }

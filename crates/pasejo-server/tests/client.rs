@@ -15,7 +15,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Harness, Options, between};
+use common::{Harness, NewStore, Options, between};
 use pasejo_client::actions::Outcome;
 use pasejo_client::session::Poll;
 use pasejo_client::store::{Changes, Kind};
@@ -264,7 +264,7 @@ async fn a_store_round_trips_between_two_members() {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     let genesis = log.genesis_hash();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "production")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "production")).unwrap();
     assert_eq!(
         (snapshot.version, snapshot.plain.label.as_str()),
         (1, "production")
@@ -376,7 +376,7 @@ async fn concurrent_writers_conflict_and_retry_and_renames_keep_identifiers() {
     let alice = signed_in(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, base) = sync(|| alice.client.create_store(&mut log, "shared")).unwrap();
+    let (ring, base) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
     let mut first = Changes::default();
     first.secrets.insert("a".into(), Some("1".into()));
     let mut second = Changes::default();
@@ -440,7 +440,7 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
     let bob = signed_in(&harness, "bob").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "personal")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "personal")).unwrap();
     let store = ring.store;
 
     // A store one person reads accepts a passkey without a setting.
@@ -560,7 +560,7 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
     let bob = signed_in(&harness, "bob").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "shared")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
     let store = ring.store;
     let mut changes = Changes::default();
     changes.secrets.insert("read".into(), Some("1".into()));
@@ -729,7 +729,7 @@ async fn automatic_approval_admits_members_devices_only() {
     let reason = outcomes
         .iter()
         .find_map(|outcome| match outcome {
-            Outcome::Skipped(Action::ApproveDevice { .. }, reason) => Some(reason.clone()),
+            Outcome::Skipped(Action::ApproveDevice { .. }, skip) => Some(skip.to_string()),
             _ => None,
         })
         .unwrap();
@@ -846,7 +846,7 @@ async fn reviews_and_their_revocations_run_through_actions() {
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
     sync(|| join(&alice, &mut log, &carol, RoleChange::Member));
-    let (ring, _) = sync(|| alice.client.create_store(&mut log, "s")).unwrap();
+    let (ring, _) = sync(|| alice.client.new_store(&mut log, "s")).unwrap();
     let store = ring.store;
     sync(|| {
         alice.client.grant(
@@ -900,7 +900,7 @@ async fn the_audit_trail_verifies_and_detects_tampering() {
     let alice = signed_in(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "s")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "s")).unwrap();
     let mut changes = Changes::default();
     changes.secrets.insert("a".into(), Some("1".into()));
     sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
@@ -1279,7 +1279,7 @@ async fn shared() -> Shared {
     let bob = signed_in(&harness, "bob").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "s")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "s")).unwrap();
     let mut changes = Changes::default();
     changes
         .secrets
@@ -1439,7 +1439,7 @@ async fn a_rolled_back_index_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_stores_index_is_refused() {
     let mut s = shared().await;
-    let (other, _) = sync(|| s.alice.client.create_store(&mut s.log, "other")).unwrap();
+    let (other, _) = sync(|| s.alice.client.new_store(&mut s.log, "other")).unwrap();
     let (envelope,): (String,) = sqlx::query_as(
         &s.harness
             .state
@@ -1607,7 +1607,7 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
     changes.secrets.insert("one".into(), Some("1 again".into()));
     changes.otp.insert("code".into(), Some(totp()));
     sync(|| s.alice.client.commit(&s.log, &ring, &view, &changes)).unwrap();
-    let (_, empty) = sync(|| s.alice.client.create_store(&mut s.log, "empty")).unwrap();
+    let (_, empty) = sync(|| s.alice.client.new_store(&mut s.log, "empty")).unwrap();
     sync(|| {
         s.alice.client.run_actions(
             &mut s.log,
@@ -1716,7 +1716,7 @@ async fn offline_reads_are_recorded_only_while_the_log_allows_them() {
     let alice = signed_in(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "production")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "production")).unwrap();
     let mut changes = Changes::default();
     changes.secrets.insert("api".into(), Some("token".into()));
     let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
@@ -1853,7 +1853,7 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
     let carol = signed_in(&harness, "carol").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, _) = sync(|| alice.client.create_store(&mut log, "shared")).unwrap();
+    let (ring, _) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
     let store = ring.store;
     sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
     sync(|| {

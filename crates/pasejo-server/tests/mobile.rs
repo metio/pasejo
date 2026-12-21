@@ -14,12 +14,12 @@ mod common;
 
 use std::sync::Arc;
 
-use common::Harness;
 use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{
     Laptop, Phone, REDIRECT, approve, classic_phone, laptop, phone, sign_in, split_identity,
     stranger, sync,
 };
+use common::{Harness, NewStore};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AdminRefusal, AppRequest, ChangeOutcome, Device, DeviceSigner, DeviceTier, DomainVerifier,
@@ -70,7 +70,7 @@ async fn world_with(options: common::Options) -> World {
     let alice = laptop(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "Work")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "Work")).unwrap();
     let mut changes = Changes::default();
     changes.secrets.insert(
         "example".into(),
@@ -348,7 +348,7 @@ async fn unlocking_opens_every_stores_keys_before_fetching_indexes() {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     for label in ["Work", "Home", "Club"] {
-        sync(|| alice.client.create_store(&mut log, label)).unwrap();
+        sync(|| alice.client.new_store(&mut log, label)).unwrap();
     }
     let phone = phone(&harness);
     sync(|| phone.device.connect(None)).unwrap();
@@ -538,7 +538,7 @@ async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
     let alice = passkey_laptop(&harness, &mut authenticator).await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "Work")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "Work")).unwrap();
     let mut changes = Changes::default();
     changes
         .secrets
@@ -2506,7 +2506,7 @@ fn move_or_copy(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files() {
     let mut w = world().await;
-    let (ops_ring, _) = sync(|| w.alice.client.create_store(&mut w.log, "Ops")).unwrap();
+    let (ops_ring, _) = sync(|| w.alice.client.new_store(&mut w.log, "Ops")).unwrap();
     let phone = Arc::clone(&w.phone.device);
     sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let work = w.store.to_string();
@@ -2733,7 +2733,7 @@ async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     for label in ["Work", "Home"] {
-        sync(|| alice.client.create_store(&mut log, label)).unwrap();
+        sync(|| alice.client.new_store(&mut log, label)).unwrap();
     }
     let phone = classic_phone(&harness);
     sync(|| phone.device.connect(None)).unwrap();

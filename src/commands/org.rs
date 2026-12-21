@@ -15,6 +15,7 @@ use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, User
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, OrgLog, Principal, Role, RoleChange, Settings};
+use pasejo_protocol::policy::ClientFacts;
 use pasejo_protocol::{Id, Millis};
 
 use crate::cli::{i18n, prompts};
@@ -116,6 +117,30 @@ impl OrgContext {
         server_key(&self.remote)
     }
 
+    /// The effective policy of the organization and what this device tells
+    /// it when it administers.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the operator's policy cannot be fetched or the device
+    /// layer cannot be read.
+    pub fn administration(&self) -> Result<(pasejo_protocol::policy::Policy, ClientFacts)> {
+        let policy =
+            policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?;
+        Ok((policy, policy::administrator(&self.remote.server)))
+    }
+
+    /// The error of a client call that administers the organization: a
+    /// policy denial names the organization like every other change.
+    pub fn administered<T>(&self, result: pasejo_client::Result<T>) -> Result<T> {
+        match result {
+            Err(Error::Declined(Refusal::Policy(denial))) => {
+                Err(policy::refused(&self.org.name, denial))
+            }
+            other => other.localized(),
+        }
+    }
+
     /// Makes `operation`: appends it, or proposes it when it needs a
     /// second admin.
     ///
@@ -154,9 +179,7 @@ impl OrgContext {
         operation: &Operation,
         refused: impl FnOnce(Refusal) -> Result<()>,
     ) -> Result<Applied> {
-        let policy =
-            policy::effective(&self.log, self.remote.client.operator_policy().localized()?)?;
-        let client = policy::administrator(&self.remote.server);
+        let (policy, client) = self.administration()?;
         let kind = operation.kind();
         match self
             .remote
@@ -835,7 +858,10 @@ pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary])
                 }
             }
             Outcome::Skipped(action, reason) => {
-                i18n::remote_action_skipped(&describe_action(context, action, users), reason);
+                i18n::remote_action_skipped(
+                    &describe_action(context, action, users),
+                    &reason.to_string(),
+                );
             }
             Outcome::Failed(action, error) => i18n::remote_action_failed(
                 &describe_action(context, action, users),

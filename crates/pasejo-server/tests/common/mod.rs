@@ -1154,3 +1154,36 @@ pub async fn events_outside_orgs(
     }
     events
 }
+
+/// What a test client tells the policy about itself: a current CLI
+/// release holding its keys in a file.
+pub const FACTS: pasejo_protocol::policy::ClientFacts = pasejo_protocol::policy::ClientFacts {
+    kind: pasejo_protocol::api::ClientKind::Cli,
+    version: pasejo_protocol::policy::CalVer(2026, 12, 6),
+    protection: pasejo_protocol::policy::Protection::File,
+    machine: false,
+};
+
+/// [`pasejo_client::Client::create_store`] under the default policy.
+pub trait NewStore {
+    fn new_store(
+        &self,
+        log: &mut OrgLog,
+        label: &str,
+    ) -> pasejo_client::Result<(pasejo_client::keys::KeyRing, pasejo_client::store::Snapshot)>;
+}
+
+impl NewStore for pasejo_client::Client {
+    fn new_store(
+        &self,
+        log: &mut OrgLog,
+        label: &str,
+    ) -> pasejo_client::Result<(pasejo_client::keys::KeyRing, pasejo_client::store::Snapshot)> {
+        self.create_store(
+            log,
+            &pasejo_protocol::policy::Policy::default(),
+            FACTS,
+            label,
+        )
+    }
+}

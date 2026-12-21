@@ -29,6 +29,7 @@
 mod change;
 mod operation;
 mod rules;
+pub mod stores;
 #[cfg(test)]
 mod tests;
 pub mod view;

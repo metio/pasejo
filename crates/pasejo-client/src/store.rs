@@ -93,6 +93,23 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// The changes that rewrite every entry of `index` unchanged under the
+    /// current epoch.
+    #[must_use]
+    pub fn rekey(index: &IndexPlain) -> Self {
+        let mut changes = Self::default();
+        for name in index.secrets.keys() {
+            changes.rewrite.insert((Kind::Secret, name.clone()));
+        }
+        for name in index.otp.keys() {
+            changes.rewrite.insert((Kind::Otp, name.clone()));
+        }
+        for name in index.passkeys.keys() {
+            changes.rewrite.insert((Kind::Passkey, name.clone()));
+        }
+        changes
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.secrets.is_empty()
@@ -755,17 +772,7 @@ impl Client {
     ///
     /// Fails like [`Client::commit`].
     pub fn rekey(&self, log: &OrgLog, ring: &KeyRing, snapshot: &Snapshot) -> Result<Snapshot> {
-        let mut changes = Changes::default();
-        for name in snapshot.plain.secrets.keys() {
-            changes.rewrite.insert((Kind::Secret, name.clone()));
-        }
-        for name in snapshot.plain.otp.keys() {
-            changes.rewrite.insert((Kind::Otp, name.clone()));
-        }
-        for name in snapshot.plain.passkeys.keys() {
-            changes.rewrite.insert((Kind::Passkey, name.clone()));
-        }
-        self.commit(log, ring, snapshot, &changes)
+        self.commit(log, ring, snapshot, &Changes::rekey(&snapshot.plain))
     }
 
     /// Deletes the store's classic wrappings and the object versions sealed
@@ -785,14 +792,29 @@ impl Client {
         )
     }
 
-    /// Creates a store, its first epoch and its first index version.
+    /// Creates a store under a fresh identifier, its first epoch and its
+    /// first index version. Creating a store changes the organization, so
+    /// it goes through [`Client::change`] and the effective `policy`
+    /// decides.
     ///
     /// # Errors
     ///
-    /// Fails when the log or the server refuses a step.
-    pub fn create_store(&self, log: &mut OrgLog, label: &str) -> Result<(KeyRing, Snapshot)> {
+    /// Fails with [`Error::Declined`] when the policy refuses, and when the
+    /// log or the server refuses a step.
+    pub fn create_store(
+        &self,
+        log: &mut OrgLog,
+        policy: &pasejo_protocol::policy::Policy,
+        facts: pasejo_protocol::policy::ClientFacts,
+        label: &str,
+    ) -> Result<(KeyRing, Snapshot)> {
         let store = Id::random();
-        self.append_fresh(log, Body::StoreCreate { store })?;
+        self.change(
+            log,
+            policy,
+            facts,
+            &pasejo_admin::Operation::CreateStore { store },
+        )?;
         let ring = self.start_epoch(log, store, None)?;
         let changes = Changes {
             label: Some(label.to_owned()),

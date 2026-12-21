@@ -2341,6 +2341,10 @@ impl Device {
     }
 }
 
+mod stores;
+
+pub use stores::{EntryKind, ExposedEntry, PurgeResult, RotationView};
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

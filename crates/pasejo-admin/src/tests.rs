@@ -1076,3 +1076,316 @@ fn an_organization_requiring_post_quantum_wrappings_is_not_exposed() {
     );
     assert_eq!(classic_exposure(log.state()), None);
 }
+
+#[test]
+fn a_member_creates_a_store_and_administers_it() {
+    let org = Org::new();
+    let store = Id::random();
+    let log = appended(&org, &org.c, &Operation::CreateStore { store });
+    let state = log.state();
+    assert!(state.stores.contains_key(&store));
+    assert!(
+        state
+            .store_users(store, TIME + 1)
+            .contains(&Org::user(&org.c))
+    );
+}
+
+#[test]
+fn a_stranger_creates_no_store() {
+    let org = Org::new();
+    let stranger = Device::new(Id::random());
+    assert!(matches!(
+        refused(
+            &org,
+            &stranger,
+            &Operation::CreateStore {
+                store: Id::random()
+            }
+        ),
+        Refusal::Log(_)
+    ));
+}
+
+#[test]
+fn a_store_identifier_is_taken_once() {
+    let org = Org::new();
+    assert!(matches!(
+        refused(&org, &org.c, &Operation::CreateStore { store: org.store }),
+        Refusal::Log(_)
+    ));
+}
+
+#[test]
+fn the_policy_forbids_outdated_clients_creating_stores() {
+    let org = Org::new();
+    let operation = Operation::CreateStore {
+        store: Id::random(),
+    };
+    let Err(Refusal::Policy(denial)) = draft(&org.log, &outdated(), &actor(&org.a), &operation)
+    else {
+        panic!("not denied");
+    };
+    assert_eq!(denial.key, "min_client_version");
+}
+
+mod stores {
+    use pasejo_protocol::api::{Action, Rotation, RotationItem};
+    use pasejo_protocol::device::DeviceKind;
+    use pasejo_protocol::log::{Body, Principal, StoreRoleChange};
+    use pasejo_protocol::passkey::PasskeyLookup;
+    use pasejo_protocol::store::{IndexEntry, IndexPlain, LookupPlain};
+    use pasejo_protocol::{Hash, Id};
+
+    use super::{CLASSIC_RECIPIENT, Device, Org, TIME};
+    use crate::stores::{
+        ClassicKey, EntryKind, Exposed, exposed, needs_lookup, purge_blockers, store_of,
+    };
+
+    fn classic(user: Id, label: &str) -> Device {
+        let mut device = Device::new(user);
+        device.record.recipient = CLASSIC_RECIPIENT.into();
+        device.record.label = label.into();
+        device
+    }
+
+    /// `org` with a classic device of `c`, who reads the store.
+    fn with_classic_reader(org: &mut Org, kind: DeviceKind) -> Id {
+        let mut device = classic(Org::user(&org.c), "old phone");
+        device.record.kind = kind;
+        if kind == DeviceKind::Hpke {
+            // An HPKE device's recipient is a 32-byte X25519 key.
+            device.record.recipient = pasejo_protocol::encoding::b64(&[7; 32]);
+        }
+        let id = device.id();
+        org.append_by_a(Body::DeviceAdd {
+            device: device.record,
+        });
+        org.append_by_a(Body::StoreGrant {
+            store: org.store,
+            principal: Principal::User(Org::user(&org.c)),
+            role: StoreRoleChange::Reader,
+            expires: None,
+        });
+        id
+    }
+
+    #[test]
+    fn an_all_post_quantum_store_has_no_blockers() {
+        let org = Org::new();
+        assert!(purge_blockers(org.log.state(), org.store, TIME).is_empty());
+    }
+
+    #[test]
+    fn a_classic_device_with_full_keys_blocks_the_purge() {
+        let mut org = Org::new();
+        let device = with_classic_reader(&mut org, DeviceKind::Age);
+        assert_eq!(
+            purge_blockers(org.log.state(), org.store, TIME),
+            vec![ClassicKey::Device {
+                device,
+                label: "old phone".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_classic_device_with_names_only_blocks_the_purge() {
+        let mut org = Org::new();
+        let device = with_classic_reader(&mut org, DeviceKind::Hpke);
+        assert_eq!(
+            purge_blockers(org.log.state(), org.store, TIME),
+            vec![ClassicKey::Device {
+                device,
+                label: "old phone".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_revoked_classic_device_blocks_nothing() {
+        let mut org = Org::new();
+        let device = with_classic_reader(&mut org, DeviceKind::Age);
+        org.append_by_a(Body::DeviceRevoke { device });
+        assert!(purge_blockers(org.log.state(), org.store, TIME).is_empty());
+    }
+
+    #[test]
+    fn a_classic_recovery_recipient_blocks_the_purge() {
+        let mut org = Org::new();
+        org.append_by_a(Body::RecoverySet {
+            recipient: Some(CLASSIC_RECIPIENT.into()),
+        });
+        assert_eq!(
+            purge_blockers(org.log.state(), org.store, TIME),
+            vec![ClassicKey::Recovery]
+        );
+    }
+
+    #[test]
+    fn only_store_actions_belong_to_a_store() {
+        let store = Id::random();
+        let user = Id::random();
+        assert_eq!(
+            store_of(&Action::RotateEpoch { store, epoch: 1 }),
+            Some(store)
+        );
+        assert_eq!(
+            store_of(&Action::WrapKeys {
+                store,
+                epoch: 1,
+                devices: vec![]
+            }),
+            Some(store)
+        );
+        for action in [
+            Action::JoinMember {
+                user,
+                name: String::new(),
+                email: String::new(),
+            },
+            Action::RemoveMember { user },
+            Action::SyncTeam {
+                team: Id::random(),
+                name: String::new(),
+                exists: true,
+                add: vec![],
+                remove: vec![],
+            },
+            Action::RevokeExpired {
+                store,
+                principal: Principal::User(user),
+            },
+            Action::RevokeGrant {
+                store,
+                principal: Principal::User(user),
+                review: Id::random(),
+            },
+            Action::CosignCheckpoint { seq: 1 },
+            Action::ReplaceDevice {
+                device: Id::random(),
+                user,
+                reason: pasejo_protocol::api::ReplaceReason::default(),
+            },
+        ] {
+            assert_eq!(store_of(&action), None, "{action:?}");
+        }
+    }
+
+    fn entry(id: Id) -> IndexEntry {
+        IndexEntry {
+            id,
+            version: 1,
+            hash: Hash([0; 32]),
+        }
+    }
+
+    struct Fixture {
+        index: IndexPlain,
+        fetched: Id,
+        unfetched: Id,
+        rewritten: Id,
+        passkey: Id,
+        lost: Id,
+    }
+
+    fn fixture() -> Fixture {
+        let [fetched, unfetched, rewritten, passkey, lost] = [(); 5].map(|()| Id::random());
+        let mut index = IndexPlain::default();
+        index.secrets.insert("fetched".into(), entry(fetched));
+        index.secrets.insert("unfetched".into(), entry(unfetched));
+        index.otp.insert("rewritten".into(), entry(rewritten));
+        index.passkeys.insert("login".into(), entry(passkey));
+        Fixture {
+            index,
+            fetched,
+            unfetched,
+            rewritten,
+            passkey,
+            lost,
+        }
+    }
+
+    fn rotation(fixture: &Fixture, ended: Option<u64>) -> Rotation {
+        let item = |id, fetched, rewritten| RotationItem {
+            id,
+            fetched,
+            rewritten,
+        };
+        Rotation {
+            user: Id::random(),
+            ended,
+            items: vec![
+                item(fixture.fetched, true, false),
+                item(fixture.unfetched, false, false),
+                item(fixture.rewritten, true, true),
+                item(fixture.passkey, false, false),
+                item(fixture.lost, true, false),
+            ],
+        }
+    }
+
+    #[test]
+    fn exposed_lists_fetched_entries_every_passkey_and_lost_names() {
+        let fixture = fixture();
+        assert!(needs_lookup(&fixture.index));
+        let lookup = LookupPlain {
+            secrets: std::collections::BTreeMap::new(),
+            passkeys: std::collections::BTreeMap::from([(
+                "login".into(),
+                PasskeyLookup {
+                    rp_id: "example.com".into(),
+                    user_name: "alice".into(),
+                    credential_id: "AA".into(),
+                },
+            )]),
+        };
+        let listed = exposed(
+            &rotation(&fixture, Some(TIME)),
+            &fixture.index,
+            Some(&lookup),
+        );
+        assert_eq!(
+            listed,
+            vec![
+                Exposed {
+                    kind: Some(EntryKind::Secret),
+                    id: fixture.fetched,
+                    name: Some("fetched".into()),
+                    rp_id: None,
+                },
+                Exposed {
+                    kind: Some(EntryKind::Passkey),
+                    id: fixture.passkey,
+                    name: Some("login".into()),
+                    rp_id: Some("example.com".into()),
+                },
+                Exposed {
+                    kind: None,
+                    id: fixture.lost,
+                    name: None,
+                    rp_id: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn exposed_lists_passkeys_without_a_lookup_object() {
+        let fixture = fixture();
+        let listed = exposed(&rotation(&fixture, Some(TIME)), &fixture.index, None);
+        let passkey = listed
+            .iter()
+            .find(|item| item.id == fixture.passkey)
+            .unwrap();
+        assert_eq!(passkey.rp_id, None);
+        assert_eq!(passkey.name.as_deref(), Some("login"));
+    }
+
+    #[test]
+    fn exposed_lists_nothing_while_access_lasts() {
+        let fixture = fixture();
+        assert!(exposed(&rotation(&fixture, None), &fixture.index, None).is_empty());
+        assert!(!needs_lookup(&IndexPlain::default()));
+    }
+}

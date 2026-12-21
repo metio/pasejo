@@ -107,6 +107,10 @@ pub enum Refusal {
     /// A key named twice in one change.
     #[error("{0} is named twice")]
     RepeatedPolicyKey(String),
+    /// Classic keys are entitled to the store, so its classic wrappings
+    /// cannot be purged.
+    #[error("classic keys are entitled to the store")]
+    ClassicKeys(Vec<crate::stores::ClassicKey>),
     /// The signature does not verify under the author's key.
     #[error("the signature does not verify")]
     BadSignature,

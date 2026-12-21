@@ -50,6 +50,9 @@ pub enum Operation {
     },
     /// Sets or clears the organization's recovery recipient.
     SetRecovery { recipient: Option<String> },
+    /// Creates a store under a fresh identifier, with the author as its
+    /// admin. Its first epoch and index follow outside the log.
+    CreateStore { store: Id },
     /// Deletes a store. Its objects stay on the server until it purges
     /// them, but no device opens the store again.
     DeleteStore { store: Id },
@@ -71,6 +74,7 @@ impl Operation {
             Self::DeleteTeam { .. } => "team.delete",
             Self::GrantStore { .. } => "store.grant",
             Self::SetRecovery { .. } => "recovery.set",
+            Self::CreateStore { .. } => "store.create",
             Self::DeleteStore { .. } => "store.delete",
         }
     }
