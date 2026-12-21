@@ -32,7 +32,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
-use pasejo_protocol::encoding::{b64, random};
+use pasejo_protocol::encoding::{b64, random, unb64};
 use pasejo_server_core::api::passkeys::verify_sign_in;
 use pasejo_server_core::flows::FLOW_LIFETIME;
 use pasejo_server_core::pages::Mode;
@@ -44,7 +44,7 @@ use pasejo_server_core::passkeys::{
     self as rules, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME, Ceremony,
     CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash, recovery_codes,
 };
-use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
 use pasejo_server_core::storage::{AccountStorage, AppReturn, NewUser, SignInFlow};
 use pasejo_server_core::users::PASSKEY;
 use serde::Deserialize;
@@ -314,7 +314,7 @@ fn respond(
     Ok(response)
 }
 
-async fn account_view(state: &AppState, user: Id) -> ApiResult<AccountView> {
+async fn account_view(state: &AppState, user: Id, current: Option<&str>) -> ApiResult<AccountView> {
     let name = users::summary(state, user)
         .await?
         .map_or_default(|summary| summary.name);
@@ -323,10 +323,17 @@ async fn account_view(state: &AppState, user: Id) -> ApiResult<AccountView> {
         .passkeys_of(user)
         .await?
         .into_iter()
-        .map(|passkey| PasskeyView {
-            label: passkey.label,
-            created: passkey.created,
-            last_used: passkey.last_used,
+        .map(|passkey| {
+            let id = b64(&passkey.id);
+            PasskeyView {
+                current: current == Some(id.as_str()),
+                id,
+                algorithm: passkey.algorithm,
+                post_quantum: passkey.algorithm.is_some_and(rules::post_quantum),
+                label: passkey.label,
+                created: passkey.created,
+                last_used: passkey.last_used,
+            }
         })
         .collect();
     Ok(AccountView {
@@ -343,6 +350,7 @@ async fn proceed(
     ctx: &RequestCtx,
     flow: Option<&str>,
     user: Id,
+    current: Option<&str>,
     event: Event,
 ) -> ApiResult<(Step, Option<String>)> {
     let Some(flow) = live_flow(state, flow).await? else {
@@ -354,7 +362,10 @@ async fn proceed(
             return Err(ApiError::forbidden("this account is suspended"));
         }
         audit::record(state, Some(ctx), event).await?;
-        return Ok((Step::Account(account_view(state, user).await?), None));
+        return Ok((
+            Step::Account(account_view(state, user, current).await?),
+            None,
+        ));
     };
     let name = users::summary(state, user)
         .await?
@@ -470,6 +481,7 @@ pub async fn sign_in(
         &ctx,
         ceremony.flow.as_deref(),
         user,
+        Some(&b64(&credential_id)),
         Event::ok("auth.passkey").detail("sign-in"),
     )
     .await?;
@@ -491,6 +503,7 @@ pub async fn sign_in(
             expires: now + CEREMONY_LIFETIME,
             flow: None,
             recovering: false,
+            credential: Some(b64(&credential_id)),
         },
         Finished {
             recovery_codes: None,
@@ -613,6 +626,7 @@ pub async fn sign_up(
         &ctx,
         ceremony.flow.as_deref(),
         user,
+        Some(&b64(&credential.id)),
         Event::ok("auth.passkey").detail("sign-up"),
     )
     .await?;
@@ -623,6 +637,7 @@ pub async fn sign_up(
             expires: now + CEREMONY_LIFETIME,
             flow: None,
             recovering: false,
+            credential: Some(b64(&credential.id)),
         },
         Finished {
             recovery_codes: Some(codes),
@@ -730,6 +745,7 @@ pub async fn recover(
             expires: now + CEREMONY_LIFETIME,
             flow: request.flow,
             recovering: true,
+            credential: None,
         },
         Finished {
             recovery_codes: None,
@@ -803,12 +819,17 @@ pub async fn add_passkey(
             "this passkey is registered already",
         ));
     }
+    let current = grant
+        .credential
+        .clone()
+        .or_else(|| Some(b64(&credential.id)));
     let flow = grant.recovering.then_some(grant.flow).flatten();
     let (next, extra) = proceed(
         &state,
         &ctx,
         flow.as_deref(),
         grant.user,
+        current.as_deref(),
         Event::ok("auth.passkey").detail("passkey added"),
     )
     .await?;
@@ -819,6 +840,7 @@ pub async fn add_passkey(
             expires: now + CEREMONY_LIFETIME,
             flow: None,
             recovering: false,
+            credential: current,
         },
         Finished {
             recovery_codes: None,
@@ -872,7 +894,82 @@ pub async fn replace_recovery_codes(
         &grant,
         Finished {
             recovery_codes: Some(codes),
-            next: Step::Account(account_view(&state, grant.user).await?),
+            next: Step::Account(
+                account_view(&state, grant.user, grant.credential.as_deref()).await?,
+            ),
+        },
+        None,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoveRequest {
+    /// The base64url credential identifier of the passkey to remove.
+    credential: String,
+}
+
+/// `POST /auth/passkey/remove`: removes one passkey of the signed-in
+/// account. The passkey that signed the account in and the account's last
+/// passkey stay, so a removal never locks the account out.
+pub async fn remove_passkey(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    party(&state)?;
+    let grant = account_grant(&state, &headers)?;
+    if grant.recovering {
+        return Err(ApiError::forbidden("register a new passkey first"));
+    }
+    let request: RemoveRequest = parse(&body)?;
+    let id = unb64(&request.credential).map_err(|_| ApiError::bad_request("malformed passkey"))?;
+    let canonical = b64(&id);
+    if grant.credential.as_deref() == Some(canonical.as_str()) {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "the passkey that signed in stays; sign in with another one to remove it",
+        ));
+    }
+    let now = state.now();
+    let removal = state
+        .db
+        .remove_passkey(
+            grant.user,
+            &id,
+            &AccountEventDraft {
+                time: now,
+                action: action::PASSKEY_REMOVE,
+                credential: Some(canonical),
+            },
+        )
+        .await?;
+    match removal {
+        Removal::Removed(_) => {}
+        Removal::Last => {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "the account's last passkey stays",
+            ));
+        }
+        Removal::Unknown => return Err(ApiError::not_found("no such passkey")),
+    }
+    ctx.set_user(Some(grant.user), "person");
+    audit::record(
+        &state,
+        Some(&ctx),
+        Event::ok("auth.passkey").detail("passkey removed"),
+    )
+    .await?;
+    respond(
+        &state,
+        &grant,
+        Finished {
+            recovery_codes: None,
+            next: Step::Account(
+                account_view(&state, grant.user, grant.credential.as_deref()).await?,
+            ),
         },
         None,
     )

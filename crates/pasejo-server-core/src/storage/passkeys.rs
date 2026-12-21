@@ -25,9 +25,19 @@ pub struct NewPasskey<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasskeySummary {
     pub id: Vec<u8>,
+    /// The COSE algorithm of its key, `None` when the key does not decode.
+    pub algorithm: Option<i64>,
     pub label: String,
     pub created: Millis,
     pub last_used: Option<Millis>,
+}
+
+/// What removing a passkey did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    Removed(AccountEvent),
+    Last,
+    Unknown,
 }
 
 /// An account to create with its first passkey.
@@ -57,6 +67,17 @@ pub trait PasskeyStorage {
         passkey: NewPasskey<'_>,
         event: &AccountEventDraft,
     ) -> StorageResult<Option<AccountEvent>>;
+
+    /// Removes passkey `id` of `user` and appends `event` atomically.
+    /// Writes nothing and answers [`Removal::Last`] when it is the
+    /// account's only passkey, [`Removal::Unknown`] when `user` holds no
+    /// such passkey.
+    async fn remove_passkey(
+        &self,
+        user: Id,
+        id: &[u8],
+        event: &AccountEventDraft,
+    ) -> StorageResult<Removal>;
 
     /// The passkey with credential identifier `id`.
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>>;

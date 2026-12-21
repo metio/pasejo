@@ -474,6 +474,14 @@ pub mod page {
 
     #[derive(Debug, Serialize, PartialEq, Eq)]
     pub struct PasskeyView {
+        /// The base64url credential identifier.
+        pub id: String,
+        /// The COSE algorithm, absent when the stored key does not decode.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub algorithm: Option<i64>,
+        pub post_quantum: bool,
+        /// Whether this passkey signed the current account sign-in.
+        pub current: bool,
         pub label: String,
         pub created: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -616,6 +624,11 @@ pub struct AccountGrant {
     /// passkey is allowed, and it continues the sign-in.
     #[serde(default)]
     pub recovering: bool,
+    /// The base64url credential identifier of the passkey that signed
+    /// the account in, which it may not remove; `None` after a recovery
+    /// code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
 }
 
 impl AccountGrant {
@@ -696,6 +709,7 @@ pub mod action {
     pub const SIGN_IN: &str = "account.sign-in";
     pub const RECOVER: &str = "account.recover";
     pub const PASSKEY_ADD: &str = "account.passkey.add";
+    pub const PASSKEY_REMOVE: &str = "account.passkey.remove";
     pub const RECOVERY_CODES: &str = "account.recovery-codes";
     /// A session started for the account, such as through a device grant.
     pub const SESSION: &str = "account.session";
@@ -786,6 +800,31 @@ pub fn verify_chain(user: Id, events: &[AccountEvent]) -> bool {
     true
 }
 
+/// The COSE algorithm of the passkey whose stored static state is
+/// `static_state`, or `None` when it does not decode.
+#[must_use]
+pub fn cose_algorithm(static_state: &[u8]) -> Option<i64> {
+    use webauthn_rp::response::register::{CompressedPubKey, MlDsaParam};
+    type Stored = StaticState<CompressedPubKey<[u8; 32], [u8; 32], [u8; 48], Vec<u8>>>;
+    let state = Stored::decode(static_state).ok()?;
+    Some(match state.credential_public_key {
+        CompressedPubKey::Ed25519(_) => -8,
+        CompressedPubKey::P256(_) => -7,
+        CompressedPubKey::P384(_) => -35,
+        CompressedPubKey::Rsa(_) => -257,
+        CompressedPubKey::MlDsa(key) => match key.param() {
+            MlDsaParam::MlDsa65 => -49,
+            MlDsaParam::MlDsa87 => -50,
+        },
+    })
+}
+
+/// Whether COSE algorithm `algorithm` resists a quantum adversary.
+#[must_use]
+pub const fn post_quantum(algorithm: i64) -> bool {
+    matches!(algorithm, -49 | -50)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -808,6 +847,7 @@ mod tests {
             expires: 5,
             flow: Some("f".into()),
             recovering: true,
+            credential: None,
         };
         let token = seal(&KEY, Purpose::Account, &grant);
         assert_eq!(
@@ -845,6 +885,7 @@ mod tests {
             expires: 10,
             flow: None,
             recovering: false,
+            credential: None,
         };
         assert!(grant.check(9).is_ok());
         assert!(grant.check(10).is_err());

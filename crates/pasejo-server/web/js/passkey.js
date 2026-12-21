@@ -220,6 +220,15 @@ export class PasskeyPage {
     });
   }
 
+  /** Removes another passkey of the account. The server keeps the one
+   * that signed in and the last one. */
+  removePasskey(credential) {
+    return this.run(async () => {
+      this.added = false;
+      this.proceed((await post(this.fetch, "/auth/passkey/remove", { credential })).next);
+    });
+  }
+
   replaceCodes() {
     return this.run(async () => {
       this.finish(await post(this.fetch, "/auth/passkey/recovery-codes", {}));
@@ -421,6 +430,12 @@ export class PasskeyPage {
             " · ",
             t("pk-created", { date: t.day(passkey.created) }),
             passkey.last_used ? [" · ", t("pk-last-used", { date: t.date(passkey.last_used) })] : null,
+            " · ",
+            t(passkey.post_quantum ? "pk-post-quantum" : "pk-classic"),
+            passkey.current ? [" · ", t("pk-current")] : null,
+            !passkey.current && passkeys.length > 1
+              ? [" ", h("button", { type: "button", disabled: this.busy, on: { click: () => this.removePasskey(passkey.id) } }, t("pk-remove"))]
+              : null,
           ),
         ),
       ),
