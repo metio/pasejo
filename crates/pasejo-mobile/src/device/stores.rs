@@ -164,7 +164,7 @@ impl Inner {
 }
 
 #[uniffi::export]
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::significant_drop_tightening)]
 impl Device {
     /// Creates a store labelled `label`, with this device's user as its
     /// admin, and holds its keys at once, so the store is writable. The

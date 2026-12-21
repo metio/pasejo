@@ -1928,3 +1928,145 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
     assert!(!epoch.full.contains(&bob.client.device.id));
     assert!(!epoch.names_only.contains(&bob.client.device.id));
 }
+
+/// Whether `outcomes` hold a finished action that `matches` picks.
+fn finished(outcomes: &[Outcome], matches: impl Fn(&Action) -> bool) -> bool {
+    outcomes
+        .iter()
+        .any(|outcome| matches!(outcome, Outcome::Done(action) if matches(action)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settling_uses_held_rings_and_falls_back_to_identities_for_stale_ones() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let bob = signed_in(&harness, "bob").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, _) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
+    let store = ring.store;
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
+    let policy = pasejo_protocol::policy::Policy::default();
+    let key = common::unpinned_server_key();
+    let set_bob = |log: &mut OrgLog, role| {
+        sync(|| {
+            alice
+                .client
+                .grant(log, store, Principal::User(bob.user()), role, None)
+        })
+        .unwrap();
+    };
+    let settle = |log: &mut OrgLog,
+                  rings: &mut std::collections::BTreeMap<Id, pasejo_client::keys::KeyRing>,
+                  identities: &[Box<dyn age::Identity>]| {
+        sync(|| {
+            alice.client.settle(
+                log,
+                &policy,
+                common::FACTS,
+                rings,
+                identities,
+                &key,
+                Some(store),
+            )
+        })
+        .unwrap()
+    };
+
+    // Held keys settle without any identity.
+    let mut rings = std::collections::BTreeMap::from([(store, ring.clone())]);
+    set_bob(&mut log, StoreRoleChange::Reader);
+    let outcomes = settle(&mut log, &mut rings, &[]);
+    assert!(
+        finished(&outcomes, |action| matches!(
+            action,
+            Action::WrapKeys { .. }
+        )),
+        "{outcomes:?}"
+    );
+    harness.advance(1_000);
+    set_bob(&mut log, StoreRoleChange::None);
+    let outcomes = settle(&mut log, &mut rings, &[]);
+    assert!(
+        finished(&outcomes, |action| matches!(
+            action,
+            Action::RotateEpoch { epoch: 1, .. }
+        )),
+        "{outcomes:?}"
+    );
+    assert_eq!(rings[&store].current, 1);
+
+    // A ring of an older epoch is opened again from the identities.
+    set_bob(&mut log, StoreRoleChange::Reader);
+    let mut stale = std::collections::BTreeMap::from([(store, ring)]);
+    let outcomes = settle(&mut log, &mut stale, &[]);
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, Outcome::Failed(Action::WrapKeys { .. }, _))),
+        "{outcomes:?}"
+    );
+    let outcomes = settle(&mut log, &mut stale, &alice.identities());
+    assert!(
+        finished(&outcomes, |action| matches!(
+            action,
+            Action::WrapKeys { .. }
+        )),
+        "{outcomes:?}"
+    );
+    assert_eq!(stale[&store].current, 1);
+
+    // Settling changes the organization, so an outdated release may not.
+    let outdated = pasejo_protocol::policy::Policy {
+        min_client_version: Some(pasejo_protocol::policy::CalVer(9999, 1, 1)),
+        ..pasejo_protocol::policy::Policy::default()
+    };
+    assert!(matches!(
+        sync(|| alice.client.settle(
+            &mut log,
+            &outdated,
+            common::FACTS,
+            &mut rings,
+            &[],
+            &key,
+            None
+        )),
+        Err(pasejo_client::Error::Declined(
+            pasejo_admin::Refusal::Policy(_)
+        ))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_is_refused_while_classic_keys_are_entitled() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
+    let store = ring.store;
+    let mut rings = std::collections::BTreeMap::from([(store, ring)]);
+    let refused = sync(|| {
+        alice.client.purge_classic(
+            &mut log,
+            &pasejo_protocol::policy::Policy::default(),
+            common::FACTS,
+            &mut rings,
+            &[],
+            &common::unpinned_server_key(),
+            store,
+            snapshot.pin(),
+        )
+    });
+    let Err(pasejo_client::Error::Declined(pasejo_admin::Refusal::ClassicKeys(keys))) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        keys,
+        [pasejo_admin::stores::ClassicKey::Device {
+            device: alice.client.device.id,
+            label: "laptop".into()
+        }]
+    );
+}

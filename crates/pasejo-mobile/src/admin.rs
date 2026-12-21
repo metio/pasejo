@@ -728,7 +728,9 @@ impl ActionFailure {
                 | Unavailable::EpochKeys(_)
                 | Unavailable::StoreWithoutKeys
                 | Unavailable::OnlyAgeDevices,
-            ) => Self::Keys,
+            )
+            // No identity given opens the wrapping.
+            | Error::Protocol(pasejo_protocol::Error::Decryption) => Self::Keys,
             error => match MobileError::from(error) {
                 MobileError::Network { .. } => Self::Network,
                 MobileError::Refused { .. } | MobileError::Admin { .. } => Self::Refused,
@@ -1580,6 +1582,10 @@ mod tests {
             ),
             (
                 pasejo_client::Error::Unavailable(Unavailable::CurrentEpochKeys),
+                ActionFailure::Keys,
+            ),
+            (
+                pasejo_client::Error::Protocol(pasejo_protocol::Error::Decryption),
                 ActionFailure::Keys,
             ),
             (

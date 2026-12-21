@@ -4501,6 +4501,7 @@ dependencies = [
  "hmac 0.12.1",
  "jsonwebtoken",
  "p256 0.13.2",
+ "pasejo-admin",
  "pasejo-bridge",
  "pasejo-client",
  "pasejo-mobile",
