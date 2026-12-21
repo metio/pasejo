@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: The pasejo Authors
 # SPDX-License-Identifier: 0BSD
 
-FROM ghcr.io/charmbracelet/vhs:latest@sha256:7aeb3b71e4bb872e0177b6945a622c252ee9ced46b7a0007ede1b96c557799ca
+FROM ghcr.io/charmbracelet/vhs:latest@sha256:fa3ee7d3a83ff04336b62cb9071ba81ad6a8ef3f55942d15b3d3cc40252b961c
 LABEL wtf.metio.ci.root-allowed="records the VHS demo from throwaway demo data"
 
 RUN mkdir /storage
