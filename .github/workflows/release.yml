@@ -435,7 +435,7 @@ jobs:
           path: dist
           pattern: pasejo-*
           merge-multiple: true
-      - uses: metio/ci/breto@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           registries: github:metio/toolchains
           # A release job restores no cache, so nothing another run saved
@@ -464,7 +464,7 @@ jobs:
       - name: Calculate Checksums
         run: sha256sum ./*.tar.gz ./*.zip ./*.cdx.json > SHA256SUMS
         working-directory: dist
-      - uses: metio/ci/cosign-sign-blob@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+      - uses: metio/ci/cosign-sign-blob@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           file: dist/SHA256SUMS
       - name: Create Release
