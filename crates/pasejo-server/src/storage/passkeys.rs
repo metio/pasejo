@@ -6,10 +6,12 @@
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
-use pasejo_server_core::passkeys::{AccountEvent, AccountEventDraft, StoredCredential};
+use pasejo_server_core::passkeys::{
+    AccountEvent, AccountEventDraft, StoredCredential, cose_algorithm,
+};
 use pasejo_server_core::storage::StorageResult;
 use pasejo_server_core::storage::passkeys::{
-    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary,
+    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary, Removal,
 };
 use sqlx::any::AnyRow;
 use sqlx::{Any, Row, Transaction};
@@ -105,6 +107,7 @@ async fn insert_codes(
 fn summary(row: &AnyRow) -> anyhow::Result<PasskeySummary> {
     Ok(PasskeySummary {
         id: row.try_get("credential_id")?,
+        algorithm: cose_algorithm(&row.try_get::<Vec<u8>, _>("static_state")?),
         label: row.try_get("label")?,
         created: db::uint(row, "created")?,
         last_used: row.try_get::<Option<i64>, _>("last_used")?.map(db::to_u64),
@@ -155,6 +158,45 @@ impl PasskeyStorage for Db {
         Ok(Some(event))
     }
 
+    async fn remove_passkey(
+        &self,
+        user: Id,
+        id: &[u8],
+        event: &AccountEventDraft,
+    ) -> StorageResult<Removal> {
+        let mut transaction = self.begin().await?;
+        if !self.is_sqlite() {
+            // Locks the account, so two removals cannot each see the
+            // other's passkey and leave the account with none.
+            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user.to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let held: Vec<Vec<u8>> =
+            sqlx::query(self.sql("SELECT credential_id FROM passkeys WHERE user_id = $1"))
+                .bind(user.to_string())
+                .fetch_all(&mut *transaction)
+                .await?
+                .iter()
+                .map(|row| row.try_get("credential_id"))
+                .collect::<Result<_, _>>()?;
+        if !held.iter().any(|held| held == id) {
+            return Ok(Removal::Unknown);
+        }
+        if held.len() < 2 {
+            return Ok(Removal::Last);
+        }
+        sqlx::query(self.sql("DELETE FROM passkeys WHERE user_id = $1 AND credential_id = $2"))
+            .bind(user.to_string())
+            .bind(id.to_vec())
+            .execute(&mut *transaction)
+            .await?;
+        let event = append(self, &mut transaction, user, event).await?;
+        transaction.commit().await?;
+        Ok(Removal::Removed(event))
+    }
+
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>> {
         let row = sqlx::query(self.sql(
             "SELECT user_id, static_state, dynamic_state FROM passkeys WHERE credential_id = $1",
@@ -175,7 +217,7 @@ impl PasskeyStorage for Db {
 
     async fn passkeys_of(&self, user: Id) -> StorageResult<Vec<PasskeySummary>> {
         let rows = sqlx::query(self.sql(
-            "SELECT credential_id, label, created, last_used FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
+            "SELECT credential_id, static_state, label, created, last_used FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
         ))
         .bind(user.to_string())
         .fetch_all(self.pool())

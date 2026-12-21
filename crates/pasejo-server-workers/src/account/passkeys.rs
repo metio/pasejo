@@ -5,9 +5,11 @@
 
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::passkeys::{AccountEvent, AccountEventDraft, StoredCredential};
+use pasejo_server_core::passkeys::{
+    AccountEvent, AccountEventDraft, StoredCredential, cose_algorithm,
+};
 use pasejo_server_core::storage::passkeys::{
-    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary,
+    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary, Removal,
 };
 use pasejo_server_core::storage::{StorageError, StorageResult};
 
@@ -45,6 +47,7 @@ fn unless_refused<T>(result: Result<T, Refused>) -> StorageResult<Option<T>> {
 fn summary(row: &Row) -> anyhow::Result<PasskeySummary> {
     Ok(PasskeySummary {
         id: row.blob("credential_id")?,
+        algorithm: cose_algorithm(&row.blob("static_state")?),
         label: row.text("label")?,
         created: row.uint("created")?,
         last_used: row.optional_uint("last_used")?,
@@ -126,6 +129,40 @@ impl<C: Connection> PasskeyStorage for AccountDatabase<C> {
         }))
     }
 
+    async fn remove_passkey(
+        &self,
+        user: Id,
+        id: &[u8],
+        event: &AccountEventDraft,
+    ) -> StorageResult<Removal> {
+        let outcome = self.db.transaction(|| -> Result<Removal, Refused> {
+            let held = self.db.query(
+                "SELECT credential_id FROM passkeys WHERE user_id = $1",
+                params![user],
+            )?;
+            let held = held
+                .iter()
+                .map(|row| row.blob("credential_id"))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            if !held.iter().any(|held| held == id) {
+                return Ok(Removal::Unknown);
+            }
+            if held.len() < 2 {
+                return Ok(Removal::Last);
+            }
+            self.db.query(
+                "DELETE FROM passkeys WHERE user_id = $1 AND credential_id = $2 RETURNING credential_id",
+                params![user, id],
+            )?;
+            Ok(Removal::Removed(self.append(user, event)?))
+        });
+        match outcome {
+            Ok(removal) => Ok(removal),
+            Err(Refused::Nothing) => Ok(Removal::Unknown),
+            Err(Refused::Storage(error)) => Err(error),
+        }
+    }
+
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>> {
         Ok(self
             .db
@@ -148,7 +185,7 @@ impl<C: Connection> PasskeyStorage for AccountDatabase<C> {
         Ok(self
             .db
             .query(
-                "SELECT credential_id, label, created, last_used FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
+                "SELECT credential_id, static_state, label, created, last_used FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
                 params![user],
             )?
             .iter()

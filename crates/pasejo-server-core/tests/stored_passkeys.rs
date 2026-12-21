@@ -9,8 +9,8 @@ use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::passkey::{EDDSA, ES256, ML_DSA_65, ML_DSA_87, Passkey};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::passkeys::{
-    Assertion, RelyingParty, StoredCredential, finish_assertion, finish_registration,
-    start_assertion, start_registration,
+    Assertion, RelyingParty, StoredCredential, cose_algorithm, finish_assertion,
+    finish_registration, post_quantum, start_assertion, start_registration,
 };
 use serde_json::{Value, json};
 
@@ -132,6 +132,8 @@ fn stored_passkeys_register_and_sign_in_at_an_independent_relying_party() {
         let user = Id::random();
         let passkey = passkey(user, algorithm, key);
         let stored = register(&party, user, &passkey);
+        assert_eq!(cose_algorithm(&stored.static_state), Some(algorithm));
+        assert!(!post_quantum(algorithm));
         assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
         assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
     }
@@ -217,6 +219,8 @@ fn ml_dsa_passkeys_register_and_sign_in_and_refuse_altered_answers() {
         let user = Id::random();
         let passkey = generated(user, algorithm);
         let stored = register(&party, user, &passkey);
+        assert_eq!(cose_algorithm(&stored.static_state), Some(algorithm));
+        assert!(post_quantum(algorithm));
         assert!(sign_in(&party, &passkey, &stored, |_, _| {}), "{algorithm}");
         assert!(!sign_in(&party, &passkey, &stored, |data, _| data[0] ^= 1));
         assert!(!sign_in(&party, &passkey, &stored, |_, signature| {

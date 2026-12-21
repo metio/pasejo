@@ -202,6 +202,7 @@ pub fn router(state: AppState) -> Router {
             post(passkeys::add_passkey_options),
         )
         .route("/auth/passkey/add", post(passkeys::add_passkey))
+        .route("/auth/passkey/remove", post(passkeys::remove_passkey))
         .route(
             "/auth/passkey/recovery-codes",
             post(passkeys::replace_recovery_codes),

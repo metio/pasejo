@@ -232,4 +232,26 @@ describe("the passkey page", () => {
     click(view.tree(), "Continue");
     assert.match(text(view.tree()), /Unused recovery codes: 10/);
   });
+
+  test("the account marks classic passkeys and removes one other than the signing one", async () => {
+    const phone = { id: "cGhvbmU", label: "Phone", created: 0, algorithm: -7, post_quantum: false, current: true };
+    const laptop = { id: "bGFwdG9w", label: "Laptop", created: 0, algorithm: -50, post_quantum: true, current: false };
+    const account = { name: "Ada", passkeys: [phone, laptop], recovery_codes_left: 7 };
+    const view = page({
+      data: { mode: "account", flow: undefined },
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: {}, token: "t" })],
+        "/auth/passkey/sign-in": [reply(200, { next: { account } })],
+        "/auth/passkey/remove": [reply(200, { next: { account: { ...account, passkeys: [laptop] } } })],
+      },
+    });
+    await click(view.tree(), "Sign in with a passkey");
+    const shown = text(view.tree());
+    assert.match(shown, /Phone · [^·]+ · classic, not post-quantum · signed in with this one/);
+    assert.match(shown, /Laptop · [^·]+ · post-quantum/);
+    assert.equal(shown.match(/Remove/g).length, 1);
+    await click(view.tree(), "Remove");
+    assert.doesNotMatch(text(view.tree()), /Phone/);
+    assert.doesNotMatch(text(view.tree()), /Remove/);
+  });
 });

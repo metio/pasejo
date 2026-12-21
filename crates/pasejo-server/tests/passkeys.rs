@@ -663,3 +663,112 @@ async fn an_app_sign_in_named_in_the_options_is_checked_like_the_app_start() {
             .expect(StatusCode::BAD_REQUEST, "bad_request");
     }
 }
+
+/// The `passkeys` of an account view, as `(label, current, algorithm)`.
+fn listed(finished: &Value) -> Vec<(String, bool, i64)> {
+    finished["next"]["account"]["passkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|passkey| {
+            assert_eq!(passkey["post_quantum"], false);
+            (
+                passkey["label"].as_str().unwrap().to_owned(),
+                passkey["current"].as_bool().unwrap(),
+                passkey["algorithm"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_account_removes_a_passkey_but_never_the_signing_or_last_one() {
+    let harness = start().await;
+    let mut phone = Authenticator::new(&harness.url, Algorithm::Es256);
+    let (user, _) = sign_up(&harness, &mut phone).await;
+    let signed_in = harness.passkey_sign_in(&mut phone, None).await;
+    let cookies = signed_in.cookies();
+    let finished: Value = signed_in.ok();
+    let phone_id = finished["next"]["account"]["passkeys"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(listed(&finished), [("Passkey".to_owned(), true, -7)]);
+    harness
+        .passkey_post(
+            "/auth/passkey/remove",
+            &json!({"credential": phone_id}),
+            &cookies,
+        )
+        .await
+        .expect(StatusCode::CONFLICT, "conflict");
+    let options: Value = harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), &cookies)
+        .await
+        .ok();
+    let mut key_fob = Authenticator::new(&harness.url, Algorithm::EdDsa);
+    let credential = key_fob.create(&options["options"]);
+    let added: Value = harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": options["token"], "credential": credential, "label": "Key fob"}),
+            &cookies,
+        )
+        .await
+        .ok();
+    let fob_id = added["next"]["account"]["passkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|passkey| passkey["label"] == "Key fob")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut both = listed(&added);
+    both.sort();
+    assert_eq!(
+        both,
+        [
+            ("Key fob".to_owned(), false, -8),
+            ("Passkey".to_owned(), true, -7)
+        ]
+    );
+    harness
+        .passkey_post(
+            "/auth/passkey/remove",
+            &json!({"credential": phone_id}),
+            &cookies,
+        )
+        .await
+        .expect(StatusCode::CONFLICT, "conflict");
+    harness
+        .passkey_post(
+            "/auth/passkey/remove",
+            &json!({"credential": b64(&random::<16>())}),
+            &cookies,
+        )
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+    harness
+        .passkey_post("/auth/passkey/remove", &json!({"credential": fob_id}), &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let fob_cookies = harness.passkey_sign_in(&mut key_fob, None).await.cookies();
+    let removed: Value = harness
+        .passkey_post(
+            "/auth/passkey/remove",
+            &json!({"credential": phone_id}),
+            &fob_cookies,
+        )
+        .await
+        .ok();
+    assert_eq!(listed(&removed), [("Key fob".to_owned(), true, -8)]);
+    harness
+        .passkey_sign_in(&mut phone, None)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let events = harness.state.db.account_events(user).await.unwrap();
+    assert!(verify_chain(user, &events));
+    assert_eq!(events.last().unwrap().action, "account.passkey.remove");
+}

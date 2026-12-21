@@ -5,7 +5,7 @@
 
 use pasejo_server_core::flows::GrantStatus;
 use pasejo_server_core::passkeys::{AccountEventDraft, action, verify_chain};
-use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
 
 use super::*;
 use crate::memory::{Memory, ready, test_key};
@@ -491,4 +491,35 @@ fn account_events_chain_onto_each_other() {
     assert_eq!(seqs, vec![1, 2, 3, 4]);
     assert!(verify_chain(id, &events));
     assert_eq!(ready(db.account_events(Id::random())).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_passkey_is_removed_unless_it_is_the_last_or_unknown() {
+    let (db, id) = account();
+    assert_eq!(
+        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 3))).unwrap(),
+        Removal::Last
+    );
+    ready(db.add_passkey(passkey(b"key-2", id, 4), &draft(action::PASSKEY_ADD, 4)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ready(db.remove_passkey(id, b"key-3", &draft(action::PASSKEY_REMOVE, 5))).unwrap(),
+        Removal::Unknown
+    );
+    assert_eq!(
+        ready(db.remove_passkey(Id::random(), b"key-1", &draft(action::PASSKEY_REMOVE, 5)))
+            .unwrap(),
+        Removal::Unknown
+    );
+    let Removal::Removed(event) =
+        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 6))).unwrap()
+    else {
+        panic!("the passkey stays");
+    };
+    assert_eq!(event.seq, 3);
+    assert_eq!(ready(db.passkey(b"key-1")).unwrap(), None);
+    let summaries = ready(db.passkeys_of(id)).unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].algorithm, None);
 }
