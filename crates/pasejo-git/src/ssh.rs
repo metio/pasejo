@@ -76,7 +76,9 @@ pub fn public_key(seed: &[u8], comment: &str) -> Result<String, GitError> {
 pub enum Failure {
     Network(String),
     Authentication,
-    HostKey { presented: String },
+    HostKey {
+        presented: String,
+    },
     Refused(String),
     /// The host offers no key exchange the connection accepts.
     KeyExchange,
@@ -345,7 +347,8 @@ impl Stream {
                 location,
                 Some(credentials.host_key.clone()),
                 credentials.post_quantum_only,
-            ).await?;
+            )
+            .await?;
             let authenticated = tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 handle.authenticate_publickey(
