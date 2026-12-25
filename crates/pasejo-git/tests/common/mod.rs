@@ -48,6 +48,16 @@ impl GitHost {
     /// Starts a host whose repository's `main` holds `store` at
     /// [`STORE_PATH`], accepting the client key of `client_seed`.
     pub fn start(client_seed: u8, store: &[u8]) -> Self {
+        Self::start_with(client_seed, store, false)
+    }
+
+    /// [`Self::start`] for a host offering only the classic key exchange
+    /// `curve25519-sha256`.
+    pub fn start_classic(client_seed: u8, store: &[u8]) -> Self {
+        Self::start_with(client_seed, store, true)
+    }
+
+    fn start_with(client_seed: u8, store: &[u8], classic: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let repository = directory.path().join("team.git");
         let bare = git2::Repository::init_bare(&repository).unwrap();
@@ -64,7 +74,7 @@ impl GitHost {
                 .enable_all()
                 .build()
                 .unwrap();
-            runtime.block_on(serve(host, allowed, served, refusing, ports));
+            runtime.block_on(serve(host, allowed, served, refusing, ports, classic));
         });
         Self {
             port: port.recv().unwrap(),
@@ -136,14 +146,23 @@ async fn serve(
     repository: PathBuf,
     down: Arc<AtomicBool>,
     ports: std::sync::mpsc::Sender<u16>,
+    classic: bool,
 ) {
-    let config = Arc::new(russh::server::Config {
+    let mut config = russh::server::Config {
         keys: vec![host],
         auth_rejection_time: Duration::from_millis(10),
         auth_rejection_time_initial: Some(Duration::ZERO),
         inactivity_timeout: Some(Duration::from_secs(60)),
         ..russh::server::Config::default()
-    });
+    };
+    if classic {
+        config.preferred.kex = std::borrow::Cow::Borrowed(&[
+            russh::kex::CURVE25519,
+            russh::kex::EXTENSION_SUPPORT_AS_SERVER,
+            russh::kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+        ]);
+    }
+    let config = Arc::new(config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     ports.send(listener.local_addr().unwrap().port()).unwrap();
     loop {

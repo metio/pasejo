@@ -472,6 +472,7 @@ remote-store-migrated = '{ $name }' の { $count } 件のエントリをサー�
 remote-store-recovered = { $label } の { $count } 件のエントリを { $path } に復旧しました。
 remote-store-rekeyed = { $count } 件のエントリを現在の鍵で書き直しました。
 remote-pq-wrappings-classic-devices = { $count } 台のアクティブなデバイスは従来型の受信者を持ち、'pasejo server keys --recipient age1pq1...' で鍵を変更するまでストアの鍵を受け取りません。
+remote-classic-key-exchange = サーバー '{ $server }' は古典的な鍵交換 { $group } を選択しました。接続を記録した者は量子コンピューターで復号できる可能性があります。運用者に X25519MLKEM768 の提供を依頼するか、'pasejo config set require-post-quantum-tls true' でこのような接続を拒否してください。
 remote-store-has-classic-wrappings = サーバーには、従来型の鍵で開けられるリモートストア '{ $store_name }' の鍵のラッピングがまだ残っています。量子コンピューターでその鍵を破った者はストアを復号できる可能性があります。'pasejo store purge' で削除してください。
 remote-store-purged = ストア '{ $store_name }' の従来型ラッピング { $wrappings } 件とオブジェクトのバージョン { $objects } 件を削除しました。
 remote-device-keys-changed = 組織 '{ $org }' におけるこのデバイスのストア鍵は新しい受信者に送られるようになりました。このデバイスが鍵を持っていたストアは、保留中のアクションが実行されると新しい鍵を受け取ります。

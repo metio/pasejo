@@ -472,6 +472,7 @@ remote-store-migrated = '{ $name }'의 항목 { $count }개를 서버에 복사�
 remote-store-recovered = { $label }의 항목 { $count }개를 { $path }(으)로 복구했습니다.
 remote-store-rekeyed = 항목 { $count }개를 현재 키로 다시 썼습니다.
 remote-pq-wrappings-classic-devices = 활성 장치 { $count }개가 기존 방식의 수신자를 가지고 있으며, 'pasejo server keys --recipient age1pq1...'로 키를 변경할 때까지 저장소 키를 받지 않습니다.
+remote-classic-key-exchange = 서버 '{ $server }'가 고전적 키 교환 { $group }에 합의했습니다. 연결을 기록한 사람은 양자 컴퓨터로 이를 복호화할 수 있습니다. 운영자에게 X25519MLKEM768을 제공하도록 요청하거나 'pasejo config set require-post-quantum-tls true'로 이러한 연결을 거부하세요.
 remote-store-has-classic-wrappings = 서버에 기존 방식의 키로 열리는 원격 저장소 '{ $store_name }'의 키 래핑이 아직 남아 있습니다. 양자 컴퓨터로 그 키를 깨는 사람은 저장소를 복호화할 수 있습니다. 'pasejo store purge'로 삭제하세요.
 remote-store-purged = 저장소 '{ $store_name }'의 기존 방식 래핑 { $wrappings }개와 객체 버전 { $objects }개를 삭제했습니다.
 remote-device-keys-changed = 조직 '{ $org }'에서 이 장치의 저장소 키는 이제 새 수신자에게 갑니다. 이 장치가 키를 가지고 있던 저장소는 보류 중인 작업이 실행되면 새 키를 받습니다.

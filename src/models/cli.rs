@@ -848,6 +848,7 @@ pub enum ConfigurationOption {
     KeyDownloadTimeoutSeconds,
     PullIntervalSeconds,
     PushIntervalSeconds,
+    RequirePostQuantumTls,
 }
 
 /// Whether a `config` option holds a boolean or a (non-negative) integer.
@@ -871,13 +872,16 @@ impl ConfigurationOption {
             Self::KeyDownloadTimeoutSeconds => "key_download_timeout_seconds",
             Self::PullIntervalSeconds => "pull_interval_seconds",
             Self::PushIntervalSeconds => "push_interval_seconds",
+            Self::RequirePostQuantumTls => "require_post_quantum_tls",
         }
     }
 
     /// The value kind `config set` accepts and validates for this option.
     pub const fn value_kind(self) -> OptionValueKind {
         match self {
-            Self::IgnoreMissingIdentities | Self::ClipboardNotify => OptionValueKind::Boolean,
+            Self::IgnoreMissingIdentities | Self::ClipboardNotify | Self::RequirePostQuantumTls => {
+                OptionValueKind::Boolean
+            }
             Self::ClipboardTimeout
             | Self::KeyDownloadTimeoutSeconds
             | Self::PullIntervalSeconds

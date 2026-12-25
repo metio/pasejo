@@ -472,6 +472,7 @@ remote-store-migrated = Se copiaron { $count } entradas de '{ $name }' al servid
 remote-store-recovered = Se recuperaron { $count } entradas de { $label } en { $path }.
 remote-store-rekeyed = Se reescribieron { $count } entradas con las claves actuales.
 remote-pq-wrappings-classic-devices = { $count } dispositivos activos tienen destinatarios clásicos y no reciben claves de almacén hasta que cambien sus claves con 'pasejo server keys --recipient age1pq1...'.
+remote-classic-key-exchange = El servidor '{ $server }' acordó el intercambio de claves clásico { $group }: quien grabe la conexión podría descifrarla con un ordenador cuántico. Pide a su operador que ofrezca X25519MLKEM768, o rechaza tales conexiones con 'pasejo config set require-post-quantum-tls true'.
 remote-store-has-classic-wrappings = El servidor aún guarda envolturas de las claves del almacén remoto '{ $store_name }' que abre una clave clásica: quien rompa esa clave con un ordenador cuántico podría descifrar el almacén. Elimínalas con 'pasejo store purge'.
 remote-store-purged = Se eliminaron { $wrappings } envolturas clásicas y { $objects } versiones de objetos del almacén '{ $store_name }'.
 remote-device-keys-changed = Las claves de almacén de este dispositivo en la organización '{ $org }' van ahora al nuevo destinatario; los almacenes cuyas claves tenía reciben claves nuevas en cuanto se ejecuten sus acciones pendientes.

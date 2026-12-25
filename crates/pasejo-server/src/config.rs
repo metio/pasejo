@@ -64,6 +64,12 @@ fn default_listen() -> SocketAddr {
 pub struct Tls {
     pub certificate: PathBuf,
     pub key: PathBuf,
+    /// Also offers TLS 1.2 and the classic groups X25519, P-256 and P-384,
+    /// whose sessions a recording attacker can decrypt once a quantum
+    /// computer exists. Off by default: the listener speaks TLS 1.3 with
+    /// `X25519MLKEM768` only.
+    #[serde(default)]
+    pub classic_key_exchange: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

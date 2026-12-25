@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use russh::client::{self, Handle, Msg};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, ssh_key};
-use russh::{Channel, ChannelMsg, Disconnect};
+use russh::{Channel, ChannelMsg, Disconnect, kex};
 use tokio::runtime::Runtime;
 
 use super::location::Location;
@@ -38,13 +38,17 @@ const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct Credentials {
     key: Arc<PrivateKey>,
     host_key: PublicKey,
+    post_quantum_only: bool,
 }
 
 impl Credentials {
     /// `seed` is a 32-byte Ed25519 seed; `host_key` an OpenSSH public key
     /// line such as `ssh-ed25519 AAAA…`, whose comment is ignored.
-    pub fn new(seed: &[u8], host_key: &str) -> Result<Self, GitError> {
+    /// With `post_quantum_only` a connection offers the hybrid key exchange
+    /// `mlkem768x25519-sha256` alone.
+    pub fn new(seed: &[u8], host_key: &str, post_quantum_only: bool) -> Result<Self, GitError> {
         Ok(Self {
+            post_quantum_only,
             key: Arc::new(private_key(seed)?),
             host_key: PublicKey::from_openssh(host_key.trim()).map_err(|_| GitError::KeyInvalid)?,
         })
@@ -72,8 +76,12 @@ pub fn public_key(seed: &[u8], comment: &str) -> Result<String, GitError> {
 pub enum Failure {
     Network(String),
     Authentication,
-    HostKey { presented: String },
+    HostKey {
+        presented: String,
+    },
     Refused(String),
+    /// The host offers no key exchange the connection accepts.
+    KeyExchange,
 }
 
 impl From<Failure> for GitError {
@@ -83,6 +91,7 @@ impl From<Failure> for GitError {
             Failure::Authentication => Self::AuthenticationFailed,
             Failure::HostKey { presented } => Self::HostKeyMismatch { presented },
             Failure::Refused(_) => Self::RepositoryFailed,
+            Failure::KeyExchange => Self::KeyExchangeRefused,
         }
     }
 }
@@ -250,16 +259,30 @@ fn runtime() -> Result<Runtime, Failure> {
         .map_err(|error| Failure::Network(error.to_string()))
 }
 
-fn config() -> Arc<client::Config> {
-    Arc::new(client::Config {
+/// The key exchange of a connection that admits no classic one, which a
+/// recording attacker could break once a quantum computer exists, plus the
+/// extension markers russh offers by default.
+const POST_QUANTUM_KEX: &[kex::Name] = &[
+    kex::MLKEM768X25519_SHA256,
+    kex::EXTENSION_SUPPORT_AS_CLIENT,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+];
+
+fn config(post_quantum_only: bool) -> Arc<client::Config> {
+    let mut config = client::Config {
         inactivity_timeout: Some(INACTIVITY_TIMEOUT),
         ..client::Config::default()
-    })
+    };
+    if post_quantum_only {
+        config.preferred.kex = std::borrow::Cow::Borrowed(POST_QUANTUM_KEX);
+    }
+    Arc::new(config)
 }
 
 async fn connect(
     location: &Location,
     pinned: Option<PublicKey>,
+    post_quantum_only: bool,
 ) -> Result<Handle<Verifier>, Failure> {
     let presented = Arc::new(Mutex::new(None));
     let verifier = Verifier {
@@ -268,11 +291,15 @@ async fn connect(
     };
     let connected = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        client::connect(config(), location.address(), verifier),
+        client::connect(config(post_quantum_only), location.address(), verifier),
     )
     .await;
     match connected {
         Ok(Ok(handle)) => Ok(handle),
+        Ok(Err(russh::Error::NoCommonAlgo {
+            kind: russh::AlgorithmKind::Kex,
+            ..
+        })) if post_quantum_only => Err(Failure::KeyExchange),
         Ok(Err(error)) => {
             let presented = presented
                 .lock()
@@ -291,7 +318,7 @@ async fn connect(
 /// compare and the app to pin. Nothing is authenticated or sent.
 pub fn host_key(location: &Location) -> Result<String, GitError> {
     let runtime = runtime()?;
-    match runtime.block_on(connect(location, None)) {
+    match runtime.block_on(connect(location, None, false)) {
         Err(Failure::HostKey { presented }) => Ok(presented),
         Err(failure) => Err(failure.into()),
         Ok(_) => Err(GitError::RepositoryFailed),
@@ -316,7 +343,12 @@ impl Stream {
         let location = &context.location;
         let credentials = &context.credentials;
         let opened = runtime.block_on(async {
-            let mut handle = connect(location, Some(credentials.host_key.clone())).await?;
+            let mut handle = connect(
+                location,
+                Some(credentials.host_key.clone()),
+                credentials.post_quantum_only,
+            )
+            .await?;
             let authenticated = tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 handle.authenticate_publickey(
@@ -428,13 +460,13 @@ mod tests {
     #[test]
     fn keys_of_the_wrong_shape_are_refused() {
         let host = public_key(&[1; 32], "").unwrap();
-        assert!(Credentials::new(&[7; 32], &host).is_ok());
+        assert!(Credentials::new(&[7; 32], &host, false).is_ok());
         assert!(matches!(
-            Credentials::new(&[7; 31], &host),
+            Credentials::new(&[7; 31], &host, false),
             Err(GitError::KeyInvalid)
         ));
         assert!(matches!(
-            Credentials::new(&[7; 32], "ssh-ed25519 nonsense"),
+            Credentials::new(&[7; 32], "ssh-ed25519 nonsense", false),
             Err(GitError::KeyInvalid)
         ));
     }

@@ -472,6 +472,7 @@ remote-store-migrated = 已将 '{ $name }' 的 { $count } 个条目复制到服�
 remote-store-recovered = 已将 { $label } 的 { $count } 个条目恢复到 { $path }。
 remote-store-rekeyed = 已使用当前密钥重写 { $count } 个条目。
 remote-pq-wrappings-classic-devices = { $count } 台活动设备使用经典接收者，在用 'pasejo server keys --recipient age1pq1...' 更换密钥之前不会收到存储密钥。
+remote-classic-key-exchange = 服务器 '{ $server }' 协商了经典密钥交换 { $group }：记录该连接的人可以用量子计算机解密它。请其运营者提供 X25519MLKEM768，或使用 'pasejo config set require-post-quantum-tls true' 拒绝此类连接。
 remote-store-has-classic-wrappings = 服务器仍保存着远程存储 '{ $store_name }' 的密钥包装，经典密钥即可打开：用量子计算机破解该密钥的人可能解密此存储。请用 'pasejo store purge' 删除它们。
 remote-store-purged = 已删除存储 '{ $store_name }' 的 { $wrappings } 个经典包装和 { $objects } 个对象版本。
 remote-device-keys-changed = 此设备在组织 '{ $org }' 中的存储密钥现在发往新的接收者；它曾持有密钥的存储将在其待处理操作运行后获得新密钥。

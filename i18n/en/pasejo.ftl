@@ -472,6 +472,7 @@ remote-store-migrated = Copied { $count } entries of '{ $name }' to the server. 
 remote-store-recovered = Recovered { $count } entries of { $label } into { $path }.
 remote-store-rekeyed = Rewrote { $count } entries under the current keys.
 remote-pq-wrappings-classic-devices = { $count } active devices have classic recipients and receive no store keys until they change their keys with 'pasejo server keys --recipient age1pq1...'.
+remote-classic-key-exchange = The server '{ $server }' agreed on the classic key exchange { $group }: whoever records the connection could decrypt it with a quantum computer. Ask its operator to offer X25519MLKEM768, or refuse such connections with 'pasejo config set require-post-quantum-tls true'.
 remote-store-has-classic-wrappings = The server still holds wrappings of the keys of the remote store '{ $store_name }' that a classic key opens: whoever breaks that key with a quantum computer could decrypt the store. Delete them with 'pasejo store purge'.
 remote-store-purged = Deleted { $wrappings } classic wrappings and { $objects } object versions of the store '{ $store_name }'.
 remote-device-keys-changed = This device's store keys in the organization '{ $org }' now go to the new recipient; stores whose keys it held get new keys once their pending actions run.

@@ -472,6 +472,7 @@ remote-store-migrated = { $count } Einträge von '{ $name }' auf den Server kopi
 remote-store-recovered = { $count } Einträge von { $label } nach { $path } wiederhergestellt.
 remote-store-rekeyed = { $count } Einträge mit den aktuellen Schlüsseln neu geschrieben.
 remote-pq-wrappings-classic-devices = { $count } aktive Geräte haben klassische Empfänger und erhalten keine Speicherschlüssel, bis sie ihre Schlüssel mit 'pasejo server keys --recipient age1pq1...' ändern.
+remote-classic-key-exchange = Der Server '{ $server }' hat den klassischen Schlüsselaustausch { $group } vereinbart: Wer die Verbindung aufzeichnet, könnte sie mit einem Quantencomputer entschlüsseln. Bitte seinen Betreiber, X25519MLKEM768 anzubieten, oder lehne solche Verbindungen mit 'pasejo config set require-post-quantum-tls true' ab.
 remote-store-has-classic-wrappings = Der Server hält noch Verpackungen der Schlüssel des entfernten Speichers '{ $store_name }', die ein klassischer Schlüssel öffnet: Wer diesen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Lösche sie mit 'pasejo store purge'.
 remote-store-purged = { $wrappings } klassische Verpackungen und { $objects } Objektversionen des Speichers '{ $store_name }' gelöscht.
 remote-device-keys-changed = Die Speicherschlüssel dieses Geräts in der Organisation '{ $org }' gehen jetzt an den neuen Empfänger; Speicher, deren Schlüssel es hielt, erhalten neue Schlüssel, sobald ihre ausstehenden Aktionen laufen.

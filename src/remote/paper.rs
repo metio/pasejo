@@ -201,7 +201,8 @@ impl PaperKey {
         };
         Ok(
             Client::new(&self.server, device, system_clock(), DEFAULT_TIMEOUT)
-                .identify_as(ClientKind::Cli),
+                .identify_as(ClientKind::Cli)
+                .key_exchange(&crate::remote::connect::key_exchange(&self.server)),
         )
     }
 
