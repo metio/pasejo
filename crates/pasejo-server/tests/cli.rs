@@ -96,21 +96,39 @@ impl Run {
 struct Installation {
     dir: TempDir,
     url: String,
-    identity: age::x25519::Identity,
+    recipient: String,
 }
 
 impl Installation {
-    /// An installation with a global age identity and nothing else.
+    /// An installation with a global classic age identity and nothing else.
     fn new(harness: &Harness) -> Self {
-        let dir = tempfile::tempdir().unwrap();
         let identity = age::x25519::Identity::generate();
+        Self::with_identity(
+            harness,
+            identity.to_string().expose_secret(),
+            identity.to_public().to_string(),
+        )
+    }
+
+    /// An installation with a global post-quantum age identity and nothing
+    /// else.
+    fn post_quantum(harness: &Harness) -> Self {
+        let identity = age::pq::Identity::generate();
+        Self::with_identity(
+            harness,
+            identity.to_string().expose_secret(),
+            identity.to_public().to_string(),
+        )
+    }
+
+    fn with_identity(harness: &Harness, secret: &str, recipient: String) -> Self {
         let installation = Self {
-            dir,
+            dir: tempfile::tempdir().unwrap(),
             url: harness.url.clone(),
-            identity,
+            recipient,
         };
         let file = installation.identity_file();
-        std::fs::write(&file, installation.identity.to_string().expose_secret()).unwrap();
+        std::fs::write(&file, secret).unwrap();
         installation.ok(&[
             "identity",
             "add",
@@ -130,7 +148,7 @@ impl Installation {
     }
 
     fn recipient(&self) -> String {
-        self.identity.to_public().to_string()
+        self.recipient.clone()
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -264,9 +282,16 @@ impl Installation {
         assert!(status, "sign-in failed:\n{transcript}{}", rest.join("\n"));
     }
 
-    /// Creates an organization and returns its identifier and fingerprint.
+    /// Creates an organization admitting the classic devices most tests use
+    /// and returns its identifier and fingerprint.
     fn create_org(&self, name: &str) -> (String, String) {
-        let run = self.ok(&["org", "create", name]);
+        self.create_org_with(name, &["--pq-wrappings", "false"])
+    }
+
+    /// Creates an organization with the arguments `extra` and returns its
+    /// identifier and fingerprint.
+    fn create_org_with(&self, name: &str, extra: &[&str]) -> (String, String) {
+        let run = self.ok(&[&["org", "create", name], extra].concat());
         let text = run.all();
         let id = between(&text, "with identifier ", " and fingerprint").unwrap();
         let fingerprint = between(&text, "and fingerprint ", ".").unwrap();
@@ -390,7 +415,7 @@ async fn server_login_registers_the_device_and_status_shows_the_session() {
     alice.ok(&["server", "logout"]);
     let status = alice.ok(&["server", "status"]).all();
     assert!(status.contains("not signed in"), "{status}");
-    let refused = alice.fails(&["org", "create", "acme"]);
+    let refused = alice.fails(&["org", "create", "acme", "--pq-wrappings", "false"]);
     assert!(refused.contains("not signed in"), "{refused}");
 
     alice.ok(&["server", "logout", "--forget"]);
@@ -1172,6 +1197,62 @@ async fn a_device_moves_to_post_quantum_keys_and_the_purge_retires_classic_wrapp
         refused.contains("requires post-quantum wrappings"),
         "{refused}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_organization_takes_post_quantum_devices_unless_founded_without_pq_wrappings() {
+    let harness = Harness::start().await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, fingerprint) = alice.create_org_with("acme", &[]);
+
+    let bob = Installation::new(&harness);
+    bob.login(&harness, "bob").await;
+    let founding = bob.fails(&["org", "create", "solo"]);
+    assert!(
+        founding.contains("is classic") && founding.contains("--pq-wrappings false"),
+        "{founding}"
+    );
+    let refused = bob.fails(&["org", "join", &bob.url, &org, "--fingerprint", &fingerprint]);
+    assert!(
+        refused.contains("requires post-quantum recipients"),
+        "{refused}"
+    );
+
+    let carol = Installation::post_quantum(&harness);
+    carol.login(&harness, "carol").await;
+    let (device, device_fingerprint) = carol.join(&org, &fingerprint);
+    let role = alice
+        .ok(&["org", "role", "carol@example.com", "member"])
+        .all();
+    assert!(!role.contains("classic keys"), "{role}");
+    let approved = alice
+        .ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &device_fingerprint,
+        ])
+        .all();
+    assert!(approved.contains("Recorded device.add"), "{approved}");
+
+    let (legacy, legacy_fingerprint) =
+        alice.create_org_with("legacy", &["--pq-wrappings", "false"]);
+    let (device, device_fingerprint) = bob.join(&legacy, &legacy_fingerprint);
+    alice.ok(&["org", "role", "bob@example.com", "member", "--org", &legacy]);
+    let approved = alice
+        .ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &device_fingerprint,
+            "--org",
+            &legacy,
+        ])
+        .all();
+    assert!(approved.contains("Recorded device.add"), "{approved}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

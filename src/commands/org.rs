@@ -355,12 +355,26 @@ pub fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
 
 fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
     let server = connect::server(configuration, args.server.as_deref())?;
+    // The log refuses a genesis whose founding device is classic while
+    // `pq_wrappings` is on, so the refusal names the way out before connecting.
+    crate::recipients::protection::require_post_quantum(
+        &server.recipient,
+        !args.pq_wrappings,
+        i18n::error_founder_classic_recipient_needs_pq_wrappings_false,
+    )?;
     let mut remote = Remote::connect(server)?;
     remote.client.device.protection = Some(policy::device_protection(configuration));
     let id = Id::random();
     let log = remote
         .client
-        .create_org(id, &args.name, Settings::default())
+        .create_org(
+            id,
+            &args.name,
+            Settings {
+                pq_wrappings: args.pq_wrappings,
+                ..Settings::founding()
+            },
+        )
         .localized()?;
     remote.files.save_log(id, &log)?;
     let mut configuration = configuration.clone();

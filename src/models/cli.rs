@@ -517,6 +517,11 @@ pub struct OrgCreateArgs {
     /// The server's base URL. Defaults to the only registered server
     #[arg(long)]
     pub server: Option<String>,
+
+    /// Whether store keys reach only post-quantum recipients. Found with
+    /// `false` to admit devices or a recovery recipient with classic keys
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub pq_wrappings: bool,
 }
 
 #[derive(Args)]
