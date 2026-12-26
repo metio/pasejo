@@ -1789,6 +1789,11 @@ fn earlier_states_are_reconstructed() {
     assert!(org.log.state_at(0).unwrap().stores.is_empty());
     assert!(org.log.state_at(1).unwrap().stores.contains_key(&store));
     assert!(org.log.state_at(2).is_err());
+    for seq in 0..=1 {
+        let prefix = org.log.entries()[..=seq].iter().cloned();
+        let replayed = OrgLog::replay(prefix).unwrap();
+        assert_eq!(&org.log.state_at(seq as u64).unwrap(), replayed.state());
+    }
     assert_eq!(org.log.seq_of(&first_head), Some(0));
     assert_eq!(org.log.seq_of(&Hash::of(b"nope")), None);
 }
