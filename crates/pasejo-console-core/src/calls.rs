@@ -1,0 +1,438 @@
+// SPDX-FileCopyrightText: The pasejo Authors
+// SPDX-License-Identifier: 0BSD
+
+//! The calls script makes, dispatched from JSON.
+//!
+//! A request is `{"call": "<name>", ...arguments}`. Its answer is
+//! `{"ok": value}` or `{"error": {"kind": ..., ...}}` with the kinds
+//! `rejection` (the log's rules), `protocol` (any other verification),
+//! `refusal` (an operation's own checks) and `request` (a request the
+//! module does not understand, or a handle it does not hold).
+
+use std::collections::BTreeMap;
+
+use pasejo_admin::{Actor, Draft, Operation, Refusal, Route, Signed};
+use pasejo_protocol::api::{self, ClientKind};
+use pasejo_protocol::device::DeviceRecord;
+use pasejo_protocol::encoding::{Bytes, Hash, Id};
+use pasejo_protocol::envelope::{Context, Envelope};
+use pasejo_protocol::log::{Body, Entry, OrgLog, PolicySetting, Settings, open_entry};
+use pasejo_protocol::policy::{Action, CalVer, ClientFacts, Policy, Protection};
+use pasejo_protocol::{Error, Millis, Rejection};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::view::{self, DraftView, EpochView, LogView, PolicyChangeView, StateView};
+
+/// The server operator's policy layer, as `GET /v1/server` publishes it.
+type Operator = BTreeMap<String, PolicySetting>;
+
+#[derive(Deserialize)]
+#[serde(tag = "call")]
+enum Request {
+    #[serde(rename = "log.genesis")]
+    Genesis { envelope: Envelope },
+    #[serde(rename = "log.replay")]
+    Replay { entries: Vec<Envelope> },
+    #[serde(rename = "log.clone")]
+    Clone { log: u32 },
+    #[serde(rename = "log.append")]
+    Append { log: u32, envelope: Envelope },
+    #[serde(rename = "log.free")]
+    Free { log: u32 },
+    #[serde(rename = "log.view")]
+    View { log: u32 },
+    #[serde(rename = "log.check_index")]
+    CheckIndex { log: u32, envelope: Envelope },
+    #[serde(rename = "log.seq_of")]
+    SeqOf { log: u32, hash: Hash },
+    #[serde(rename = "log.epoch")]
+    Epoch { log: u32, store: Id, epoch: u64 },
+    #[serde(rename = "log.state_at")]
+    StateAt { log: u32, seq: u64 },
+    #[serde(rename = "log.offline_read_periods")]
+    OfflineReadPeriods { log: u32 },
+    #[serde(rename = "log.policy_history")]
+    PolicyHistory { log: u32 },
+    #[serde(rename = "entry.parse")]
+    ParseEntry { payload: Bytes },
+    #[serde(rename = "entry.genesis")]
+    GenesisEntry {
+        org: Id,
+        name: String,
+        device: Box<DeviceRecord>,
+        settings: Settings,
+        time: Millis,
+    },
+    #[serde(rename = "settings.default")]
+    DefaultSettings,
+    #[serde(rename = "policy.effective")]
+    EffectivePolicy {
+        log: u32,
+        #[serde(default)]
+        operator: Operator,
+    },
+    #[serde(rename = "policy.decide")]
+    Decide {
+        log: u32,
+        #[serde(default)]
+        operator: Operator,
+        action: PolicyAction,
+        client: Client,
+    },
+    #[serde(rename = "admin.draft")]
+    Draft {
+        log: u32,
+        #[serde(default)]
+        operator: Operator,
+        actor: Author,
+        operation: Box<Operation>,
+    },
+    #[serde(rename = "admin.finish")]
+    Finish {
+        log: u32,
+        draft: Drafted,
+        signature: Bytes,
+    },
+    #[serde(rename = "actions.plan")]
+    Plan { log: u32, action: Value },
+}
+
+/// What a policy decides about, in the form of the console's vectors.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum PolicyAction {
+    Reveal,
+    Copy,
+    Fill,
+    Export,
+    Print,
+    UseFileStore,
+    OfflineWrite,
+    OfflineRead,
+    Unlock { seconds: u32 },
+    Approve { compared: bool },
+    Administer,
+}
+
+impl From<PolicyAction> for Action {
+    fn from(action: PolicyAction) -> Self {
+        match action {
+            PolicyAction::Reveal => Self::Reveal,
+            PolicyAction::Copy => Self::Copy,
+            PolicyAction::Fill => Self::Fill,
+            PolicyAction::Export => Self::Export,
+            PolicyAction::Print => Self::Print,
+            PolicyAction::UseFileStore => Self::UseFileStore,
+            PolicyAction::OfflineWrite => Self::OfflineWrite,
+            PolicyAction::OfflineRead => Self::OfflineRead,
+            PolicyAction::Unlock { seconds } => Self::Unlock { seconds },
+            PolicyAction::Approve { compared } => Self::Approve { compared },
+            PolicyAction::Administer => Self::Administer,
+        }
+    }
+}
+
+/// What the console knows about itself.
+#[derive(Deserialize)]
+struct Client {
+    version: String,
+    protection: Protection,
+    machine: bool,
+}
+
+impl From<Client> for ClientFacts {
+    /// A version that is none counts as older than every release, so a
+    /// `min_client_version` refuses it.
+    fn from(client: Client) -> Self {
+        Self {
+            kind: ClientKind::Console,
+            version: CalVer::parse(&client.version).unwrap_or(CalVer(0, 0, 0)),
+            protection: client.protection,
+            machine: client.machine,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Author {
+    device: Id,
+    now: Millis,
+    client: Client,
+}
+
+/// The parts of a draft that script hands back. The entry and the message
+/// to sign follow from the payload.
+#[derive(Deserialize)]
+struct Drafted {
+    payload: Bytes,
+    route: DraftedRoute,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DraftedRoute {
+    Append,
+    Propose,
+}
+
+/// A pending action's plan, tagged by its type.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum PlanView {
+    Changes { operations: Vec<Operation> },
+    Approve { device: Box<DeviceRecord> },
+    Cosign { seq: u64 },
+    NeedsKeys,
+    Skip { reason: &'static str },
+}
+
+impl From<pasejo_admin::actions::Plan> for PlanView {
+    fn from(plan: pasejo_admin::actions::Plan) -> Self {
+        use pasejo_admin::actions::{Plan, SkipReason};
+        match plan {
+            Plan::Changes(operations) => Self::Changes { operations },
+            Plan::Approve(device) => Self::Approve { device },
+            Plan::Cosign { seq } => Self::Cosign { seq },
+            Plan::NeedsKeys => Self::NeedsKeys,
+            Plan::Skip(reason) => Self::Skip {
+                reason: match reason {
+                    SkipReason::NotMember => "not-member",
+                    SkipReason::Done => "done",
+                    SkipReason::ReplaceDevice { .. } => "replace-device",
+                },
+            },
+        }
+    }
+}
+
+/// Why a call failed, as its answer names it.
+struct Failure(Value);
+
+impl Failure {
+    fn request(message: impl std::fmt::Display) -> Self {
+        Self(json!({"kind": "request", "message": message.to_string()}))
+    }
+}
+
+impl From<Rejection> for Failure {
+    fn from(rejection: Rejection) -> Self {
+        Self(view::rejection(&rejection, None))
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self(view::protocol(&error))
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Self(view::refusal(&refusal))
+    }
+}
+
+fn json<T: Serialize>(value: T) -> Result<Value, Failure> {
+    serde_json::to_value(value).map_err(Failure::request)
+}
+
+/// The logs script holds handles to. A handle is never given out twice, so
+/// a freed one is refused instead of naming a later log.
+#[derive(Default)]
+pub struct Core {
+    logs: BTreeMap<u32, OrgLog>,
+    last: u32,
+}
+
+impl Core {
+    /// Runs one JSON request and returns its JSON answer.
+    pub fn run(&mut self, request: &[u8]) -> Vec<u8> {
+        let answer = serde_json::from_slice(request)
+            .map_err(Failure::request)
+            .and_then(|request| self.dispatch(request));
+        match answer {
+            Ok(value) => json!({"ok": value}),
+            Err(Failure(error)) => json!({"error": error}),
+        }
+        .to_string()
+        .into_bytes()
+    }
+
+    fn log(&self, handle: u32) -> Result<&OrgLog, Failure> {
+        self.logs
+            .get(&handle)
+            .ok_or_else(|| Failure::request("unknown log handle"))
+    }
+
+    fn keep(&mut self, log: OrgLog) -> Result<Value, Failure> {
+        self.last = self
+            .last
+            .checked_add(1)
+            .ok_or_else(|| Failure::request("no log handle is left"))?;
+        self.logs.insert(self.last, log);
+        Ok(json!(self.last))
+    }
+
+    fn policy(&self, log: u32, operator: &Operator) -> Result<Policy, Failure> {
+        Ok(Policy::merge(&[
+            Policy::from_log(self.log(log)?),
+            Policy::operator(operator),
+        ]))
+    }
+
+    fn dispatch(&mut self, request: Request) -> Result<Value, Failure> {
+        match request {
+            Request::Genesis { envelope } => self.keep(OrgLog::genesis(envelope)?),
+            Request::Replay { entries } => {
+                let log = OrgLog::replay(entries)
+                    .map_err(|(seq, refused)| Failure(view::rejection(&refused, Some(seq))))?;
+                self.keep(log)
+            }
+            Request::Clone { log } => self.keep(self.log(log)?.clone()),
+            Request::Append { log, envelope } => {
+                let log = self
+                    .logs
+                    .get_mut(&log)
+                    .ok_or_else(|| Failure::request("unknown log handle"))?;
+                json(log.append(envelope)?)
+            }
+            Request::Free { log } => {
+                self.log(log)?;
+                self.logs.remove(&log);
+                Ok(Value::Null)
+            }
+            Request::View { log } => json(LogView::from(self.log(log)?)),
+            Request::CheckIndex { log, envelope } => json(self.log(log)?.check_index(&envelope)?),
+            Request::SeqOf { log, hash } => Ok(json!(self.log(log)?.seq_of(&hash))),
+            Request::Epoch { log, store, epoch } => {
+                json(self.log(log)?.epoch(store, epoch).map(EpochView::from))
+            }
+            Request::StateAt { log, seq } => json(StateView::from(&self.log(log)?.state_at(seq)?)),
+            Request::OfflineReadPeriods { log } => Ok(self
+                .log(log)?
+                .offline_read_periods()
+                .into_iter()
+                .map(|(from, until)| json!({"from": from, "until": until}))
+                .collect()),
+            Request::PolicyHistory { log } => json(
+                self.log(log)?
+                    .policy_history()
+                    .into_iter()
+                    .map(PolicyChangeView::from)
+                    .collect::<Vec<_>>(),
+            ),
+            Request::ParseEntry { payload } => json(open_entry(&Envelope {
+                payload,
+                signatures: Vec::new(),
+            })?),
+            Request::GenesisEntry {
+                org,
+                name,
+                device,
+                settings,
+                time,
+            } => genesis_payload(org, name, *device, settings, time),
+            Request::DefaultSettings => json(Settings::founding()),
+            Request::EffectivePolicy { log, operator } => {
+                Ok(view::policy(&self.policy(log, &operator)?))
+            }
+            Request::Decide {
+                log,
+                operator,
+                action,
+                client,
+            } => Ok(self
+                .policy(log, &operator)?
+                .decide(action.into(), &client.into())
+                .err()
+                .as_ref()
+                .map_or(Value::Null, view::denial)),
+            Request::Draft {
+                log,
+                operator,
+                actor,
+                operation,
+            } => {
+                let policy = self.policy(log, &operator)?;
+                let actor = Actor {
+                    device: actor.device,
+                    client: actor.client.into(),
+                    now: actor.now,
+                };
+                let draft = pasejo_admin::draft(self.log(log)?, &policy, &actor, &operation)?;
+                json(DraftView::from(draft))
+            }
+            Request::Finish {
+                log,
+                draft,
+                signature,
+            } => self.finish(log, draft, signature),
+            Request::Plan { log, action } => self.plan(log, action),
+        }
+    }
+
+    /// The signed envelope of a draft, with a handle to the log it extends
+    /// when the server appends it on this signature alone.
+    fn finish(&mut self, log: u32, draft: Drafted, signature: Bytes) -> Result<Value, Failure> {
+        let payload = draft.payload.0;
+        let draft = Draft {
+            entry: serde_json::from_slice(&payload).map_err(Failure::request)?,
+            message: Context::LogEntry.message(&payload),
+            payload,
+            route: match draft.route {
+                DraftedRoute::Append => Route::Append,
+                DraftedRoute::Propose => Route::Propose,
+            },
+        };
+        match pasejo_admin::finish(self.log(log)?, &draft, signature.0)? {
+            Signed::Append { envelope, log } => {
+                let extended = self.keep(*log)?;
+                Ok(json!({"envelope": envelope, "log": extended}))
+            }
+            Signed::Propose { envelope } => Ok(json!({"envelope": envelope, "log": null})),
+        }
+    }
+
+    /// What `action` asks of this device. An action of a kind this release
+    /// does not know is skipped, since a newer server may list some.
+    fn plan(&self, log: u32, action: Value) -> Result<Value, Failure> {
+        let state = self.log(log)?.state();
+        let unknown = format!(
+            "unknown variant `{}`",
+            action["action"].as_str().unwrap_or_default()
+        );
+        match serde_json::from_value::<api::Action>(action) {
+            Ok(action) => json(PlanView::from(pasejo_admin::actions::plan(state, &action))),
+            Err(error) if error.to_string().starts_with(&unknown) => {
+                json(PlanView::Skip { reason: "unknown" })
+            }
+            Err(error) => Err(Failure::request(error)),
+        }
+    }
+}
+
+/// The payload of the genesis founding `org`, for its founder's first
+/// device to sign.
+fn genesis_payload(
+    org: Id,
+    name: String,
+    device: DeviceRecord,
+    settings: Settings,
+    time: Millis,
+) -> Result<Value, Failure> {
+    let entry = Entry {
+        org,
+        seq: 0,
+        prev: None,
+        time,
+        author: device.id,
+        body: Body::Genesis {
+            name,
+            founder: device.user,
+            device,
+            settings,
+        },
+    };
+    json(Bytes(serde_json::to_vec(&entry).map_err(Failure::request)?))
+}

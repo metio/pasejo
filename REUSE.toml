@@ -45,9 +45,10 @@ precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
 
-# Built by dev/build-console-wasm.sh from crates/pasejo-console-wasm.
+# Built by dev/build-console-wasm.sh from crates/pasejo-console-wasm and
+# crates/pasejo-console-core.
 [[annotations]]
-path = "crates/pasejo-server/web/js/xwing.wasm"
+path = ["crates/pasejo-server/web/js/xwing.wasm", "crates/pasejo-server/web/js/core.wasm"]
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
