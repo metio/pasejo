@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::{DeviceKind, DeviceRecord, post_quantum, recovery_id, validate_recipient};
 use crate::encoding::{Hash, Id};
-use crate::envelope::{Context, Envelope, verify_signature};
+use crate::envelope::{Context, Envelope, PublicKey, Signature, verify_signature};
 use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
 use crate::store::IndexPayload;
 use crate::{Error, Millis};
@@ -308,10 +308,16 @@ pub struct Entry {
     pub body: Body,
 }
 
-/// Opens the entry an envelope signs. An entry whose kind is a string no
-/// variant of [`Body`] names is [`Rejection::UnknownKind`], so a release
-/// can tell an organization that uses a newer pasejo from a broken entry.
-fn open_entry(envelope: &Envelope) -> Result<Entry, Rejection> {
+/// Opens the entry an envelope signs.
+///
+/// An entry whose kind is a string no variant of [`Body`] names is
+/// [`Rejection::UnknownKind`], so a release can tell an organization that
+/// uses a newer pasejo from a broken entry.
+///
+/// # Errors
+///
+/// Fails for a payload that is no entry of a known kind.
+pub fn open_entry(envelope: &Envelope) -> Result<Entry, Rejection> {
     envelope.open().map_err(|_| {
         #[derive(Deserialize)]
         struct Tagged {
@@ -635,6 +641,10 @@ impl OrgLog {
     ///
     /// Fails when the genesis entry is malformed or badly signed.
     pub fn genesis(envelope: Envelope) -> Result<Self, Rejection> {
+        Self::found(envelope, Signatures::Verify)
+    }
+
+    fn found(envelope: Envelope, signatures: Signatures) -> Result<Self, Rejection> {
         let entry = open_entry(&envelope)?;
         let Body::Genesis {
             name,
@@ -664,13 +674,7 @@ impl OrgLog {
         if envelope.signatures.len() != 1 || envelope.signatures[0].device != device.id {
             return Err(Rejection::AuthorNotFirstSigner);
         }
-        verify_signature(
-            Context::LogEntry,
-            &envelope.payload.0,
-            &device.signing_key,
-            &envelope.signatures[0],
-        )
-        .map_err(|_| Rejection::BadSignature)?;
+        signatures.check(&envelope, &device.signing_key, &envelope.signatures[0])?;
         let hash = envelope.hash();
         let mut members = BTreeMap::new();
         members.insert(*founder, Role::Admin);
@@ -858,8 +862,14 @@ impl OrgLog {
         if end == self.entries.len() {
             return Ok(self.state.clone());
         }
-        let log = Self::replay(self.entries[..end].iter().cloned())
-            .map_err(|(_, rejection)| rejection)?;
+        // The rules run again over entries whose signatures this log checked
+        // when it took them in.
+        let mut entries = self.entries[..end].iter().cloned();
+        let first = entries.next().ok_or(Rejection::WrongSequence)?;
+        let mut log = Self::found(first, Signatures::Verified)?;
+        for envelope in entries {
+            log.extend(envelope, Signatures::Verified)?;
+        }
         Ok(log.state)
     }
 
@@ -870,9 +880,13 @@ impl OrgLog {
     ///
     /// Returns the reason the entry was refused.
     pub fn append(&mut self, envelope: Envelope) -> Result<Entry, Rejection> {
+        self.extend(envelope, Signatures::Verify)
+    }
+
+    fn extend(&mut self, envelope: Envelope, signatures: Signatures) -> Result<Entry, Rejection> {
         let entry = open_entry(&envelope)?;
         self.check_position(&entry)?;
-        let signers = check_signatures(&self.state, &envelope, &entry)?;
+        let signers = signers_of(&self.state, &envelope, &entry, signatures)?;
         let mut next = self.admit(&entry, &signers, envelope.payload.0.len())?;
         let hash = envelope.hash();
         next.next_seq += 1;
@@ -1002,11 +1016,38 @@ impl OrgLog {
     }
 }
 
-/// Verifies every signature and returns the signers' users, author first.
-fn check_signatures(
+/// What replaying an entry does about its signatures.
+#[derive(Debug, Clone, Copy)]
+enum Signatures {
+    Verify,
+    /// An [`OrgLog`] holds the entry, so it verified them already.
+    Verified,
+}
+
+impl Signatures {
+    fn check(
+        self,
+        envelope: &Envelope,
+        key: &PublicKey,
+        signature: &Signature,
+    ) -> Result<(), Rejection> {
+        match self {
+            Self::Verify => {
+                verify_signature(Context::LogEntry, &envelope.payload.0, key, signature)
+                    .map_err(|_| Rejection::BadSignature)
+            }
+            Self::Verified => Ok(()),
+        }
+    }
+}
+
+/// Checks who signed `envelope` and returns the signers' users, author
+/// first.
+fn signers_of(
     state: &OrgState,
     envelope: &Envelope,
     entry: &Entry,
+    signatures: Signatures,
 ) -> Result<Vec<(Id, Id)>, Rejection> {
     if envelope
         .signatures
@@ -1025,13 +1066,7 @@ fn check_signatures(
         let device = state
             .active_device(signature.device)
             .ok_or(Rejection::InactiveSigner)?;
-        verify_signature(
-            Context::LogEntry,
-            &envelope.payload.0,
-            &device.signing_key,
-            signature,
-        )
-        .map_err(|_| Rejection::BadSignature)?;
+        signatures.check(envelope, &device.signing_key, signature)?;
         signers.push((signature.device, device.user));
     }
     Ok(signers)
