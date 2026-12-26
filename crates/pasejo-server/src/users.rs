@@ -136,24 +136,6 @@ pub async fn summary(state: &AppState, user: Id) -> ApiResult<Option<UserSummary
     Ok(state.db.user_summary(user).await?)
 }
 
-/// Summaries of `users`, skipping unknown ones.
-///
-/// # Errors
-///
-/// Fails when the database does.
-pub async fn summaries(
-    state: &AppState,
-    users: impl IntoIterator<Item = Id>,
-) -> ApiResult<Vec<UserSummary>> {
-    let mut summaries = Vec::new();
-    for user in users {
-        if let Some(summary) = summary(state, user).await? {
-            summaries.push(summary);
-        }
-    }
-    Ok(summaries)
-}
-
 /// Every user.
 ///
 /// # Errors

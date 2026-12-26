@@ -93,12 +93,7 @@ async fn machines(
     state: &AppState,
     users: impl IntoIterator<Item = Id>,
 ) -> ApiResult<BTreeSet<Id>> {
-    Ok(crate::users::summaries(state, users)
-        .await?
-        .into_iter()
-        .filter(|summary| summary.machine)
-        .map(|summary| summary.id)
-        .collect())
+    Ok(plans::machines(&state.db, users).await?)
 }
 
 /// The seats `log`'s organization uses.

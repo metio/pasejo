@@ -39,10 +39,11 @@ use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::founding::{Admission, Founder, Grant, may_create_org};
 use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log::{catch_up, is_current, last_seq};
+use pasejo_server_core::plans::{Limits, PlanRecord};
 use pasejo_server_core::policy::OperatorTable;
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::{
-    AuditStorage, Directory, LogStorage, MemberStorage, NewOrg, NewUser, StorageError,
+    AuditStorage, Directory, LogStorage, NewOrg, NewUser, StorageError,
 };
 use serde::{Deserialize, Serialize};
 
@@ -379,16 +380,13 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
     async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()> {
         let state = log.state();
         let standing = self.standing(state.org)?;
-        let mut machines = BTreeSet::new();
-        if let Body::MemberRole { user, .. } = body
-            && standing.limits.seats.is_some()
-        {
-            for candidate in state.members.keys().chain([user]) {
-                if self.db.machine_user(*candidate).await? {
-                    machines.insert(*candidate);
-                }
+        let machines = match body {
+            Body::MemberRole { user, .. } if standing.limits.seats.is_some() => {
+                let users = state.members.keys().copied().chain([*user]);
+                pasejo_server_core::plans::machines(self.db, users).await?
             }
-        }
+            _ => BTreeSet::new(),
+        };
         pasejo_server_core::plans::admit_entry(
             standing.phase,
             &standing.limits,
@@ -396,6 +394,17 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
             state,
             &machines,
         )
+    }
+
+    async fn plan(&self, org: Id) -> ApiResult<Option<(PlanRecord, Option<Limits>)>> {
+        Ok(self.db.plan_record(org)?.map(|record| {
+            let limits = self.catalog.limits(&record.plan);
+            (record, limits)
+        }))
+    }
+
+    async fn storage_bytes(&self, org: Id) -> ApiResult<u64> {
+        Ok(self.db.storage_bytes(org)?)
     }
 
     fn now(&self) -> Millis {

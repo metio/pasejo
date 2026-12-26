@@ -13,7 +13,11 @@ mod common;
 use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Committed, CreateOrg, InvitationCreated, Stores};
+use pasejo_protocol::api::{
+    Committed, CreateOrg, DeviceUsage, InvitationCreated, PlanLimits, PlanPhase, PlanStatus,
+    PlanView, Stores, TokenResponse,
+};
+use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRoleChange, genesis};
@@ -79,6 +83,10 @@ async fn refresh(harness: &Harness, member: &mut Member) {
 
 fn stores_path(org: Id) -> String {
     format!("/v1/orgs/{org}/stores")
+}
+
+fn plan_path(org: Id) -> String {
+    format!("/v1/orgs/{org}/plan")
 }
 
 /// A store in epoch 0 holding one secret, and the commit that wrote it.
@@ -990,4 +998,141 @@ async fn organizations_without_a_plan_are_unlimited() {
     }
     let stores: Stores = alice.client.get(&stores_path(org)).await.ok();
     assert_eq!(stores.stores.len(), 3);
+}
+
+#[tokio::test]
+async fn admins_read_the_plan_with_its_limits_and_what_is_used_of_them() {
+    let harness = start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let read = || async { alice.client.get(&plan_path(org)).await.ok::<PlanView>() };
+
+    let fresh = read().await;
+    assert_eq!(fresh.plan.as_deref(), Some("team"));
+    assert_eq!(fresh.status, Some(PlanStatus::Active));
+    assert_eq!(fresh.phase, PlanPhase::Active);
+    assert!(!fresh.unknown_plan);
+    assert_eq!(
+        fresh.limits,
+        PlanLimits {
+            seats: Some(2),
+            devices_per_person: Some(2),
+            stores: Some(1),
+            storage_bytes: None,
+        }
+    );
+    assert_eq!(
+        (
+            fresh.usage.seats,
+            fresh.usage.stores,
+            fresh.usage.storage_bytes
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(fresh.usage.devices_per_person.most, 1);
+
+    let bob = harness.member("bob").await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+    let key = CompositeKey::generate();
+    let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
+    let session: TokenResponse = harness.workload(&key, &jwt).await.ok();
+    let machine = Member::new(harness.client(key, session));
+    harness
+        .join(&alice, &machine, org, RoleChange::Member)
+        .await;
+    let second = harness.member("alice").await;
+    second.enroll(org).await.ok::<Value>();
+    alice
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: second.record.clone(),
+            },
+        )
+        .await
+        .ok::<Value>();
+    let (_, _, committed, _) = store_with_secret(&alice, org).await;
+
+    let used = read().await.usage;
+    assert_eq!((used.seats, used.stores), (2, 1));
+    assert_eq!(
+        used.devices_per_person,
+        DeviceUsage {
+            most: 2,
+            at_limit: vec![alice.user()],
+        }
+    );
+    let stored: usize = committed
+        .objects
+        .iter()
+        .map(|object| object.ciphertext.0.len())
+        .sum();
+    assert!(stored > 0);
+    assert_eq!(used.storage_bytes, u64::try_from(stored).unwrap());
+
+    alice
+        .append(
+            org,
+            Body::DeviceRevoke {
+                device: second.record.id,
+            },
+        )
+        .await
+        .ok::<Value>();
+    let after = read().await.usage.devices_per_person;
+    assert_eq!((after.most, after.at_limit), (1, Vec::new()));
+}
+
+#[tokio::test]
+async fn only_admins_read_the_plan() {
+    let harness = start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let bob = harness.member("bob").await;
+    bob.client
+        .get(&plan_path(org))
+        .await
+        .expect(StatusCode::FORBIDDEN, "pending_device");
+    harness.join(&alice, &bob, org, RoleChange::Approver).await;
+    bob.client
+        .get(&plan_path(org))
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn an_organization_without_a_plan_reads_as_active_and_unlimited() {
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let view: PlanView = alice.client.get(&plan_path(org)).await.ok();
+    assert_eq!((view.plan, view.status, view.updated), (None, None, None));
+    assert_eq!(view.phase, PlanPhase::Active);
+    assert_eq!(view.limits, PlanLimits::default());
+    assert_eq!(view.usage.seats, 1);
+}
+
+#[tokio::test]
+async fn admins_of_a_lapsed_or_disabled_organization_still_read_its_plan() {
+    let harness = start().await;
+    let mut alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    lapse(&harness, org).await;
+    let lapsed: PlanView = alice.client.get(&plan_path(org)).await.ok();
+    assert_eq!(lapsed.status, Some(PlanStatus::Lapsed));
+    assert_eq!(lapsed.phase, PlanPhase::Lapsed);
+    let at = lapsed.lapsed_at.unwrap();
+    assert_eq!(lapsed.disabled_from, Some(at + 7 * DAY));
+    assert_eq!(lapsed.deletable_from, Some(at + 30 * DAY));
+
+    harness.advance(i64::try_from(7 * DAY).unwrap());
+    refresh(&harness, &mut alice).await;
+    alice
+        .client
+        .get(&format!("/v1/orgs/{org}/users"))
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_disabled");
+    let disabled: PlanView = alice.client.get(&plan_path(org)).await.ok();
+    assert_eq!(disabled.phase, PlanPhase::Disabled);
+    assert_eq!(disabled.lapsed_at, Some(at));
 }
