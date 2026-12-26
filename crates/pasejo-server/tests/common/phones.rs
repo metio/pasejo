@@ -21,6 +21,7 @@ use pasejo_protocol::Id;
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::log::{Body, OrgLog};
+use pasejo_protocol::policy::Policy;
 use reqwest::StatusCode;
 
 use super::Harness;
@@ -198,7 +199,13 @@ pub fn approve(alice: &Laptop, log: &mut OrgLog, phone: &Phone) {
             .unwrap();
         alice
             .client
-            .run_actions(log, &alice.identities(), &super::unpinned_server_key())
+            .run_actions(
+                log,
+                &alice.identities(),
+                &super::unpinned_server_key(),
+                &Policy::default(),
+                &super::FACTS,
+            )
             .unwrap();
     });
 }

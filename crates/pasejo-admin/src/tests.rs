@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::api::{Action, ClientKind, Enrollment, ReplaceReason};
 use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
@@ -16,6 +16,7 @@ use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope};
 use pasejo_protocol::{Id, Millis, Rejection};
 use serde_json::json;
 
+use crate::actions::{Plan, SkipReason, plan};
 use crate::{
     Actor, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning,
     Signed, classic_exposure, draft, finish, settings_warnings, sign, signature,
@@ -1403,5 +1404,153 @@ mod stores {
         let fixture = fixture();
         assert!(exposed(&rotation(&fixture, None), &fixture.index, None).is_empty());
         assert!(!needs_lookup(&IndexPlain::default()));
+    }
+}
+
+fn enrollment(device: &Device) -> Action {
+    Action::ApproveDevice {
+        enrollment: Box::new(Enrollment {
+            device: device.record.clone(),
+            fingerprint: "what the server claims".into(),
+            requested: TIME,
+            user_name: String::new(),
+            user_email: String::new(),
+        }),
+    }
+}
+
+#[test]
+fn an_enrollment_waits_for_a_person_unless_approval_is_automatic() {
+    let mut org = Org::new();
+    let phone = Device::new(Org::user(&org.c));
+    let action = enrollment(&phone);
+    assert_eq!(
+        plan(org.log.state(), &action),
+        Plan::Approve(Box::new(phone.record.clone()))
+    );
+    org.append_by_a(Body::OrgSettings {
+        settings: Settings {
+            device_approval: Approval::Automatic,
+            ..org.log.state().settings
+        },
+    });
+    assert_eq!(
+        plan(org.log.state(), &action),
+        Plan::Changes(vec![Operation::ApproveDevice {
+            device: phone.record,
+        }])
+    );
+}
+
+#[test]
+fn an_enrollment_of_a_stranger_or_a_known_device_is_skipped() {
+    let org = Org::new();
+    let stranger = Device::new(Id::random());
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&stranger)),
+        Plan::Skip(SkipReason::NotMember)
+    );
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&org.c)),
+        Plan::Skip(SkipReason::Done)
+    );
+}
+
+#[test]
+fn membership_actions_become_roles() {
+    let org = Org::new();
+    let user = Id::random();
+    let join = Action::JoinMember {
+        user,
+        name: "Ada".into(),
+        email: String::new(),
+    };
+    for (action, role) in [
+        (join, RoleChange::Member),
+        (Action::RemoveMember { user }, RoleChange::None),
+    ] {
+        assert_eq!(
+            plan(org.log.state(), &action),
+            Plan::Changes(vec![Operation::SetRole { user, role }])
+        );
+    }
+}
+
+#[test]
+fn a_team_sync_creates_a_missing_team_before_its_members() {
+    let org = Org::new();
+    let (team, added, removed) = (Id::random(), Id::random(), Id::random());
+    let sync = |exists| Action::SyncTeam {
+        team,
+        name: "Dev".into(),
+        exists,
+        add: vec![added],
+        remove: vec![removed],
+    };
+    let members = [(added, true), (removed, false)]
+        .map(|(user, member)| Operation::SetTeamMember { team, user, member });
+    assert_eq!(
+        plan(org.log.state(), &sync(true)),
+        Plan::Changes(members.to_vec())
+    );
+    let create = Operation::CreateTeam {
+        team,
+        name: "Dev".into(),
+    };
+    assert_eq!(
+        plan(org.log.state(), &sync(false)),
+        Plan::Changes(std::iter::once(create).chain(members).collect())
+    );
+}
+
+#[test]
+fn expired_and_reviewed_grants_are_removed() {
+    let org = Org::new();
+    let principal = Principal::Team(org.team);
+    let removal = Plan::Changes(vec![Operation::GrantStore {
+        store: org.store,
+        principal,
+        role: StoreRoleChange::None,
+        expires: None,
+    }]);
+    let expired = Action::RevokeExpired {
+        store: org.store,
+        principal,
+    };
+    let reviewed = Action::RevokeGrant {
+        store: org.store,
+        principal,
+        review: Id::random(),
+    };
+    assert_eq!(plan(org.log.state(), &expired), removal);
+    assert_eq!(plan(org.log.state(), &reviewed), removal);
+}
+
+#[test]
+fn key_checkpoint_and_replacement_actions_are_no_changes_of_the_log() {
+    let org = Org::new();
+    let store = org.store;
+    let device = org.c.id();
+    for (action, planned) in [
+        (Action::RotateEpoch { store, epoch: 1 }, Plan::NeedsKeys),
+        (
+            Action::WrapKeys {
+                store,
+                epoch: 0,
+                devices: vec![device],
+            },
+            Plan::NeedsKeys,
+        ),
+        (Action::CosignCheckpoint { seq: 7 }, Plan::Cosign { seq: 7 }),
+        (
+            Action::ReplaceDevice {
+                device,
+                user: Org::user(&org.c),
+                reason: ReplaceReason::KeyProtection,
+            },
+            Plan::Skip(SkipReason::ReplaceDevice { device }),
+        ),
+    ] {
+        assert_eq!(plan(org.log.state(), &action), planned);
     }
 }

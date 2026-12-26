@@ -23,6 +23,7 @@ use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::envelope::{PublicKey, Signer as _};
 use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
+use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::ObjectPlain;
 use pasejo_protocol::{Hash, Id};
 use pasejo_server_core::export::{self, OrgArchive};
@@ -165,7 +166,13 @@ fn grant(admin: &Device, log: &mut OrgLog, store: Id, user: Id, role: StoreRoleC
         .unwrap();
     admin
         .client
-        .run_actions(log, &admin.identities(), &common::unpinned_server_key())
+        .run_actions(
+            log,
+            &admin.identities(),
+            &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
+        )
         .unwrap();
 }
 
@@ -252,6 +259,8 @@ async fn source() -> Source {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();

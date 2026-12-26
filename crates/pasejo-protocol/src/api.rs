@@ -27,6 +27,7 @@ pub enum ClientKind {
     BrowserHost,
     Mobile,
     Bridge,
+    Console,
 }
 
 impl ClientKind {
@@ -38,6 +39,7 @@ impl ClientKind {
             Self::BrowserHost => "browser-host",
             Self::Mobile => "mobile",
             Self::Bridge => "bridge",
+            Self::Console => "console",
         }
     }
 }

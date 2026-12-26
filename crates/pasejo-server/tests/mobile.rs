@@ -33,6 +33,7 @@ use pasejo_mobile::{
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
+use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::{ObjectPlain, OtpParams};
 use pasejo_server_core::plans::{PlanRecord, READ_ONLY_FOR, Status};
 use pasejo_server_core::storage::plans::PlanStorage;
@@ -1577,6 +1578,8 @@ async fn bobs_phone(w: &mut World, role: StoreRoleChange) -> Phone {
                 &mut w.log,
                 &w.alice.identities(),
                 &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
             )
             .unwrap();
     });
@@ -2763,6 +2766,8 @@ async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();

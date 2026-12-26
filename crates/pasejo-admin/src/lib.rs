@@ -19,6 +19,9 @@
 //! checks. After the server answers `conflict`, draft the same operation
 //! again against the refetched log, which re-runs every check.
 //!
+//! [`actions::plan`] turns each pending action the server computes into the
+//! operations it asks for, or into what else a client does about it.
+//!
 //! [`view`] derives what an admin reads first, members and teams, from the
 //! same verified log.
 //!
@@ -26,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 mod change;
 mod operation;
 mod rules;
