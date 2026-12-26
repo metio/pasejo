@@ -3,15 +3,16 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
-import { plan } from "../js/actions.js";
-import { parseEnvelope, publicKeyJson } from "../js/envelope.js";
+import { parseEnvelope } from "../js/envelope.js";
+import { recordJson } from "../js/device.js";
 import { OrgLog } from "../js/log.js";
-import { READER, STORE, WRITER, logEnvelopes, strangerDevice } from "./server.js";
+import { change, consoleFacts } from "../js/session.js";
+import { NOW, READER, STORE, WRITER, browserDevice, logEnvelopes, strangerDevice } from "./server.js";
 
-let state;
+let log;
 
 before(async () => {
-  state = (await OrgLog.replay(logEnvelopes().map(parseEnvelope))).state;
+  log = await OrgLog.replay(logEnvelopes().map(parseEnvelope));
 });
 
 const enrollmentOf = (record) => ({ device: record, fingerprint: "", requested: 0, user_name: "", user_email: "" });
@@ -19,7 +20,7 @@ const enrollmentOf = (record) => ({ device: record, fingerprint: "", requested: 
 describe("planning actions", () => {
   test("a device approval needs a person in manual mode", async () => {
     const { record } = await strangerDevice(50, WRITER);
-    const planned = plan({ action: "approve-device", enrollment: enrollmentOf(record) }, state);
+    const planned = log.plan({ action: "approve-device", enrollment: enrollmentOf(record) });
     assert.equal(planned.type, "approve");
     assert.equal(planned.device.id, record.id);
     assert.equal(planned.fingerprint, undefined);
@@ -27,60 +28,64 @@ describe("planning actions", () => {
 
   test("a device approval is appended directly in automatic mode", async () => {
     const { record } = await strangerDevice(51, WRITER);
-    const automatic = { ...state, settings: { ...state.settings, device_approval: "automatic" } };
-    const planned = plan({ action: "approve-device", enrollment: enrollmentOf(record) }, automatic);
-    assert.equal(planned.type, "append");
-    assert.equal(planned.entries[0].kind, "device.add");
+    const api = { now: () => NOW, post: async () => {} };
+    const { log: automatic } = await change(api, log, await browserDevice(), consoleFacts("2026.12.20"), {
+      operation: "change_settings",
+      settings: { device_approval: "automatic" },
+    });
+    const planned = automatic.plan({ action: "approve-device", enrollment: enrollmentOf(record) });
+    assert.equal(planned.type, "changes");
+    assert.equal(planned.operations[0].operation, "approve_device");
+    assert.equal(planned.operations[0].device.id, record.id);
   });
 
   test("a device approval is skipped for non-members and known devices", async () => {
     const { record } = await strangerDevice(52, "a9".repeat(16));
-    assert.deepEqual(plan({ action: "approve-device", enrollment: enrollmentOf(record) }, state), {
+    assert.deepEqual(log.plan({ action: "approve-device", enrollment: enrollmentOf(record) }), {
       type: "skip",
-      reason: "action-skip-not-member",
+      reason: "not-member",
     });
-    const known = state.devices.values().next().value.record;
-    const json = { ...known, signing_key: publicKeyJson(known.signingKey) };
-    assert.deepEqual(plan({ action: "approve-device", enrollment: enrollmentOf(json) }, state), { type: "skip", reason: "action-skip-done" });
+    const known = log.state.devices.values().next().value.record;
+    assert.deepEqual(log.plan({ action: "approve-device", enrollment: enrollmentOf(recordJson(known)) }), { type: "skip", reason: "done" });
   });
 
   test("a malformed enrollment record is refused", () => {
-    assert.throws(() => plan({ action: "approve-device", enrollment: enrollmentOf({ id: "x" }) }, state));
+    assert.throws(() => log.plan({ action: "approve-device", enrollment: enrollmentOf({ id: "x" }) }));
   });
 
-  test("membership changes become role entries", () => {
-    assert.deepEqual(plan({ action: "join-member", user: READER, name: "", email: "" }, state).entries, [
-      { kind: "member.role", body: { user: READER, role: "member" } },
+  test("joins and removals become role changes", () => {
+    assert.deepEqual(log.plan({ action: "join-member", user: READER, name: "", email: "" }).operations, [
+      { operation: "set_role", user: READER, role: "member" },
     ]);
-    assert.deepEqual(plan({ action: "remove-member", user: READER }, state).entries, [
-      { kind: "member.role", body: { user: READER, role: "none" } },
+    assert.deepEqual(log.plan({ action: "remove-member", user: READER }).operations, [
+      { operation: "set_role", user: READER, role: "none" },
     ]);
   });
 
   test("a team sync creates a missing team before changing members", () => {
     const team = "7".repeat(32);
-    const planned = plan({ action: "sync-team", team, name: "ops", exists: false, add: [WRITER], remove: [READER] }, state);
+    const planned = log.plan({ action: "sync-team", team, name: "ops", exists: false, add: [WRITER], remove: [READER] });
     assert.deepEqual(
-      planned.entries.map((entry) => [entry.kind, entry.body.member]),
-      [["team.create", undefined], ["team.member", true], ["team.member", false]],
+      planned.operations.map((operation) => [operation.operation, operation.member]),
+      [["create_team", undefined], ["set_team_member", true], ["set_team_member", false]],
     );
-    const existing = plan({ action: "sync-team", team, name: "ops", exists: true, add: [], remove: [] }, state);
-    assert.deepEqual(existing.entries, []);
+    const existing = log.plan({ action: "sync-team", team, name: "ops", exists: true, add: [], remove: [] });
+    assert.deepEqual(existing.operations, []);
   });
 
   test("grant revocations set the role to none without expiry", () => {
     for (const action of ["revoke-expired", "revoke-grant"]) {
-      const planned = plan({ action, store: STORE, principal: { team: "7".repeat(32) }, review: "1".repeat(32) }, state);
-      assert.deepEqual(planned.entries, [
-        { kind: "store.grant", body: { store: STORE, principal: { team: "7".repeat(32) }, role: "none", expires: null } },
+      const planned = log.plan({ action, store: STORE, principal: { team: "7".repeat(32) }, review: "1".repeat(32) });
+      assert.deepEqual(planned.operations, [
+        { operation: "grant_store", store: STORE, principal: { team: "7".repeat(32) }, role: "none", expires: null },
       ]);
     }
   });
 
   test("checkpoints are co-signed, key actions need full keys, unknown ones are skipped", () => {
-    assert.deepEqual(plan({ action: "cosign-checkpoint", seq: 4 }, state), { type: "cosign", seq: 4 });
-    assert.deepEqual(plan({ action: "rotate-epoch", store: STORE, epoch: 2 }, state), { type: "needs-keys" });
-    assert.deepEqual(plan({ action: "wrap-keys", store: STORE, epoch: 1, devices: [] }, state), { type: "needs-keys" });
-    assert.deepEqual(plan({ action: "future" }, state), { type: "skip", reason: "action-skip-unknown" });
+    assert.deepEqual(log.plan({ action: "cosign-checkpoint", seq: 4 }), { type: "cosign", seq: 4 });
+    assert.deepEqual(log.plan({ action: "rotate-epoch", store: STORE, epoch: 2 }), { type: "needs-keys" });
+    assert.deepEqual(log.plan({ action: "wrap-keys", store: STORE, epoch: 1, devices: [] }), { type: "needs-keys" });
+    assert.deepEqual(log.plan({ action: "future" }), { type: "skip", reason: "unknown" });
   });
 });

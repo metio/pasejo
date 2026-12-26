@@ -7,17 +7,15 @@
 // without a browser.
 
 import { ApiError } from "./api.js";
-import { plan } from "./actions.js";
-import { bundled as bundledAnchors, requirementOf, shortfall } from "./attestation.js";
-import { fingerprintMatches, orgFingerprint, parseRecord, recordFingerprint } from "./device.js";
+import { fingerprintMatches, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
-import { activeDevice } from "./log.js";
+import { activeDevice, effective } from "./log.js";
 import { readableStores, userDisplay } from "./orgview.js";
-import { effective } from "./policy.js";
 import { objectNames } from "./store.js";
 import {
-  appendFresh,
+  change,
+  consoleFacts,
   cosignCheckpoint,
   cosignProposal,
   createOrg,
@@ -67,6 +65,7 @@ export class Console {
     this.billingPortal = false;
     this.lockTimer = null;
     this.operator = {};
+    this.facts = consoleFacts("");
     this.model = { screen: "loading" };
     this.handlers = {
       signOut: () => this.signOut(),
@@ -169,6 +168,7 @@ export class Console {
       const pinned = await serverKey(this.api, this.kv);
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
+      this.facts = consoleFacts(pinned.info.version ?? "");
       this.checkout = pinned.info.checkout === true;
       this.billingPortal = pinned.info.billing_portal === true;
       await this.session();
@@ -474,7 +474,7 @@ export class Console {
       this.set({
         actions:
           listed.status === "fulfilled"
-            ? listed.value.actions.map((action) => ({ action, plan: plan(action, this.model.log.state) }))
+            ? listed.value.actions.map((action) => ({ action, plan: this.model.log.plan(action) }))
             : [],
         actionsError: listed.status === "rejected" ? listed.reason : null,
         proposals: pendingProposals.status === "fulfilled" ? pendingProposals.value : [],
@@ -512,21 +512,20 @@ export class Console {
     }
     return this.attempt(async () => {
       let log = await this.refreshLog();
-      const planned = plan(item.action, log.state);
-      if (item.action.action === "approve-device" && planned.type !== "skip") {
-        await this.requireAttestation(log.state, parseRecord(item.action.enrollment.device));
-      }
+      const planned = log.plan(item.action);
       let proposed = false;
+      const operations = planned.type === "approve" ? [{ operation: "approve_device", device: recordJson(planned.device) }] : planned.operations;
       if (planned.type === "approve") {
+        // Every check runs before the fingerprint counts, so a device that
+        // may not be approved is refused for that reason.
+        log.draft({ device: this.device.id, now: this.api.now(), client: this.facts }, operations[0], this.operator);
         if (!fingerprintMatches(typed ?? "", await recordFingerprint(planned.device))) {
           throw Object.assign(new Error(this.t("approve-mismatch")), { localized: true });
         }
-        const result = await appendFresh(this.api, log, this.device, "device.add", { device: planned.device });
-        log = result.log;
-        proposed = result.proposal !== null;
-      } else if (planned.type === "append") {
-        for (const entry of planned.entries) {
-          const result = await appendFresh(this.api, log, this.device, entry.kind, entry.body);
+      }
+      if (operations) {
+        for (const operation of operations) {
+          const result = await change(this.api, log, this.device, this.facts, operation, this.operator);
           log = result.log;
           proposed ||= result.proposal !== null;
         }
@@ -545,18 +544,6 @@ export class Console {
       const waiting = planned.type === "approve" && this.model.actions.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
       return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
     });
-  }
-
-  /**
-   * Refuses to sign a `device.add` for a device short of the attestation
-   * the organization requires, as the server and the CLI refuse it.
-   */
-  async requireAttestation(state, record) {
-    this.attestationAnchors ??= bundledAnchors();
-    const reason = await shortfall(requirementOf(state), this.attestationAnchors, record, Math.floor(this.now() / 1000));
-    if (reason !== null) {
-      throw Object.assign(new Error(this.t(`approve-attestation-${reason}`)), { localized: true });
-    }
   }
 
   cosign(id) {

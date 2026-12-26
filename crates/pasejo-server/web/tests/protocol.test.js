@@ -7,9 +7,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { cosign, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPadded, unpad } from "../js/crypto.js";
-import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, validName, validRecipient } from "../js/device.js";
+import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, recordJson, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
-import { entryJson } from "../js/log.js";
 import {
   Context,
   addSignature,
@@ -151,8 +150,7 @@ describe("device records", () => {
     assert.equal(parseRecord(record).protection, undefined);
     assert.equal(parseRecord({ ...record, protection: "hardware" }).protection, "hardware");
     assert.equal(parseRecord({ ...record, protection: "quantum" }).protection, undefined);
-    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
-    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    const signed = (device) => recordJson(parseRecord(device));
     assert.equal(signed({ ...record, protection: "sealed" }).protection, "sealed");
     assert.equal("protection" in signed(record), false);
   });
@@ -160,8 +158,7 @@ describe("device records", () => {
   test("records keep their attestation when signed again and refuse a malformed one", () => {
     const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: publicKeyJson(new Uint8Array(32)), label: "l" };
     const attestation = { platform: "android", signing: ["AA==", "AQ=="], agreement: ["Ag=="] };
-    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
-    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    const signed = (device) => recordJson(parseRecord(device));
     assert.deepEqual(signed({ ...record, attestation }).attestation, attestation);
     assert.equal("attestation" in signed(record), false);
     for (const malformed of [{ platform: 1, signing: [], agreement: [] }, { platform: "android", signing: [1], agreement: [] }, "chain"]) {

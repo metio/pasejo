@@ -5,7 +5,7 @@
 
 import { EncodingError, concat, hex, isId, sha256, unb64, utf8 } from "./encoding.js";
 import { ALGORITHM } from "./composite.js";
-import { parsePublicKey } from "./envelope.js";
+import { parsePublicKey, publicKeyJson } from "./envelope.js";
 
 export const MAX_LABEL_LEN = 200;
 export const MAX_RECIPIENT_LEN = 2048;
@@ -122,6 +122,20 @@ export function parseRecord(value) {
     label,
     protection: PROTECTIONS.has(value.protection) ? value.protection : undefined,
     attestation: parseAttestation(value.attestation),
+  };
+}
+
+/** The wire form of a parsed device record. */
+export function recordJson(record) {
+  return {
+    id: record.id,
+    user: record.user,
+    kind: record.kind,
+    recipient: record.recipient,
+    signing_key: publicKeyJson(record.signingKey),
+    label: record.label,
+    ...(record.protection === undefined ? {} : { protection: record.protection }),
+    ...(record.attestation === undefined ? {} : { attestation: record.attestation }),
   };
 }
 

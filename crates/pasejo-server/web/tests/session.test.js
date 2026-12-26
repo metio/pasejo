@@ -23,8 +23,8 @@ import * as hpke from "../js/hpke.js";
 import { proofMessage } from "../js/request.js";
 import { MLDSA87_PUBLIC_LEN, MLDSA87_SIGNATURE_LEN, mlDsa87PublicKey, mlkemPublicKey } from "../js/xwing.js";
 import {
-  append,
-  appendFresh,
+  change,
+  consoleFacts,
   auditEvents,
   cosignProposal,
   fetchLog,
@@ -225,6 +225,10 @@ describe("the server key", () => {
   });
 });
 
+const FACTS = consoleFacts("2026.12.20");
+const setRole = (user, role) => ({ operation: "set_role", user, role });
+const changeSettings = (settings) => ({ operation: "change_settings", settings });
+
 describe("the membership log", () => {
   test("continues a known log from its last entry", async () => {
     const server = await fakeServer();
@@ -248,7 +252,7 @@ describe("the membership log", () => {
     const server = await fakeServer();
     const api = await signedApi(server, await browserDevice());
     const log = await fetchLog(api, ORG);
-    await assert.rejects(append(api, log, await browserDevice(), "member.role", { user: ADMIN, role: "member" }));
+    await assert.rejects(change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")));
     assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/log`));
   });
 
@@ -257,10 +261,10 @@ describe("the membership log", () => {
     const device = await browserDevice();
     const api = await signedApi(server, device);
     const log = await fetchLog(api, ORG);
-    const { log: after } = await appendFresh(api, log, device, "member.role", { user: READER, role: "auditor" });
+    const { log: after } = await change(api, log, device, FACTS, setRole(READER, "auditor"));
     assert.equal(after.state.members.get(READER), "auditor");
     server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(409, "conflict", "taken"));
-    await assert.rejects(appendFresh(api, after, device, "member.role", { user: READER, role: "member" }), { code: "conflict" });
+    await assert.rejects(change(api, after, device, FACTS, setRole(READER, "member")), { code: "conflict" });
   });
 
   test("settings entries open and close the periods of offline reads", async () => {
@@ -270,15 +274,14 @@ describe("the membership log", () => {
     let log = await fetchLog(api, ORG);
     assert.equal(log.state.settings.offline_reads, false);
     assert.deepEqual(log.offlineReadPeriods(), []);
-    const settings = { ...log.state.settings, offline_reads: true };
-    ({ log } = await append(api, log, device, "org.settings", { settings }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ offline_reads: true })));
     const opened = log.parsed.at(-1).time;
     assert.equal(log.state.settings.offline_reads, true);
     assert.equal(server.state.log.state.settings.offline_reads, true);
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: null }]);
-    ({ log } = await append(api, log, device, "org.settings", { settings: { ...settings, auto_join: true } }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ auto_join: true })));
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: null }]);
-    ({ log } = await append(api, log, device, "org.settings", { settings: { ...settings, offline_reads: false } }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ offline_reads: false })));
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: log.parsed.at(-1).time }]);
     assert.equal(server.state.log.offlineReadPeriods().length, 1);
   });
@@ -288,10 +291,8 @@ describe("the membership log", () => {
     const device = await browserDevice();
     const api = await signedApi(server, device);
     let log = await fetchLog(api, ORG);
-    ({ log } = await append(api, log, device, "member.role", { user: WRITER, role: "admin" }));
-    const settings = { device_approval: "manual", two_admin: true, auto_join: false };
-
-    const result = await append(api, log, device, "org.settings", { settings });
+    ({ log } = await change(api, log, device, FACTS, setRole(WRITER, "admin")));
+    const result = await change(api, log, device, FACTS, changeSettings({ two_admin: true }));
     assert.notEqual(result.proposal, null);
     assert.equal(result.log, log);
     assert.equal(server.state.log.state.settings.two_admin, false);

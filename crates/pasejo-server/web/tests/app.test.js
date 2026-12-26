@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
-import { appendFresh } from "../js/session.js";
+import { change, consoleFacts } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { orgFingerprint, recordFingerprint } from "../js/device.js";
 import { deviceFingerprint, signerOf } from "../js/devicekeys.js";
@@ -50,6 +50,8 @@ async function opened(options, extra) {
 }
 
 const LABEL = vectors.store.index_plain.label;
+
+const FACTS = consoleFacts("2026.12.20");
 
 describe("signing in", () => {
   test("exchanges the console cookie for a session bound to the device key", async () => {
@@ -557,9 +559,9 @@ describe("pending actions", () => {
     const { record } = await strangerDevice(41, WRITER);
     const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
     const { app, api, device, server, view } = await opened({ actions: [{ action: "approve-device", enrollment }] });
-    await appendFresh(api, app.model.log, device, "org.policy", {
-      set: new Map([["attestation_required", { scope: "server", value: "hardware" }]]),
-      unset: [],
+    await change(api, app.model.log, device, FACTS, {
+      operation: "set_policy",
+      set: { attestation_required: { scope: "server", value: "hardware" } },
     });
     await click(view(), "Pending actions");
     const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
@@ -819,12 +821,9 @@ describe("rendering", () => {
 describe("policies", () => {
   test("shows each policy in force with who set it, and the changes", async () => {
     const { app, api, device, view } = await opened({ operatorPolicy: { clipboard_clear_seconds: { scope: "client", value: 30 } } });
-    await appendFresh(api, app.model.log, device, "org.policy", {
-      set: new Map([
-        ["clipboard_allowed", { scope: "client", value: false }],
-        ["min_client_version", { scope: "client", value: "2026.12.7" }],
-      ]),
-      unset: [],
+    await change(api, app.model.log, device, FACTS, {
+      operation: "set_policy",
+      set: { clipboard_allowed: { scope: "client", value: false }, min_client_version: { scope: "client", value: "2026.12.7" } },
     });
     await click(view(), "← Organizations");
     await click(view(), "Open");

@@ -7,8 +7,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
-import { parseEnvelope, parsePublicKey, Context, envelopeJson, seal, sign, verify } from "../js/envelope.js";
-import { OrgLog, defaultSettings, entitled, entryJson, foundingSettings, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
+import { parseEnvelope, parsePublicKey, Context, envelopeJson, sign, verify } from "../js/envelope.js";
+import { OrgLog, defaultSettings, effective, foundingSettings, genesisPayload } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
@@ -23,7 +23,6 @@ import { proofMessage } from "../js/request.js";
 import { checkAnchor, leafHash, prove, root, verifyInclusion } from "../js/tree.js";
 import { deviceKeys, vectors, publicKey, signingKey } from "./helpers.js";
 import { claim, signerOf } from "../js/devicekeys.js";
-import { decide, fromEntries, fromLog, merge, parseVersion, policySummary } from "../js/policy.js";
 
 const sorted = (set) => [...set].sort();
 
@@ -52,7 +51,7 @@ function summary(state) {
   return {
     org: state.org,
     name: state.name,
-    settings: settingsJson(state.settings),
+    settings: state.settings,
     members: sortedObject([...state.members]),
     devices: sortedObject(
       [...state.devices].map(([id, device]) => [
@@ -64,7 +63,6 @@ function summary(state) {
     teams: sortedObject([...state.teams].map(([id, team]) => [id, { name: team.name, members: sorted(team.members) }])),
     stores: sortedObject(
       [...state.stores].map(([id, store]) => {
-        const rights = entitled(state, id, state.lastTime);
         return [
           id,
           {
@@ -79,7 +77,6 @@ function summary(state) {
               seq: epoch.seq,
               time: epoch.time,
             })),
-            entitled: { full: sorted(rights.full), names_only: sorted(rights.namesOnly) },
           },
         ];
       }),
@@ -90,6 +87,23 @@ function summary(state) {
     next_seq: state.nextSeq,
     head: state.head,
     last_time: state.lastTime,
+  };
+}
+
+/** The vectors' summary as the console holds it: every settings flag, and no computed rights. */
+function expected(state) {
+  const stores = Object.entries(state.stores).map(([id, { entitled: _, ...store }]) => [id, store]);
+  return { ...state, settings: { offline_reads: false, pq_wrappings: false, ...state.settings }, stores: Object.fromEntries(stores) };
+}
+
+/** The policy the console holds a log to, in the vectors' summary form. */
+function policySummary(policy) {
+  return {
+    ...policy,
+    min_client_version: policy.min_client_version?.join(".") ?? null,
+    unsupported: [...policy.unsupported],
+    server_only: Object.fromEntries(policy.server_only),
+    sources: Object.fromEntries(policy.sources),
   };
 }
 
@@ -114,16 +128,8 @@ describe("membership log scenarios", () => {
   for (const scenario of vectors.scenarios) {
     test(`${scenario.name}: every verdict and the final state match`, async () => {
       const log = await replay(scenario);
-      assert.deepEqual(summary(log.state), scenario.state);
-      assert.deepEqual(policySummary(fromLog(log)), scenario.policy);
-    });
-
-    test(`${scenario.name}: entries re-serialize to the signed bytes`, () => {
-      for (const step of scenario.steps.filter((candidate) => candidate.result === "ok" && candidate.serialized)) {
-        const envelope = parseEnvelope(step.envelope);
-        const text = new TextDecoder().decode(envelope.payload);
-        assert.equal(JSON.stringify(entryJson(parseEntry(envelope.payload))), text, step.note);
-      }
+      assert.deepEqual(summary(log.state), expected(scenario.state));
+      assert.deepEqual(policySummary(effective(log)), scenario.policy);
     });
 
     test(`${scenario.name}: replay reaches the state of appending and reconstructs earlier states`, async () => {
@@ -132,7 +138,7 @@ describe("membership log scenarios", () => {
         ...scenario.steps.filter((step) => step.result === "ok").map((step) => step.envelope),
       ].map(parseEnvelope);
       const log = await OrgLog.replay(accepted);
-      assert.deepEqual(summary(log.state), scenario.state);
+      assert.deepEqual(summary(log.state), expected(scenario.state));
       for (let seq = 0; seq < accepted.length; seq++) {
         const prefix = await OrgLog.replay(accepted.slice(0, seq + 1));
         assert.deepEqual(summary(log.stateAt(seq)), summary(prefix.state), `state after ${seq}`);
@@ -258,7 +264,7 @@ test("session claims: the sealed claim matches the Rust one", async () => {
 });
 
 test("founding settings: the console founds with the settings of `org create`", () => {
-  assert.deepEqual(settingsJson(defaultSettings()), vectors.founding_settings);
+  assert.deepEqual(defaultSettings(), { offline_reads: false, pq_wrappings: false, ...vectors.founding_settings });
   assert.equal(foundingSettings({ kind: "age", recipient: "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq" }).pq_wrappings, true);
 });
 
@@ -268,8 +274,8 @@ test("browser genesis: the console's genesis matches the Rust one and founds the
   assert.deepEqual(parsePublicKey(device.signing_key), browser.signingPublic);
   const record = deviceRecord(browser, device.user);
   assert.equal(foundingSettings(record).pq_wrappings, false);
-  const entry = genesisEntry(org, name, record, foundingSettings(record), time);
-  const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, signerOf(browser));
+  const payload = await genesisPayload(org, name, record, foundingSettings(record), time);
+  const sealed = { payload, signatures: [{ device: browser.id, signature: await sign(Context.LogEntry, payload, signerOf(browser)) }] };
   await assertSameEnvelope(envelopeJson(sealed), envelope, Context.LogEntry, browser.signingPublic);
   const log = await OrgLog.genesis(sealed);
   assert.equal(log.state.members.get(device.user), "admin");
@@ -354,38 +360,4 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
-});
-
-describe("policies", () => {
-  for (const policyCase of vectors.policy) {
-    test(`${policyCase.name}: layers, merge and decisions match`, () => {
-      const layers = policyCase.layers.map((layer) => fromEntries(layer.entries, layer.source));
-      layers.forEach((layer, index) => assert.deepEqual(policySummary(layer), policyCase.layers[index].policy));
-      const merged = merge(layers);
-      assert.deepEqual(policySummary(merged), policyCase.merged);
-      assert.deepEqual(policySummary(merge([...layers].reverse())), policyCase.merged);
-      for (const decision of policyCase.decisions) {
-        const client = { ...decision.client, version: parseVersion(decision.client.version) };
-        const denial = decide(merged, decision.action, client);
-        assert.deepEqual(denial ?? "ok", decision.verdict, JSON.stringify(decision));
-      }
-    });
-  }
-});
-
-describe("attestation vectors", () => {
-  test("every device meets the shortfall the Rust check finds", async () => {
-    const { anchors, requirementOf, shortfall } = await import("../js/attestation.js");
-    const trust = anchors(vectors.attestation.google, vectors.attestation.yubico, []);
-    for (const testCase of vectors.attestation.cases) {
-      const policy = new Map();
-      for (const key of ["attestation_required", "attestation_boot_keys"]) {
-        if (testCase[key] !== null) {
-          policy.set(key, { scope: "server", value: testCase[key] });
-        }
-      }
-      const found = await shortfall(requirementOf({ policy }), trust, parseRecord(testCase.record), vectors.attestation.now);
-      assert.equal(found, testCase.expected, testCase.name);
-    }
-  });
 });
