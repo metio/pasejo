@@ -265,6 +265,9 @@ pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Resu
     let identities = OrgContext::identities(configuration)?;
     let key = context.server_key()?;
     let (policy, facts) = context.administration()?;
+    // Fetched before the purge, which cannot be undone: a failure to name
+    // people afterwards would hide that it succeeded.
+    let users = context.remote.client.users(context.id()).localized()?;
     let mut rings = BTreeMap::from([(store, opened.ring.clone())]);
     let result = context.remote.client.purge_classic(
         &mut context.log,
@@ -293,7 +296,6 @@ pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Resu
         result => context.administered(result)?,
     };
     context.remote.files.save_log(context.id(), &context.log)?;
-    let users = context.remote.client.users(context.id()).localized()?;
     report(&context, &purge.outcomes, &users);
     opened.advance(purge.snapshot)?;
     let purged = purge.purged;

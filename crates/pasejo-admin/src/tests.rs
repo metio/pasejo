@@ -1093,27 +1093,33 @@ fn a_member_creates_a_store_and_administers_it() {
 
 #[test]
 fn a_stranger_creates_no_store() {
-    let org = Org::new();
+    let mut org = Org::new();
     let stranger = Device::new(Id::random());
-    assert!(matches!(
-        refused(
-            &org,
-            &stranger,
-            &Operation::CreateStore {
-                store: Id::random()
-            }
-        ),
-        Refusal::Log(_)
-    ));
+    let operation = Operation::CreateStore {
+        store: Id::random(),
+    };
+    // Only members have active devices.
+    assert_eq!(
+        refused(&org, &stranger, &operation),
+        Refusal::Log(Rejection::InactiveSigner)
+    );
+    org.append_by_a(Body::MemberRole {
+        user: Org::user(&stranger),
+        role: RoleChange::Member,
+    });
+    org.append_by_a(Body::DeviceAdd {
+        device: stranger.record.clone(),
+    });
+    appended(&org, &stranger, &operation);
 }
 
 #[test]
 fn a_store_identifier_is_taken_once() {
     let org = Org::new();
-    assert!(matches!(
+    assert_eq!(
         refused(&org, &org.c, &Operation::CreateStore { store: org.store }),
-        Refusal::Log(_)
-    ));
+        Refusal::Log(Rejection::DuplicateIdentifier)
+    );
 }
 
 #[test]
@@ -1130,7 +1136,7 @@ fn the_policy_forbids_outdated_clients_creating_stores() {
 }
 
 mod stores {
-    use pasejo_protocol::api::{Action, Rotation, RotationItem};
+    use pasejo_protocol::api::{Action, Enrollment, Rotation, RotationItem};
     use pasejo_protocol::device::DeviceKind;
     use pasejo_protocol::log::{Body, Principal, StoreRoleChange};
     use pasejo_protocol::passkey::PasskeyLookup;
@@ -1238,7 +1244,17 @@ mod stores {
             }),
             Some(store)
         );
+        let device = Device::new(user).record;
         for action in [
+            Action::ApproveDevice {
+                enrollment: Box::new(Enrollment {
+                    fingerprint: device.fingerprint(),
+                    device,
+                    requested: TIME,
+                    user_name: String::new(),
+                    user_email: String::new(),
+                }),
+            },
             Action::JoinMember {
                 user,
                 name: String::new(),

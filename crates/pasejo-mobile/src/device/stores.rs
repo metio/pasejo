@@ -16,7 +16,6 @@ use pasejo_admin::stores::{EntryKind as AdminEntryKind, exposed, needs_lookup};
 use pasejo_client::keys::KeyRing;
 use pasejo_client::store::Changes;
 use pasejo_protocol::Id;
-use pasejo_protocol::api::ErrorCode;
 
 use super::{Device, Inner, Opened, parse_id};
 use crate::admin::{ActionOutcome, AdminRefusal};
@@ -114,24 +113,30 @@ impl Inner {
             .collect()
     }
 
-    /// Takes the rings a client call left in `rings` for the stores this
-    /// device holds, and fetches the index of each store whose epoch moved,
-    /// so the next write builds on the new epoch.
-    fn take_rings(&mut self, rings: BTreeMap<Id, KeyRing>) -> Result<(), MobileError> {
+    /// Takes the rings a client call left in `rings`, whether it succeeded
+    /// or failed, for the stores this device holds, and returns the stores
+    /// whose epoch moved. Their old rings write nothing any more.
+    fn take_rings(&mut self, rings: BTreeMap<Id, KeyRing>) -> Vec<Id> {
+        let mut moved = Vec::new();
         for (store, ring) in rings {
-            let moved = self
-                .stores
-                .get(&store)
-                .is_some_and(|opened| opened.ring.current != ring.current);
-            if !moved {
-                continue;
-            }
-            if let Some(opened) = self.stores.get_mut(&store) {
+            if let Some(opened) = self.stores.get_mut(&store)
+                && opened.ring.current != ring.current
+            {
                 opened.ring = ring;
+                moved.push(store);
             }
-            self.fresh(store)?;
         }
-        Ok(())
+        moved
+    }
+
+    /// Fetches the indexes of `stores`, so the next write builds on what a
+    /// client call committed. A failure is left to that write, which
+    /// fetches the index again on a conflict; the call's own result matters
+    /// more to the caller.
+    fn refresh_indexes(&mut self, stores: impl IntoIterator<Item = Id>) {
+        for store in stores {
+            let _ = self.fresh(store);
+        }
     }
 
     /// Forgets everything this device holds of a deleted store.
@@ -236,6 +241,8 @@ impl Device {
                 store,
             )
         })?;
+        let moved = inner.take_rings(rings);
+        inner.refresh_indexes(moved);
         let outcomes = match settled {
             Err(error) => {
                 if let Some(failure) = identity
@@ -248,7 +255,6 @@ impl Device {
             }
             Ok(outcomes) => outcomes,
         };
-        inner.take_rings(rings)?;
         Ok(outcomes.into_iter().map(ActionOutcome::from).collect())
     }
 
@@ -279,7 +285,8 @@ impl Device {
     /// `Locked` unless the store is unlocked from the server, `Admin` with
     /// `ClassicKeys` while classic keys are entitled to the store and
     /// `PurgePending` when the server still finds classic wrappings or
-    /// older entries, `Policy` when the policy forbids changing the
+    /// older entries, `Refused` when another writer changed the store
+    /// meanwhile, `Policy` when the policy forbids changing the
     /// organization, and like every call otherwise.
     pub fn purge_store(
         &self,
@@ -308,11 +315,11 @@ impl Device {
                 pinned,
             )
         })?;
+        inner.take_rings(rings);
         let purge = match purged {
-            Err(error) if error.is(ErrorCode::Conflict) => {
-                return Err(AdminRefusal::PurgePending.into());
-            }
             Err(error) => {
+                // The entries may be rewritten although the purge failed.
+                inner.refresh_indexes([store]);
                 if let Some(failure) = identity
                     .as_ref()
                     .and_then(|identity| identity.take_failure())
@@ -323,8 +330,6 @@ impl Device {
             }
             Ok(purge) => purge,
         };
-        rings.remove(&store);
-        inner.take_rings(rings)?;
         if let Some(pin) = purge.snapshot.pin() {
             inner.state.pins.insert(store, pin);
         }

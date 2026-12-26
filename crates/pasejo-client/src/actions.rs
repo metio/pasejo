@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use pasejo_admin::Refusal;
 use pasejo_admin::stores::{purge_blockers, store_of};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Action, Purged};
+use pasejo_protocol::api::{Action, ErrorCode, Purged};
 use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, Body, OrgLog, RoleChange, StoreRoleChange};
@@ -175,9 +175,11 @@ impl Client {
     /// # Errors
     ///
     /// Fails with [`Error::Declined`] when the policy forbids it or classic
-    /// keys are still entitled to the store, with a `conflict` when the
-    /// store moved on or the server still finds classic wrappings, and
-    /// like [`Client::settle`].
+    /// keys are still entitled to the store, with a `conflict` when another
+    /// writer moved the store on, with [`Error::PurgePending`] when the
+    /// server still finds classic wrappings or older entries, and like
+    /// [`Client::settle`]. `rings` holds the store's current ring after a
+    /// failure too, since settling may have rotated the epoch before it.
     #[allow(clippy::too_many_arguments)]
     pub fn purge_classic(
         &self,
@@ -210,7 +212,14 @@ impl Client {
         rings.insert(store, ring.clone());
         let snapshot = self.index(log, &ring, pinned)?;
         let snapshot = self.commit(log, &ring, &snapshot, &Changes::rekey(&snapshot.plain))?;
-        let purged = self.purge(log, store)?;
+        let purged = self.purge(log, store).map_err(|error| match error {
+            Error::Api {
+                code: Some(ErrorCode::Conflict),
+                message,
+                ..
+            } => Error::PurgePending(message),
+            error => error,
+        })?;
         Ok(Purge {
             outcomes,
             ring,
@@ -324,8 +333,7 @@ impl Client {
                 }
             }
             Action::RotateEpoch { store, epoch } => {
-                let ring = self.rotate(log, *store, *epoch, rings, identities)?;
-                rings.insert(*store, ring);
+                self.rotate(log, *store, *epoch, rings, identities)?;
             }
             Action::WrapKeys { store, devices, .. } => {
                 let ring = self.current_ring(log, *store, rings, identities)?;
@@ -347,26 +355,29 @@ impl Client {
     }
 
     /// Starts the store's next epoch and re-encrypts the index under it,
-    /// which hides names added from now on from the removed party, and
-    /// returns the ring of the new epoch.
+    /// which hides names added from now on from the removed party. The new
+    /// epoch's ring goes into `rings` as soon as the epoch exists, so it
+    /// survives a failure to re-encrypt the index.
     fn rotate(
         &self,
         log: &mut OrgLog,
         store: Id,
         epoch: u64,
-        rings: &BTreeMap<Id, KeyRing>,
+        rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
-    ) -> Result<KeyRing> {
+    ) -> Result<()> {
         if epoch == 0 {
-            return self.start_epoch(log, store, None);
+            rings.insert(store, self.start_epoch(log, store, None)?);
+            return Ok(());
         }
         let ring = self.current_ring(log, store, rings, identities)?;
         let snapshot = self.index(log, &ring, None)?;
         let next = self.start_epoch(log, store, Some(&ring))?;
+        rings.insert(store, next.clone());
         if snapshot.version > 0 {
             self.commit(log, &next, &snapshot, &Changes::default())?;
         }
-        Ok(next)
+        Ok(())
     }
 
     /// Co-signs checkpoint `seq` when the server signed it and its log head

@@ -13,6 +13,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{
@@ -3323,6 +3324,99 @@ async fn a_phone_purges_classic_wrappings_once_no_classic_key_is_entitled() {
         sync(|| alice.reveal(store.clone(), "db".into())).unwrap(),
         b"s3cret"
     );
+}
+
+/// A front that answers requests to paths ending in `path` with a conflict
+/// while `failing`.
+fn conflicts_at(path: &'static str, failing: &Arc<AtomicBool>) -> common::Options {
+    use axum::response::IntoResponse;
+    let failing = Arc::clone(failing);
+    common::Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let failing = Arc::clone(&failing);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let fails =
+                        failing.load(Ordering::SeqCst) && request.uri().path().ends_with(path);
+                    async move {
+                        if fails {
+                            pasejo_server_core::error::ApiError::new(
+                                pasejo_protocol::api::ErrorCode::Conflict,
+                                "injected",
+                            )
+                            .into_response()
+                        } else {
+                            next.run(request).await
+                        }
+                    }
+                },
+            ))
+        })),
+        ..common::Options::default()
+    }
+}
+
+/// Purges a store whose keys must rotate first while the server answers
+/// requests to `path` with a conflict, and returns the purge's error. The
+/// phone keeps the rotated keys: without an identity it then writes, reads
+/// what the store held, and purges once the server answers again.
+async fn purge_failing_at(path: &'static str) -> MobileError {
+    use pasejo_mobile::StoreRoleChoice;
+    let failing = Arc::new(AtomicBool::new(false));
+    let mut w = world_with(conflicts_at(path, &failing)).await;
+    let (bob, bob_user) = members_phone(&mut w, classic_phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let store = sync(|| alice.create_store("Team".into())).unwrap().id;
+    sync(|| alice.set_secret(store.clone(), "db".into(), "s3cret".into())).unwrap();
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Reader))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+    for device in [bob.device.device_id(), w.alice.client.device.id.to_string()] {
+        sync(|| alice.administer_org(OrgChange::RevokeDevice { device })).unwrap();
+    }
+
+    failing.store(true, Ordering::SeqCst);
+    let error = sync(|| alice.purge_store(store.clone(), None)).unwrap_err();
+    failing.store(false, Ordering::SeqCst);
+
+    let pending = sync(|| alice.pending_actions()).unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|action| matches!(action, pasejo_mobile::PendingAction::RotateEpoch { store: rotated, .. } if *rotated == store)),
+        "the purge failed before the rotation: {pending:?}"
+    );
+    sync(|| alice.set_secret(store.clone(), "db".into(), "changed".into())).unwrap();
+    sync(|| alice.set_secret(store.clone(), "db2".into(), "fresh".into())).unwrap();
+    assert_eq!(
+        sync(|| alice.reveal(store.clone(), "db".into())).unwrap(),
+        b"changed"
+    );
+    let purged = sync(|| alice.purge_store(store.clone(), None)).unwrap();
+    assert_eq!(purged.rewritten, 2);
+    assert!(purged.wrappings >= 1, "{purged:?}");
+    error
+}
+
+/// The server's refusal to purge is told apart from other conflicts, and
+/// the store stays writable under the keys the purge rotated to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_purge_keeps_the_rotated_keys() {
+    let error = purge_failing_at("/purge").await;
+    assert_eq!(
+        error,
+        MobileError::Admin {
+            refusal: AdminRefusal::PurgePending
+        }
+    );
+}
+
+/// A conflict of the rewrite is no refused purge, and the rotated keys
+/// survive the index commit that failed right after the rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_whose_rewrite_conflicts_keeps_the_rotated_keys() {
+    let error = purge_failing_at("/commits").await;
+    assert!(matches!(error, MobileError::Refused { .. }), "{error:?}");
 }
 
 /// The rotation list names what Bob fetched and every passkey once his
