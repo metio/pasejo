@@ -6,15 +6,17 @@
 use std::collections::BTreeMap;
 
 use pasejo_admin::Refusal;
+use pasejo_admin::actions::{Plan, SkipReason, plan};
 use pasejo_admin::stores::{purge_blockers, store_of};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, ErrorCode, Purged};
 use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::envelope::PublicKey;
-use pasejo_protocol::log::{Approval, Body, OrgLog, RoleChange, StoreRoleChange};
+use pasejo_protocol::log::{Approval, OrgLog};
 use pasejo_protocol::policy::{self, ClientFacts, Policy};
 use pasejo_protocol::store::Pin;
 
+use crate::admin::Changed;
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::store::{Changes, Snapshot};
@@ -51,6 +53,9 @@ pub enum Skip {
          owner enrolls one that meets the policy"
     )]
     ReplaceDevice { device: Id },
+    /// The change needs a second admin and waits for them as a proposal.
+    #[error("proposed as {proposal}: a second admin co-signs it")]
+    Proposed { proposal: Id },
 }
 
 /// What a purge of a store's classic wrappings did.
@@ -70,6 +75,8 @@ impl Client {
     /// Runs every pending action this device can, refreshing `log` as it
     /// goes. Device approvals run only in `automatic` mode and only for
     /// members; in `manual` mode an approver compares fingerprints first.
+    /// Every change is held to `policy`, the one in force, for a client of
+    /// `facts`.
     ///
     /// # Errors
     ///
@@ -80,8 +87,10 @@ impl Client {
         log: &mut OrgLog,
         identities: &[Box<dyn age::Identity>],
         server_key: &PublicKey,
+        policy: &Policy,
+        facts: &ClientFacts,
     ) -> Result<Vec<Outcome>> {
-        self.run_actions_where(log, identities, server_key, |_| true)
+        self.run_actions_where(log, identities, server_key, policy, facts, |_| true)
     }
 
     /// [`Client::run_actions`] for the actions `wanted` selects.
@@ -94,9 +103,19 @@ impl Client {
         log: &mut OrgLog,
         identities: &[Box<dyn age::Identity>],
         server_key: &PublicKey,
+        policy: &Policy,
+        facts: &ClientFacts,
         wanted: impl Fn(&Action) -> bool,
     ) -> Result<Vec<Outcome>> {
-        self.run_actions_with(log, &mut BTreeMap::new(), identities, server_key, wanted)
+        self.run_actions_with(
+            log,
+            &mut BTreeMap::new(),
+            identities,
+            server_key,
+            policy,
+            facts,
+            wanted,
+        )
     }
 
     /// [`Client::run_actions_where`] with the key rings this device holds.
@@ -110,12 +129,15 @@ impl Client {
     /// # Errors
     ///
     /// Fails like [`Client::run_actions`].
+    #[allow(clippy::too_many_arguments)]
     pub fn run_actions_with(
         &self,
         log: &mut OrgLog,
         rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
         server_key: &PublicKey,
+        policy: &Policy,
+        facts: &ClientFacts,
         wanted: impl Fn(&Action) -> bool,
     ) -> Result<Vec<Outcome>> {
         let org = log.state().org;
@@ -126,7 +148,8 @@ impl Client {
             .into_iter()
             .filter(|action| wanted(action))
         {
-            let result = self.run_action(log, &action, rings, identities, server_key);
+            let result =
+                self.run_action(log, &action, rings, identities, server_key, policy, facts);
             outcomes.push(match result {
                 Ok(None) => Outcome::Done(action),
                 Ok(Some(skip)) => Outcome::Skipped(action, skip),
@@ -159,9 +182,17 @@ impl Client {
         policy
             .decide(policy::Action::Administer, &facts)
             .map_err(|denial| Error::Declined(Refusal::Policy(denial)))?;
-        self.run_actions_with(log, rings, identities, server_key, |action| {
-            store_of(action).is_some_and(|target| store.is_none_or(|store| store == target))
-        })
+        self.run_actions_with(
+            log,
+            rings,
+            identities,
+            server_key,
+            policy,
+            &facts,
+            |action| {
+                store_of(action).is_some_and(|target| store.is_none_or(|store| store == target))
+            },
+        )
     }
 
     /// Retires every wrapping of `store`'s keys that a classic key opens:
@@ -248,6 +279,7 @@ impl Client {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_action(
         &self,
         log: &mut OrgLog,
@@ -255,103 +287,73 @@ impl Client {
         rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
         server_key: &PublicKey,
+        policy: &Policy,
+        facts: &ClientFacts,
     ) -> Result<Option<Skip>> {
+        match plan(log.state(), action) {
+            Plan::Changes(operations) => {
+                for operation in &operations {
+                    match self.change(log, policy, *facts, operation) {
+                        Ok(Changed::Recorded(_)) => {}
+                        Ok(Changed::Proposed(proposal)) => {
+                            return Ok(Some(Skip::Proposed {
+                                proposal: proposal.id,
+                            }));
+                        }
+                        Err(Error::Declined(Refusal::Attestation(shortfall))) => {
+                            return Ok(Some(Skip::Attestation(shortfall)));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(None)
+            }
+            Plan::Approve(device) => Ok(Some(Skip::CompareFingerprint {
+                fingerprint: device.fingerprint(),
+            })),
+            Plan::Cosign { seq } => self.cosign_due(log, seq, server_key),
+            Plan::NeedsKeys => self
+                .settle_keys(log, action, rings, identities)
+                .map(|()| None),
+            Plan::Skip(SkipReason::NotMember) => Ok(Some(match action {
+                // Under manual approval a person looks at the device first,
+                // whether or not its user joined yet.
+                Action::ApproveDevice { enrollment }
+                    if log.state().settings.device_approval == Approval::Manual =>
+                {
+                    Skip::CompareFingerprint {
+                        fingerprint: enrollment.device.fingerprint(),
+                    }
+                }
+                _ => Skip::NotMember,
+            })),
+            Plan::Skip(SkipReason::Done) => Ok(None),
+            Plan::Skip(SkipReason::ReplaceDevice { device }) => {
+                Ok(Some(Skip::ReplaceDevice { device }))
+            }
+        }
+    }
+
+    /// Runs an action that needs a store's keys.
+    fn settle_keys(
+        &self,
+        log: &mut OrgLog,
+        action: &Action,
+        rings: &mut BTreeMap<Id, KeyRing>,
+        identities: &[Box<dyn age::Identity>],
+    ) -> Result<()> {
         match action {
-            Action::ApproveDevice { enrollment } => {
-                let state = log.state();
-                if state.settings.device_approval != Approval::Automatic {
-                    return Ok(Some(Skip::CompareFingerprint {
-                        fingerprint: enrollment.fingerprint.clone(),
-                    }));
-                }
-                if !state.members.contains_key(&enrollment.device.user) {
-                    return Ok(Some(Skip::NotMember));
-                }
-                if let Err(shortfall) = self.attestation_shortfall(state, &enrollment.device) {
-                    return Ok(Some(Skip::Attestation(shortfall)));
-                }
-                self.append_fresh(
-                    log,
-                    Body::DeviceAdd {
-                        device: enrollment.device.clone(),
-                    },
-                )?;
-            }
-            Action::JoinMember { user, .. } => {
-                self.append_fresh(
-                    log,
-                    Body::MemberRole {
-                        user: *user,
-                        role: RoleChange::Member,
-                    },
-                )?;
-            }
-            Action::RemoveMember { user } => {
-                self.append_fresh(
-                    log,
-                    Body::MemberRole {
-                        user: *user,
-                        role: RoleChange::None,
-                    },
-                )?;
-            }
-            Action::SyncTeam {
-                team,
-                name,
-                exists,
-                add,
-                remove,
-            } => {
-                if !exists {
-                    self.append_fresh(
-                        log,
-                        Body::TeamCreate {
-                            team: *team,
-                            name: name.clone(),
-                        },
-                    )?;
-                }
-                for user in add {
-                    self.append_fresh(
-                        log,
-                        Body::TeamMember {
-                            team: *team,
-                            user: *user,
-                            member: true,
-                        },
-                    )?;
-                }
-                for user in remove {
-                    self.append_fresh(
-                        log,
-                        Body::TeamMember {
-                            team: *team,
-                            user: *user,
-                            member: false,
-                        },
-                    )?;
-                }
-            }
             Action::RotateEpoch { store, epoch } => {
-                self.rotate(log, *store, *epoch, rings, identities)?;
+                self.rotate(log, *store, *epoch, rings, identities)
             }
             Action::WrapKeys { store, devices, .. } => {
                 let ring = self.current_ring(log, *store, rings, identities)?;
                 self.wrap(log, &ring, devices)?;
                 rings.insert(*store, ring);
+                Ok(())
             }
-            Action::RevokeExpired { store, principal }
-            | Action::RevokeGrant {
-                store, principal, ..
-            } => {
-                self.grant(log, *store, *principal, StoreRoleChange::None, None)?;
-            }
-            Action::CosignCheckpoint { seq } => return self.cosign_due(log, *seq, server_key),
-            Action::ReplaceDevice { device, .. } => {
-                return Ok(Some(Skip::ReplaceDevice { device: *device }));
-            }
+            _ => Ok(()),
         }
-        Ok(None)
     }
 
     /// Starts the store's next epoch and re-encrypts the index under it,

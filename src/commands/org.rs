@@ -676,10 +676,18 @@ fn hand_over_keys(
     if pending.iter().any(|action| runnable(action)) {
         let identities = OrgContext::identities(configuration)?;
         let key = context.server_key()?;
+        let (policy, facts) = context.administration()?;
         let outcomes = context
             .remote
             .client
-            .run_actions_where(&mut context.log, &identities, &key, runnable)
+            .run_actions_where(
+                &mut context.log,
+                &identities,
+                &key,
+                &policy,
+                &facts,
+                runnable,
+            )
             .localized()?;
         context.remote.files.save_log(context.id(), &context.log)?;
         let users = context.remote.client.users(context.id()).localized()?;
@@ -894,10 +902,11 @@ fn actions(configuration: &Configuration, args: &OrgActionsArgs) -> Result<()> {
     if args.run {
         let identities = OrgContext::identities(configuration)?;
         let key = context.server_key()?;
+        let (policy, facts) = context.administration()?;
         let outcomes = context
             .remote
             .client
-            .run_actions(&mut context.log, &identities, &key)
+            .run_actions(&mut context.log, &identities, &key, &policy, &facts)
             .localized()?;
         context.remote.files.save_log(context.id(), &context.log)?;
         if outcomes.is_empty() {

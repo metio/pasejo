@@ -29,6 +29,7 @@ use pasejo_protocol::log::{
     Approval, Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange,
 };
 use pasejo_protocol::passkey::{ES256, Passkey};
+use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use reqwest::StatusCode;
 
@@ -300,6 +301,8 @@ async fn a_store_round_trips_between_two_members() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -496,6 +499,8 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -582,6 +587,8 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -614,6 +621,8 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -686,6 +695,8 @@ async fn automatic_approval_admits_members_devices_only() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -723,6 +734,8 @@ async fn automatic_approval_admits_members_devices_only() {
             &mut manual_log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -880,6 +893,8 @@ async fn reviews_and_their_revocations_run_through_actions() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1303,6 +1318,8 @@ async fn shared() -> Shared {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1535,6 +1552,8 @@ async fn a_names_only_device_reads_names_but_not_values() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1597,6 +1616,8 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1613,6 +1634,8 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1691,6 +1714,8 @@ async fn a_recovery_export_with_a_withheld_object_is_detected() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1871,6 +1896,8 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1907,6 +1934,8 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();

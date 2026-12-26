@@ -34,6 +34,7 @@ use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{
     Body, OrgLog, Principal, RoleChange, Settings as OrgSettings, StoreRoleChange,
 };
+use pasejo_protocol::policy::Policy;
 use pasejo_server::audit;
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -278,6 +279,8 @@ impl World {
                 &mut self.log,
                 &self.alice.identities(),
                 &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
             )
             .unwrap();
     }

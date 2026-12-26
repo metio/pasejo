@@ -671,6 +671,8 @@ pub enum ActionSkip {
     /// The device falls short of `key_protection`: an admin removes it
     /// and its owner enrolls one that meets the policy.
     ReplaceDevice { device: String },
+    /// The change needs a second admin and waits for them as a proposal.
+    Proposed { proposal: String },
 }
 
 impl From<&Skip> for ActionSkip {
@@ -684,6 +686,9 @@ impl From<&Skip> for ActionSkip {
             Skip::UnseenLogHead => Self::UnseenLogHead,
             Skip::ReplaceDevice { device } => Self::ReplaceDevice {
                 device: device.to_string(),
+            },
+            Skip::Proposed { proposal } => Self::Proposed {
+                proposal: proposal.to_string(),
             },
         }
     }
@@ -1143,7 +1148,9 @@ impl Device {
                 .decide(PolicyAction::Administer, &facts)
                 .map_err(|denial| pasejo_client::Error::Declined(Refusal::Policy(denial)))?;
             Ok(client
-                .run_actions_where(log, &[], &server_key, |action| store_of(action).is_none())?
+                .run_actions_where(log, &[], &server_key, policy, &facts, |action| {
+                    store_of(action).is_none()
+                })?
                 .into_iter()
                 .map(ActionOutcome::from)
                 .collect())

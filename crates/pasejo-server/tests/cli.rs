@@ -2498,6 +2498,21 @@ async fn an_approver_refuses_a_device_short_of_the_attestation_the_organization_
         refused.contains("falls short of the attestation the organization requires: it carries no attestation of its keys."),
         "{refused}"
     );
+
+    // Automatic approval leaves the device pending instead of failing the run.
+    alice.ok(&["org", "settings", "--device-approval", "automatic"]);
+    let ran = alice.ok(&["org", "actions", "--run"]).all();
+    assert!(
+        ran.contains("the device carries no attestation of its keys"),
+        "{ran}"
+    );
+    let devices = alice.ok(&["org", "devices"]).stdout;
+    assert!(
+        devices
+            .lines()
+            .any(|line| line.contains(&device) && line.contains("pending")),
+        "{devices}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

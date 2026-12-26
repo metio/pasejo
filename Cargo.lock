@@ -4333,7 +4333,6 @@ name = "pasejo-admin"
 version = "1.0.0"
 dependencies = [
  "age",
- "getrandom 0.2.17",
  "pasejo-protocol",
  "serde",
  "serde_json",
