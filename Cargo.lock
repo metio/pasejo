@@ -4377,6 +4377,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pasejo-console-core"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "pasejo-admin",
+ "pasejo-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pasejo-console-wasm"
 version = "0.0.0"
 dependencies = [

@@ -5,3 +5,5 @@
 # would otherwise refuse to build the crate.
 [toolchain]
 channel = "1.100.0"
+# The browser console's WebAssembly modules and the Worker.
+targets = ["wasm32-unknown-unknown"]
