@@ -13,13 +13,14 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::Harness;
 use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{
     Laptop, Phone, REDIRECT, approve, classic_phone, laptop, phone, sign_in, split_identity,
     stranger, sync,
 };
+use common::{Harness, NewStore};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AdminRefusal, AppRequest, ChangeOutcome, Device, DeviceSigner, DeviceTier, DomainVerifier,
@@ -70,7 +71,7 @@ async fn world_with(options: common::Options) -> World {
     let alice = laptop(&harness, "alice").await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "Work")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "Work")).unwrap();
     let mut changes = Changes::default();
     changes.secrets.insert(
         "example".into(),
@@ -348,7 +349,7 @@ async fn unlocking_opens_every_stores_keys_before_fetching_indexes() {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     for label in ["Work", "Home", "Club"] {
-        sync(|| alice.client.create_store(&mut log, label)).unwrap();
+        sync(|| alice.client.new_store(&mut log, label)).unwrap();
     }
     let phone = phone(&harness);
     sync(|| phone.device.connect(None)).unwrap();
@@ -538,7 +539,7 @@ async fn a_phone_signs_in_with_a_passkey_on_a_passkey_only_server() {
     let alice = passkey_laptop(&harness, &mut authenticator).await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "Work")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "Work")).unwrap();
     let mut changes = Changes::default();
     changes
         .secrets
@@ -2506,7 +2507,7 @@ fn move_or_copy(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files() {
     let mut w = world().await;
-    let (ops_ring, _) = sync(|| w.alice.client.create_store(&mut w.log, "Ops")).unwrap();
+    let (ops_ring, _) = sync(|| w.alice.client.new_store(&mut w.log, "Ops")).unwrap();
     let phone = Arc::clone(&w.phone.device);
     sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
     let work = w.store.to_string();
@@ -2733,7 +2734,7 @@ async fn a_classic_phone_moves_its_keys_and_opens_its_stores_throughout() {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     for label in ["Work", "Home"] {
-        sync(|| alice.client.create_store(&mut log, label)).unwrap();
+        sync(|| alice.client.new_store(&mut log, label)).unwrap();
     }
     let phone = classic_phone(&harness);
     sync(|| phone.device.connect(None)).unwrap();
@@ -3049,4 +3050,506 @@ async fn an_admins_phone_manages_the_organization() {
     );
     sync(|| bob.device.cosign(proposal)).unwrap();
     assert!(sync(|| alice.admin_view()).unwrap().settings.two_admin);
+}
+
+/// Bob's phone, built by `make`, joins, becomes a member and is approved,
+/// with no store grant. Returns it with Bob's user.
+async fn members_phone(w: &mut World, make: fn(&Harness) -> Phone) -> (Phone, Id) {
+    let bob = make(&w.harness);
+    sync(|| bob.device.connect(None)).unwrap();
+    sign_in(&w.harness, &bob, "bob").await;
+    let genesis = w.log.genesis_hash().to_string();
+    sync(|| bob.device.join(w.org.to_string(), genesis)).unwrap();
+    let id: Id = bob.device.device_id().parse().unwrap();
+    let user = sync(|| {
+        let enrollment = w
+            .alice
+            .client
+            .enrollments(w.org)
+            .unwrap()
+            .into_iter()
+            .find(|enrollment| enrollment.device.id == id)
+            .unwrap();
+        let user = enrollment.device.user;
+        w.alice
+            .client
+            .append_fresh(
+                &mut w.log,
+                Body::MemberRole {
+                    user,
+                    role: RoleChange::Member,
+                },
+            )
+            .unwrap();
+        w.alice
+            .client
+            .append_fresh(
+                &mut w.log,
+                Body::DeviceAdd {
+                    device: enrollment.device,
+                },
+            )
+            .unwrap();
+        user
+    });
+    (bob, user)
+}
+
+fn grant(store: &str, user: Id, role: pasejo_mobile::StoreRoleChoice) -> OrgChange {
+    OrgChange::GrantStore {
+        store: store.to_owned(),
+        holder: pasejo_mobile::GrantHolder::User {
+            user: user.to_string(),
+        },
+        role,
+        expires: None,
+    }
+}
+
+/// Whether `outcomes` hold a finished action that `matches` picks.
+fn done(
+    outcomes: &[pasejo_mobile::ActionOutcome],
+    matches: impl Fn(&pasejo_mobile::PendingAction) -> bool,
+) -> bool {
+    outcomes.iter().any(|outcome| {
+        outcome.result == pasejo_mobile::ActionResult::Done && matches(&outcome.action)
+    })
+}
+
+/// Alice's phone creates a store, grants Bob a reader role, settles the
+/// keys so Bob's phone opens it, removes the grant and settles the new
+/// epoch, keeps writing under it and finally deletes the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_administers_a_store() {
+    use pasejo_mobile::{PendingAction, StoreRoleChoice};
+    let mut w = world().await;
+    let (bob, bob_user) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+
+    assert_eq!(
+        sync(|| alice.create_store("  ".into())),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::EmptyLabel
+        })
+    );
+    let view = sync(|| alice.create_store("Team".into())).unwrap();
+    assert_eq!(view.label, "Team");
+    assert!(view.writable);
+    assert!(alice.stores().iter().any(|store| store.id == view.id));
+    let store = view.id;
+    let id: Id = store.parse().unwrap();
+    let label = sync(|| {
+        w.log = w
+            .alice
+            .client
+            .fetch_log(w.org, Some(w.log.clone()), None)
+            .unwrap();
+        let ring = w
+            .alice
+            .client
+            .keys(&w.log, id, &w.alice.identities())
+            .unwrap();
+        w.alice
+            .client
+            .index(&w.log, &ring, None)
+            .unwrap()
+            .plain
+            .label
+    });
+    assert_eq!(label, "Team");
+    sync(|| alice.set_secret(store.clone(), "db".into(), "s3cret".into())).unwrap();
+
+    let mut reader = grant(&store, bob_user, StoreRoleChoice::Reader);
+    if let OrgChange::GrantStore { expires, .. } = &mut reader {
+        *expires = Some(4_102_444_800_000);
+    }
+    assert_eq!(
+        sync(|| alice.administer_org(reader)),
+        Ok(ChangeOutcome::Recorded)
+    );
+    let outcomes = sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+    assert!(
+        done(&outcomes, |action| matches!(
+            action,
+            PendingAction::WrapKeys { store: target, .. } if *target == store
+        )),
+        "{outcomes:?}"
+    );
+    sync(|| bob.device.unlock(Arc::clone(&bob.identity))).unwrap();
+    assert_eq!(
+        sync(|| bob.device.reveal(store.clone(), "db".into())).unwrap(),
+        b"s3cret"
+    );
+
+    assert_eq!(
+        sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Remove))),
+        Ok(ChangeOutcome::Recorded)
+    );
+    let outcomes = sync(|| alice.run_store_actions(None, None)).unwrap();
+    assert!(
+        done(&outcomes, |action| matches!(
+            action,
+            PendingAction::RotateEpoch { store: target, .. } if *target == store
+        )),
+        "{outcomes:?}"
+    );
+    // The held keys moved to the new epoch, so the write is not refused
+    // as rekeyed.
+    sync(|| alice.set_secret(store.clone(), "db2".into(), "fresh".into())).unwrap();
+    sync(|| bob.device.unlock(Arc::clone(&bob.identity))).unwrap();
+    assert!(sync(|| bob.device.reveal(store.clone(), "db2".into())).is_err());
+
+    assert_eq!(
+        sync(|| alice.administer_org(OrgChange::DeleteStore {
+            store: store.clone()
+        })),
+        Ok(ChangeOutcome::Recorded)
+    );
+    assert!(!alice.stores().iter().any(|view| view.id == store));
+    let view = sync(|| alice.admin_view()).unwrap();
+    assert!(!view.stores.iter().any(|grants| grants.store == store));
+}
+
+/// Store administration is refused to a member who is no store admin, to
+/// a reader, to a locked phone and to a release the policy calls outdated.
+#[tokio::test(flavor = "multi_thread")]
+async fn store_administration_is_refused_where_it_must_be() {
+    use pasejo_mobile::StoreRoleChoice;
+    let mut w = world().await;
+    let (bob, bob_user) = members_phone(&mut w, phone).await;
+    let alice = Arc::clone(&w.phone.device);
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let store = sync(|| alice.create_store("Team".into())).unwrap().id;
+    sync(|| alice.set_secret(store.clone(), "db".into(), "s3cret".into())).unwrap();
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Reader))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+
+    let alice_user = sync(|| alice.admin_view()).unwrap().members[0].user.clone();
+    let alice_user: Id = alice_user.parse().unwrap();
+    assert!(matches!(
+        sync(|| bob
+            .device
+            .administer_org(grant(&store, bob_user, StoreRoleChoice::Writer))),
+        Err(MobileError::Refused { .. })
+    ));
+    sync(|| bob.device.unlock(Arc::clone(&bob.identity))).unwrap();
+    assert_eq!(
+        sync(|| bob.device.rekey_store(store.clone())),
+        Err(MobileError::Write {
+            refusal: WriteRefusal::ReadOnly
+        })
+    );
+    assert!(matches!(
+        sync(|| bob.device.rotation(store.clone(), alice_user.to_string())),
+        Err(MobileError::Refused { .. })
+    ));
+
+    alice.lock();
+    assert_eq!(
+        sync(|| alice.create_store("Locked".into())),
+        Err(MobileError::Locked)
+    );
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    // The world's laptop holds a classic key, which would refuse the purge
+    // before the server sees it, so it goes first.
+    let laptop = w.alice.client.device.id.to_string();
+    sync(|| alice.administer_org(OrgChange::RevokeDevice { device: laptop })).unwrap();
+    assert!(matches!(
+        sync(|| bob.device.purge_store(store.clone(), None)),
+        Err(MobileError::Refused { .. })
+    ));
+    sync(|| {
+        alice.administer_org(OrgChange::SetPolicy {
+            entries: vec![pasejo_mobile::PolicyAssignment {
+                key: "min_client_version".into(),
+                value_json: "\"9999.1.1\"".into(),
+                server: false,
+            }],
+        })
+    })
+    .unwrap();
+    let refused = denied(sync(|| alice.create_store("Outdated".into())));
+    assert_eq!(refused.key, "min_client_version");
+    let refused = denied(sync(|| alice.run_store_actions(None, None)));
+    assert_eq!(refused.key, "min_client_version");
+    let refused = denied(sync(|| alice.purge_store(store.clone(), None)));
+    assert_eq!(refused.key, "min_client_version");
+}
+
+/// A classic phone entitled to a store keeps its classic wrappings from
+/// being purged; once it is revoked, the purge settles the new epoch,
+/// rewrites every entry and deletes the classic wrappings.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_purges_classic_wrappings_once_no_classic_key_is_entitled() {
+    use pasejo_mobile::StoreRoleChoice;
+    let mut w = world().await;
+    let (bob, bob_user) = members_phone(&mut w, classic_phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let store = sync(|| alice.create_store("Team".into())).unwrap().id;
+    sync(|| alice.set_secret(store.clone(), "db".into(), "s3cret".into())).unwrap();
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Reader))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+
+    let Err(MobileError::Admin {
+        refusal:
+            AdminRefusal::ClassicKeys {
+                mut devices,
+                recovery,
+            },
+    }) = sync(|| alice.purge_store(store.clone(), None))
+    else {
+        panic!("the purge was not refused");
+    };
+    devices.sort();
+    assert_eq!(devices, ["laptop", "phone"]);
+    assert!(!recovery);
+    // The world's laptop holds a classic key too, so both go.
+    for device in [bob.device.device_id(), w.alice.client.device.id.to_string()] {
+        sync(|| alice.administer_org(OrgChange::RevokeDevice { device })).unwrap();
+    }
+    let purged = sync(|| alice.purge_store(store.clone(), None)).unwrap();
+    assert!(
+        done(&purged.settled, |action| matches!(
+            action,
+            pasejo_mobile::PendingAction::RotateEpoch { .. }
+        )),
+        "{purged:?}"
+    );
+    assert_eq!(purged.rewritten, 1);
+    assert!(purged.wrappings >= 1, "{purged:?}");
+    sync(|| alice.set_secret(store.clone(), "db2".into(), "fresh".into())).unwrap();
+    assert_eq!(
+        sync(|| alice.reveal(store.clone(), "db".into())).unwrap(),
+        b"s3cret"
+    );
+}
+
+/// A front that answers requests to paths ending in `path` with a conflict
+/// while `failing`.
+fn conflicts_at(path: &'static str, failing: &Arc<AtomicBool>) -> common::Options {
+    use axum::response::IntoResponse;
+    let failing = Arc::clone(failing);
+    common::Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let failing = Arc::clone(&failing);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let fails =
+                        failing.load(Ordering::SeqCst) && request.uri().path().ends_with(path);
+                    async move {
+                        if fails {
+                            pasejo_server_core::error::ApiError::new(
+                                pasejo_protocol::api::ErrorCode::Conflict,
+                                "injected",
+                            )
+                            .into_response()
+                        } else {
+                            next.run(request).await
+                        }
+                    }
+                },
+            ))
+        })),
+        ..common::Options::default()
+    }
+}
+
+/// Purges a store whose keys must rotate first while the server answers
+/// requests to `path` with a conflict, and returns the purge's error. The
+/// phone keeps the rotated keys: without an identity it then writes, reads
+/// what the store held, and purges once the server answers again.
+async fn purge_failing_at(path: &'static str) -> MobileError {
+    use pasejo_mobile::StoreRoleChoice;
+    let failing = Arc::new(AtomicBool::new(false));
+    let mut w = world_with(conflicts_at(path, &failing)).await;
+    let (bob, bob_user) = members_phone(&mut w, classic_phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let store = sync(|| alice.create_store("Team".into())).unwrap().id;
+    sync(|| alice.set_secret(store.clone(), "db".into(), "s3cret".into())).unwrap();
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Reader))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+    for device in [bob.device.device_id(), w.alice.client.device.id.to_string()] {
+        sync(|| alice.administer_org(OrgChange::RevokeDevice { device })).unwrap();
+    }
+
+    failing.store(true, Ordering::SeqCst);
+    let error = sync(|| alice.purge_store(store.clone(), None)).unwrap_err();
+    failing.store(false, Ordering::SeqCst);
+
+    let pending = sync(|| alice.pending_actions()).unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|action| matches!(action, pasejo_mobile::PendingAction::RotateEpoch { store: rotated, .. } if *rotated == store)),
+        "the purge failed before the rotation: {pending:?}"
+    );
+    sync(|| alice.set_secret(store.clone(), "db".into(), "changed".into())).unwrap();
+    sync(|| alice.set_secret(store.clone(), "db2".into(), "fresh".into())).unwrap();
+    assert_eq!(
+        sync(|| alice.reveal(store.clone(), "db".into())).unwrap(),
+        b"changed"
+    );
+    let purged = sync(|| alice.purge_store(store.clone(), None)).unwrap();
+    assert_eq!(purged.rewritten, 2);
+    assert!(purged.wrappings >= 1, "{purged:?}");
+    error
+}
+
+/// The server's refusal to purge is told apart from other conflicts, and
+/// the store stays writable under the keys the purge rotated to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_purge_keeps_the_rotated_keys() {
+    let error = purge_failing_at("/purge").await;
+    assert_eq!(
+        error,
+        MobileError::Admin {
+            refusal: AdminRefusal::PurgePending
+        }
+    );
+}
+
+/// A conflict of the rewrite is no refused purge, and the rotated keys
+/// survive the index commit that failed right after the rotation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_whose_rewrite_conflicts_keeps_the_rotated_keys() {
+    let error = purge_failing_at("/commits").await;
+    assert!(matches!(error, MobileError::Refused { .. }), "{error:?}");
+}
+
+/// The rotation list names what Bob fetched and every passkey once his
+/// access ended, and leaves out what was rewritten since.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rotation_list_names_what_a_departed_reader_could_know() {
+    use pasejo_mobile::{EntryKind, StoreRoleChoice};
+    let mut w = world().await;
+    let (bob, bob_user) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let store = sync(|| alice.create_store("Team".into())).unwrap().id;
+    let id: Id = store.parse().unwrap();
+    sync(|| alice.set_secret(store.clone(), "read".into(), "one".into())).unwrap();
+    sync(|| alice.set_secret(store.clone(), "unread".into(), "two".into())).unwrap();
+    sync(|| {
+        w.log = w
+            .alice
+            .client
+            .fetch_log(w.org, Some(w.log.clone()), None)
+            .unwrap();
+        let ring = w
+            .alice
+            .client
+            .keys(&w.log, id, &w.alice.identities())
+            .unwrap();
+        let snapshot = w.alice.client.index(&w.log, &ring, None).unwrap();
+        let mut passkey = pasejo_protocol::passkey::Passkey::default();
+        passkey.rp_id = "example.com".into();
+        passkey.credential_id = b64(&[7; 16]);
+        passkey.user_handle = "dXNlcg".into();
+        passkey.user_name = "alice@example.com".into();
+        passkey.algorithm = pasejo_protocol::passkey::ES256;
+        passkey.key = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgHtZHwfZyc_wnMxw1UHgh9e3ULAL0iInliuHgktijRGChRANCAAS2h4u_1v7swZhU-l9WdaUXYawsSrRgdfev1rgEm4NcvI4AsSUZ-DIb2Ja2SO51H-30CO60HnJrqMksd1tubc1p".into();
+        let mut changes = Changes::default();
+        changes.passkeys.insert("login".into(), Some(passkey));
+        w.alice
+            .client
+            .commit(&w.log, &ring, &snapshot, &changes)
+            .unwrap();
+    });
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Reader))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+    sync(|| bob.device.unlock(Arc::clone(&bob.identity))).unwrap();
+    sync(|| bob.device.reveal(store.clone(), "read".into())).unwrap();
+
+    let lasting = sync(|| alice.rotation(store.clone(), bob_user.to_string())).unwrap();
+    assert_eq!(lasting.ended, None);
+    assert!(lasting.entries.is_empty());
+
+    sync(|| alice.administer_org(grant(&store, bob_user, StoreRoleChoice::Remove))).unwrap();
+    sync(|| alice.run_store_actions(Some(store.clone()), None)).unwrap();
+    let ended = sync(|| alice.rotation(store.clone(), bob_user.to_string())).unwrap();
+    assert!(ended.ended.is_some());
+    let mut listed: Vec<(Option<EntryKind>, Option<String>, Option<String>)> = ended
+        .entries
+        .into_iter()
+        .map(|entry| (entry.kind, entry.name, entry.rp_id))
+        .collect();
+    listed.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(
+        listed,
+        vec![
+            (
+                Some(EntryKind::Passkey),
+                Some("login".into()),
+                Some("example.com".into())
+            ),
+            (Some(EntryKind::Secret), Some("read".into()), None),
+        ]
+    );
+
+    assert_eq!(sync(|| alice.rekey_store(store.clone())), Ok(3));
+    let rewritten = sync(|| alice.rotation(store.clone(), bob_user.to_string())).unwrap();
+    assert!(rewritten.entries.is_empty(), "{rewritten:?}");
+}
+
+/// Skips and failures reach the app as codes: a device under manual
+/// approval waits for a person, and a locked phone given no identity
+/// cannot open the keys of a store it does not hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn action_outcomes_cross_as_codes() {
+    use pasejo_mobile::{ActionFailure, ActionResult, ActionSkip, PendingAction};
+    let mut w = world().await;
+    let bob = phone(&w.harness);
+    sync(|| bob.device.connect(None)).unwrap();
+    sign_in(&w.harness, &bob, "bob").await;
+    let genesis = w.log.genesis_hash().to_string();
+    sync(|| bob.device.join(w.org.to_string(), genesis)).unwrap();
+    let alice = &w.phone.device;
+    let outcomes = sync(|| alice.run_org_actions()).unwrap();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            &outcome.result,
+            ActionResult::Skipped {
+                skip: ActionSkip::CompareFingerprint { fingerprint },
+                ..
+            } if *fingerprint == bob.device.fingerprint()
+        )),
+        "{outcomes:?}"
+    );
+
+    // Bob gets a grant on the world's store, whose keys the locked phone
+    // no longer holds, so wrapping them for his phone needs an identity.
+    let (bob_phone, bob_user) = members_phone(&mut w, phone).await;
+    drop(bob_phone);
+    sync(|| {
+        w.alice
+            .client
+            .grant(
+                &mut w.log,
+                w.store,
+                Principal::User(bob_user),
+                StoreRoleChange::Reader,
+                None,
+            )
+            .unwrap();
+    });
+    let alice = &w.phone.device;
+    alice.lock();
+    let outcomes = sync(|| alice.run_store_actions(None, None)).unwrap();
+    let store = w.store.to_string();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            (&outcome.action, &outcome.result),
+            (
+                PendingAction::WrapKeys { store: target, .. },
+                ActionResult::Failed {
+                    failure: ActionFailure::Keys,
+                    ..
+                }
+            ) if *target == store
+        )),
+        "{outcomes:?}"
+    );
 }

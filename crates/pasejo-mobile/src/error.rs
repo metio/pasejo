@@ -399,6 +399,9 @@ impl From<pasejo_client::Error> for MobileError {
             Error::Declined(refusal) => Self::Admin {
                 refusal: refusal.into(),
             },
+            Error::PurgePending(_) => Self::Admin {
+                refusal: crate::admin::AdminRefusal::PurgePending,
+            },
             Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
                 reason: error.to_string(),
             },

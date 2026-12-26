@@ -13,7 +13,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Harness, Options, between};
+use common::{Harness, NewStore, Options, between};
 use pasejo_client::actions::Outcome;
 use pasejo_client::session::Poll;
 use pasejo_client::store::{Changes, Kind, Snapshot};
@@ -197,7 +197,7 @@ async fn source() -> Source {
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     let genesis = log.genesis_hash();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "shared")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
     let shared = ring.store;
     let mut changes = Changes::default();
     changes
@@ -222,7 +222,7 @@ async fn source() -> Source {
         )
     });
 
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "rotated")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "rotated")).unwrap();
     let rotated = ring.store;
     let mut changes = Changes::default();
     changes.secrets.insert("old".into(), Some("1".into()));

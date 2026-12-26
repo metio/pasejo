@@ -9,9 +9,10 @@ use std::io::IsTerminal;
 
 use anyhow::Result;
 use pasejo_admin::Refusal;
-use pasejo_client::store::{Changes, Snapshot};
+use pasejo_admin::stores::{ClassicKey, EntryKind, exposed, needs_lookup};
+use pasejo_client::Error;
+use pasejo_client::store::Changes;
 use pasejo_protocol::Id;
-use pasejo_protocol::api::Action;
 use pasejo_protocol::log::StoreRoleChange;
 use pasejo_protocol::store::StoreSettings;
 
@@ -95,11 +96,12 @@ pub fn create(configuration: &Configuration, args: &StoreCreateRemoteArgs) -> Re
     if configuration.canonical_store_name(&name).is_some() {
         anyhow::bail!(i18n::error_remote_store_name_taken(&name));
     }
-    let (ring, _) = context
+    let (policy, facts) = context.administration()?;
+    let created = context
         .remote
         .client
-        .create_store(&mut context.log, &args.label)
-        .localized()?;
+        .create_store(&mut context.log, &policy, facts, &args.label);
+    let (ring, _) = context.administered(created)?;
     context.remote.files.save_log(context.id(), &context.log)?;
     register(configuration, &context, ring.store, &name, args.default)?;
     i18n::remote_store_created(&name, &ring.store.to_string());
@@ -193,16 +195,17 @@ fn connect(configuration: &Configuration, store_name: Option<&String>) -> Result
 fn settle(configuration: &Configuration, context: &mut OrgContext, store: Id) -> Result<()> {
     let identities = OrgContext::identities(configuration)?;
     let key = context.server_key()?;
-    let outcomes = context
-        .remote
-        .client
-        .run_actions_where(&mut context.log, &identities, &key, |action| match action {
-            Action::WrapKeys { store: target, .. } | Action::RotateEpoch { store: target, .. } => {
-                *target == store
-            }
-            _ => false,
-        })
-        .localized()?;
+    let (policy, facts) = context.administration()?;
+    let settled = context.remote.client.settle(
+        &mut context.log,
+        &policy,
+        facts,
+        &mut BTreeMap::new(),
+        &identities,
+        &key,
+        Some(store),
+    );
+    let outcomes = context.administered(settled)?;
     context.remote.files.save_log(context.id(), &context.log)?;
     let users = context.remote.client.users(context.id()).localized()?;
     report(context, &outcomes, &users);
@@ -257,44 +260,45 @@ pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Resu
         anyhow::bail!(i18n::error_remote_store_required(&registration.name));
     };
     let (_, org, store) = funnel::locate(configuration, location)?;
-    let mut context = OrgContext::open(configuration, Some(&org.id))?;
-    let state = context.log.state();
-    let now = context.remote.client.now();
-    let entitled = state.entitled(store, now);
-    let mut classic: Vec<String> = entitled
-        .full
-        .iter()
-        .chain(&entitled.names_only)
-        .filter_map(|device| state.active_device(*device))
-        .filter(|device| !device.post_quantum())
-        .map(|device| device.label.clone())
-        .collect();
-    if let Some(recipient) = &state.recovery
-        && entitled
-            .full
-            .contains(&pasejo_protocol::device::recovery_id(recipient))
-        && !pasejo_protocol::device::post_quantum(
-            pasejo_protocol::device::DeviceKind::Age,
-            recipient,
-        )
-    {
-        classic.push(i18n::remote_recovery_recipient_label());
-    }
-    if !classic.is_empty() {
-        anyhow::bail!(i18n::error_remote_purge_classic_devices(
-            &registration.name,
-            &classic.join(", ")
-        ));
-    }
-    settle(configuration, &mut context, store)?;
     let mut opened = connect(configuration, store_name)?;
-    let next = opened
-        .remote
-        .client
-        .rekey(&opened.log, &opened.ring, &opened.snapshot)
-        .localized()?;
-    opened.advance(next)?;
-    let purged = opened.remote.client.purge(&opened.log, store).localized()?;
+    let mut context = OrgContext::open(configuration, Some(&org.id))?;
+    let identities = OrgContext::identities(configuration)?;
+    let key = context.server_key()?;
+    let (policy, facts) = context.administration()?;
+    // Fetched before the purge, which cannot be undone: a failure to name
+    // people afterwards would hide that it succeeded.
+    let users = context.remote.client.users(context.id()).localized()?;
+    let mut rings = BTreeMap::from([(store, opened.ring.clone())]);
+    let result = context.remote.client.purge_classic(
+        &mut context.log,
+        &policy,
+        facts,
+        &mut rings,
+        &identities,
+        &key,
+        store,
+        opened.snapshot.pin(),
+    );
+    let purge = match result {
+        Err(Error::Declined(Refusal::ClassicKeys(blockers))) => {
+            let classic: Vec<String> = blockers
+                .into_iter()
+                .map(|blocker| match blocker {
+                    ClassicKey::Device { label, .. } => label,
+                    ClassicKey::Recovery => i18n::remote_recovery_recipient_label(),
+                })
+                .collect();
+            anyhow::bail!(i18n::error_remote_purge_classic_devices(
+                &registration.name,
+                &classic.join(", ")
+            ));
+        }
+        result => context.administered(result)?,
+    };
+    context.remote.files.save_log(context.id(), &context.log)?;
+    report(&context, &purge.outcomes, &users);
+    opened.advance(purge.snapshot)?;
+    let purged = purge.purged;
     i18n::remote_store_purged(
         &registration.name,
         &purged.wrappings.to_string(),
@@ -316,59 +320,30 @@ pub fn rotation(configuration: &Configuration, args: &StoreRotationArgs) -> Resu
         i18n::remote_rotation_access_continues(&args.user);
         return Ok(());
     }
-    let names = names_by_id(&opened.snapshot);
-    let passkeys: BTreeMap<Id, &String> = opened
-        .snapshot
-        .plain
-        .passkeys
-        .iter()
-        .map(|(name, entry)| (entry.id, name))
-        .collect();
-    let lookup = if passkeys.is_empty() {
-        pasejo_protocol::store::LookupPlain::default()
+    let lookup = if needs_lookup(&opened.snapshot.plain) {
+        Some(
+            opened
+                .remote
+                .client
+                .lookup(&opened.log, &opened.ring, &opened.snapshot)
+                .localized()?,
+        )
     } else {
-        opened
-            .remote
-            .client
-            .lookup(&opened.log, &opened.ring, &opened.snapshot)
-            .localized()?
+        None
     };
-    let mut listed = 0;
-    for item in rotation.items.iter().filter(|item| !item.rewritten) {
-        // A passkey cannot be rotated from pasejo, and a reader could read
-        // every passkey the store held while their access lasted, so each
-        // one is listed whether or not the server saw it fetched.
-        if let Some(name) = passkeys.get(&item.id) {
-            let rp_id = lookup
-                .passkeys
-                .get(*name)
-                .map_or("?", |metadata| metadata.rp_id.as_str());
-            i18n::remote_rotation_passkey(name, rp_id);
-            listed += 1;
-        } else if item.fetched {
-            let name = names
-                .get(&item.id)
-                .cloned()
-                .unwrap_or_else(|| item.id.to_string());
+    let listed = exposed(&rotation, &opened.snapshot.plain, lookup.as_ref());
+    for item in &listed {
+        let name = item.name.clone().unwrap_or_else(|| item.id.to_string());
+        if item.kind == Some(EntryKind::Passkey) {
+            i18n::remote_rotation_passkey(&name, item.rp_id.as_deref().unwrap_or("?"));
+        } else {
             i18n::remote_rotation_item(&name);
-            listed += 1;
         }
     }
-    if listed == 0 {
+    if listed.is_empty() {
         i18n::remote_rotation_nothing(&args.user);
     }
     Ok(())
-}
-
-fn names_by_id(snapshot: &Snapshot) -> BTreeMap<Id, String> {
-    snapshot
-        .plain
-        .secrets
-        .iter()
-        .chain(snapshot.plain.otp.iter())
-        .chain(snapshot.plain.passkeys.iter())
-        .map(|(name, entry)| (entry.id, name.clone()))
-        .collect()
 }
 
 pub fn migrate(
@@ -384,11 +359,12 @@ pub fn migrate(
     let migrated_store = source.store.clone();
     drop(source);
     let mut context = OrgContext::open(configuration, Some(&args.to_remote))?;
-    let (ring, snapshot) = context
+    let (policy, facts) = context.administration()?;
+    let created = context
         .remote
         .client
-        .create_store(&mut context.log, &name)
-        .localized()?;
+        .create_store(&mut context.log, &policy, facts, &name);
+    let (ring, snapshot) = context.administered(created)?;
     context.remote.files.save_log(context.id(), &context.log)?;
     let mut changes = Changes::default();
     for (secret, value) in &migrated_store.secrets {

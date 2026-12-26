@@ -198,6 +198,7 @@ pub fn body(
             }
             Body::TeamDelete { team: *team }
         }
+        Operation::CreateStore { store } => Body::StoreCreate { store: *store },
         Operation::DeleteStore { store } => {
             if state.stores.get(store).is_none_or(|state| state.deleted) {
                 return Err(Refusal::UnknownStore(*store));

@@ -44,6 +44,7 @@ pub fn message(error: &Error) -> String {
                 i18n::error_remote_server_failed()
             }
         },
+        Error::PurgePending(_) => i18n::error_remote_conflict(),
         Error::Api { code: None, .. } => i18n::error_remote_server_failed(),
         Error::Transport(_) => i18n::error_remote_unreachable(),
         Error::Verification(_) | Error::Protocol(_) => i18n::error_remote_verification_failed(),
@@ -116,6 +117,7 @@ mod tests {
             Error::Refused(pasejo_protocol::Rejection::ClassicRecipient),
             Error::Unavailable(pasejo_client::Unavailable::ClassicWrapping),
             Error::Declined(pasejo_admin::Refusal::Unchanged),
+            Error::PurgePending("older entries".into()),
         ];
         for error in errors {
             let text = message(&error);

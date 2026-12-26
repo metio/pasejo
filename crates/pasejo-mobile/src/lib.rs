@@ -32,15 +32,15 @@ mod transfer;
 mod xwing;
 
 pub use admin::{
-    ActionOutcome, ActionResult, AdminRefusal, ChangeOutcome, DeviceApproval, DeviceView,
-    GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange, OrgRole, OrgSettings,
-    PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice, SettingsChange,
-    SettingsNotice, StoreGrants, StoreRoleKind, TeamView,
+    ActionFailure, ActionOutcome, ActionResult, ActionSkip, AdminRefusal, ChangeOutcome,
+    DeviceApproval, DeviceView, GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange,
+    OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice,
+    SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind, TeamView,
 };
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
-    Device, Enrollment, OrgInfo, PasskeyClient, PasskeySignUp, PasskeySignUpStart,
-    PendingPasskeySignUp, ServerInfo, StoreView,
+    Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, PasskeyClient, PasskeySignUp,
+    PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
 };
 pub use error::{
     FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,

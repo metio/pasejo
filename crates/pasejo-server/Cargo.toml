@@ -44,6 +44,7 @@ zeroize = { version = "1.8.2" }
 bech32 = { version = "0.12.0" }
 age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 ed25519-dalek = { version = "2.2.0", features = ["rand_core", "pkcs8"] }
+pasejo-admin = { path = "../pasejo-admin" }
 pasejo-bridge = { path = "../pasejo-bridge" }
 pasejo-client = { path = "../pasejo-client" }
 pasejo-mobile = { path = "../pasejo-mobile" }

@@ -17,7 +17,7 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::Harness;
+use common::{Harness, NewStore};
 use pasejo_bridge::access::Authorized;
 use pasejo_bridge::bridge::{Bridge, Failure, Part};
 use pasejo_bridge::config::Settings;
@@ -126,7 +126,7 @@ async fn world_with(device: BridgeDevice) -> World {
     let alice = admin(&harness).await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", OrgSettings::default())).unwrap();
-    let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, "prod")).unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "prod")).unwrap();
     let mut changes = Changes::default();
     changes.secrets.insert(
         "db".into(),
@@ -134,7 +134,7 @@ async fn world_with(device: BridgeDevice) -> World {
     );
     changes.secrets.insert("api/key".into(), Some("k3y".into()));
     sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
-    let (billing_ring, billing) = sync(|| alice.client.create_store(&mut log, "billing")).unwrap();
+    let (billing_ring, billing) = sync(|| alice.client.new_store(&mut log, "billing")).unwrap();
     let mut changes = Changes::default();
     changes
         .secrets

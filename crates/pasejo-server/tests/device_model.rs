@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::Harness;
 use common::phones::{Laptop, Phone, approve, laptop, phone, sign_in, sync};
+use common::{Harness, NewStore};
 use pasejo_client::keys::KeyRing;
 use pasejo_client::store::{Changes, Snapshot};
 use pasejo_mobile::{Device, MobileError, PolicyEntry, PolicyValue};
@@ -183,7 +183,7 @@ impl Replay {
         let mut log = sync(|| alice.client.create_org(org, "Acme", settings)).unwrap();
         let mut stores = BTreeMap::new();
         for name in names(&first["live"]) {
-            let (ring, snapshot) = sync(|| alice.client.create_store(&mut log, &name)).unwrap();
+            let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, &name)).unwrap();
             stores.insert(
                 name,
                 Store {

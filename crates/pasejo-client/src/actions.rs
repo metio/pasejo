@@ -3,21 +3,67 @@
 
 //! Running the pending actions the server computes.
 
-use pasejo_protocol::api::Action;
+use std::collections::BTreeMap;
+
+use pasejo_admin::Refusal;
+use pasejo_admin::stores::{purge_blockers, store_of};
+use pasejo_protocol::Id;
+use pasejo_protocol::api::{Action, ErrorCode, Purged};
+use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, Body, OrgLog, RoleChange, StoreRoleChange};
+use pasejo_protocol::policy::{self, ClientFacts, Policy};
+use pasejo_protocol::store::Pin;
 
 use crate::error::{Error, Result, Unavailable};
-use crate::store::Changes;
+use crate::keys::KeyRing;
+use crate::store::{Changes, Snapshot};
 use crate::transport::Client;
 
 /// What running one action did.
 #[derive(Debug)]
 pub enum Outcome {
     Done(Action),
-    /// Left for a person, with the reason.
-    Skipped(Action, String),
+    /// Left for a person, for the reason given.
+    Skipped(Action, Skip),
     Failed(Action, Error),
+}
+
+/// Why an action was left for a person.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Skip {
+    /// Manual approval: a person compares the fingerprint first.
+    #[error("compare fingerprint {fingerprint} before approving")]
+    CompareFingerprint { fingerprint: String },
+    /// The device's user is not a member of the organization.
+    #[error("the device's user is no member")]
+    NotMember,
+    /// The device falls short of the attestation the organization
+    /// requires.
+    #[error("{0}")]
+    Attestation(Shortfall),
+    /// The checkpoint names a log head this device never saw.
+    #[error("the checkpoint names a log head this device never saw")]
+    UnseenLogHead,
+    /// The device falls short of `key_protection` and must be replaced.
+    #[error(
+        "device {device} falls short of the key_protection policy: an admin removes it and its \
+         owner enrolls one that meets the policy"
+    )]
+    ReplaceDevice { device: Id },
+}
+
+/// What a purge of a store's classic wrappings did.
+#[derive(Debug)]
+pub struct Purge {
+    /// The store's pending actions, settled first.
+    pub outcomes: Vec<Outcome>,
+    /// The store's keys after settling.
+    pub ring: KeyRing,
+    /// The index after every entry was rewritten under the current epoch.
+    pub snapshot: Snapshot,
+    /// What the server deleted.
+    pub purged: Purged,
 }
 
 impl Client {
@@ -50,6 +96,28 @@ impl Client {
         server_key: &PublicKey,
         wanted: impl Fn(&Action) -> bool,
     ) -> Result<Vec<Outcome>> {
+        self.run_actions_with(log, &mut BTreeMap::new(), identities, server_key, wanted)
+    }
+
+    /// [`Client::run_actions_where`] with the key rings this device holds.
+    ///
+    /// Wrapping keys and rotating an epoch take a store's ring from
+    /// `rings` while it holds the log's current epoch, and open it from
+    /// `identities` otherwise, so a device holding its rings settles
+    /// without a key agreement. A rotation writes the ring of the new
+    /// epoch back into `rings`.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Client::run_actions`].
+    pub fn run_actions_with(
+        &self,
+        log: &mut OrgLog,
+        rings: &mut BTreeMap<Id, KeyRing>,
+        identities: &[Box<dyn age::Identity>],
+        server_key: &PublicKey,
+        wanted: impl Fn(&Action) -> bool,
+    ) -> Result<Vec<Outcome>> {
         let org = log.state().org;
         *log = self.fetch_log(org, Some(log.clone()), None)?;
         let mut outcomes = Vec::new();
@@ -58,37 +126,149 @@ impl Client {
             .into_iter()
             .filter(|action| wanted(action))
         {
-            let result = self.run_action(log, &action, identities, server_key);
+            let result = self.run_action(log, &action, rings, identities, server_key);
             outcomes.push(match result {
                 Ok(None) => Outcome::Done(action),
-                Ok(Some(reason)) => Outcome::Skipped(action, reason),
+                Ok(Some(skip)) => Outcome::Skipped(action, skip),
                 Err(error) => Outcome::Failed(action, error),
             });
         }
         Ok(outcomes)
     }
 
+    /// Runs the pending actions of `store`, or of every store with `None`:
+    /// wrapping keys for newly entitled devices and a new epoch once
+    /// someone lost access. Settling changes the organization, so the
+    /// effective `policy` decides first.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Declined`] when the policy forbids it, and like
+    /// [`Client::run_actions_with`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle(
+        &self,
+        log: &mut OrgLog,
+        policy: &Policy,
+        facts: ClientFacts,
+        rings: &mut BTreeMap<Id, KeyRing>,
+        identities: &[Box<dyn age::Identity>],
+        server_key: &PublicKey,
+        store: Option<Id>,
+    ) -> Result<Vec<Outcome>> {
+        policy
+            .decide(policy::Action::Administer, &facts)
+            .map_err(|denial| Error::Declined(Refusal::Policy(denial)))?;
+        self.run_actions_with(log, rings, identities, server_key, |action| {
+            store_of(action).is_some_and(|target| store.is_none_or(|store| store == target))
+        })
+    }
+
+    /// Retires every wrapping of `store`'s keys that a classic key opens:
+    /// settles the store, which rotates its keys once a classic device
+    /// lost its entitlement, rewrites every entry under the current epoch
+    /// and asks the server to delete the classic wrappings of all epochs
+    /// and the object versions sealed under an epoch they exposed.
+    ///
+    /// `pinned` is the last index version this device saw.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Declined`] when the policy forbids it or classic
+    /// keys are still entitled to the store, with a `conflict` when another
+    /// writer moved the store on, with [`Error::PurgePending`] when the
+    /// server still finds classic wrappings or older entries, and like
+    /// [`Client::settle`]. `rings` holds the store's current ring after a
+    /// failure too, since settling may have rotated the epoch before it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn purge_classic(
+        &self,
+        log: &mut OrgLog,
+        policy: &Policy,
+        facts: ClientFacts,
+        rings: &mut BTreeMap<Id, KeyRing>,
+        identities: &[Box<dyn age::Identity>],
+        server_key: &PublicKey,
+        store: Id,
+        pinned: Option<Pin>,
+    ) -> Result<Purge> {
+        policy
+            .decide(policy::Action::Administer, &facts)
+            .map_err(|denial| Error::Declined(Refusal::Policy(denial)))?;
+        let blockers = purge_blockers(log.state(), store, self.now());
+        if !blockers.is_empty() {
+            return Err(Error::Declined(Refusal::ClassicKeys(blockers)));
+        }
+        let outcomes = self.settle(
+            log,
+            policy,
+            facts,
+            rings,
+            identities,
+            server_key,
+            Some(store),
+        )?;
+        let ring = self.current_ring(log, store, rings, identities)?;
+        rings.insert(store, ring.clone());
+        let snapshot = self.index(log, &ring, pinned)?;
+        let snapshot = self.commit(log, &ring, &snapshot, &Changes::rekey(&snapshot.plain))?;
+        let purged = self.purge(log, store).map_err(|error| match error {
+            Error::Api {
+                code: Some(ErrorCode::Conflict),
+                message,
+                ..
+            } => Error::PurgePending(message),
+            error => error,
+        })?;
+        Ok(Purge {
+            outcomes,
+            ring,
+            snapshot,
+            purged,
+        })
+    }
+
+    /// The ring of `store` in `rings` when it holds the log's current
+    /// epoch, otherwise opened from `identities`.
+    fn current_ring(
+        &self,
+        log: &OrgLog,
+        store: Id,
+        rings: &BTreeMap<Id, KeyRing>,
+        identities: &[Box<dyn age::Identity>],
+    ) -> Result<KeyRing> {
+        let current = log
+            .state()
+            .stores
+            .get(&store)
+            .and_then(pasejo_protocol::log::StoreState::current_epoch);
+        match rings.get(&store) {
+            Some(ring) if Some(ring.current) == current => Ok(ring.clone()),
+            _ => self.keys(log, store, identities),
+        }
+    }
+
     fn run_action(
         &self,
         log: &mut OrgLog,
         action: &Action,
+        rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
         server_key: &PublicKey,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Skip>> {
         match action {
             Action::ApproveDevice { enrollment } => {
                 let state = log.state();
                 if state.settings.device_approval != Approval::Automatic {
-                    return Ok(Some(format!(
-                        "compare fingerprint {} before approving",
-                        enrollment.fingerprint
-                    )));
+                    return Ok(Some(Skip::CompareFingerprint {
+                        fingerprint: enrollment.fingerprint.clone(),
+                    }));
                 }
                 if !state.members.contains_key(&enrollment.device.user) {
-                    return Ok(Some("the device's user is no member".into()));
+                    return Ok(Some(Skip::NotMember));
                 }
                 if let Err(shortfall) = self.attestation_shortfall(state, &enrollment.device) {
-                    return Ok(Some(shortfall.to_string()));
+                    return Ok(Some(Skip::Attestation(shortfall)));
                 }
                 self.append_fresh(
                     log,
@@ -152,10 +332,13 @@ impl Client {
                     )?;
                 }
             }
-            Action::RotateEpoch { store, epoch } => self.rotate(log, *store, *epoch, identities)?,
+            Action::RotateEpoch { store, epoch } => {
+                self.rotate(log, *store, *epoch, rings, identities)?;
+            }
             Action::WrapKeys { store, devices, .. } => {
-                let ring = self.keys(log, *store, identities)?;
+                let ring = self.current_ring(log, *store, rings, identities)?;
                 self.wrap(log, &ring, devices)?;
+                rings.insert(*store, ring);
             }
             Action::RevokeExpired { store, principal }
             | Action::RevokeGrant {
@@ -165,31 +348,32 @@ impl Client {
             }
             Action::CosignCheckpoint { seq } => return self.cosign_due(log, *seq, server_key),
             Action::ReplaceDevice { device, .. } => {
-                return Ok(Some(format!(
-                    "device {device} falls short of the key_protection policy: an admin removes \
-                     it and its owner enrolls one that meets the policy"
-                )));
+                return Ok(Some(Skip::ReplaceDevice { device: *device }));
             }
         }
         Ok(None)
     }
 
     /// Starts the store's next epoch and re-encrypts the index under it,
-    /// which hides names added from now on from the removed party.
+    /// which hides names added from now on from the removed party. The new
+    /// epoch's ring goes into `rings` as soon as the epoch exists, so it
+    /// survives a failure to re-encrypt the index.
     fn rotate(
         &self,
         log: &mut OrgLog,
-        store: pasejo_protocol::Id,
+        store: Id,
         epoch: u64,
+        rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
     ) -> Result<()> {
         if epoch == 0 {
-            self.start_epoch(log, store, None)?;
+            rings.insert(store, self.start_epoch(log, store, None)?);
             return Ok(());
         }
-        let ring = self.keys(log, store, identities)?;
+        let ring = self.current_ring(log, store, rings, identities)?;
         let snapshot = self.index(log, &ring, None)?;
         let next = self.start_epoch(log, store, Some(&ring))?;
+        rings.insert(store, next.clone());
         if snapshot.version > 0 {
             self.commit(log, &next, &snapshot, &Changes::default())?;
         }
@@ -198,7 +382,7 @@ impl Client {
 
     /// Co-signs checkpoint `seq` when the server signed it and its log head
     /// is part of `log`.
-    fn cosign_due(&self, log: &OrgLog, seq: u64, server_key: &PublicKey) -> Result<Option<String>> {
+    fn cosign_due(&self, log: &OrgLog, seq: u64, server_key: &PublicKey) -> Result<Option<Skip>> {
         let org = log.state().org;
         let entry = self
             .checkpoints(org, seq.saturating_sub(1))?
@@ -213,9 +397,7 @@ impl Client {
             .log_head
             .is_none_or(|head| log.seq_of(&head).is_none())
         {
-            return Ok(Some(
-                "the checkpoint names a log head this device never saw".into(),
-            ));
+            return Ok(Some(Skip::UnseenLogHead));
         }
         self.cosign_checkpoint(org, &entry)?;
         Ok(None)

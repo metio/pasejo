@@ -1833,9 +1833,16 @@ impl Device {
         // A hardware-backed identity accepts agreements only for a short
         // window after the person authenticated, so every wrapping is
         // fetched first and opened back to back before any index fetch.
+        // Stores the verified log does not entitle this device to are left
+        // out, since the server refuses their keys.
+        let now = inner.client.now();
+        let device = inner.state.device;
         let mut wrapped = Vec::new();
         for (store, state) in &log.state().stores {
-            if state.deleted {
+            let entitled = log.state().entitled(*store, now);
+            if state.deleted
+                || !(entitled.full.contains(&device) || entitled.names_only.contains(&device))
+            {
                 continue;
             }
             match inner.client.wrapped_keys(&log, *store) {
@@ -1844,7 +1851,6 @@ impl Device {
                 Err(error) => return Err(error.into()),
             }
         }
-        let device = inner.state.device;
         let mut rings = Vec::new();
         for (store, keys) in &wrapped {
             match KeyRing::open(&log, *store, device, keys, &identities) {
@@ -2393,6 +2399,10 @@ impl Device {
         inner.checked(result)
     }
 }
+
+mod stores;
+
+pub use stores::{EntryKind, ExposedEntry, PurgeResult, RotationView};
 
 #[cfg(test)]
 mod tests {

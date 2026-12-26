@@ -46,6 +46,10 @@ pub enum Error {
     /// the policy, or a rule the operation adds to the log's.
     #[error(transparent)]
     Declined(pasejo_admin::Refusal),
+    /// The server refused to purge a store: its current epoch still has
+    /// classic wrappings, or entries remain under an older one.
+    #[error("the store cannot be purged yet: {0}")]
+    PurgePending(String),
 }
 
 impl Error {
