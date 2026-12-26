@@ -4,4 +4,4 @@
 # The MSRV in Cargo.toml. A runner image whose preinstalled stable is older
 # would otherwise refuse to build the crate.
 [toolchain]
-channel = "1.100.0"
+channel = "1.100.1"
