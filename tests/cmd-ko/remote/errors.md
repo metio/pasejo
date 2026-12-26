@@ -91,4 +91,8 @@ $ pasejo org recovery set age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9
 ? 1
 Error: 복구 수신자 'age1ql3z7hjy54pw3hyw…aqmcac8p'은(는) 기존 방식입니다. 양자 컴퓨터로 그 키를 깨는 사람은 조직의 모든 저장소를 복호화할 수 있습니다. 양자 내성 수신자(age1pq1..., age1tagpq1...)를 사용하거나 '--allow-classic'으로 기존 방식의 복구 수신자를 허용하세요.
 
+$ pasejo org create founded
+? 1
+Error: 이 장치의 수신자 'age1ql3z7hjy54pw3hyw…aqmcac8p'은(는) 기존 방식인데, 새 조직은 양자 내성 장치만 받습니다. 'pasejo server keys --recipient age1pq1...'로 이 장치의 키를 바꾸거나 '--pq-wrappings false'로 기존 방식 키를 허용하는 조직을 만드세요.
+
 ```

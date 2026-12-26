@@ -5,7 +5,7 @@ Get a configuration value
 Usage: pasejo config get [OPTIONS] <OPTION>
 
 Arguments:
-  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds]
+  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds, require-post-quantum-tls]
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -21,7 +21,7 @@ Get a configuration value
 Usage: pasejo config get [OPTIONS] <OPTION>
 
 Arguments:
-  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds]
+  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds, require-post-quantum-tls]
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -37,7 +37,7 @@ Get a configuration value
 Usage: pasejo config get [OPTIONS] <OPTION>
 
 Arguments:
-  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds]
+  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds, require-post-quantum-tls]
 
 Options:
   -v, --verbose...  Increase logging verbosity

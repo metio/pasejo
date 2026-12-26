@@ -41,6 +41,7 @@ fn keys(host: &GitHost, seed: u8) -> SshKeys {
     SshKeys {
         seed: vec![seed; 32],
         host_key: host.host_key.clone(),
+        post_quantum_only: false,
     }
 }
 
@@ -185,6 +186,7 @@ fn a_host_presenting_another_key_is_refused() {
         SshKeys {
             seed: vec![CLIENT; 32],
             host_key: pinned,
+            post_quantum_only: false,
         },
     );
     assert_eq!(
@@ -260,4 +262,31 @@ fn a_commit_made_offline_is_pushed_after_a_restart() {
     assert_eq!(host.commits(), 2);
     assert_eq!(merge.committed_count(), 1);
     assert!(!restarted.stores.pending("team".into()).unwrap());
+}
+
+#[test]
+fn a_post_quantum_only_device_refuses_a_host_with_classic_key_exchange_alone() {
+    let classic = GitHost::start_classic(CLIENT, &file(&[("mail", "x")]));
+    let phone = device("Pixel");
+    let strict = SshKeys {
+        post_quantum_only: true,
+        ..keys(&classic, CLIENT)
+    };
+    assert_eq!(
+        phone.stores.open("team".into(), remote(&classic), strict),
+        Err(GitError::KeyExchangeRefused)
+    );
+    // By default the device still connects to such a host.
+    let opened = phone
+        .stores
+        .open("team".into(), remote(&classic), keys(&classic, CLIENT));
+    assert!(opened.is_ok(), "{opened:?}");
+
+    let hybrid = GitHost::start(CLIENT, &file(&[("mail", "x")]));
+    let strict = SshKeys {
+        post_quantum_only: true,
+        ..keys(&hybrid, CLIENT)
+    };
+    let opened = phone.stores.open("hybrid".into(), remote(&hybrid), strict);
+    assert!(opened.is_ok(), "{opened:?}");
 }

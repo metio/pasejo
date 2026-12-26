@@ -2095,6 +2095,13 @@ fl_log!(
 );
 fl_log!(
     warn,
+    remote_classic_key_exchange,
+    "remote-classic-key-exchange",
+    server,
+    group
+);
+fl_log!(
+    warn,
     remote_store_has_classic_wrappings,
     "remote-store-has-classic-wrappings",
     store_name
@@ -2135,6 +2142,11 @@ fl_string!(
 fl_string!(
     error_classic_recovery_recipient_needs_allow_classic,
     "error-classic-recovery-recipient-needs-allow-classic",
+    recipient
+);
+fl_string!(
+    error_founder_classic_recipient_needs_pq_wrappings_false,
+    "error-founder-classic-recipient-needs-pq-wrappings-false",
     recipient
 );
 fl_log!(

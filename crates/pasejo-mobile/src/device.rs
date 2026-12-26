@@ -22,6 +22,7 @@ use pasejo_client::keys::KeyRing;
 use pasejo_client::passkey::PasskeyCeremony;
 use pasejo_client::session::AppLogin;
 use pasejo_client::store::{Changes, Kind, Snapshot, concurrent_change};
+use pasejo_client::tls::KeyExchange;
 use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
@@ -297,6 +298,8 @@ struct Inner {
     /// When the stores were last unlocked.
     unlocked_at: Option<Millis>,
     clock: Clock,
+    /// The classic group the last handshake that settled on one chose.
+    classic: Arc<Mutex<Option<String>>>,
 }
 
 /// A pasejo app installation.
@@ -351,7 +354,23 @@ pub fn parse_id(text: &str) -> Result<Id, MobileError> {
         .map_err(|_| MobileError::invalid(InvalidReason::NotAnIdentifier))
 }
 
-fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Client {
+/// Every key exchange, recording a classic one in `classic` for
+/// [`Device::classic_key_exchange`].
+fn observing(classic: &Arc<Mutex<Option<String>>>) -> KeyExchange {
+    let classic = Arc::clone(classic);
+    KeyExchange::Observed(Arc::new(move |group| {
+        *classic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("{group:?}"));
+    }))
+}
+
+fn client_for(
+    state: &State,
+    signer: Arc<dyn Signer>,
+    roots: &[Vec<u8>],
+    classic: &Arc<Mutex<Option<String>>>,
+) -> Client {
     let identity = DeviceIdentity {
         id: state.device,
         signer,
@@ -362,7 +381,8 @@ fn client_for(state: &State, signer: Arc<dyn Signer>, roots: &[Vec<u8>]) -> Clie
         attestation: state.attestation.clone(),
     };
     let mut client = Client::with_roots(&state.server, identity, system_clock(), TIMEOUT, roots)
-        .identify_as(pasejo_protocol::api::ClientKind::Mobile);
+        .identify_as(pasejo_protocol::api::ClientKind::Mobile)
+        .key_exchange(&observing(classic));
     if let Some(session) = &state.session {
         client.set_session(Some(Session {
             token: zeroize::Zeroizing::new(session.token.clone()),
@@ -1079,9 +1099,10 @@ impl Device {
             attestation: None,
             operator: BTreeMap::new(),
         };
+        let classic = Arc::default();
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
-                client: client_for(&state, signer, &trust_anchors),
+                client: client_for(&state, signer, &trust_anchors, &classic),
                 state,
                 log: None,
                 stores: BTreeMap::new(),
@@ -1089,6 +1110,7 @@ impl Device {
                 device_layer: Policy::default(),
                 unlocked_at: None,
                 clock: system_clock(),
+                classic,
             }),
         }))
     }
@@ -1116,9 +1138,10 @@ impl Device {
         if Signer::public_key(&*signer) != state.signing_key {
             return Err(MobileError::key("the signing key is not this device's"));
         }
+        let classic = Arc::default();
         Ok(Arc::new(Self {
             inner: Mutex::new(Inner {
-                client: client_for(&state, signer, &trust_anchors),
+                client: client_for(&state, signer, &trust_anchors, &classic),
                 state,
                 log: None,
                 stores: BTreeMap::new(),
@@ -1126,6 +1149,7 @@ impl Device {
                 device_layer: Policy::default(),
                 unlocked_at: None,
                 clock: system_clock(),
+                classic,
             }),
         }))
     }
@@ -1894,6 +1918,35 @@ impl Device {
         let mut inner = self.lock_inner();
         inner.state.attestation = Some(attestation.clone());
         inner.client.device.attestation = Some(attestation);
+    }
+
+    /// Refuses, when `required`, every server that does not agree on the
+    /// hybrid post-quantum key exchange `X25519MLKEM768` over TLS 1.3, since a
+    /// recorded classic session is decryptable once a quantum computer exists.
+    /// Otherwise every group is accepted and [`Device::classic_key_exchange`]
+    /// reports a classic one. The setting is not part of the state: set it
+    /// after [`Device::create`] and [`Device::restore`].
+    pub fn require_post_quantum_tls(&self, required: bool) {
+        let mut inner = self.lock_inner();
+        let key_exchange = if required {
+            KeyExchange::PostQuantum
+        } else {
+            observing(&inner.classic)
+        };
+        inner.client.set_key_exchange(&key_exchange);
+    }
+
+    /// The classic key exchange group, such as `X25519`, the last connection
+    /// that settled on one agreed on, so the app can warn that the server
+    /// lacks the hybrid post-quantum group; `None` while every connection
+    /// was post-quantum.
+    #[must_use]
+    pub fn classic_key_exchange(&self) -> Option<String> {
+        let classic = Arc::clone(&self.lock_inner().classic);
+        classic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Sets the policy layer of the phone's managed configuration, which

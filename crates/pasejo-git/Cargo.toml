@@ -28,7 +28,7 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
 russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2"] }
 sha2 = { version = "0.10.9" }
 thiserror = { version = "2.0.17" }

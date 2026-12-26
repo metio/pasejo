@@ -30,6 +30,7 @@ The following configuration options are available:
 - `key-download-timeout-seconds`: The maximum time in seconds `pasejo` will wait when downloading a public key from a provider (Codeberg / GitHub / GitLab) before aborting with an error. The default value is `30` seconds.
 - `pull-interval-seconds`: The interval in seconds `pasejo` will wait between calling the configured pull hooks of a store. The default value is `86400` seconds (24 hours).
 - `push-interval-seconds`: The interval in seconds `pasejo` will wait between calling the configured push hooks of a store. The default value is `86400` seconds (24 hours).
+- `require-post-quantum-tls`: If set to `true`, connections to pasejo servers refuse a server that does not agree on the hybrid post-quantum key exchange `X25519MLKEM768` over TLS 1.3. With `false`, `pasejo` connects and warns once per server when a handshake settles on a classic group such as `X25519`, because whoever records such a connection could decrypt it with a quantum computer. The default value is `false`.
 
 ## `pasejo config get`
 
@@ -42,7 +43,7 @@ Get a configuration value
 Usage: pasejo config get [OPTIONS] <OPTION>
 
 Arguments:
-  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds]
+  <OPTION>  Name of the configuration option to get [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds, require-post-quantum-tls]
 
 Options:
   -v, --verbose...  Increase logging verbosity
@@ -75,7 +76,7 @@ Set a configuration value
 Usage: pasejo config set [OPTIONS] <OPTION> <VALUE>
 
 Arguments:
-  <OPTION>  Name of the configuration option to set [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds]
+  <OPTION>  Name of the configuration option to set [possible values: ignore-missing-identities, clipboard-timeout, clipboard-notify, key-download-timeout-seconds, pull-interval-seconds, push-interval-seconds, require-post-quantum-tls]
   <VALUE>   Value to set the configuration option to
 
 Options:

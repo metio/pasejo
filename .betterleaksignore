@@ -68,6 +68,8 @@ crates/pasejo-protocol/vectors/console.json:generic-api-key:7946
 crates/pasejo-server/tests/cli.rs:generic-password:297
 crates/pasejo-server/tests/cli.rs:generic-password:334
 crates/pasejo-server/tests/cli.rs:generic-password:806
+crates/pasejo-server/tests/cli.rs:generic-password:1206
+crates/pasejo-server/tests/cli.rs:generic-password:1223
 crates/pasejo-server/web/tests/break-glass.test.js:generic-password:30
 crates/pasejo-server/web/tests/break-glass.test.js:generic-password:50
 

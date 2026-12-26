@@ -49,6 +49,23 @@ pub struct Settings {
     pub pq_wrappings: bool,
 }
 
+impl Settings {
+    /// The settings `org create` and the console found an organization with:
+    /// the defaults, with store keys reaching only post-quantum recipients.
+    /// [`Settings::default`] has `pq_wrappings` off, which is what an entry
+    /// leaving the field out means.
+    #[must_use]
+    pub const fn founding() -> Self {
+        Self {
+            device_approval: Approval::Manual,
+            two_admin: false,
+            auto_join: false,
+            offline_reads: false,
+            pq_wrappings: true,
+        }
+    }
+}
+
 /// Organization roles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
