@@ -380,6 +380,7 @@ pub fn refusal(refusal: &Refusal) -> Value {
         Refusal::UnknownPolicyKey(key) => ("unknown_policy_key", json!(key)),
         Refusal::InvalidPolicyValue(key) => ("invalid_policy_value", json!(key)),
         Refusal::RepeatedPolicyKey(key) => ("repeated_policy_key", json!(key)),
+        Refusal::ClassicKeys(keys) => ("classic_keys", json!(keys)),
         Refusal::BadSignature => ("bad_signature", Value::Null),
     };
     json!({"kind": "refusal", "refusal": name, "data": data, "message": message})

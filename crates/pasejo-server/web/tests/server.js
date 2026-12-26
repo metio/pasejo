@@ -202,7 +202,7 @@ export async function fakeServer(options = {}) {
   route(
     "GET /v1/server",
     () => ({
-      version: "test",
+      version: "2026.12.20",
       checkpoint_key: state.serverKey,
       oidc: true,
       break_glass: true,

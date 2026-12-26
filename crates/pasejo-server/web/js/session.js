@@ -7,10 +7,11 @@
 // so the views stay independent of the transport.
 
 import { ApiError } from "./api.js";
-import { b64, randomId, sha256 } from "./encoding.js";
-import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, seal } from "./envelope.js";
+import { b64, randomId, sha256, unb64 } from "./encoding.js";
+import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, sign } from "./envelope.js";
 import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
-import { OrgLog, ProtocolError, Rejection, entryJson, foundingSettings, genesisEntry, nextEntry, parseEntry } from "./log.js";
+import { OrgLog, ProtocolError, foundingSettings, genesisPayload, parseEntry } from "./log.js";
+import { load } from "./core.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
 import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
@@ -57,9 +58,11 @@ export async function serverKey(api, store) {
  * refuse.
  */
 export async function createOrg(api, device, name, org = randomId()) {
+  await load();
   const record = deviceRecord(device, api.session.user);
-  const entry = genesisEntry(org, name, record, foundingSettings(record), api.now());
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
+  const payload = await genesisPayload(org, name, record, foundingSettings(record), api.now());
+  const signature = await sign(Context.LogEntry, payload, signerOf(device));
+  const envelope = { payload, signatures: [{ device: device.id, signature }] };
   const log = await OrgLog.genesis(envelope);
   const summary = await api.post("/v1/orgs", { genesis: envelopeJson(envelope) });
   return { org: summary, log };
@@ -125,38 +128,38 @@ export async function fetchLog(api, org, known = null, pinnedGenesis = null) {
   return log;
 }
 
-/**
- * Signs and appends an entry. The entry is first appended to a copy of the
- * log, so the console never sends what its own replay refuses; an entry
- * that needs a second admin becomes a proposal instead.
- */
-export async function append(api, log, device, kind, body) {
-  const entry = nextEntry(log, device.id, api.now(), kind, body);
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
-  const trial = log.clone();
-  try {
-    await trial.append(envelope);
-  } catch (error) {
-    if (error instanceof Rejection && error.code === "SecondAdminRequired") {
-      const proposal = await api.post(`/v1/orgs/${log.state.org}/log/proposals`, {
-        entry: envelopeJson(envelope),
-      });
-      return { log, proposal };
-    }
-    throw error;
-  }
-  await api.post(`/v1/orgs/${log.state.org}/log`, { entry: envelopeJson(envelope) });
-  return { log: trial, proposal: null };
+/** What this console is, as the policy sees it; `version` is the server's, which serves the console. */
+export function consoleFacts(version) {
+  return { version, protection: "browser", machine: false };
 }
 
-/** `append`, refetching the log and retrying once when another entry took the slot. */
-export async function appendFresh(api, log, device, kind, body) {
+async function changeOnce(api, log, device, facts, operation, operator) {
+  const draft = log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator);
+  const signature = await sign(Context.LogEntry, unb64(draft.payload), signerOf(device));
+  const { envelope, log: extended } = log.finish(draft, signature);
+  const org = log.state.org;
+  if (extended === null) {
+    const proposal = await api.post(`/v1/orgs/${org}/log/proposals`, { entry: envelopeJson(envelope) });
+    return { log, proposal };
+  }
+  await api.post(`/v1/orgs/${org}/log`, { entry: envelopeJson(envelope) });
+  return { log: extended, proposal: null };
+}
+
+/**
+ * Makes `operation` as `device`: checked against the log, the policy with
+ * the server's `operator` layer and the log's rules, signed and appended,
+ * or proposed when it needs a second admin. When another entry took the
+ * slot, the log is refetched and the operation checked and drafted again,
+ * once.
+ */
+export async function change(api, log, device, facts, operation, operator = {}) {
   try {
-    return await append(api, log, device, kind, body);
+    return await changeOnce(api, log, device, facts, operation, operator);
   } catch (error) {
     if (error instanceof ApiError && error.code === "conflict") {
       const fresh = await fetchLog(api, log.state.org, log);
-      return append(api, fresh, device, kind, body);
+      return changeOnce(api, fresh, device, facts, operation, operator);
     }
     throw error;
   }

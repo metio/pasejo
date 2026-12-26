@@ -5,7 +5,7 @@
 // data it shows and the handlers it calls; none of them reaches into
 // another or into the transport.
 
-import { effective, versionText } from "./policy.js";
+import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
 import { auditRows, describeAction, describeEntry, deviceRows, directory, memberRows, storeRows, teamRows } from "./orgview.js";
 
@@ -220,6 +220,22 @@ const PLAN_ERRORS = new Set(["plan_limit", "plan_lapsed", "plan_disabled", "plan
 
 const VERIFICATION_ERRORS = new Set(["ProtocolError", "Rejection", "EncodingError", "DecryptionError"]);
 
+/** The checks of a change whose refusals have their own wording. */
+const REFUSALS = new Set(["unchanged", "unknown_device", "not_member", "unknown_team", "unknown_store", "team_exists", "bad_signature"]);
+
+function refusalText(t, { refusal, data, message }) {
+  if (refusal === "policy") {
+    return t("policy-forbidden", { policy: data.key });
+  }
+  if (refusal === "attestation") {
+    return t(`approve-attestation-${data}`);
+  }
+  if (REFUSALS.has(refusal)) {
+    return t(`refusal-${refusal.replaceAll("_", "-")}`, { name: data ?? "" });
+  }
+  return t("error", { message });
+}
+
 /** The message for an error: refused access, failed verification or anything else. */
 export function errorText(t, error) {
   if (error.localized) {
@@ -227,6 +243,9 @@ export function errorText(t, error) {
   }
   if (error.code === "policy" && error.policy) {
     return t("policy-forbidden", { policy: error.policy });
+  }
+  if (error.name === "Refused") {
+    return refusalText(t, error);
   }
   if (PLAN_ERRORS.has(error.code)) {
     return t(error.code.replaceAll("_", "-"));
@@ -409,6 +428,8 @@ const POLICY_KEYS = [
   "min_client_version",
 ];
 
+const versionText = (version) => version.join(".");
+
 function policyValue(t, value) {
   if (value === null || value === undefined) {
     return t("policy-none");
@@ -520,9 +541,9 @@ function actionsTab(t, model, handlers) {
                 h("button", { type: "submit" }, t("approve-button")),
               )
             : null,
-          planned.type === "append" || planned.type === "cosign" ? button(t("action-run"), () => handlers.runAction(index)) : null,
+          planned.type === "changes" || planned.type === "cosign" ? button(t("action-run"), () => handlers.runAction(index)) : null,
           planned.type === "needs-keys" ? h("p", { class: "muted" }, t("action-needs-keys")) : null,
-          planned.type === "skip" ? h("p", { class: "muted" }, t(planned.reason)) : null,
+          planned.type === "skip" ? h("p", { class: "muted" }, t(`action-skip-${planned.reason}`)) : null,
         );
       }),
     ),

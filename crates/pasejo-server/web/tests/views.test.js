@@ -7,6 +7,8 @@ import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
 import { errorText } from "../js/views.js";
+import { Refused } from "../js/core.js";
+import "./helpers.js";
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
 
@@ -36,6 +38,20 @@ describe("errorText", () => {
     assert.equal(errorText(translator("en"), refusal), "The organization's policy export_allowed forbids this.");
     assert.match(errorText(translator("de"), refusal), /Richtlinie export_allowed/);
     assert.equal(errorText(translator("en"), new ApiError(403, "forbidden", "detail")), translator("en")("forbidden"));
+  });
+
+  test("a refused change is worded by the check that refused it", () => {
+    for (const language of ["en", "de", "es", "fr", "it", "ja", "ko", "zh"]) {
+      const t = translator(language);
+      for (const refusal of ["unchanged", "unknown_device", "not_member", "unknown_team", "unknown_store", "bad_signature"]) {
+        assert.equal(errorText(t, new Refused(refusal, "x", "detail")), t(`refusal-${refusal.replaceAll("_", "-")}`));
+      }
+    }
+    const t = translator("en");
+    assert.match(errorText(t, new Refused("team_exists", "Ops", "detail")), /named Ops/);
+    assert.match(errorText(t, new Refused("policy", { key: "min_client_version" }, "detail")), /policy min_client_version forbids/);
+    assert.match(errorText(t, new Refused("attestation", "boot", "detail")), /did not boot/);
+    assert.match(errorText(t, new Refused("not_admin", null, "only admins")), /only admins/);
   });
 
   test("plan refusals have messages of their own in every language", () => {
