@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod admin;
+mod archive;
 mod attestation;
 mod authenticator;
 mod device;
@@ -23,11 +24,14 @@ mod fill;
 mod founding;
 mod generator;
 mod google;
+mod integrations;
+mod invitations;
 mod keys;
 mod links;
 mod offline;
 mod otp;
 mod policy;
+mod reviews;
 mod transfer;
 mod xwing;
 
@@ -37,14 +41,15 @@ pub use admin::{
     OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice,
     SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind, TeamView,
 };
+pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};
 pub use device::{
     Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, PasskeyClient, PasskeySignUp,
     PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
 };
 pub use error::{
-    FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal,
-    PlanRefusal, TransferRefusal, WriteRefusal,
+    ExportRefusal, FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal,
+    PasswordRefusal, PlanRefusal, TransferRefusal, WriteRefusal,
 };
 pub use files::{
     FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,
@@ -58,6 +63,8 @@ pub use generator::{PasswordOptions, generate_password, password_defaults};
 pub use google::{
     CsvExport, CsvImportOutcome, CsvImportPreview, LeftOutEntry, LeftOutReason, RenamedEntry,
 };
+pub use integrations::{ScimToken, ScimTokenView, WebhookSet, WebhookView};
+pub use invitations::{InvitationState, InvitationToken, InvitationView, UserName};
 pub use keys::{
     AgreementIdentity, DecryptionIdentity, DeviceSigner, EcdsaSigner, KeyAgreement,
     generate_ecdsa_scalar, generate_secret, recipient, software_agreement, software_ecdsa_signer,
@@ -67,6 +74,7 @@ pub use otp::TotpCode;
 pub use policy::{
     DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
 };
+pub use reviews::{ReviewDecision, ReviewItemView, ReviewView};
 pub use transfer::{
     PendingMove, StoreReader, StoreRef, TransferEntry, TransferMode, TransferOutcome,
     TransferReaders, TransferRequest,

@@ -3553,3 +3553,358 @@ async fn action_outcomes_cross_as_codes() {
         "{outcomes:?}"
     );
 }
+
+fn is_refused(result: Result<impl std::fmt::Debug, MobileError>) -> bool {
+    matches!(result, Err(MobileError::Refused { .. }))
+}
+
+/// A phone of `subject` that connected and signed in, and joined nothing.
+async fn newcomer(harness: &Harness, subject: &str) -> Phone {
+    let phone = phone(harness);
+    sync(|| phone.device.connect(None)).unwrap();
+    sign_in(harness, &phone, subject).await;
+    phone
+}
+
+const fn unusable() -> MobileError {
+    MobileError::Invalid {
+        reason: InvalidReason::InvitationUnusable,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_joins_with_an_invitation_an_admins_phone_created() {
+    use pasejo_mobile::{InvitationState, InvitationToken, PendingAction};
+    let w = world().await;
+    let alice = &w.phone.device;
+    assert_eq!(sync(|| alice.invitations()).unwrap(), Vec::new());
+    let created = sync(|| alice.create_invitation()).unwrap();
+    assert_eq!(created.org, w.org.to_string());
+    assert_eq!(created.genesis, w.log.genesis_hash().to_string());
+    assert_eq!(
+        created.fingerprint,
+        pasejo_protocol::device::org_fingerprint(&w.log.genesis_hash())
+    );
+    let listed = sync(|| alice.invitations()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].invitation, created.invitation);
+    assert_eq!(listed[0].expires, created.expires);
+    assert_eq!(listed[0].state, InvitationState::Open);
+    assert_eq!(listed[0].created_by.name, "Alice");
+    assert_eq!(listed[0].created_by.email, "alice@example.com");
+
+    let bob = newcomer(&w.harness, "bob").await;
+    let redeem = |phone: &Phone, invitation: &InvitationToken| {
+        sync(|| {
+            phone.device.join_with_invitation(
+                w.org.to_string(),
+                w.log.genesis_hash().to_string(),
+                String::from_utf8(invitation.token.clone()).unwrap(),
+            )
+        })
+    };
+    let enrollment = redeem(&bob, &created).unwrap();
+    assert!(enrollment.pending && !enrollment.active);
+    assert_eq!(bob.device.organization(), Some(w.org.to_string()));
+    // A device the organization knows redeems nothing, so the used token
+    // does no harm.
+    assert!(redeem(&bob, &created).unwrap().pending);
+
+    let used = &sync(|| alice.invitations()).unwrap()[0];
+    assert_eq!(used.state, InvitationState::Used);
+    assert!(used.used.is_some());
+    let bobs_user = used.used_by.clone().unwrap();
+    let outcomes = sync(|| alice.run_org_actions()).unwrap();
+    assert!(
+        done(
+            &outcomes,
+            |action| matches!(action, PendingAction::JoinMember { user, .. } if *user == bobs_user.user)
+        ),
+        "{outcomes:?}"
+    );
+    let named = sync(|| alice.invitations()).unwrap()[0].used_by.clone();
+    assert_eq!(named.unwrap().name, "Bob");
+
+    // Bob is a member and no admin.
+    sync(|| {
+        alice.administer_org(OrgChange::ApproveDevice {
+            device: bob.device.device_id(),
+            fingerprint: bob.device.fingerprint(),
+        })
+    })
+    .unwrap();
+    assert!(is_refused(sync(|| bob.device.create_invitation())));
+    assert!(is_refused(sync(|| bob.device.invitations())));
+
+    let carol = newcomer(&w.harness, "carol").await;
+    assert_eq!(redeem(&carol, &created), Err(unusable()));
+    let revoked = sync(|| alice.create_invitation()).unwrap();
+    sync(|| alice.revoke_invitation(revoked.invitation.clone())).unwrap();
+    assert_eq!(redeem(&carol, &revoked), Err(unusable()));
+    assert_eq!(
+        sync(|| alice.revoke_invitation(revoked.invitation.clone())),
+        Err(MobileError::NotFound)
+    );
+    let newest = &sync(|| alice.invitations()).unwrap()[0];
+    assert_eq!(newest.invitation, revoked.invitation);
+    assert_eq!(newest.state, InvitationState::Revoked);
+    assert_eq!(carol.device.organization(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_of_another_organization_joins_nothing() {
+    let w = world().await;
+    let other = Id::random();
+    let token = sync(|| {
+        w.alice
+            .client
+            .create_org(other, "Other", Settings::default())
+            .unwrap();
+        w.alice.client.create_invitation(other).unwrap().token
+    });
+    let bob = newcomer(&w.harness, "bob").await;
+    let refused = sync(|| {
+        bob.device
+            .join_with_invitation(w.org.to_string(), w.log.genesis_hash().to_string(), token)
+    });
+    assert_eq!(
+        refused,
+        Err(MobileError::Invalid {
+            reason: InvalidReason::OtherOrganization
+        })
+    );
+    assert_eq!(bob.device.organization(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_manages_scim_tokens() {
+    let mut w = world().await;
+    let (bob, _) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    let created = sync(|| alice.create_scim_token()).unwrap();
+    assert!(!created.token.is_empty());
+    let listed = sync(|| alice.scim_tokens()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].token_id, created.token_id);
+    assert!(listed[0].created > 0);
+    assert!(is_refused(sync(|| bob.device.create_scim_token())));
+    assert!(is_refused(sync(|| bob.device.scim_tokens())));
+    assert!(is_refused(sync(|| bob
+        .device
+        .revoke_scim_token(created.token_id.clone()))));
+    sync(|| alice.revoke_scim_token(created.token_id)).unwrap();
+    assert_eq!(sync(|| alice.scim_tokens()).unwrap(), Vec::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_manages_the_audit_webhook() {
+    let mut w = world().await;
+    let (bob, _) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    assert_eq!(sync(|| alice.webhook()).unwrap(), None);
+    assert_eq!(sync(|| alice.rotate_webhook()), Err(MobileError::NotFound));
+    // The server delivers to public hosts over https only.
+    assert!(is_refused(sync(
+        || alice.set_webhook("https://127.0.0.1/".into())
+    )));
+    assert_eq!(sync(|| alice.webhook()).unwrap(), None);
+
+    let url = "https://hooks.example.com/audit";
+    let first = sync(|| alice.set_webhook(url.into())).unwrap();
+    assert_eq!(first.url, url);
+    let secret = first.secret.unwrap();
+    assert!(!secret.is_empty());
+    let moved = "https://hooks.example.com/moved";
+    let second = sync(|| alice.set_webhook(moved.into())).unwrap();
+    assert_eq!((second.url.as_str(), second.secret), (moved, None));
+    let rotated = sync(|| alice.rotate_webhook()).unwrap();
+    assert!(!rotated.is_empty());
+    assert_ne!(rotated, secret);
+    let shown = sync(|| alice.webhook()).unwrap().unwrap();
+    assert_eq!(shown.url, moved);
+    assert!(shown.created > 0 && shown.rotated >= shown.created);
+
+    assert!(is_refused(sync(|| bob.device.webhook())));
+    assert!(is_refused(sync(|| bob.device.set_webhook(url.into()))));
+    assert!(is_refused(sync(|| bob.device.remove_webhook())));
+    sync(|| alice.remove_webhook()).unwrap();
+    assert_eq!(sync(|| alice.webhook()).unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewers_phone_revokes_a_grant_an_admins_phone_put_under_review() {
+    use pasejo_mobile::{GrantHolder, PendingAction, ReviewDecision, StoreRoleChoice};
+    let mut w = world().await;
+    let bob = bobs_phone(&mut w, StoreRoleChange::Reader).await;
+    let alice = &w.phone.device;
+    let store = w.store.to_string();
+    sync(|| alice.administer_org(OrgChange::CreateTeam { name: "ops".into() })).unwrap();
+    let view = sync(|| alice.admin_view()).unwrap();
+    let team = GrantHolder::Team {
+        team: view.teams[0].team.clone(),
+    };
+    let bobs_user = view
+        .members
+        .iter()
+        .find(|member| member.name == "Bob")
+        .unwrap()
+        .user
+        .clone();
+    sync(|| {
+        alice.administer_org(OrgChange::GrantStore {
+            store: store.clone(),
+            holder: team.clone(),
+            role: StoreRoleChoice::Reader,
+            expires: None,
+        })
+    })
+    .unwrap();
+
+    let due = w.harness.state.clock.now() + 86_400_000;
+    let open = |device: &Device, due| {
+        sync(|| device.open_review(store.clone(), vec![bobs_user.clone()], due))
+    };
+    assert!(is_refused(open(&bob.device, due)));
+    assert!(is_refused(open(alice, 1)));
+    let opened = open(alice, due).unwrap();
+    assert_eq!((opened.store.as_str(), opened.due), (store.as_str(), due));
+    assert_eq!(opened.created_by.name, "Alice");
+    assert_eq!(opened.items.len(), 3);
+    assert!(!opened.complete);
+
+    let listed = sync(|| bob.device.reviews()).unwrap();
+    assert_eq!(listed, vec![opened.clone()]);
+    assert_eq!(listed[0].reviewers[0].email, "bob@example.com");
+    let mut names: Vec<&str> = listed[0]
+        .items
+        .iter()
+        .map(|item| item.holder_name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Alice", "Bob", "ops"]);
+
+    let decide = |device: &Device, holder: &GrantHolder, decision| {
+        sync(|| device.decide_review(opened.review.clone(), holder.clone(), decision))
+    };
+    let own = GrantHolder::User {
+        user: bobs_user.clone(),
+    };
+    assert!(is_refused(decide(&bob.device, &own, ReviewDecision::Keep)));
+    assert!(is_refused(decide(alice, &team, ReviewDecision::Keep)));
+    let decided = decide(&bob.device, &team, ReviewDecision::Revoke).unwrap();
+    let item = decided
+        .items
+        .iter()
+        .find(|item| item.holder == team)
+        .unwrap();
+    assert_eq!(item.decision, Some(ReviewDecision::Revoke));
+    assert_eq!(item.decided_by.as_ref().unwrap().name, "Bob");
+
+    let outcomes = sync(|| alice.run_org_actions()).unwrap();
+    assert!(
+        done(&outcomes, |action| {
+            *action
+                == PendingAction::RevokeGrant {
+                    store: store.clone(),
+                    holder: team.clone(),
+                    review: opened.review.clone(),
+                }
+        }),
+        "{outcomes:?}"
+    );
+    let grants = &sync(|| alice.admin_view()).unwrap().stores[0].grants;
+    assert_eq!(grants.len(), 2);
+    assert!(grants.iter().all(|grant| grant.holder != team));
+}
+
+/// Keeps the chunks of an export, and fails once it holds `room` of them.
+struct Document {
+    chunks: std::sync::Mutex<Vec<Vec<u8>>>,
+    room: usize,
+}
+
+impl Document {
+    fn with_room(room: usize) -> Arc<Self> {
+        Arc::new(Self {
+            chunks: std::sync::Mutex::default(),
+            room,
+        })
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.chunks.lock().unwrap().concat()
+    }
+}
+
+impl pasejo_mobile::ArchiveSink for Document {
+    fn write(&self, chunk: Vec<u8>) -> Result<(), MobileError> {
+        let mut chunks = self.chunks.lock().unwrap();
+        if chunks.len() == self.room {
+            return Err(MobileError::Key {
+                reason: "disk full".into(),
+            });
+        }
+        chunks.push(chunk);
+        drop(chunks);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_exports_an_archive_the_import_opens() {
+    use pasejo_mobile::ExportRefusal;
+    use pasejo_protocol::envelope::PublicKey;
+    let mut w = world().await;
+    let (bob, _) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    // More than one chunk, so an export can break in the middle.
+    alice_commits(&w, &secret_changes("large", &"x".repeat(100_000)));
+
+    let document = Document::with_room(usize::MAX);
+    let exported = sync(|| alice.export_org(Arc::clone(&document) as _)).unwrap();
+    let bytes = document.bytes();
+    assert_eq!(exported.bytes, bytes.len() as u64);
+    let pinned = pasejo_protocol::envelope::Signer::public_key(&w.harness.state.keys.checkpoint);
+    assert_eq!(exported.source_key, b64(pinned.bytes()));
+    let source_key = PublicKey::from_parts(
+        pasejo_protocol::composite::ALGORITHM,
+        &pasejo_protocol::encoding::unb64(&exported.source_key).unwrap(),
+    )
+    .unwrap();
+    let opened = pasejo_protocol::archive::open(&bytes, &source_key).unwrap();
+    assert_eq!(opened.archive.org, w.org);
+
+    let full = Document::with_room(1);
+    assert_eq!(
+        sync(|| alice.export_org(Arc::clone(&full) as _)),
+        Err(MobileError::Export {
+            refusal: ExportRefusal::Write {
+                reason: "disk full".into()
+            }
+        })
+    );
+    assert_eq!(full.chunks.lock().unwrap().len(), 1);
+
+    let nothing = Document::with_room(usize::MAX);
+    assert!(is_refused(sync(|| bob
+        .device
+        .export_org(Arc::clone(&nothing) as _))));
+    assert!(nothing.bytes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_sets_and_clears_the_recovery_recipient() {
+    let w = world().await;
+    let alice = &w.phone.device;
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    for wanted in [Some(recipient), None] {
+        let change = OrgChange::SetRecovery {
+            recipient: wanted.clone(),
+        };
+        assert_eq!(
+            sync(|| alice.administer_org(change)).unwrap(),
+            ChangeOutcome::Recorded
+        );
+        assert_eq!(sync(|| alice.admin_view()).unwrap().recovery, wanted);
+    }
+}
