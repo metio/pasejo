@@ -71,6 +71,26 @@ pub enum MobileError {
     /// it; the app words the reason.
     #[error("the change was refused: {refusal:?}")]
     Admin { refusal: crate::admin::AdminRefusal },
+    /// The organization's archive was not exported; the app words the
+    /// reason.
+    #[error("the export failed: {refusal:?}")]
+    Export { refusal: ExportRefusal },
+}
+
+/// Why the organization's archive was not exported. `reason` is an English
+/// diagnostic for logs.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportRefusal {
+    /// The server answered no archive this release knows; the sink
+    /// received nothing.
+    NotAnArchive,
+    /// The archive names another server key than the pinned one; the sink
+    /// received nothing.
+    OtherKey,
+    /// The download broke off; the sink may hold a part of the archive.
+    Download { reason: String },
+    /// The sink failed; it may hold a part of the archive.
+    Write { reason: String },
 }
 
 /// Why the account passkey could not be created or used.
@@ -246,6 +266,9 @@ pub enum InvalidReason {
     NotJoined,
     /// The organization has not approved this device.
     NotApproved,
+    /// The invitation is unknown, used, expired or revoked; the server
+    /// does not tell which.
+    InvitationUnusable,
     /// No sign-in waits for its redirect.
     NoSignIn,
     /// The saved device state does not parse.

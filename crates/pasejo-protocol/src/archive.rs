@@ -566,6 +566,19 @@ mod tests {
         check(archive).unwrap_err().to_string()
     }
 
+    /// Exports check the format and the key before the rest of the archive
+    /// arrives, which needs them at its start.
+    #[test]
+    fn sealed_archives_start_with_the_format_and_the_key() {
+        let key = CompositeKey::generate();
+        let bytes = seal(&with_store(&key), &key).unwrap();
+        let start = format!(
+            r#"{{"format":"{FORMAT}","key":{},"#,
+            serde_json::to_string(&key.public_key()).unwrap()
+        );
+        assert!(bytes.starts_with(start.as_bytes()));
+    }
+
     #[test]
     fn sealed_archives_open_with_the_exporting_key() {
         let key = CompositeKey::generate();

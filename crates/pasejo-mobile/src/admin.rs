@@ -278,6 +278,16 @@ impl From<Principal> for GrantHolder {
     }
 }
 
+impl GrantHolder {
+    /// The principal this holder names, once its identifier parses.
+    pub(crate) fn principal(&self) -> Result<Principal, MobileError> {
+        Ok(match self {
+            Self::User { user } => Principal::User(parse_id(user)?),
+            Self::Team { team } => Principal::Team(parse_id(team)?),
+        })
+    }
+}
+
 /// A store grant.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct GrantView {
@@ -1010,10 +1020,7 @@ pub fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Opera
             expires,
         } => Operation::GrantStore {
             store: parse_id(store)?,
-            principal: match holder {
-                GrantHolder::User { user } => Principal::User(parse_id(user)?),
-                GrantHolder::Team { team } => Principal::Team(parse_id(team)?),
-            },
+            principal: holder.principal()?,
             role: (*role).into(),
             expires: *expires,
         },

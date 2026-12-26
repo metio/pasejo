@@ -491,17 +491,50 @@ impl Inner {
         }
     }
 
+    /// Parses the organization and genesis to join, refusing others than
+    /// the ones this device joined.
+    fn joinable(&self, org: &str, genesis: &str) -> Result<(Id, Hash), MobileError> {
+        let org = parse_id(org)?;
+        let genesis: Hash = genesis
+            .trim()
+            .parse()
+            .map_err(|_| MobileError::invalid(InvalidReason::NotAFingerprint))?;
+        if self.state.org.is_some_and(|joined| joined != org)
+            || self.state.genesis.is_some_and(|pinned| pinned != genesis)
+        {
+            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
+        }
+        Ok((org, genesis))
+    }
+
+    /// Enrolls this device and pins the organization. It is pinned only
+    /// once the server knows this device, because the app takes a pinned
+    /// organization to mean joined and never joins again; a failed join
+    /// stays retryable.
+    fn enroll_and_pin(&mut self, org: Id, genesis: Hash) -> Result<Enrollment, MobileError> {
+        let enrollment = self.enroll_once(org, genesis)?;
+        self.state.org = Some(org);
+        self.state.genesis = Some(genesis);
+        Ok(enrollment)
+    }
+
+    /// This device's enrollment in `org`, neither pending nor active when
+    /// the server knows none.
+    fn known_enrollment(&self, org: Id) -> Result<EnrollmentStatus, MobileError> {
+        match self.client.enrollment_status(org) {
+            Ok(status) => Ok(status),
+            Err(error) if error.is(ErrorCode::NotFound) => Ok(EnrollmentStatus {
+                pending: false,
+                active: false,
+            }),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Enrolls this device in `org` unless the organization already knows
     /// it, and returns its enrollment.
     fn enroll_once(&mut self, org: Id, genesis: Hash) -> Result<Enrollment, MobileError> {
-        let status = match self.client.enrollment_status(org) {
-            Ok(status) => status,
-            Err(error) if error.is(ErrorCode::NotFound) => EnrollmentStatus {
-                pending: false,
-                active: false,
-            },
-            Err(error) => return Err(error.into()),
-        };
+        let status = self.known_enrollment(org)?;
         let status = if status.active || status.pending {
             status
         } else if self.resume(org, genesis) {
@@ -1656,24 +1689,47 @@ impl Device {
     /// Fails for malformed input, an organization other than the one this
     /// device joined, and when the server refuses.
     pub fn join(&self, org: String, genesis: String) -> Result<Enrollment, MobileError> {
-        let org = parse_id(&org)?;
-        let genesis: Hash = genesis
-            .trim()
-            .parse()
-            .map_err(|_| MobileError::invalid(InvalidReason::NotAFingerprint))?;
         let mut inner = self.lock_inner();
-        if inner.state.org.is_some_and(|joined| joined != org)
-            || inner.state.genesis.is_some_and(|pinned| pinned != genesis)
-        {
-            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
+        let (org, genesis) = inner.joinable(&org, &genesis)?;
+        inner.enroll_and_pin(org, genesis)
+    }
+
+    /// Joins `org` as [`Device::join`] does, after redeeming `invitation`,
+    /// the token an admin created for it, which asks the organization to
+    /// take this device's user as a member. A device the organization
+    /// already knows redeems nothing.
+    ///
+    /// The token works once. When enrolling fails after the server took
+    /// it, the app retries with [`Device::join`]: a second attempt here
+    /// is refused as `InvitationUnusable`.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` with `InvitationUnusable` for a token that is unknown,
+    /// used, expired or revoked, and with `OtherOrganization` for one of
+    /// another organization; `Plan` when the organization's plan takes no
+    /// more members; and like [`Device::join`].
+    pub fn join_with_invitation(
+        &self,
+        org: String,
+        genesis: String,
+        invitation: String,
+    ) -> Result<Enrollment, MobileError> {
+        let mut inner = self.lock_inner();
+        let (org, genesis) = inner.joinable(&org, &genesis)?;
+        let status = inner.known_enrollment(org)?;
+        if !status.pending && !status.active {
+            let invited = match inner.client.redeem_invitation(invitation.trim()) {
+                Err(error) if error.is(ErrorCode::NotFound) => {
+                    return Err(MobileError::invalid(InvalidReason::InvitationUnusable));
+                }
+                other => other?,
+            };
+            if invited != org {
+                return Err(MobileError::invalid(InvalidReason::OtherOrganization));
+            }
         }
-        let enrollment = inner.enroll_once(org, genesis)?;
-        // The organization is pinned only once the server knows this device,
-        // because the app takes a pinned organization to mean joined and
-        // never joins again; a failed join stays retryable.
-        inner.state.org = Some(org);
-        inner.state.genesis = Some(genesis);
-        Ok(enrollment)
+        inner.enroll_and_pin(org, genesis)
     }
 
     /// Whether the organization approved this device yet.
@@ -2380,6 +2436,18 @@ impl Device {
                 PublicKey::from_parts(pasejo_protocol::composite::ALGORITHM, &bytes).ok()
             })
             .ok_or_else(|| MobileError::verification("the pinned checkpoint key is malformed"))
+    }
+
+    /// The joined organization's archive as it arrives, at most `limit`
+    /// bytes of it. The reader holds no lock on this device.
+    pub(crate) fn archive_reader(
+        &self,
+        limit: u64,
+    ) -> Result<impl std::io::Read + use<>, MobileError> {
+        let mut inner = self.lock_inner();
+        let (org, _) = inner.org()?;
+        let reader = inner.client.export_org_reader(org, limit);
+        inner.checked(reader)
     }
 
     /// Runs `work` with the client, the freshly verified log, the policy in
