@@ -9,7 +9,7 @@
 import { ApiError } from "./api.js";
 import { ARCHIVE_LIMIT, checkArchive } from "./archive.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
-import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
+import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
 import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
@@ -138,6 +138,9 @@ export class Console {
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
+      askRevoke: (device) => this.set({ revoking: device, notice: null }),
+      cancelRevoke: () => this.set({ revoking: null }),
+      revokeDevice: (device) => this.revokeDevice(device),
       editRole: (user) => this.editRole(user),
       saveRole: (role) => this.saveRole(role),
       removeMember: (user) => this.removeMember(user),
@@ -190,6 +193,8 @@ export class Console {
         return views.pending(t, model.request, () => this.openOrg(model.org));
       case "refused":
         return views.refused(t, model.org, () => this.askAgain(model.org), () => this.organizations());
+      case "revoked":
+        return views.revoked(t, model.org, { renew: () => this.renewDevice(), back: () => this.organizations() });
       case "org":
         return views.organization(t, model, this.handlers);
       default:
@@ -376,7 +381,9 @@ export class Console {
   /**
    * Opens `org`, enrolling this browser on the first visit. A request this
    * browser made before and the server no longer holds was refused or
-   * withdrawn, so the person decides whether to ask again.
+   * withdrawn, so the person decides whether to ask again. Keys the
+   * organization retired are reported before the log is read, which the
+   * server refuses to a removed member.
    *
    * The server refuses every enrollment request of a disabled
    * organization but still serves its log, so a browser the log knows
@@ -393,7 +400,11 @@ export class Console {
           this.set({ screen: "refused", org });
           return;
         }
-        await enroll(this.api, org.id, this.device);
+        const { retired } = await enroll(this.api, org.id, this.device);
+        if (retired) {
+          this.showRevoked(org);
+          return;
+        }
         await this.kv.put(asked, this.device.id);
       } catch (error) {
         if (!planDisabled(error)) {
@@ -411,6 +422,34 @@ export class Console {
         return;
       }
       await this.enterOrg(org, log, disabled);
+    });
+  }
+
+  /** Shows that `org` no longer accepts this browser's keys, keeping nothing else of an open organization. */
+  showRevoked(org) {
+    this.model = { screen: "revoked", org };
+    this.set({});
+  }
+
+  /**
+   * Gives this browser new device keys. A session is bound to the keys that
+   * claimed it, so the person signs in again. The pinned server key,
+   * geneses, indexes and tree heads stay: they describe the server and the
+   * organizations, not the device.
+   */
+  renewDevice() {
+    this.set({ screen: "loading" });
+    return this.guard(async () => {
+      try {
+        await signOut(this.api);
+      } catch {
+        // The server ended the session of a revoked device already.
+      }
+      this.device = await replaceDevice(this.kv, this.device.label);
+      await this.dropSession();
+      this.api.signingKey = signerOf(this.device);
+      this.model = { screen: "sign-in" };
+      this.set({});
     });
   }
 
@@ -436,6 +475,10 @@ export class Console {
    */
   async enterOrg(org, log, disabled = null) {
     if (!activeDevice(log.state, this.device.id)) {
+      if (log.state.devices.has(this.device.id)) {
+        this.showRevoked(org);
+        return;
+      }
       this.set({
         screen: "pending",
         org,
@@ -450,6 +493,9 @@ export class Console {
       });
       return;
     }
+    // The request was granted; what ends the device from here on is a
+    // revocation, not a refusal.
+    await this.kv.delete(`enrolled:${org.id}`);
     const base = {
       screen: "org",
       org,
@@ -479,6 +525,7 @@ export class Console {
       typed: null,
       plan: null,
       planError: null,
+      revoking: null,
       // The open form, with the role or grant it was opened on.
       editing: null,
       // A change waiting for the person to confirm it.
@@ -623,6 +670,26 @@ export class Console {
     });
   }
 
+  /**
+   * Revokes `device` for good. Revoking this browser ends its session with
+   * the entry, so nothing is asked of the server afterwards.
+   */
+  revokeDevice(device) {
+    return this.attempt(async () => {
+      const current = await this.refreshLog();
+      this.set({ fingerprints: await this.fingerprints(current) });
+      const { log } = await change(this.api, current, this.device, this.facts, { operation: "revoke_device", device }, this.operator);
+      if (device === this.device.id) {
+        await this.dropSession();
+        this.showRevoked(this.model.org);
+        return null;
+      }
+      this.set({ log, fingerprints: await this.fingerprints(log), revoking: null });
+      await this.loadActions();
+      return this.t("revoke-done", { label: log.state.devices.get(device).record.label });
+    });
+  }
+
   async fingerprints(log) {
     const entries = await Promise.all(
       [...log.state.devices.values()].map(async ({ record }) => [record.id, await recordFingerprint(record)]),
@@ -663,7 +730,7 @@ export class Console {
 
   selectTab(tab) {
     const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
-    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, grantStores });
+    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, revoking: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();

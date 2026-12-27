@@ -16,7 +16,7 @@ import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
 import { RECIPIENTS, deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
-import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
+import { alerts, buttons, click, clickInRow, dialog, fill, rowOf, rows, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
 
@@ -1097,6 +1097,154 @@ describe("pending devices of the same person", () => {
     await submit(view(), { fingerprint: code.toLowerCase() });
     assert.ok(app.model.log.state.devices.get(record.id).active);
     assert.doesNotMatch(text(view()), /waits for approval/);
+  });
+});
+
+describe("revoking devices", () => {
+  const laptopOf = (server) => [...server.state.log.state.devices.values()].find(({ record }) => record.user === WRITER).record;
+  /** Opens the confirmation of the device with `fingerprint` through the button in its row. */
+  const ask = (view, fingerprint) => clickInRow(view(), fingerprint, "Revoke");
+  const posts = (server) => server.paths().filter((path) => path === `POST /v1/orgs/${ORG}/log`);
+
+  test("another device is revoked after a confirmation naming it", async () => {
+    const { app, server, view } = await opened();
+    const record = laptopOf(server);
+    const fingerprint = await recordFingerprint(record);
+    await click(view(), "Devices");
+    ask(view, fingerprint);
+    const card = findAll(view(), (node) => node.tag === "section" && node.attributes.class === "card")[0];
+    assert.ok(text(card).includes(`Revoke ${record.label} of Grace?`));
+    assert.ok(text(card).includes(fingerprint));
+    assert.match(text(card), /Grace has no other active device/);
+    assert.match(text(card), /already fetched stay/);
+    assert.doesNotMatch(text(card), /browser you are using/);
+    await click(view(), "Cancel");
+    assert.equal(app.model.revoking, null);
+    assert.deepEqual(posts(server), []);
+
+    ask(view, fingerprint);
+    server.state.actions = [{ action: "rotate-epoch", store: STORE, epoch: 2 }];
+    await click(view(), "Revoke this device");
+    const entry = postedEntry(server.requests.find((request) => request.method === "POST" && request.path === `/v1/orgs/${ORG}/log`));
+    assert.equal(entry.kind, "device.revoke");
+    assert.deepEqual(entry.body, { device: record.id });
+    assert.equal(server.state.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.screen, "org");
+    assert.equal(app.model.actions.length, 1);
+    assert.match(text(view()), /Stores whose keys it held need new keys/);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Revoke this device").length, 0);
+  });
+
+  test("leaving the tab drops the confirmation", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(laptopOf(server)));
+    await click(view(), "Members");
+    assert.equal(app.model.revoking, null);
+  });
+
+  test("a member may revoke their own devices only", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Devices");
+    app.set({ user: WRITER });
+    const offered = rows(view()).filter((row) => buttons(row).length > 0);
+    assert.equal(offered.length, 1);
+    assert.ok(text(offered[0]).includes(await recordFingerprint(laptopOf(server))));
+  });
+
+  test("a device somebody else revoked meanwhile is shown revoked with the refusal", async () => {
+    const { api, app, device, server, view } = await opened();
+    const record = laptopOf(server);
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(record));
+    await change(api, app.model.log, device, FACTS, { operation: "revoke_device", device: record.id });
+    await click(view(), "Revoke this device");
+    assert.deepEqual(alerts(view()), ["The log holds no active device of this identifier."]);
+    assert.equal(posts(server).length, 1);
+    assert.equal(app.model.log.state.devices.get(record.id).active, false);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Revoke this device").length, 0);
+  });
+
+  test("revoking this browser ends in the revoked screen without a further request", async () => {
+    const { app, device, kv, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    assert.match(text(view()), /browser you are using/);
+    await click(view(), "Revoke this device");
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(server.state.log.state.devices.get(device.id).active, false);
+    assert.equal(await kv.get("session"), undefined);
+    assert.equal(server.paths().at(-1), `POST /v1/orgs/${ORG}/log`);
+    assert.equal(app.model.labels, undefined);
+  });
+});
+
+describe("a revoked browser", () => {
+  /** A browser whose device was revoked elsewhere, signed in again with its old keys. */
+  async function revokedElsewhere({ pinned = true } = {}) {
+    const context = await opened();
+    const { api, app, device, kv, server } = context;
+    await change(api, app.model.log, device, FACTS, { operation: "revoke_device", device: device.id });
+    await kv.delete("session");
+    if (!pinned) {
+      await kv.delete(`genesis:${ORG}`);
+    }
+    server.state.cookie = true;
+    await app.start();
+    assert.equal(app.model.screen, "orgs");
+    return context;
+  }
+
+  for (const pinned of [true, false]) {
+    test(`says so ${pinned ? "with" : "without"} a pinned genesis instead of waiting for an approval`, async () => {
+      const { app, server, view } = await revokedElsewhere({ pinned });
+      await click(view(), "Open");
+      assert.equal(app.model.screen, "revoked");
+      assert.match(text(view()), /revoked in store, or your membership there ended/);
+      assert.deepEqual(server.state.enrolled, []);
+      await click(view(), "Organizations");
+      assert.equal(app.model.screen, "orgs");
+    });
+  }
+
+  test("says so when the server refuses the log, as it does to a removed member", async () => {
+    const { app, server, view } = await revokedElsewhere();
+    server.state.forbid.add(`GET /v1/orgs/${ORG}/log`);
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "revoked");
+  });
+
+  test("a verified log holding the device as revoked decides, whatever the server says of the enrollment", async () => {
+    const { app, device, server, view } = await revokedElsewhere();
+    server.on(`GET /v1/orgs/${ORG}/enrollments/${device.id}`, () => ({ pending: true, active: false }));
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "revoked");
+  });
+
+  test("new keys enroll again under a new identifier once the person signs in", async () => {
+    const { api, app, device, kv, server, view } = await revokedElsewhere();
+    const pins = [`genesis:${ORG}`, "server-key", `pin:${ORG}:${STORE}`];
+    const before = await Promise.all(pins.map((key) => kv.get(key)));
+    assert.ok(before.every((value) => value !== undefined));
+    await click(view(), "Open");
+    await click(view(), "Create new device keys");
+    assert.equal(app.model.screen, "sign-in");
+    assert.equal(server.state.token, null);
+    assert.equal(await kv.get("session"), undefined);
+    const renewed = await kv.get("device");
+    assert.notEqual(renewed.id, device.id);
+    assert.equal(renewed.label, device.label);
+    assert.equal(app.device, renewed);
+    assert.deepEqual(await Promise.all(pins.map((key) => kv.get(key))), before);
+
+    server.state.cookie = true;
+    await app.start();
+    assert.deepEqual(b64(server.state.sessionKey), b64(renewed.signingPublic));
+    assert.ok(api.session);
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "pending");
+    assert.deepEqual(server.state.enrolled.map(({ id }) => id), [renewed.id]);
   });
 });
 
@@ -2197,7 +2345,7 @@ describe("the plan", () => {
 
   test("a browser that asked to join before still opens a disabled organization", async () => {
     const context = await opened();
-    assert.equal(await context.kv.get(`enrolled:${ORG}`), context.device.id);
+    await context.kv.put(`enrolled:${ORG}`, context.device.id);
     context.server.state.plan = lapsed(8, "disabled");
     await context.app.organizations();
     await click(context.view(), "Open");

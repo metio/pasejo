@@ -83,7 +83,9 @@ export async function enrollmentStatus(api, org, device) {
 
 /**
  * Enrolls the device unless it is active or waiting for approval already.
- * An enrollment that races with another counts as success.
+ * An enrollment that races with another counts as success. `retired` is
+ * true when the server refuses the device's keys without holding a request
+ * of it: the log held them before, so they can never be approved again.
  */
 export async function enroll(api, org, device) {
   const status = await enrollmentStatus(api, org, device.id);
@@ -96,6 +98,7 @@ export async function enroll(api, org, device) {
     if (!(error instanceof ApiError && error.code === "conflict")) {
       throw error;
     }
+    return (await enrollmentStatus(api, org, device.id)) ?? { pending: false, active: false, retired: true };
   }
   return { pending: true, active: false };
 }

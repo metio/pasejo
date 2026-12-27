@@ -340,6 +340,10 @@ export async function fakeServer(options = {}) {
     if (activeSession()) {
       return errorResponse(400, "bad_request", "this device is already active");
     }
+    const held = [...state.log.state.devices.values()].some((device) => b64(device.record.signingKey) === b64(state.sessionKey));
+    if (held) {
+      return errorResponse(409, "conflict", "this signing key belonged to a revoked device; create new device keys");
+    }
     if (state.log.state.devices.has(body.id) || state.enrolled.some((enrollment) => enrollment.id === body.id)) {
       return errorResponse(409, "conflict", "the device identifier is taken");
     }
@@ -377,6 +381,10 @@ export async function fakeServer(options = {}) {
       return errorResponse(400, "invalid", error.message);
     }
     state.envelopes.push(body.entry);
+    const { kind, body: change } = state.log.parsed.at(-1);
+    if (kind === "device.revoke" && b64(state.log.state.devices.get(change.device).record.signingKey) === b64(state.sessionKey)) {
+      state.token = null;
+    }
     return { seq: state.envelopes.length - 1 };
   });
   route(`POST /v1/orgs/${ORG}/billing/portal`, () =>

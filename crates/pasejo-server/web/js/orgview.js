@@ -188,19 +188,51 @@ export function warningsOf(consequences) {
   return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
 }
 
-export function deviceRows(state, users, fingerprints, me) {
+/** The protections that set a device apart from the ones people work on. */
+const MARKS = new Set(["paper", "machine"]);
+
+/**
+ * The organization's devices as `user` sees them on device `me`. A row is
+ * `revocable` where the log lets `user` revoke the device: members their
+ * own, admins every one.
+ */
+export function deviceRows(state, users, fingerprints, me, user) {
   const names = directory(users);
+  const admin = isAdmin(state, user);
   return [...state.devices.values()]
     .map(({ record, active }) => ({
       id: record.id,
       label: record.label,
       kind: record.kind,
       user: nameOf(names, record.user),
+      userId: record.user,
+      mark: MARKS.has(record.protection) ? record.protection : null,
       active,
+      revocable: active && state.members.has(user) && (admin || record.user === user),
       fingerprint: fingerprints.get(record.id) ?? "",
       mine: record.id === me,
     }))
     .sort((left, right) => Number(right.active) - Number(left.active) || left.user.localeCompare(right.user));
+}
+
+/**
+ * What revoking `device` from the browser `me` costs beyond the device
+ * itself, most severe first: `locks-out` when no active device of an admin
+ * or approver remains, `last-device` when its owner keeps none but paper
+ * devices, `this-browser`, `paper` and `machine`. An admin's paper device
+ * approves a device of its owner, so it prevents a lockout.
+ */
+export function revocationWarnings(state, device, me) {
+  const { record } = state.devices.get(device);
+  const others = [...state.devices.values()].filter((held) => held.active && held.record.id !== device).map((held) => held.record);
+  const lockedOut = !others.some((other) => ["admin", "approver"].includes(state.members.get(other.user)));
+  const last = !others.some((other) => other.user === record.user && other.protection !== "paper");
+  return [
+    lockedOut ? "locks-out" : null,
+    last && !lockedOut ? "last-device" : null,
+    device === me ? "this-browser" : null,
+    MARKS.has(record.protection) ? record.protection : null,
+  ].filter((warning) => warning !== null);
 }
 
 export function teamRows(state, users) {

@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, revocationWarnings, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -245,6 +245,25 @@ export function refused(t, org, onAskAgain, onBack) {
     h("h2", {}, t("pending-refused-title")),
     h("p", {}, t("pending-refused", { org: org.name })),
     h("p", { class: "actions" }, button(t("ask-again"), onAskAgain), " ", button(t("orgs-title"), onBack)),
+  );
+}
+
+/**
+ * Shown when the organization holds this browser's device as revoked or
+ * removed its owner. New keys cost an approval in every organization, so
+ * the screen says what they mean before offering them.
+ */
+export function revoked(t, org, { renew, back }) {
+  return h(
+    "main",
+    {},
+    h("h1", {}, t("title")),
+    h("h2", {}, t("revoked-title")),
+    h("p", {}, t("revoked-intro", { org: org.name })),
+    h("p", {}, t("revoked-everywhere")),
+    h("p", {}, t("revoked-old-device")),
+    h("p", {}, t("revoked-keep")),
+    h("p", { class: "actions" }, button(t("revoked-renew"), renew), " ", button(t("orgs-title"), back)),
   );
 }
 
@@ -576,22 +595,46 @@ function teamsTab(t, model) {
   );
 }
 
-function devicesTab(t, model) {
-  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device);
-  return table(
-    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint")],
+/** Asks before `row`'s device is revoked, naming it and what its loss means. */
+function revocation(t, model, row, handlers) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("revoke-title", { label: row.label, user: row.user })),
+    h("p", {}, code(row.fingerprint)),
+    revocationWarnings(model.log.state, row.id, model.device).map((warning) =>
+      h("p", { class: "notice error" }, t(`revoke-${warning}`, { user: row.user })),
+    ),
+    h("p", {}, t("revoke-fetched")),
+    h(
+      "p",
+      { class: "actions" },
+      button(t("revoke-button"), () => handlers.revokeDevice(row.id), { class: "danger" }),
+      " ",
+      button(t("cancel"), handlers.cancelRevoke),
+    ),
+  );
+}
+
+function devicesTab(t, model, handlers) {
+  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device, model.user);
+  const revoking = rows.find((row) => row.id === model.revoking && row.revocable);
+  const devices = table(
+    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint"), ""],
     rows.map((row) =>
       h(
         "tr",
         { class: row.active ? "" : "inactive" },
         h("td", {}, row.label, row.mine ? h("span", { class: "muted" }, ` (${t("this-device")})`) : null),
         h("td", {}, row.user),
-        h("td", {}, t(`kind-${row.kind}`)),
+        h("td", {}, t(`kind-${row.kind}`), row.mark ? ` (${t(`device-${row.mark}`)})` : ""),
         h("td", {}, t(row.active ? "device-active" : "device-revoked")),
         h("td", {}, code(row.fingerprint)),
+        h("td", {}, row.revocable ? button(t("revoke-open"), () => handlers.askRevoke(row.id), { class: "danger" }) : null),
       ),
     ),
   );
+  return h("div", {}, revoking ? revocation(t, model, revoking, handlers) : null, devices);
 }
 
 function rotationPanel(t, model, store, handlers) {

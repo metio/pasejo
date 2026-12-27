@@ -10,12 +10,13 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Committed, LogPage};
+use pasejo_protocol::api::{Committed, Enrollments, LogPage};
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint};
@@ -224,6 +225,113 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
     )
     .await;
     assert!(stdout.contains("read the store's names"), "{stdout}");
+}
+
+#[tokio::test]
+async fn the_console_revokes_devices_and_a_revoked_browser_returns_with_new_keys() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+
+    let mut phone = Member::new(harness.sign_in("bob").await);
+    phone.record.label = "Bob's phone".into();
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
+    let browser = DeviceRecord {
+        id: Id::random(),
+        user: alice.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&hpke_public),
+        signing_key: browser_key.public_key(),
+        label: "Firefox console".into(),
+        protection: Some(Protection::Browser),
+        attestation: None,
+    };
+    for device in [phone.record.clone(), browser.clone()] {
+        alice
+            .append(org, Body::DeviceAdd { device })
+            .await
+            .ok::<Value>();
+    }
+    phone
+        .client
+        .get(&format!("/v1/orgs/{org}/log"))
+        .await
+        .ok::<LogPage>();
+
+    let config = json!({
+        "url": harness.url,
+        "cookies": [
+            console_cookie(&harness, "alice").await,
+            console_cookie(&harness, "alice").await,
+            console_cookie(&harness, "alice").await,
+        ],
+        "revoke": phone.record.label,
+        "device": {
+            "id": browser.id,
+            "signing_seed": seed,
+            "hpke_private": b64(&hpke_private),
+            "hpke_public": b64(&hpke_public),
+        },
+    });
+    // The script waits on its pending screen until Alice's laptop approves
+    // the browser's new device.
+    let (stdout, renewed) = tokio::join!(
+        run_console(node, "e2e-revoke.js", &config),
+        approve_next_enrollment(&alice, org),
+    );
+    assert!(
+        stdout.contains("returned with new device keys"),
+        "{stdout}"
+    );
+
+    let log = alice.log(org).await;
+    let devices = &log.state().devices;
+    assert!(!devices.get(&phone.record.id).unwrap().active);
+    assert!(!devices.get(&browser.id).unwrap().active);
+    let returned = devices.get(&renewed.id).unwrap();
+    assert!(returned.active);
+    assert_eq!(returned.record.user, alice.user());
+    assert_ne!(returned.record.signing_key, browser.signing_key);
+    assert_eq!(
+        phone
+            .client
+            .get(&format!("/v1/orgs/{org}/log"))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Waits for a device to ask to join `org`, adds it as `approver` and
+/// returns its record.
+async fn approve_next_enrollment(approver: &Member, org: Id) -> DeviceRecord {
+    for _ in 0..600 {
+        let waiting: Enrollments = approver
+            .client
+            .get(&format!("/v1/orgs/{org}/enrollments"))
+            .await
+            .ok();
+        if let Some(enrollment) = waiting.enrollments.into_iter().next() {
+            let device = enrollment.device;
+            approver
+                .append(
+                    org,
+                    Body::DeviceAdd {
+                        device: device.clone(),
+                    },
+                )
+                .await
+                .ok::<Value>();
+            return device;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no device asked to join");
 }
 
 #[tokio::test]
