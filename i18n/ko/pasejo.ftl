@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device }은(는) 조직이 요구하는 증
         [missing] 키에 대한 증명이 없습니다.
         [invalid] 증명을 검증할 수 없습니다.
         [foreign] 증명이 기기 자신의 키가 아닌 다른 키를 가리킵니다.
+        [unbound] 증명이 X-Wing 키의 ML-KEM 절반을 결속하지 않습니다.
         [software] 증명상 키가 보안 하드웨어에 있지 않습니다.
        *[boot] 조직이 허용하는 운영 체제로 부팅하지 않았습니다.
     }

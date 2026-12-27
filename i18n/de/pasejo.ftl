@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } erfüllt die von der Organisation 
         [missing] Das Gerät legt keine Attestierung seiner Schlüssel vor.
         [invalid] Die Attestierung lässt sich nicht verifizieren.
         [foreign] Die Attestierung nennt andere Schlüssel als die des Geräts.
+        [unbound] Die Attestierung bindet die ML-KEM-Hälfte des X-Wing-Schlüssels nicht.
         [software] Laut Attestierung liegen die Schlüssel nicht in sicherer Hardware.
        *[boot] Das Gerät hat kein Betriebssystem gestartet, das die Organisation akzeptiert.
     }

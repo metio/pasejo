@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } ne satisfait pas l'attestation exi
         [missing] il ne présente aucune attestation de ses clés.
         [invalid] son attestation ne se vérifie pas.
         [foreign] son attestation désigne d'autres clés que les siennes.
+        [unbound] son attestation ne lie pas la moitié ML-KEM de sa clé X-Wing.
         [software] son attestation ne place pas ses clés dans du matériel sécurisé.
        *[boot] il n'a pas démarré un système d'exploitation accepté par l'organisation.
     }

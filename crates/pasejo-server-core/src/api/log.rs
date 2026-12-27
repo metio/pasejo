@@ -189,16 +189,18 @@ async fn append_entry<B: Backend>(
         Err(error) => Err(error),
     };
     let admitted = match admitted {
-        Ok(()) if matches!(entry.body, Body::DeviceAdd { .. }) => match backend.log(org).await {
-            Ok(log) => admit_attestation(
-                backend.operator(),
-                backend.anchors(),
-                &log,
-                &entry,
-                backend.now() / 1000,
-            ),
-            Err(error) => Err(error),
-        },
+        Ok(()) if matches!(entry.body, Body::DeviceAdd { .. } | Body::DeviceKeys { .. }) => {
+            match backend.log(org).await {
+                Ok(log) => admit_attestation(
+                    backend.operator(),
+                    backend.anchors(),
+                    &log,
+                    &entry,
+                    backend.now() / 1000,
+                ),
+                Err(error) => Err(error),
+            }
+        }
         other => other,
     };
     let admitted = match admitted {

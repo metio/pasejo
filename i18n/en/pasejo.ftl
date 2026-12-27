@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } falls short of the attestation the
         [missing] it carries no attestation of its keys.
         [invalid] its attestation does not verify.
         [foreign] its attestation names keys other than its own.
+        [unbound] its attestation does not bind the ML-KEM half of its X-Wing key.
         [software] its attestation does not place its keys in secure hardware.
        *[boot] it did not boot an operating system the organization accepts.
     }

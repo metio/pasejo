@@ -82,7 +82,8 @@ pub use transfer::{
     TransferReaders, TransferRequest,
 };
 pub use xwing::{
-    KeyEncapsulation, XWingIdentity, generate_mlkem_seed, pq_recipient, software_xwing, split_xwing,
+    KeyEncapsulation, XWingIdentity, generate_mlkem_seed, pq_recipient, software_xwing,
+    split_xwing, xwing_attestation_challenge,
 };
 
 uniffi::setup_scaffolding!();

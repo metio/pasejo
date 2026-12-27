@@ -32,6 +32,7 @@ use hpke::kem::{SharedSecret, XWingRejectNonContrib};
 use hpke::{Deserializable, HpkeError, Kem, Serializable};
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{Ciphertext, MlKem768, Seed};
+use pasejo_protocol::attestation::requirement::xwing_challenge;
 use rand_core::{OsRng, RngCore};
 use sha3::{Digest, Sha3_256};
 use subtle::{Choice, ConstantTimeEq};
@@ -167,6 +168,14 @@ pub fn software_xwing(seed: Vec<u8>) -> Result<Arc<dyn KeyEncapsulation>, Mobile
     Ok(Arc::new(SoftwareXWing { private, public }))
 }
 
+/// The ML-KEM-768 key of a 64-byte seed, whose argument is wiped.
+fn mlkem_key(seed: Vec<u8>) -> Result<ml_kem::DecapsulationKey<MlKem768>, MobileError> {
+    let seed = Zeroizing::new(seed);
+    let seed = Seed::try_from(seed.as_slice())
+        .map_err(|_| MobileError::key("the ML-KEM seed is not 64 bytes"))?;
+    Ok(ml_kem::DecapsulationKey::<MlKem768>::from_seed(seed))
+}
+
 /// An X-Wing key from the platform's X25519 key `agreement` and a 64-byte
 /// ML-KEM-768 seed the app unsealed. The seed is copied into the key and
 /// the argument wiped.
@@ -180,10 +189,7 @@ pub fn split_xwing(
     agreement: Arc<dyn KeyAgreement>,
     mlkem_seed: Vec<u8>,
 ) -> Result<Arc<dyn KeyEncapsulation>, MobileError> {
-    let mlkem_seed = Zeroizing::new(mlkem_seed);
-    let seed = Seed::try_from(mlkem_seed.as_slice())
-        .map_err(|_| MobileError::key("the ML-KEM seed is not 64 bytes"))?;
-    let mlkem = ml_kem::DecapsulationKey::<MlKem768>::from_seed(seed);
+    let mlkem = mlkem_key(mlkem_seed)?;
     let pk_x = agreement.public_key();
     if pk_x.len() != SHARED_SECRET_BYTES {
         return Err(MobileError::key("the public key is not 32 bytes"));
@@ -195,6 +201,23 @@ pub fn split_xwing(
         mlkem,
         public,
     }))
+}
+
+/// The attestation challenge that binds the ML-KEM-768 half of a split
+/// X-Wing key to its X25519 half, from the 64-byte seed of the former.
+///
+/// An organization requiring an attestation accepts a [`split_xwing`] key
+/// only when the key store generated its X25519 half with this challenge, so
+/// generate the seed first and pass the result to
+/// `setAttestationChallenge`. The argument is wiped.
+///
+/// # Errors
+///
+/// Fails when the seed is not 64 bytes.
+#[uniffi::export]
+pub fn xwing_attestation_challenge(mlkem_seed: Vec<u8>) -> Result<Vec<u8>, MobileError> {
+    let mlkem = mlkem_key(mlkem_seed)?;
+    Ok(xwing_challenge(&mlkem.encapsulation_key().to_bytes()).to_vec())
 }
 
 /// 64 random bytes from the operating system, a seed for the ML-KEM half
@@ -534,7 +557,19 @@ mod tests {
     }
 
     #[test]
+    fn the_attestation_challenge_binds_the_ml_kem_half_of_the_split_key() {
+        let seed = generate_mlkem_seed();
+        let key =
+            split_xwing(software_agreement(generate_secret()).unwrap(), seed.clone()).unwrap();
+        assert_eq!(
+            xwing_attestation_challenge(seed).unwrap(),
+            xwing_challenge(&key.public_key()[..MLKEM_PUBLIC_KEY_BYTES])
+        );
+    }
+
+    #[test]
     fn keys_of_the_wrong_length_are_refused() {
+        assert!(xwing_attestation_challenge(vec![1; 63]).is_err());
         assert!(software_xwing(vec![1; 31]).is_err());
         assert!(split_xwing(software_agreement(generate_secret()).unwrap(), vec![1; 63]).is_err());
         assert!(pq_recipient(vec![1; 1215]).is_err());

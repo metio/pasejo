@@ -179,6 +179,7 @@ mod authority {
             security: SecurityLevel::Software,
             origin: 2,
             boot: None,
+            ..Description::verified()
         };
         let chain = authority.chain(LeafKey::X25519([6; 32]), &software, NOW - DAY, NOW + DAY);
         let attested = verify_android(&chain, &authority.anchors(), NOW).unwrap();

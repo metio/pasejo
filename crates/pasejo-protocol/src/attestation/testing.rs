@@ -43,6 +43,8 @@ pub struct Description {
     /// The verified boot key, whether the bootloader is locked, and the
     /// boot state.
     pub boot: Option<(Vec<u8>, bool, BootState)>,
+    /// The challenge the key was generated with.
+    pub challenge: Vec<u8>,
 }
 
 impl Description {
@@ -54,6 +56,7 @@ impl Description {
             security: SecurityLevel::TrustedEnvironment,
             origin: 0,
             boot: Some((vec![7; 32], true, BootState::Verified)),
+            challenge: b"pasejo".to_vec(),
         }
     }
 }
@@ -139,7 +142,7 @@ const fn level(security: SecurityLevel) -> u64 {
 }
 
 /// The DER of a `KeyDescription` reporting `description`.
-fn key_description(description: &Description, challenge: &[u8]) -> Vec<u8> {
+fn key_description(description: &Description) -> Vec<u8> {
     let mut hardware = tlv(&[0xbf, 0x85, 0x3e], &integer(0x02, description.origin));
     if let Some((key, locked, state)) = &description.boot {
         let state = match state {
@@ -158,7 +161,7 @@ fn key_description(description: &Description, challenge: &[u8]) -> Vec<u8> {
     fields.extend(integer(0x0a, level(description.security)));
     fields.extend(integer(0x02, 300));
     fields.extend(integer(0x0a, level(description.security)));
-    fields.extend(tlv(&[0x04], challenge));
+    fields.extend(tlv(&[0x04], &description.challenge));
     fields.extend(tlv(&[0x04], &[]));
     fields.extend(tlv(&[0x30], &[]));
     fields.extend(tlv(&[0x30], &hardware));
@@ -256,7 +259,7 @@ impl Authority {
             &self.key,
         )
         .unwrap();
-        let description = Any::from_der(&key_description(description, b"pasejo")).unwrap();
+        let description = Any::from_der(&key_description(description)).unwrap();
         builder.add_extension(&KeyDescription(description)).unwrap();
         let leaf = builder.build::<DerSignature>().unwrap().to_der().unwrap();
         vec![STANDARD.encode(leaf), STANDARD.encode(&self.root)]

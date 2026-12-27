@@ -126,8 +126,7 @@ pub fn phone(harness: &Harness) -> Phone {
     phone_with(harness, agreement, mlkem_seed, identity)
 }
 
-/// A phone enrolled with a classic X25519 identity, as phones were before
-/// post-quantum keys; key attestation covers only such recipients.
+/// A phone enrolled with a classic X25519 identity.
 pub fn classic_phone(harness: &Harness) -> Phone {
     let agreement = software_agreement(generate_secret()).unwrap();
     let identity = DecryptionIdentity::classic(Arc::clone(&agreement)).unwrap();

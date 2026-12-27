@@ -116,9 +116,9 @@ pub fn require_attestation(
     })
 }
 
-/// Refuses a `device.add` whose device lacks the attestation the
-/// organization `log` describes asks for, at `now` (seconds since the Unix
-/// epoch).
+/// Refuses a `device.add` or `device.keys` that leaves the device without
+/// the attestation the organization `log` describes asks for, at `now`
+/// (seconds since the Unix epoch).
 ///
 /// # Errors
 ///
@@ -130,10 +130,27 @@ pub fn admit_attestation(
     entry: &Entry,
     now: u64,
 ) -> ApiResult<()> {
-    if let Body::DeviceAdd { device } = &entry.body {
-        require_attestation(&attestation_policy(operator, log), anchors, device, now)?;
+    let require = |device: &DeviceRecord| {
+        require_attestation(&attestation_policy(operator, log), anchors, device, now)
+    };
+    match &entry.body {
+        Body::DeviceAdd { device } => require(device),
+        Body::DeviceKeys {
+            device,
+            recipient,
+            attestation,
+        } => {
+            // Replay refuses the keys of a device that is not active.
+            log.state().active_device(*device).map_or(Ok(()), |record| {
+                require(&DeviceRecord {
+                    recipient: recipient.clone(),
+                    attestation: attestation.clone(),
+                    ..record.clone()
+                })
+            })
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuses an `org.policy` entry whose `allowed_networks` leaves out

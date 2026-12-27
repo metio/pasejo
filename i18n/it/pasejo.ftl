@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } non soddisfa l'attestazione richie
         [missing] non presenta alcuna attestazione delle sue chiavi.
         [invalid] la sua attestazione non è verificabile.
         [foreign] la sua attestazione indica chiavi diverse dalle sue.
+        [unbound] la sua attestazione non vincola la metà ML-KEM della sua chiave X-Wing.
         [software] la sua attestazione non colloca le chiavi in hardware sicuro.
        *[boot] non ha avviato un sistema operativo accettato dall'organizzazione.
     }
