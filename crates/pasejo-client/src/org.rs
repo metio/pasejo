@@ -248,11 +248,28 @@ impl Client {
         self.get(&format!("/v1/orgs/{org}/enrollments/{}", self.device.id))
     }
 
-    /// Devices waiting for approval.
+    /// Refuses the pending `device`, or withdraws this device's own
+    /// enrollment.
     ///
     /// # Errors
     ///
-    /// Fails for devices that may not approve.
+    /// Fails for a device that waits for no approval, and for one of
+    /// another person when this device's user is neither an admin nor an
+    /// approver.
+    pub fn refuse_enrollment(&self, org: Id, device: Id) -> Result<()> {
+        self.call_empty::<()>(
+            "DELETE",
+            &format!("/v1/orgs/{org}/enrollments/{device}"),
+            None,
+        )
+    }
+
+    /// Devices waiting for approval: all of them for admins and approvers,
+    /// this device's user's own for anybody else.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses.
     pub fn enrollments(&self, org: Id) -> Result<Vec<Enrollment>> {
         Ok(self
             .get::<Enrollments>(&format!("/v1/orgs/{org}/enrollments"))?

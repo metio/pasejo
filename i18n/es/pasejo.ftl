@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } no cumple la atestación que exige
        *[boot] no arrancó un sistema operativo que la organización acepte.
     }
 error-remote-device-user-not-member = { $email } no es miembro de la organización. Añádalo primero con 'pasejo org role { $email } member'.
+error-remote-approval-no-match = Ningún dispositivo pendiente tiene este código de aprobación o esta huella.
 error-remote-fingerprint-mismatch = La huella no coincide. El servidor indica { $expected }.
 error-remote-fingerprint-not-confirmed = La huella no se confirmó.
 error-remote-fingerprint-required = Compare la huella { $expected } por otro canal y luego pásela con --fingerprint.
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = No se puede iniciar el comando
 error-remote-workload-token-sources-conflict = El registro de { $url } nombra tanto un archivo como un comando de token de carga de trabajo; elimine uno de ellos.
 error-remote-workload-token-unreadable = No se puede leer el token de carga de trabajo en { $path }.
 error-remote-wrong-object-kind = La entrada '{ $name }' contiene datos de un tipo inesperado.
-prompt-remote-confirm-fingerprint = ¿Coincide la huella { $fingerprint } con la que se muestra en el otro lado?
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] ¿Coincide la huella { $fingerprint } con la que se muestra en el otro lado?
+       *[other] ¿Coincide la huella { $fingerprint } (código de aprobación { $code }) con la que se muestra en el otro lado?
+    }
 prompt-remote-delete-store = ¿Eliminar el almacén '{ $name }' en el servidor para todos los dispositivos?
 remote-action-approve-device = aprobar el dispositivo '{ $label }' de { $email } (huella { $fingerprint })
 remote-action-cosign-checkpoint = cofirmar el checkpoint de auditoría { $seq }
@@ -449,6 +453,12 @@ remote-change-recorded = Se registró { $kind } en el registro de membresía.
 remote-device-active = Este dispositivo está activo en { $org }.
 remote-device-pending = Este dispositivo espera aprobación en { $org }. Dé a un administrador o aprobador su identificador { $device } y su huella { $fingerprint }.
 remote-device-fingerprint = La huella de este dispositivo es { $fingerprint }.
+remote-device-approval-code = El código de aprobación de este dispositivo es { $code }. Apruébelo en otro de sus dispositivos con 'pasejo org approve --fingerprint { $code }' o dé el código a un administrador o aprobador.
+remote-enrollment-refused = Se rechazó el dispositivo pendiente { $device }.
+remote-own-device-pending = Su dispositivo '{ $label }' espera aprobación en { $org } desde { $requested }. Si muestra el código de aprobación { $code }, apruébelo con 'pasejo org approve --org { $id } --fingerprint { $code }'. Si no es suyo, otra persona inició sesión en su nombre: rechácelo con 'pasejo org refuse --org { $id } { $device }'.
+remote-own-device-pending-automatic = Su dispositivo '{ $label }' (código de aprobación { $code }) pidió unirse a { $org } el { $requested } y se aprobará sin que nadie compare su huella, porque la organización aprueba los dispositivos automáticamente. Si no es suyo, otra persona inició sesión en su nombre: rechácelo con 'pasejo org refuse --org { $id } { $device }'.
+remote-own-devices-more = Otros { $count } dispositivos suyos esperan aprobación en { $org }. Enumérelos con 'pasejo org devices --org { $id }'.
+remote-own-devices-unchecked = No se pudieron consultar los dispositivos pendientes: { $error }
 remote-logged-in = Sesión iniciada en { $url } como { $email }.
 remote-logged-out = Sesión cerrada en { $url }.
 remote-login-visit = Abra { $url } en un navegador y confirme el código { $code }.

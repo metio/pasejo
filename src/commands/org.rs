@@ -12,7 +12,7 @@ use pasejo_client::Error;
 use pasejo_client::actions::Outcome;
 use pasejo_client::admin::Changed;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
-use pasejo_protocol::device::org_fingerprint;
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord, org_fingerprint};
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, OrgLog, Principal, Role, RoleChange, Settings};
 use pasejo_protocol::policy::ClientFacts;
@@ -21,7 +21,7 @@ use pasejo_protocol::{Id, Millis};
 use crate::cli::{i18n, prompts};
 use crate::models::cli::{
     ApprovalArg, OrgActionsArgs, OrgApproveArgs, OrgCommands, OrgCosignArgs, OrgCreateArgs,
-    OrgInvitationCommands, OrgJoinArgs, OrgRecoveryCommands, OrgReviewCommands,
+    OrgInvitationCommands, OrgJoinArgs, OrgRecoveryCommands, OrgRefuseArgs, OrgReviewCommands,
     OrgReviewDecideArgs, OrgReviewOpenArgs, OrgRevokeArgs, OrgRoleArg, OrgRoleArgs,
     OrgScimTokenCommands, OrgSettingsArgs, OrgTeamCommands, OrgWebhookCommands, ReviewDecisionArg,
 };
@@ -67,6 +67,7 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
             OrgReviewCommands::List(args) => reviews(configuration, args.org.as_deref()),
             OrgReviewCommands::Open(args) => open_review(configuration, args),
         },
+        OrgCommands::Refuse(args) => refuse(configuration, args),
         OrgCommands::Revoke(args) => revoke(configuration, args),
         OrgCommands::Role(args) => role(configuration, args),
         OrgCommands::ScimToken { command } => scim_token(configuration, command),
@@ -351,21 +352,45 @@ fn enrollment_display(enrollment: &Enrollment) -> String {
     }
 }
 
-/// Compares `expected` with the fingerprint the user confirms: the given
-/// `--fingerprint`, or an interactive confirmation.
-pub fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
+/// Compares the keys of `record` with what the user confirms: the
+/// fingerprint or approval code given as `--fingerprint`, or an interactive
+/// confirmation of both.
+pub fn confirm_device(record: &DeviceRecord, given: Option<&str>) -> Result<()> {
+    confirm(
+        &record.fingerprint(),
+        &record.approval_code(),
+        given.map(|given| record.confirmed_by(given)),
+    )
+}
+
+/// Compares an organization's fingerprint `expected` with the one the user
+/// confirms: the given `--fingerprint`, or an interactive confirmation.
+fn confirm_fingerprint(expected: &str, given: Option<&str>) -> Result<()> {
     let normalize = |text: &str| {
         text.chars()
             .filter(char::is_ascii_hexdigit)
             .collect::<String>()
             .to_ascii_lowercase()
     };
-    match given {
-        Some(given) if normalize(given) == normalize(expected) => Ok(()),
-        Some(_) => anyhow::bail!(i18n::error_remote_fingerprint_mismatch(expected)),
+    confirm(
+        expected,
+        NO_CODE,
+        given.map(|given| normalize(given) == normalize(expected)),
+    )
+}
+
+/// The approval code of what has none: an organization.
+const NO_CODE: &str = "none";
+
+/// Accepts what the user typed when it `matches`, and asks on a terminal
+/// when they typed nothing.
+fn confirm(expected: &str, code: &str, matches: Option<bool>) -> Result<()> {
+    match matches {
+        Some(true) => Ok(()),
+        Some(false) => anyhow::bail!(i18n::error_remote_fingerprint_mismatch(expected)),
         None if std::io::stdin().is_terminal() => {
             if prompts::get_confirmation_from_user(&i18n::prompt_remote_confirm_fingerprint(
-                expected,
+                expected, code,
             ))? {
                 Ok(())
             } else {
@@ -474,6 +499,18 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         &remote.client.device.id.to_string(),
         &remote.client.device.fingerprint(),
     );
+    let device = &remote.client.device;
+    i18n::remote_device_approval_code(&device.approval_code());
+    if std::io::stdout().is_terminal() {
+        let link = ApprovalLink::new(
+            org,
+            device.id,
+            device.kind,
+            &device.recipient,
+            &device.signer.public_key(),
+        );
+        qr2term::print_qr(link.to_string())?;
+    }
     Ok(())
 }
 
@@ -521,7 +558,8 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             );
         }
     }
-    // Only admins and approvers see pending enrollments.
+    // Admins and approvers see every pending enrollment, other people their
+    // own.
     let enrollments: Vec<Enrollment> = context
         .remote
         .client
@@ -532,7 +570,7 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             &enrollment.device.id.to_string(),
             &enrollment.device.label,
             &enrollment_display(&enrollment),
-            &enrollment.fingerprint,
+            &enrollment.device.fingerprint(),
             &i18n::remote_device_state_pending(),
         );
     }
@@ -592,16 +630,16 @@ fn teams(configuration: &Configuration, org: Option<&str>) -> Result<()> {
 
 fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
     let mut context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-    let device = parse_id(&args.device)?;
-    let enrollment = context
+    let enrollments = context
         .remote
         .client
         .enrollments(context.id())
-        .localized()?
-        .into_iter()
-        .find(|enrollment| enrollment.device.id == device)
-        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(&args.device)))?;
-    confirm_fingerprint(&enrollment.fingerprint, args.fingerprint.as_deref())?;
+        .localized()?;
+    let enrollment = select_enrollment(
+        enrollments,
+        args.device.as_deref(),
+        args.fingerprint.as_deref(),
+    )?;
     let owner = enrollment_display(&enrollment);
     let device = enrollment.device.id;
     context.change_with(
@@ -628,6 +666,46 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
         },
     )?;
     hand_over_keys(configuration, &mut context, device)
+}
+
+/// The pending enrollment of `device`, once `typed` or a person confirms
+/// its keys; without `device`, the one whose keys `typed` confirms.
+fn select_enrollment(
+    enrollments: Vec<Enrollment>,
+    device: Option<&str>,
+    typed: Option<&str>,
+) -> Result<Enrollment> {
+    let Some(name) = device else {
+        return enrollments
+            .into_iter()
+            .find(|enrollment| typed.is_some_and(|typed| enrollment.device.confirmed_by(typed)))
+            .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_approval_no_match()));
+    };
+    let id = parse_id(name)?;
+    let enrollment = enrollments
+        .into_iter()
+        .find(|enrollment| enrollment.device.id == id)
+        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(name)))?;
+    confirm_device(&enrollment.device, typed)?;
+    Ok(enrollment)
+}
+
+/// Takes the enrollment of a pending device back, so nobody approves it.
+fn refuse(configuration: &Configuration, args: &OrgRefuseArgs) -> Result<()> {
+    let context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
+    let device = parse_id(&args.device)?;
+    match context
+        .remote
+        .client
+        .refuse_enrollment(context.id(), device)
+    {
+        Err(error) if error.is(ErrorCode::NotFound) => {
+            anyhow::bail!(i18n::error_remote_unknown_device(&args.device))
+        }
+        result => result.localized()?,
+    }
+    i18n::remote_enrollment_refused(&args.device);
+    Ok(())
 }
 
 /// Wraps the keys of every store this device's user holds a role on for the
@@ -845,7 +923,7 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
         Action::ApproveDevice { enrollment } => i18n::remote_action_approve_device(
             &enrollment.device.label,
             &enrollment_display(enrollment),
-            &enrollment.fingerprint,
+            &enrollment.device.fingerprint(),
         ),
         Action::JoinMember { email, .. } => i18n::remote_action_join_member(email),
         Action::RemoveMember { user: id } => i18n::remote_action_remove_member(&user(id)),

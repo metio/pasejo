@@ -21,6 +21,7 @@ Commands:
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
+  refuse        Refuse a pending device, or withdraw this device's own request
   recover       Decrypt every store with the organization's recovery identity
   recovery      Manage the organization's recovery recipient
   review        Review who has access to a remote store
@@ -48,6 +49,8 @@ Commands that act on one organization take `--org NAME_OR_ID`, which may be left
 
 `org join URL ORG --fingerprint F` asks to join. Sign in to the server first. pasejo enrolls the device, fetches the membership log and compares the fingerprint of its first entry with `F`; without `--fingerprint`, it asks interactively. When they match, the organization is registered locally and every later replay starts from that entry. A device whose fingerprint check fails is never registered, so its enrollment stays unused. Running `org join` again after approval reports that the device is active.
 
+While the device waits, `org join` prints its fingerprint and its approval code, four groups of four characters such as `89RS-B6KE-BPEX-RNEQ`. The code is a shorter spelling of the fingerprint's first 80 bits and stands for the same keys. On a terminal, pasejo also shows a QR code carrying the organization, the device and the whole fingerprint for an app that can scan it.
+
 `org join URL ORG --fingerprint F --invitation TOKEN` redeems an invitation first, which asks an admin to add you as a member, so the join appears among the pending actions even when the organization does not join people automatically.
 
 ## Invitations
@@ -60,15 +63,19 @@ A server that holds organizations to plans refuses what a plan does not allow. p
 
 ## Devices and members
 
-`org devices` lists active devices and pending enrollments with their fingerprints.
+`org devices` lists active devices and pending enrollments with their fingerprints. Admins and approvers see every pending enrollment, other people their own.
 
 `org role EMAIL ROLE` gives a person a role (`admin`, `approver`, `auditor` or `member`), or removes them with `none`. A person waiting for approval can be found by email address already, so the usual order is `org role bob@example.com member` followed by `org approve`.
 
-`org approve DEVICE --fingerprint F` admits a pending device. Compare the fingerprint its owner sees with `F` before approving; the device's owner must already be a member. `org revoke DEVICE` removes a device. A revoked device never returns; enrolling again creates a new one.
+`org approve --fingerprint F` admits a pending device. `F` is the approval code or the fingerprint that the new device shows, read from its screen or told over a channel other than the server; pasejo approves the pending device whose keys it stands for and refuses a part of either. `org approve DEVICE` names the device instead and asks on a terminal whether fingerprint and code match, and with both, the code or fingerprint must be that device's. The device's owner must already be a member, and every member may approve further devices of their own. `org revoke DEVICE` removes a device. A revoked device never returns; enrolling again creates a new one.
 
 `org members` lists every member with their role and teams, admins first.
 
 `org team create NAME`, `org team add TEAM EMAIL` and `org team remove TEAM EMAIL` manage teams. Grants to a team (see `store grant`) apply to all its members. `org team list` lists the teams with their members, and `org team delete NAME` deletes a team together with every store role granted to it; only admins delete teams.
+
+When another device of yours waits for approval, the next command that contacts the organization says so on standard error, with the device's label, its approval code and the commands to approve or refuse it, which name the organization by its identifier so that they work as printed when several are registered. pasejo looks at most once every 15 minutes for each organization, names at most three devices and counts the rest. Machine users see no such notice, nor do commands that another program drives: `browser host`, `browser query`, `provider`, `secret-service`, `systemd-credential` and `secret resolve`. If the device is not yours, somebody else signed in as you: refuse it, and change the password of the account you sign in with. In an organization that approves devices automatically, the notice offers the refusal only.
+
+`org refuse DEVICE` takes a pending device's request back, so nobody approves it. You refuse your own devices from an active device of yours, admins and approvers refuse anyone's, and a waiting device withdraws its own request. The server records each refusal as `device.enrollment.refuse` in the organization's audit log, which counts as an alert, and each withdrawal as `device.enrollment.withdraw`. A refused device may ask again with `org join`.
 
 ## Settings and second admins
 
@@ -142,7 +149,7 @@ Events go out within seconds of being recorded, or within about a minute on a de
 
 A paper device lets an admin approve a new device of their own after losing every other one. `org paper-device create --output FILE` generates the device's signing key and age identity on this computer, writes them to `FILE`, readable by you only, and adds the device to the organization's log as a device of yours. The keys never reach the server. The command refuses an existing `FILE`, and only admins hold paper devices. Print the file, keep the paper offline and delete the file.
 
-After losing your devices, sign in on the new device as usual, through the identity provider or a passkey, and run `org join` there; it prints the device's identifier and fingerprint. On any computer, `org paper-device approve --key FILE DEVICE --fingerprint FINGERPRINT` then signs in with the paper key, approves that device and wraps the keys of your stores for it. `org paper-device revoke --key FILE DEVICE` revokes a lost device.
+After losing your devices, sign in on the new device as usual, through the identity provider or a passkey, and run `org join` there; it prints the device's identifier, fingerprint and approval code. On any computer, `org paper-device approve --key FILE DEVICE --fingerprint F`, with the code or the fingerprint as `F`, then signs in with the paper key, approves that device and wraps the keys of your stores for it. `org paper-device revoke --key FILE DEVICE` revokes a lost device.
 
 A paper device signs in by signing a one-time challenge from the server. Its session lasts 15 minutes and reaches only the membership log, the pending enrollments of its own user and the key wrappings of its own user's devices. It approves only devices its own user enrolled through a normal sign-in, revokes only its own user's devices and makes no other change; every pasejo client refuses a log entry that breaks these rules. Revoke a paper device with `org revoke DEVICE` like any other device, for instance once you have used it, and create a new one.
 

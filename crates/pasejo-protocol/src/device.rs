@@ -4,7 +4,8 @@
 //! Devices: the installations that hold signing keys and receive wrapped
 //! epoch keys.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -116,6 +117,40 @@ impl DeviceRecord {
     #[must_use]
     pub fn fingerprint(&self) -> String {
         fingerprint(self.kind, &self.recipient, &self.signing_key)
+    }
+
+    /// The approval code people type instead of the fingerprint: its first
+    /// 80 bits in another spelling. See [`approval_code`].
+    #[must_use]
+    pub fn approval_code(&self) -> String {
+        approval_code(self.kind, &self.recipient, &self.signing_key)
+    }
+
+    /// Whether `typed` confirms this record: it is the whole fingerprint,
+    /// whatever its spacing and case, or the whole approval code, whatever
+    /// its case, spaces and dashes, with `O` read as `0` and `I` and `L` as
+    /// `1`. Nothing shorter confirms a record.
+    #[must_use]
+    pub fn confirmed_by(&self, typed: &str) -> bool {
+        let digest = record_digest(self.kind, &self.recipient, &self.signing_key);
+        let fingerprint: String = typed
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if fingerprint == compact_fingerprint(&digest) {
+            return true;
+        }
+        let code: String = typed
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| match c.to_ascii_uppercase() {
+                'O' => '0',
+                'I' | 'L' => '1',
+                other => other,
+            })
+            .collect();
+        code == code_characters(&digest)
     }
 
     /// Checks the record's shape. Whether its author may add it is the
@@ -265,9 +300,8 @@ pub fn yubikey_agreement_key(kind: DeviceKind, recipient: &str) -> Option<p256::
     p256::PublicKey::from_sec1_bytes(&data).ok()
 }
 
-/// See [`DeviceRecord::fingerprint`].
-#[must_use]
-pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> String {
+/// The digest behind a record's fingerprint and approval code.
+fn record_digest(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(kind.label().as_bytes());
     digest.update([0]);
@@ -276,7 +310,139 @@ pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -
     digest.update(signing_key.algorithm().as_bytes());
     digest.update([0]);
     digest.update(signing_key.bytes());
-    groups(&digest.finalize())
+    digest.finalize().into()
+}
+
+/// See [`DeviceRecord::fingerprint`].
+#[must_use]
+pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> String {
+    groups(&record_digest(kind, recipient, signing_key))
+}
+
+/// The first 10 bytes of the fingerprint in Crockford's base32, as four
+/// groups of four characters.
+///
+/// 80 bits keep a forged device out of reach: matching a given code takes
+/// about 2^80 hashes.
+#[must_use]
+pub fn approval_code(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> String {
+    let characters = code_characters(&record_digest(kind, recipient, signing_key));
+    let mut text = String::with_capacity(19);
+    for (index, character) in characters.chars().enumerate() {
+        if index > 0 && index % 4 == 0 {
+            text.push('-');
+        }
+        text.push(character);
+    }
+    text
+}
+
+/// Crockford's base32 alphabet: no `I`, `L`, `O` or `U`.
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// The 16 characters of an approval code, five bits each.
+fn code_characters(digest: &[u8; 32]) -> String {
+    digest[..10]
+        .chunks(5)
+        .flat_map(|chunk| {
+            let bits = chunk
+                .iter()
+                .fold(0_u64, |bits, byte| (bits << 8) | u64::from(*byte));
+            (0..8)
+                .rev()
+                .map(move |place| char::from(CROCKFORD[(bits >> (place * 5) & 31) as usize]))
+        })
+        .collect()
+}
+
+/// The fingerprint's 40 hexadecimal digits without spaces.
+fn compact_fingerprint(digest: &[u8; 32]) -> String {
+    groups(digest).replace(' ', "")
+}
+
+/// What the QR code of a new device carries: the organization it asks to
+/// join, its identifier and its whole fingerprint, so an approver's camera
+/// compares all 160 bits.
+///
+/// Written as `pasejo-approve:1:<org>:<device>:<40 lowercase hex digits>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalLink {
+    pub org: Id,
+    pub device: Id,
+    /// The fingerprint's 40 lowercase hexadecimal digits.
+    pub fingerprint: String,
+}
+
+const APPROVAL_LINK_PREFIX: &str = "pasejo-approve:1:";
+
+impl ApprovalLink {
+    /// The link of `record`, which asks to join `org`.
+    #[must_use]
+    pub fn for_record(org: Id, record: &DeviceRecord) -> Self {
+        Self::new(
+            org,
+            record.id,
+            record.kind,
+            &record.recipient,
+            &record.signing_key,
+        )
+    }
+
+    /// The link of the device `device` with these keys.
+    #[must_use]
+    pub fn new(
+        org: Id,
+        device: Id,
+        kind: DeviceKind,
+        recipient: &str,
+        signing_key: &PublicKey,
+    ) -> Self {
+        Self {
+            org,
+            device,
+            fingerprint: compact_fingerprint(&record_digest(kind, recipient, signing_key)),
+        }
+    }
+
+    /// Whether the link names `record` in `org` and carries its
+    /// fingerprint.
+    #[must_use]
+    pub fn confirms(&self, org: Id, record: &DeviceRecord) -> bool {
+        self.org == org && self.device == record.id && record.confirmed_by(&self.fingerprint)
+    }
+}
+
+impl fmt::Display for ApprovalLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{APPROVAL_LINK_PREFIX}{}:{}:{}",
+            self.org, self.device, self.fingerprint
+        )
+    }
+}
+
+impl FromStr for ApprovalLink {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Error> {
+        let parse = || {
+            let mut fields = text.strip_prefix(APPROVAL_LINK_PREFIX)?.split(':');
+            let link = Self {
+                org: fields.next()?.parse().ok()?,
+                device: fields.next()?.parse().ok()?,
+                fingerprint: fields.next()?.to_owned(),
+            };
+            let digits = link.fingerprint.len() == 40
+                && link
+                    .fingerprint
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+            // The identifiers have one spelling, so the link does too.
+            (digits && fields.next().is_none() && link.to_string() == text).then_some(link)
+        };
+        parse().ok_or(Error::Invalid("approval link"))
+    }
 }
 
 /// An organization's fingerprint: the first 20 bytes of its genesis entry's
@@ -318,7 +484,7 @@ pub fn recovery_id(recipient: &str) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composite::CompositeKey;
+    use crate::composite::{CompositeKey, EcdsaKey, MlDsaKey};
     use crate::encoding::{Bytes, b64};
     use crate::envelope::Signer;
 
@@ -368,6 +534,134 @@ mod tests {
         digest.update(b"\0mldsa87-p384\0");
         digest.update(device.signing_key.bytes());
         assert_eq!(print, groups(&digest.finalize()));
+    }
+
+    #[test]
+    fn the_approval_code_spells_the_first_80_bits_of_the_fingerprint() {
+        let device = record();
+        let code = device.approval_code();
+        let groups: Vec<&str> = code.split('-').collect();
+        assert_eq!(groups.len(), 4, "{code}");
+        assert!(groups.iter().all(|group| group.len() == 4), "{code}");
+        let bits = code
+            .bytes()
+            .filter(|byte| *byte != b'-')
+            .fold(0_u128, |bits, byte| {
+                let value = CROCKFORD.iter().position(|c| *c == byte).unwrap();
+                (bits << 5) | u128::try_from(value).unwrap()
+            });
+        let digits = device.fingerprint().replace(' ', "");
+        assert_eq!(format!("{bits:020x}"), digits[..20]);
+    }
+
+    #[test]
+    fn known_digests_have_known_codes() {
+        let mut digest = [0_u8; 32];
+        assert_eq!(code_characters(&digest), "0000000000000000");
+        digest[4] = 1;
+        digest[5] = 0xff;
+        assert_eq!(code_characters(&digest), "00000001ZW000000");
+    }
+
+    #[test]
+    fn a_record_is_confirmed_by_its_whole_fingerprint_or_code() {
+        let device = record();
+        let print = device.fingerprint();
+        let code = device.approval_code();
+        for typed in [
+            print.clone(),
+            print.to_uppercase(),
+            print.replace(' ', ""),
+            format!("  {print}\n"),
+            code.clone(),
+            code.to_lowercase(),
+            code.replace('-', ""),
+            code.replace('-', " "),
+        ] {
+            assert!(device.confirmed_by(&typed), "{typed} for {print} {code}");
+        }
+        let other = DeviceRecord {
+            signing_key: Signer::public_key(&CompositeKey::generate()),
+            ..device.clone()
+        };
+        for typed in [
+            String::new(),
+            " - ".into(),
+            print[..43].to_owned(),
+            print[..22].to_owned(),
+            code[..18].to_owned(),
+            format!("{code}0"),
+            format!("{print}0"),
+            other.fingerprint(),
+            other.approval_code(),
+        ] {
+            assert!(!device.confirmed_by(&typed), "{typed} for {print} {code}");
+        }
+    }
+
+    #[test]
+    fn look_alike_characters_of_a_code_count_as_its_digits() {
+        let key = CompositeKey {
+            ml_dsa: MlDsaKey::from_seed(&[5; 32]),
+            ecdsa: EcdsaKey::from_scalar(&[5; 48]).unwrap(),
+        };
+        let device = DeviceRecord {
+            signing_key: key.public_key(),
+            ..record()
+        };
+        assert_eq!(device.approval_code(), "6MG1-DA22-31Z6-TJB0");
+        for typed in [
+            "6MG1-DA22-31Z6-TJBO",
+            "6mg1-da22-31z6-tjbo",
+            "6MGI-DA22-3IZ6-TJB0",
+            "6mgi-da22-3iz6-tjb0",
+            "6MGL-DA22-3LZ6-TJB0",
+            "6mgl-da22-3lz6-tjb0",
+        ] {
+            assert!(device.confirmed_by(typed), "{typed}");
+        }
+        for typed in ["6MG0-DA22-31Z6-TJB0", "6MG1-DA22-31Z6-TJBQ"] {
+            assert!(!device.confirmed_by(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn approval_links_round_trip_and_are_read_strictly() {
+        let device = record();
+        let org = Id::random();
+        let link = ApprovalLink::for_record(org, &device);
+        let text = link.to_string();
+        assert_eq!(text.parse::<ApprovalLink>().unwrap(), link);
+        assert!(link.confirms(org, &device));
+        assert!(!link.confirms(Id::random(), &device));
+        assert!(!link.confirms(
+            org,
+            &DeviceRecord {
+                id: Id::random(),
+                ..device.clone()
+            }
+        ));
+        assert!(!link.confirms(
+            org,
+            &DeviceRecord {
+                signing_key: Signer::public_key(&CompositeKey::generate()),
+                ..device
+            }
+        ));
+        let print = &link.fingerprint;
+        for malformed in [
+            String::new(),
+            text.replace("approve:1:", "approve:2:"),
+            text[..text.len() - 1].to_owned(),
+            format!("{text}0"),
+            format!("{text}:"),
+            format!("{text}:extra"),
+            format!(" {text}"),
+            text.replace(print.as_str(), &"A".repeat(40)),
+            text.replace(&org.to_string(), "nope"),
+        ] {
+            assert!(malformed.parse::<ApprovalLink>().is_err(), "{malformed}");
+        }
     }
 
     #[test]

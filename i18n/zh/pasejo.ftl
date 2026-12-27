@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } 不满足组织要求的认证:{ $
        *[boot] 它启动的操作系统不被组织接受。
     }
 error-remote-device-user-not-member = { $email } 不是该组织的成员。请先使用 'pasejo org role { $email } member' 添加。
+error-remote-approval-no-match = 没有待批准的设备具有此批准码或指纹。
 error-remote-fingerprint-mismatch = 指纹不匹配。服务器报告的是 { $expected }。
 error-remote-fingerprint-not-confirmed = 指纹未被确认。
 error-remote-fingerprint-required = 请通过其他渠道核对指纹 { $expected }，然后使用 --fingerprint 传入。
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = 无法启动工作负载令牌
 error-remote-workload-token-sources-conflict = { $url } 的注册同时指定了工作负载令牌文件和工作负载令牌命令；请删除其中之一。
 error-remote-workload-token-unreadable = 无法读取位于 { $path } 的工作负载令牌。
 error-remote-wrong-object-kind = 条目 '{ $name }' 包含意外类型的数据。
-prompt-remote-confirm-fingerprint = 指纹 { $fingerprint } 是否与另一方显示的一致？
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] 指纹 { $fingerprint } 是否与另一方显示的一致？
+       *[other] 指纹 { $fingerprint }（批准码 { $code }）是否与另一方显示的一致？
+    }
 prompt-remote-delete-store = 要在服务器上为所有设备删除存储 '{ $name }' 吗？
 remote-action-approve-device = 批准 { $email } 的设备 '{ $label }'（指纹 { $fingerprint }）
 remote-action-cosign-checkpoint = 联署审计检查点 { $seq }
@@ -449,6 +453,12 @@ remote-change-recorded = 已在成员日志中记录 { $kind }。
 remote-device-active = 此设备在 { $org } 中已启用。
 remote-device-pending = 此设备正在 { $org } 中等待批准。请将其标识符 { $device } 和指纹 { $fingerprint } 提供给管理员或审批人。
 remote-device-fingerprint = 此设备的指纹为 { $fingerprint }。
+remote-device-approval-code = 此设备的批准码为 { $code }。请在您的另一台设备上使用 'pasejo org approve --fingerprint { $code }' 批准它，或将此码提供给管理员或审批人。
+remote-enrollment-refused = 已拒绝待批准的设备 { $device }。
+remote-own-device-pending = 您的设备 '{ $label }' 自 { $requested } 起在 { $org } 中等待批准。如果它显示批准码 { $code }，请使用 'pasejo org approve --org { $id } --fingerprint { $code }' 批准它。如果它不是您的设备，则有他人以您的身份登录：请使用 'pasejo org refuse --org { $id } { $device }' 拒绝它。
+remote-own-device-pending-automatic = 您的设备 '{ $label }'（批准码 { $code }）于 { $requested } 请求加入 { $org }。由于组织自动批准设备，它将在无人比较其指纹的情况下被批准。如果它不是您的设备，则有他人以您的身份登录：请使用 'pasejo org refuse --org { $id } { $device }' 拒绝它。
+remote-own-devices-more = 您还有 { $count } 台设备在 { $org } 中等待批准。请使用 'pasejo org devices --org { $id }' 列出它们。
+remote-own-devices-unchecked = 无法查询待批准的设备：{ $error }
 remote-logged-in = 已以 { $email } 身份登录 { $url }。
 remote-logged-out = 已从 { $url } 注销。
 remote-login-visit = 请在浏览器中打开 { $url } 并确认代码 { $code }。

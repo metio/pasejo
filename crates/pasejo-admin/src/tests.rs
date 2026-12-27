@@ -115,6 +115,34 @@ impl Org {
     }
 }
 
+#[test]
+fn own_pending_devices_are_the_same_persons_others() {
+    use pasejo_protocol::api::Enrollment;
+
+    let mut org = Org::new();
+    let enrollment = |record: &DeviceRecord| Enrollment {
+        device: record.clone(),
+        fingerprint: record.fingerprint(),
+        requested: TIME,
+        user_name: String::new(),
+        user_email: String::new(),
+    };
+    let phone = Device::new(Org::user(&org.c));
+    let stranger = Device::new(Id::random());
+    let mut malformed = Device::new(Org::user(&org.c));
+    malformed.record.label = "phone\u{1b}[2J".into();
+    let enrollments =
+        [&org.c, &phone, &stranger, &org.a, &malformed].map(|device| enrollment(&device.record));
+    let own = |org: &Org, device: &Device| {
+        crate::view::own_pending(org.log.state(), device.id(), &enrollments)
+    };
+    assert_eq!(own(&org, &org.c), [enrollment(&phone.record)]);
+    assert!(own(&org, &org.b).is_empty());
+    assert!(own(&org, &phone).is_empty(), "not active itself");
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert!(own(&org, &org.c).is_empty(), "revoked");
+}
+
 fn actor(device: &Device) -> Actor {
     Actor {
         device: device.id(),

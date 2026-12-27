@@ -187,7 +187,7 @@ export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
   );
 }
 
-export function pending(t, org, device, fingerprint, onCheck) {
+export function pending(t, org, approvalCode, fingerprint, onCheck) {
   return h(
     "main",
     {},
@@ -195,9 +195,23 @@ export function pending(t, org, device, fingerprint, onCheck) {
     h("h2", {}, t("pending-title")),
     h("p", {}, t("pending-intro", { org: org.name })),
     h("p", {}, code(fingerprint)),
+    h("p", {}, t("pending-code")),
+    h("p", {}, code(approvalCode)),
     h("p", { class: "muted" }, t("pending-cli")),
-    h("pre", {}, `pasejo org approve ${device} --fingerprint "${fingerprint}"`),
+    h("pre", {}, `pasejo org approve --fingerprint ${approvalCode}`),
     button(t("check-again"), onCheck),
+  );
+}
+
+/** Shown when the server no longer holds the request this browser made. */
+export function refused(t, org, onAskAgain, onBack) {
+  return h(
+    "main",
+    {},
+    h("h1", {}, t("title")),
+    h("h2", {}, t("pending-refused-title")),
+    h("p", {}, t("pending-refused", { org: org.name })),
+    h("p", { class: "actions" }, button(t("ask-again"), onAskAgain), " ", button(t("orgs-title"), onBack)),
   );
 }
 
@@ -787,6 +801,35 @@ function billing(t, model, handlers) {
   return h("p", { class: "actions" }, button(t("billing-open"), handlers.openBilling), " ", h("span", { class: "muted" }, t("billing-hint")));
 }
 
+/**
+ * Names each pending device of this person. Reviewing one leads to the
+ * pending actions, where it is approved; refusing one asks first.
+ */
+function ownPendingBanner(t, model, handlers) {
+  const automatic = model.log.state.settings.device_approval === "automatic";
+  return model.pendingDevices.map(({ record, requested }) =>
+    h(
+      "section",
+      { class: "notice error", role: "status" },
+      h("p", {}, t(automatic ? "own-pending-automatic" : "own-pending-text", { label: record.label, time: t.date(requested) })),
+      model.refusing === record.id
+        ? h(
+            "div",
+            {},
+            h("p", {}, t("refuse-confirm")),
+            h("p", { class: "actions" }, button(t("refuse-button"), () => handlers.refuseEnrollment(record.id)), " ", button(t("refuse-cancel"), () => handlers.askRefusal(null))),
+          )
+        : h(
+            "p",
+            { class: "actions" },
+            automatic ? null : button(t("own-pending-review"), () => handlers.selectTab("actions")),
+            " ",
+            button(t("own-pending-not-mine"), () => handlers.askRefusal(record.id)),
+          ),
+    ),
+  );
+}
+
 export function organization(t, model, handlers) {
   return h(
     "main",
@@ -798,6 +841,7 @@ export function organization(t, model, handlers) {
     model.log.state.settings.device_approval === "automatic" ? h("p", { class: "notice error" }, t("org-automatic-approval")) : null,
     model.log.state.settings.offline_reads ? h("p", { class: "notice error" }, t("org-offline-reads")) : null,
     sectionError(t, model.usersError),
+    ownPendingBanner(t, model, handlers),
     tabs(t, model.tab, handlers.selectTab),
     notice(model),
     h("section", { class: "panel" }, TAB_VIEWS[model.tab](t, model, handlers)),

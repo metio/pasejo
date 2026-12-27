@@ -240,6 +240,18 @@ pub async fn enrollment_status(
     ))
 }
 
+/// `DELETE /v1/orgs/{org}/enrollments/{device}`
+pub async fn refuse_enrollment(
+    State(state): State<AppState>,
+    Path((org, device)): Path<(String, String)>,
+    authed: Authed,
+) -> ApiResult<StatusCode> {
+    let org = parse_id(&org)?;
+    let device = parse_id(&device)?;
+    core::refuse_enrollment(&state, &authed, org, device).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `GET /v1/orgs/{org}/users`
 pub async fn org_users(
     State(state): State<AppState>,

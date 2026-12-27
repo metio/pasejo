@@ -61,7 +61,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/orgs/{org}/enrollments/{device}",
-            get(orgs::enrollment_status),
+            get(orgs::enrollment_status).delete(orgs::refuse_enrollment),
         )
         .route("/orgs/{org}/users", get(orgs::org_users))
         .route("/orgs/{org}/plan", get(orgs::org_plan))

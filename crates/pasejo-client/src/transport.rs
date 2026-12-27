@@ -72,6 +72,16 @@ impl DeviceIdentity {
     pub fn fingerprint(&self) -> String {
         pasejo_protocol::device::fingerprint(self.kind, &self.recipient, &self.signer.public_key())
     }
+
+    /// The approval code a person types instead of the fingerprint.
+    #[must_use]
+    pub fn approval_code(&self) -> String {
+        pasejo_protocol::device::approval_code(
+            self.kind,
+            &self.recipient,
+            &self.signer.public_key(),
+        )
+    }
 }
 
 /// A session token and what the server said about it.

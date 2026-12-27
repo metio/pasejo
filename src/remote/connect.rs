@@ -26,6 +26,7 @@ use crate::models::configuration::{
 };
 use crate::remote::device::DeviceFiles;
 use crate::remote::errors::Localize;
+use crate::remote::notice;
 
 /// A server URL as registrations store it.
 pub fn normalize_url(url: &str) -> String {
@@ -124,6 +125,9 @@ pub struct Remote {
     pub server: ServerRegistration,
     pub client: Client,
     pub files: DeviceFiles,
+    /// Whether [`Remote::log`] names the pending devices of this device's
+    /// user.
+    announces: bool,
 }
 
 impl Remote {
@@ -161,6 +165,7 @@ impl Remote {
                 .identify_as(kind)
                 .key_exchange(&key_exchange(&server.url)),
             files,
+            announces: notice::enabled(server, kind),
         })
     }
 
@@ -209,7 +214,8 @@ impl Remote {
     }
 
     /// The verified membership log of `org`, extended from the local cache
-    /// and stored back.
+    /// and stored back. Pending devices of this device's user are named on
+    /// standard error when a check for them is due.
     ///
     /// # Errors
     ///
@@ -227,6 +233,9 @@ impl Remote {
             .filter(|log| log.genesis_hash() == pinned);
         let log = self.client.fetch_log(id, known, Some(pinned)).localized()?;
         self.files.save_log(id, &log)?;
+        if self.announces {
+            notice::announce(self, &log);
+        }
         Ok(log)
     }
 }

@@ -55,6 +55,19 @@ impl Reply {
             Err(error) => Self::error(error),
         }
     }
+
+    /// `204` without a body, or the refusal.
+    #[must_use]
+    pub fn empty(result: ApiResult<()>) -> Self {
+        match result {
+            Ok(()) => Self {
+                status: 204,
+                body: Vec::new(),
+                code: None,
+            },
+            Err(error) => Self::error(error),
+        }
+    }
 }
 
 #[cfg(test)]

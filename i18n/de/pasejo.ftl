@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } erfüllt die von der Organisation 
        *[boot] Das Gerät hat kein Betriebssystem gestartet, das die Organisation akzeptiert.
     }
 error-remote-device-user-not-member = { $email } ist kein Mitglied der Organisation. Fügen Sie die Person zuerst mit 'pasejo org role { $email } member' hinzu.
+error-remote-approval-no-match = Kein wartendes Gerät hat diesen Freigabecode oder Fingerabdruck.
 error-remote-fingerprint-mismatch = Der Fingerabdruck stimmt nicht überein. Der Server meldet { $expected }.
 error-remote-fingerprint-not-confirmed = Der Fingerabdruck wurde nicht bestätigt.
 error-remote-fingerprint-required = Vergleichen Sie den Fingerabdruck { $expected } über einen anderen Kanal und übergeben Sie ihn dann mit --fingerprint.
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = Der Workload-Token-Befehl { $p
 error-remote-workload-token-sources-conflict = Die Registrierung von { $url } nennt sowohl eine Workload-Token-Datei als auch einen Workload-Token-Befehl; entfernen Sie eines davon.
 error-remote-workload-token-unreadable = Das Workload-Token unter { $path } kann nicht gelesen werden.
 error-remote-wrong-object-kind = Der Eintrag '{ $name }' enthält Daten unerwarteter Art.
-prompt-remote-confirm-fingerprint = Stimmt der Fingerabdruck { $fingerprint } mit dem auf der anderen Seite angezeigten überein?
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] Stimmt der Fingerabdruck { $fingerprint } mit dem auf der anderen Seite angezeigten überein?
+       *[other] Stimmt der Fingerabdruck { $fingerprint } (Freigabecode { $code }) mit dem auf der anderen Seite angezeigten überein?
+    }
 prompt-remote-delete-store = Den Speicher '{ $name }' auf dem Server für alle Geräte löschen?
 remote-action-approve-device = Gerät '{ $label }' von { $email } freigeben (Fingerabdruck { $fingerprint })
 remote-action-cosign-checkpoint = Audit-Checkpoint { $seq } mitsignieren
@@ -449,6 +453,12 @@ remote-change-recorded = { $kind } im Mitgliedschaftsprotokoll vermerkt.
 remote-device-active = Dieses Gerät ist in { $org } aktiv.
 remote-device-pending = Dieses Gerät wartet auf Freigabe in { $org }. Geben Sie einem Admin oder Freigebenden seine Kennung { $device } und den Fingerabdruck { $fingerprint }.
 remote-device-fingerprint = Der Fingerabdruck dieses Geräts ist { $fingerprint }.
+remote-device-approval-code = Der Freigabecode dieses Geräts ist { $code }. Geben Sie es auf einem anderen Ihrer Geräte mit 'pasejo org approve --fingerprint { $code }' frei oder nennen Sie den Code einem Admin oder Freigebenden.
+remote-enrollment-refused = Das wartende Gerät { $device } wurde abgelehnt.
+remote-own-device-pending = Ihr Gerät '{ $label }' wartet seit { $requested } auf Freigabe in { $org }. Zeigt es den Freigabecode { $code }, geben Sie es mit 'pasejo org approve --org { $id } --fingerprint { $code }' frei. Gehört es nicht Ihnen, hat sich jemand anderes als Sie angemeldet: Lehnen Sie es mit 'pasejo org refuse --org { $id } { $device }' ab.
+remote-own-device-pending-automatic = Ihr Gerät '{ $label }' (Freigabecode { $code }) bat um { $requested } um Aufnahme in { $org } und wird freigegeben, ohne dass jemand seinen Fingerabdruck vergleicht, weil die Organisation Geräte automatisch freigibt. Gehört es nicht Ihnen, hat sich jemand anderes als Sie angemeldet: Lehnen Sie es mit 'pasejo org refuse --org { $id } { $device }' ab.
+remote-own-devices-more = { $count } weitere Ihrer Geräte warten auf Freigabe in { $org }. 'pasejo org devices --org { $id }' listet sie auf.
+remote-own-devices-unchecked = Wartende Geräte konnten nicht abgefragt werden: { $error }
 remote-logged-in = Bei { $url } als { $email } angemeldet.
 remote-logged-out = Von { $url } abgemeldet.
 remote-login-visit = Öffnen Sie { $url } in einem Browser und bestätigen Sie den Code { $code }.

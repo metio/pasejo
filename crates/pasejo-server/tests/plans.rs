@@ -740,7 +740,16 @@ async fn a_lapsed_organization_still_reads_and_completes_revocations() {
         .post_empty(&format!("/v1/orgs/{org}/invitations"))
         .await
         .ok();
+    let phone = harness.member("alice").await;
+    phone.enroll(org).await.ok::<Value>();
     lapse(&harness, org).await;
+
+    // A pending device is still refused.
+    let refused = alice
+        .client
+        .delete(&format!("/v1/orgs/{org}/enrollments/{}", phone.record.id))
+        .await;
+    assert_eq!(refused.status, StatusCode::NO_CONTENT, "{}", refused.text());
 
     // Reads.
     let stores: Stores = alice.client.get(&stores_path(org)).await.ok();

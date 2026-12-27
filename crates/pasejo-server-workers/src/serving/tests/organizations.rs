@@ -387,6 +387,34 @@ fn an_enrollment_is_approved_into_the_log_and_the_account_follows() {
 }
 
 #[test]
+fn a_refused_enrollment_leaves_the_account() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let founded = Founded::new(&founder);
+    let device = Id::random();
+    assert_eq!(founded.enroll(&joiner, device).status, 201);
+    deliver(&founded.object, &[&founder, &joiner]);
+    assert_eq!(joiner.account.memberships().unwrap().len(), 1);
+
+    let path = format!("/v1/orgs/{}/enrollments/{device}", founded.org);
+    let refuse = || {
+        founded
+            .object
+            .serve("DELETE", &path, None, &founder.forwarded("DELETE", &path))
+    };
+    let reply = refuse();
+    assert_eq!((reply.status, reply.body.len()), (204, 0));
+    assert_eq!(deliver(&founded.object, &[&founder, &joiner]), 1);
+    assert!(joiner.account.memberships().unwrap().is_empty());
+    assert_eq!(refuse().code, Some(ErrorCode::NotFound));
+    assert!(
+        founded
+            .actions()
+            .contains(&action("device.enrollment.refuse", "ok"))
+    );
+}
+
+#[test]
 fn an_entry_at_a_taken_sequence_number_answers_conflict() {
     let founder = Person::new();
     let founded = Founded::new(&founder);

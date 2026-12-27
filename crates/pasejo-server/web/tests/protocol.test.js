@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPadded, unpad } from "../js/crypto.js";
-import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, recordJson, validName, validRecipient } from "../js/device.js";
+import { approvalCode, blank, confirmedBy, hasControl, parseRecord, postQuantum, recordFingerprint, recordJson, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
 import {
   Context,
@@ -25,7 +25,7 @@ import {
 import { MLDSA87_SIGNATURE_LEN } from "../js/xwing.js";
 import * as hpke from "../js/hpke.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
-import { publicKey, signingKey, vectorKey } from "./helpers.js";
+import { publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 
 const seed = vectorKey;
 const payload = new TextEncoder().encode("payload");
@@ -165,10 +165,26 @@ describe("device records", () => {
     }
   });
 
-  test("typed fingerprints ignore spacing and case, never match empty", () => {
-    assert.equal(fingerprintMatches(" ABCD 1234 ", "abcd1234"), true);
-    assert.equal(fingerprintMatches("abcd1235", "abcd1234"), false);
-    assert.equal(fingerprintMatches("   ", ""), false);
+  test("a record is confirmed by its whole fingerprint or approval code only", async () => {
+    const device = parseRecord(vectors.fingerprints.device);
+    const fingerprint = await recordFingerprint(device);
+    const code = await approvalCode(device);
+    assert.equal(code, "6MG1-DA22-31Z6-TJB0");
+    const lookalikes = [
+      "6MG1-DA22-31Z6-TJBO",
+      "6mg1-da22-31z6-tjbo",
+      "6MGI-DA22-3IZ6-TJB0",
+      "6mgi-da22-3iz6-tjb0",
+      "6MGL-DA22-3LZ6-TJB0",
+      "6mgl-da22-3lz6-tjb0",
+    ];
+    for (const typed of [fingerprint, ` ${fingerprint.toUpperCase()} `, code, code.toLowerCase(), code.replaceAll("-", " "), ...lookalikes]) {
+      assert.equal(await confirmedBy(typed, device), true, typed);
+    }
+    const other = `${code[0] === "0" ? "2" : "0"}${code.slice(1)}`;
+    for (const typed of ["", "   ", "-", fingerprint.slice(0, 20), code.slice(0, 9), `${code}0`, `${fingerprint} ${code}`, other]) {
+      assert.equal(await confirmedBy(typed, device), false, typed);
+    }
   });
 });
 

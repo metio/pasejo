@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } は組織が求める構成証明�
        *[boot] 組織が認めるオペレーティングシステムで起動していません。
     }
 error-remote-device-user-not-member = { $email } は組織のメンバーではありません。先に 'pasejo org role { $email } member' で追加してください。
+error-remote-approval-no-match = この承認コードまたはフィンガープリントを持つ承認待ちのデバイスはありません。
 error-remote-fingerprint-mismatch = フィンガープリントが一致しません。サーバーの値は { $expected } です。
 error-remote-fingerprint-not-confirmed = フィンガープリントが確認されませんでした。
 error-remote-fingerprint-required = フィンガープリント { $expected } を別の経路で照合してから --fingerprint で指定してください。
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = ワークロードトークン
 error-remote-workload-token-sources-conflict = { $url } の登録にはワークロードトークンファイルとワークロードトークンコマンドの両方が指定されています。どちらか一方を削除してください。
 error-remote-workload-token-unreadable = { $path } にあるワークロードトークンを読み取れません。
 error-remote-wrong-object-kind = エントリ '{ $name }' に想定外の種類のデータが含まれています。
-prompt-remote-confirm-fingerprint = フィンガープリント { $fingerprint } は相手側に表示されたものと一致しますか？
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] フィンガープリント { $fingerprint } は相手側に表示されたものと一致しますか？
+       *[other] フィンガープリント { $fingerprint } (承認コード { $code }) は相手側に表示されたものと一致しますか？
+    }
 prompt-remote-delete-store = サーバー上のストア '{ $name }' をすべてのデバイスから削除しますか？
 remote-action-approve-device = { $email } のデバイス '{ $label }' を承認 (フィンガープリント { $fingerprint })
 remote-action-cosign-checkpoint = 監査チェックポイント { $seq } に連署
@@ -449,6 +453,12 @@ remote-change-recorded = { $kind } をメンバーシップログに記録しま
 remote-device-active = このデバイスは { $org } で有効です。
 remote-device-pending = このデバイスは { $org } で承認待ちです。管理者または承認者に識別子 { $device } とフィンガープリント { $fingerprint } を伝えてください。
 remote-device-fingerprint = このデバイスのフィンガープリントは { $fingerprint } です。
+remote-device-approval-code = このデバイスの承認コードは { $code } です。自分の別のデバイスで 'pasejo org approve --fingerprint { $code }' を実行して承認するか、管理者または承認者にコードを伝えてください。
+remote-enrollment-refused = 承認待ちのデバイス { $device } を拒否しました。
+remote-own-device-pending = あなたのデバイス '{ $label }' は { $requested } から { $org } で承認待ちです。そのデバイスに承認コード { $code } が表示されている場合は 'pasejo org approve --org { $id } --fingerprint { $code }' で承認してください。自分のデバイスでない場合は、他の誰かがあなたとしてサインインしています。'pasejo org refuse --org { $id } { $device }' で拒否してください。
+remote-own-device-pending-automatic = あなたのデバイス '{ $label }' (承認コード { $code }) は { $requested } に { $org } への参加を要求しました。組織がデバイスを自動承認するため、誰もフィンガープリントを比較せずに承認されます。自分のデバイスでない場合は、他の誰かがあなたとしてサインインしています。'pasejo org refuse --org { $id } { $device }' で拒否してください。
+remote-own-devices-more = ほかに { $count } 台のあなたのデバイスが { $org } で承認待ちです。'pasejo org devices --org { $id }' で一覧表示できます。
+remote-own-devices-unchecked = 承認待ちのデバイスを確認できませんでした: { $error }
 remote-logged-in = { $url } に { $email } としてサインインしました。
 remote-logged-out = { $url } からサインアウトしました。
 remote-login-visit = ブラウザーで { $url } を開き、コード { $code } を確認してください。

@@ -34,7 +34,7 @@ use serde::de::DeserializeOwned;
 
 pub use self::access::OrgAccess;
 pub use self::effects::{Effect, MembershipChange};
-pub use self::enrollments::{enroll, enrollments, membership_of, users};
+pub use self::enrollments::{enroll, enrollments, membership_of, refuse_enrollment, users};
 pub use self::log::{append, cosign, proposals, propose};
 pub use self::plan::plan;
 pub use self::refusal::{audited_path, org_in_path, refusal};
@@ -242,6 +242,8 @@ pub enum OrgRoute {
     Enrollments,
     /// `GET /v1/orgs/{org}/enrollments/{device}`
     EnrollmentStatus { device: Id },
+    /// `DELETE /v1/orgs/{org}/enrollments/{device}`
+    RefuseEnrollment { device: Id },
     /// `GET /v1/orgs/{org}/users`
     Users,
     /// `GET /v1/orgs/{org}/plan`
@@ -262,6 +264,7 @@ impl OrgRoute {
             Self::Enroll => ("POST", "/v1/orgs/{org}/enrollments"),
             Self::Enrollments => ("GET", "/v1/orgs/{org}/enrollments"),
             Self::EnrollmentStatus { .. } => ("GET", "/v1/orgs/{org}/enrollments/{device}"),
+            Self::RefuseEnrollment { .. } => ("DELETE", "/v1/orgs/{org}/enrollments/{device}"),
             Self::Users => ("GET", "/v1/orgs/{org}/users"),
             Self::Plan => ("GET", "/v1/orgs/{org}/plan"),
         }
@@ -286,6 +289,9 @@ pub fn route_org(method: &str, path: &str) -> Option<(Id, OrgRoute)> {
         ("POST", ["enrollments"]) => OrgRoute::Enroll,
         ("GET", ["enrollments"]) => OrgRoute::Enrollments,
         ("GET", ["enrollments", device]) => OrgRoute::EnrollmentStatus {
+            device: crate::parse_id(device).ok()?,
+        },
+        ("DELETE", ["enrollments", device]) => OrgRoute::RefuseEnrollment {
             device: crate::parse_id(device).ok()?,
         },
         ("GET", ["users"]) => OrgRoute::Users,
@@ -340,6 +346,9 @@ pub async fn serve_org<B: Backend>(
         OrgRoute::EnrollmentStatus { device } => {
             Reply::from_result(orgs::enrollment_status(backend, authed, org, device).await)
         }
+        OrgRoute::RefuseEnrollment { device } => {
+            Reply::empty(refuse_enrollment(backend, authed, org, device).await)
+        }
         OrgRoute::Users => Reply::from_result(users(backend, authed, org).await),
         OrgRoute::Plan => Reply::from_result(plan(backend, authed, org).await),
     }
@@ -360,6 +369,10 @@ mod tests {
         assert_eq!(
             route_org("GET", &format!("/v1/orgs/{org}/enrollments/{device}")),
             Some((org, OrgRoute::EnrollmentStatus { device }))
+        );
+        assert_eq!(
+            route_org("DELETE", &format!("/v1/orgs/{org}/enrollments/{device}")),
+            Some((org, OrgRoute::RefuseEnrollment { device }))
         );
         let proposal = Id::random();
         for (method, path, route) in [
@@ -390,13 +403,14 @@ mod tests {
             OrgRoute::Log.pattern().0,
             OrgRoute::Log.pattern().1
         ));
-        let status = OrgRoute::EnrollmentStatus {
-            device: Id::random(),
-        };
-        assert!(!crate::paper::in_scope(
-            status.pattern().0,
-            status.pattern().1
-        ));
+        let device = Id::random();
+        for route in [
+            OrgRoute::EnrollmentStatus { device },
+            OrgRoute::RefuseEnrollment { device },
+        ] {
+            let (method, pattern) = route.pattern();
+            assert!(!crate::paper::in_scope(method, pattern), "{method}");
+        }
     }
 
     #[test]
@@ -410,6 +424,8 @@ mod tests {
             ("PUT", format!("/v1/orgs/{org}/plan")),
             ("GET", format!("/v1/orgs/{org}/plan/x")),
             ("GET", format!("/v1/orgs/{org}/enrollments/nope")),
+            ("DELETE", format!("/v1/orgs/{org}/enrollments/nope")),
+            ("DELETE", format!("/v1/orgs/{org}/enrollments")),
             ("GET", "/v1/orgs/nope/log".to_owned()),
             ("GET", format!("/v1/orgs/{org}")),
             ("GET", "/v1/server".to_owned()),
