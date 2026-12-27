@@ -26,7 +26,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Authed, EMERGENCY_LIFETIME, PERSON_LIFETIME, SessionKind, check_claim, create_session,
+    Authed, EMERGENCY_LIFETIME, PERSON_LIFETIME, SessionKind, SessionSource, check_claim,
+    create_session,
 };
 use crate::audit::{self, Event};
 use crate::error::{ApiError, ApiResult};
@@ -109,6 +110,7 @@ pub async fn token(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::DeviceCode,
         PERSON_LIFETIME,
         None,
     )
@@ -606,6 +608,7 @@ pub async fn web(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::Console,
         PERSON_LIFETIME,
         None,
     )
@@ -643,6 +646,7 @@ pub async fn app(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::App,
         PERSON_LIFETIME,
         None,
     )
@@ -730,6 +734,7 @@ pub async fn workload(
         Some(user),
         &claim.signing_key,
         SessionKind::Machine,
+        SessionSource::Workload,
         PERSON_LIFETIME,
         None,
     )
@@ -792,6 +797,7 @@ pub async fn emergency(
         Some(user),
         &claim.signing_key,
         SessionKind::Emergency,
+        SessionSource::Emergency,
         EMERGENCY_LIFETIME,
         Some(until),
     )

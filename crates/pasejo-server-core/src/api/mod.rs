@@ -22,6 +22,7 @@ mod plan;
 mod refusal;
 mod reply;
 mod server;
+pub mod sessions;
 
 use std::sync::Arc;
 

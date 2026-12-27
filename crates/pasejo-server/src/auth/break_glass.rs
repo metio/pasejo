@@ -26,7 +26,9 @@ use sqlx::Row;
 use zeroize::Zeroizing;
 
 use super::flows::{emergency_until, limit, parse};
-use super::{Authed, BREAK_GLASS_LIFETIME, SessionKind, create_session, revoke_sessions_of};
+use super::{
+    Authed, BREAK_GLASS_LIFETIME, SessionKind, SessionSource, create_session, revoke_sessions_of,
+};
 use crate::audit::{self, Event};
 use crate::db::{self, to_i64};
 use crate::error::{ApiError, ApiResult};
@@ -246,6 +248,7 @@ pub async fn login(
         None,
         &request.signing_key,
         SessionKind::BreakGlass,
+        SessionSource::BreakGlass,
         BREAK_GLASS_LIFETIME,
         None,
     )

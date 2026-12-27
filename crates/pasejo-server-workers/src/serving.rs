@@ -50,8 +50,9 @@ use serde::{Deserialize, Serialize};
 pub use self::sign_in::{
     Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, ME_PATH,
     MEMBERSHIP_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, OpenGrant,
-    PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_PATH,
-    SIGN_IN_NETWORK_PATH,
+    PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_END_PATH,
+    SESSION_PATH, SESSIONS_END_OTHERS_PATH, SESSIONS_PATH, SIGN_IN_NETWORK_PATH, SessionsCall,
+    session_in_path,
 };
 use crate::billing::Claim;
 use crate::plans::{self, Catalog, Standing};
@@ -133,6 +134,9 @@ impl Authenticated {
             signing_key: self.signing_key.clone(),
             kind: SessionKind::parse(&self.kind).ok_or_else(ApiError::internal)?,
             expires: self.expires,
+            // The account object recorded the use when it authenticated
+            // the request.
+            last_used: None,
         })
     }
 }

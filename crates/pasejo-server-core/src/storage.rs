@@ -39,7 +39,7 @@ pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
 pub use self::webhooks::{StoredWebhook, WebhookStorage};
-use crate::auth::{SessionKind, SessionRecord};
+use crate::auth::{SessionKind, SessionRecord, SessionSource};
 use crate::error::ApiError;
 use crate::flows::DeviceGrant;
 
@@ -216,8 +216,24 @@ pub struct NewSession<'a> {
     pub user: Option<Id>,
     pub signing_key: &'a PublicKey,
     pub kind: SessionKind,
+    /// The sign-in route that creates it, when it is known.
+    pub source: Option<SessionSource>,
     pub created: Millis,
     pub expires: Millis,
+}
+
+/// A live session as its account sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub token_hash: Vec<u8>,
+    pub signing_key: PublicKey,
+    pub kind: SessionKind,
+    /// `None` for a session stored without its route, or with one this
+    /// release does not know.
+    pub source: Option<SessionSource>,
+    pub created: Millis,
+    pub expires: Millis,
+    pub last_used: Option<Millis>,
 }
 
 /// A device grant to create, pending until a person approves or denies it.
@@ -389,7 +405,19 @@ pub trait AccountStorage {
     /// The session with the SHA-256 `token_hash` of its token.
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>>;
 
+    /// Records that the session was used at `now`.
+    async fn touch_session(&self, token_hash: &[u8], now: Millis) -> StorageResult<()>;
+
+    /// The sessions of `user` that are neither revoked nor expired at
+    /// `now`, newest first.
+    async fn sessions_of_user(&self, user: Id, now: Millis) -> StorageResult<Vec<SessionSummary>>;
+
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()>;
+
+    /// Revokes the sessions of `user` that are live at `now`, except the
+    /// one with the token hash `keep`; answers how many.
+    async fn revoke_other_sessions(&self, user: Id, keep: &[u8], now: Millis)
+    -> StorageResult<u64>;
 
     /// Revokes the live sessions of `user`; answers how many.
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;

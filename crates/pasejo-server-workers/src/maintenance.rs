@@ -712,6 +712,7 @@ mod tests {
             user: None,
             signing_key: &crate::memory::test_key(2),
             kind: SessionKind::Person,
+            source: None,
             created: T0,
             expires: T0 + MINUTE,
         }))

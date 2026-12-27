@@ -10,6 +10,7 @@ use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, PublicKey, TokenClaim, verify_signature};
 use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
 use pasejo_protocol::{Id, Millis};
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
 use crate::storage::{AccountStorage, NewSession};
@@ -24,6 +25,10 @@ pub const PAPER_LIFETIME: Millis = 15 * 60_000;
 /// How long a request nonce is remembered: a proof older than the allowed
 /// skew is refused anyway, in either direction.
 pub const NONCE_LIFETIME: Millis = 2 * MAX_SKEW_MILLIS;
+
+/// How far a session's recorded last use may lag behind its requests, so
+/// that a busy session writes it once a minute instead of on each request.
+pub const LAST_USE_STEP: Millis = 60_000;
 
 /// What kind of sign-in created a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +67,48 @@ impl SessionKind {
     }
 }
 
+/// The sign-in route that created a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionSource {
+    DeviceCode,
+    Console,
+    App,
+    Workload,
+    Emergency,
+    Paper,
+    BreakGlass,
+}
+
+impl SessionSource {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DeviceCode => "device-code",
+            Self::Console => "console",
+            Self::App => "app",
+            Self::Workload => "workload",
+            Self::Emergency => "emergency",
+            Self::Paper => "paper",
+            Self::BreakGlass => "break-glass",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "device-code" => Some(Self::DeviceCode),
+            "console" => Some(Self::Console),
+            "app" => Some(Self::App),
+            "workload" => Some(Self::Workload),
+            "emergency" => Some(Self::Emergency),
+            "paper" => Some(Self::Paper),
+            "break-glass" => Some(Self::BreakGlass),
+            _ => None,
+        }
+    }
+}
+
 /// A live session.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -71,6 +118,8 @@ pub struct Session {
     pub signing_key: PublicKey,
     pub kind: SessionKind,
     pub expires: Millis,
+    /// The last use storage held when the session was loaded.
+    pub last_used: Option<Millis>,
 }
 
 /// A session as storage holds it, with the state of its user.
@@ -81,6 +130,7 @@ pub struct SessionRecord {
     pub signing_key: PublicKey,
     pub kind: SessionKind,
     pub expires: Millis,
+    pub last_used: Option<Millis>,
     pub revoked: bool,
     /// Whether the session's user may sign in; `None` when the user is
     /// unknown or the session has none.
@@ -107,6 +157,7 @@ impl SessionRecord {
             signing_key: self.signing_key,
             kind: self.kind,
             expires: self.expires,
+            last_used: self.last_used,
         })
     }
 }
@@ -125,6 +176,24 @@ impl Session {
 #[must_use]
 pub fn session_end(now: Millis, lifetime: Millis, ends_by: Option<Millis>) -> Millis {
     ends_by.map_or(now + lifetime, |end| end.min(now + lifetime))
+}
+
+/// Whether a session last used at `last_used` gets its use at `now`
+/// recorded.
+#[must_use]
+pub fn use_is_stale(last_used: Option<Millis>, now: Millis) -> bool {
+    last_used.is_none_or(|last| now.saturating_sub(last) >= LAST_USE_STEP)
+}
+
+/// The identifier that names a session to its account.
+///
+/// Request proofs cover the token's hash, so the hash itself stays inside
+/// the server; the identifier is a one-way function of it under a prefix of
+/// its own.
+#[must_use]
+pub fn session_id(token_hash: &[u8]) -> String {
+    let digest = sha256(&[b"pasejo session id\n", token_hash].concat());
+    b64(&digest[..16])
 }
 
 /// The live session whose token hashes to `token_hash`.
@@ -151,6 +220,8 @@ pub struct SessionGrant<'a> {
     pub user: Option<Id>,
     pub key: &'a PublicKey,
     pub kind: SessionKind,
+    /// The sign-in route, when the caller knows it.
+    pub source: Option<SessionSource>,
     pub lifetime: Millis,
     /// A time the session must end by, whatever its lifetime.
     pub ends_by: Option<Millis>,
@@ -175,6 +246,7 @@ pub async fn start_session<S: AccountStorage>(
             user: grant.user,
             signing_key: grant.key,
             kind: grant.kind,
+            source: grant.source,
             created: now,
             expires,
         })
@@ -184,6 +256,9 @@ pub async fn start_session<S: AccountStorage>(
 
 /// Checks the request proof of `received` against `session`'s key and
 /// records its nonce; a nonce seen within the window is refused.
+///
+/// An accepted request moves the session's last use when the recorded one
+/// is [`LAST_USE_STEP`] old, so a token without its device key never does.
 ///
 /// # Errors
 ///
@@ -196,14 +271,16 @@ pub async fn verify_proof<S: AccountStorage>(
 ) -> ApiResult<()> {
     check_digested(received, &session.signing_key, now)
         .map_err(|error| ApiError::new(ErrorCode::InvalidProof, error.to_string()))?;
-    if storage
+    if !storage
         .remember_nonce(received.nonce, now + NONCE_LIFETIME)
         .await?
     {
-        Ok(())
-    } else {
-        Err(ApiError::new(ErrorCode::InvalidProof, "nonce already used"))
+        return Err(ApiError::new(ErrorCode::InvalidProof, "nonce already used"));
     }
+    if use_is_stale(session.last_used, now) {
+        storage.touch_session(&session.token_hash, now).await?;
+    }
+    Ok(())
 }
 
 /// A fresh session token that names `account`.
@@ -292,6 +369,7 @@ mod tests {
             signing_key: CompositeKey::generate().public_key(),
             kind: SessionKind::Person,
             expires: NOW + 1,
+            last_used: Some(NOW - 5),
             revoked: false,
             user_active: Some(true),
         }
@@ -327,6 +405,47 @@ mod tests {
         let session = record().check(NOW).unwrap();
         assert_eq!(session.expires, NOW + 1);
         assert_eq!(session.kind, SessionKind::Person);
+        assert_eq!(session.last_used, Some(NOW - 5));
+    }
+
+    #[test]
+    fn session_sources_round_trip_through_their_labels() {
+        for source in [
+            SessionSource::DeviceCode,
+            SessionSource::Console,
+            SessionSource::App,
+            SessionSource::Workload,
+            SessionSource::Emergency,
+            SessionSource::Paper,
+            SessionSource::BreakGlass,
+        ] {
+            assert_eq!(SessionSource::parse(source.label()), Some(source));
+            assert_eq!(
+                serde_json::to_value(source).unwrap(),
+                serde_json::json!(source.label())
+            );
+        }
+        assert_eq!(SessionSource::parse("telnet"), None);
+    }
+
+    #[test]
+    fn a_use_is_recorded_once_the_last_one_is_a_minute_old() {
+        assert!(use_is_stale(None, NOW));
+        assert!(!use_is_stale(Some(NOW - 59_999), NOW));
+        assert!(use_is_stale(Some(NOW - 60_000), NOW));
+        // Another request may have recorded a later time meanwhile.
+        assert!(!use_is_stale(Some(NOW + 1), NOW));
+    }
+
+    #[test]
+    fn session_identifiers_are_stable_and_reveal_no_hash() {
+        let hash = sha256(b"token");
+        let id = session_id(&hash);
+        assert_eq!(id, session_id(&hash));
+        assert_eq!(id.len(), 22);
+        assert_ne!(id, session_id(&sha256(b"other")));
+        assert_ne!(id, b64(&hash[..16]));
+        assert_ne!(id, b64(&sha256(&hash)[..16]));
     }
 
     #[test]

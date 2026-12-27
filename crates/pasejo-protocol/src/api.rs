@@ -221,6 +221,45 @@ pub struct Me {
     pub invite_only: bool,
 }
 
+/// A live session of the signed-in account, as `GET /v1/me/sessions` lists
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSession {
+    /// Names the session to its account. It is derived one way from the
+    /// session token's hash and grants nothing.
+    pub id: String,
+    /// What the session may do: `person`, `machine`, `emergency` or
+    /// `paper`.
+    pub kind: String,
+    /// The sign-in route that created the session. Absent for sessions
+    /// whose route was not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The device key the session's requests are signed with.
+    pub signing_key: PublicKey,
+    pub created: Millis,
+    pub expires: Millis,
+    /// When the session last made a request, to about a minute. Absent
+    /// before its first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<Millis>,
+    /// Whether this is the session that asked.
+    pub current: bool,
+}
+
+/// The answer to `GET /v1/me/sessions`: the session that asked first, then
+/// the most recently used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSessions {
+    pub sessions: Vec<AccountSession>,
+}
+
+/// The answer to `POST /v1/me/sessions/revoke-others`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsEnded {
+    pub ended: u64,
+}
+
 /// Where an account's request to found organizations stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

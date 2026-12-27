@@ -24,7 +24,9 @@ use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
 use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
-use crate::api::{audit as audit_api, export, invitations, orgs, reviews, stores, webhooks};
+use crate::api::{
+    audit as audit_api, export, invitations, orgs, reviews, sessions, stores, webhooks,
+};
 use crate::audit;
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
@@ -46,6 +48,9 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/paper", post(paper::sign_in))
         .route("/auth/logout", post(flows::logout))
         .route("/me", get(orgs::me))
+        .route("/me/sessions", get(sessions::list))
+        .route("/me/sessions/revoke-others", post(sessions::end_others))
+        .route("/me/sessions/{id}", delete(sessions::end))
         .route("/orgs", post(orgs::create))
         .route("/invitations/redeem", post(invitations::redeem))
         .route("/billing/{provider}", post(billing::notify))

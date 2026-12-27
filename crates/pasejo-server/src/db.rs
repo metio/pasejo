@@ -49,6 +49,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         13,
         include_str!("../migrations/sqlite/0013_composite_signatures.sql"),
     ),
+    (
+        14,
+        include_str!("../migrations/sqlite/0014_session_use.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -86,6 +90,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (
         13,
         include_str!("../migrations/postgres/0013_composite_signatures.sql"),
+    ),
+    (
+        14,
+        include_str!("../migrations/postgres/0014_session_use.sql"),
     ),
 ];
 
