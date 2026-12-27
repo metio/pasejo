@@ -229,16 +229,87 @@ fn a_pull_hook_gets_the_credential_of_another_store() {
     );
 }
 
+/// Whether git runs here. CI always has it, so the tests needing it cannot
+/// be skipped there.
+#[cfg(unix)]
+fn has_git() -> bool {
+    let found = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(found || std::env::var_os("CI").is_none(), "CI needs git");
+    found
+}
+
+/// Runs git in `directory`, on the repository found there.
+#[cfg(unix)]
+fn git(directory: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new("git")
+        .current_dir(directory)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Git exports `GIT_DIR` to its credential helper; the hooks have to work on
+/// the repository of the store all the same.
+#[cfg(unix)]
+#[test]
+fn hooks_act_on_the_repository_of_the_store_when_git_names_another() {
+    if !has_git() {
+        return;
+    }
+    let scaffold = scaffold();
+    let store_directory = scaffold.store_path().parent().unwrap().to_path_buf();
+    let caller = assert_fs::TempDir::new().unwrap();
+    for directory in [store_directory.as_path(), caller.path()] {
+        assert!(git(directory, &["init", "--quiet"]).status.success());
+    }
+    pasejo(&scaffold.config)
+        .args(["hook", "set", "--store", "primary"])
+        .args(["--pull", "git config pasejo.pull ran"])
+        .args(["--push", "git config pasejo.push ran"])
+        .assert()
+        .success();
+
+    let git_dir = caller.path().join(".git");
+    let from_git = || {
+        let mut command = pasejo(&scaffold.config);
+        command
+            .env("PASEJO_DATA_DIR", scaffold.path().join("data"))
+            .env("PASEJO_DISABLE_HOOK_THROTTLING", "true")
+            .env("GIT_DIR", &git_dir)
+            .env("GIT_WORK_TREE", caller.path());
+        command
+    };
+    from_git()
+        .args(["git-credential", "get"])
+        .write_stdin(REQUEST)
+        .assert()
+        .success()
+        .stdout(ALICE_ANSWER);
+    from_git()
+        .args(["secret", "add", "git/bob"])
+        .write_stdin(BOB)
+        .assert()
+        .success();
+
+    for key in ["pasejo.pull", "pasejo.push"] {
+        let read = |directory| git(directory, &["config", "--local", key]).stdout;
+        assert_eq!(read(&store_directory), b"ran\n", "{key} in the store");
+        assert_eq!(read(caller.path()), b"", "{key} in the caller");
+    }
+}
+
 /// Runs git itself, which needs a POSIX shell for a `!` helper.
 #[cfg(unix)]
 #[test]
 fn git_fills_a_credential_through_the_helper() {
-    let has_git = std::process::Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !has_git {
-        assert!(std::env::var_os("CI").is_none(), "CI needs git");
+    if !has_git() {
         return;
     }
     let scaffold = scaffold();

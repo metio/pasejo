@@ -34,6 +34,8 @@ The following commands are available in `pasejo`:
 - `PASEJO_HOOK_LOCKED_STORES`: set by pasejo on the pull hooks it runs, naming the lock files of the stores that stay locked meanwhile. `git-credential` reads it to give no answer from such a store instead of waiting for it. Do not set it yourself.
 - `CODEBERG_HOST`, `GITHUB_HOST`, `GITLAB_HOST`: override the host the `recipient add --codeberg/--github/--gitlab` username lookups query, for self-hosted instances. A bare host (`git.example.com`) keeps the default `https://` scheme; include a scheme (`http://git.example.com:3000`) to reach an instance over plain HTTP or a non-standard port.
 
+Hooks do not inherit the variables that tie git to one repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the others `git rev-parse --local-env-vars` lists), so a hook acts on the repository of the store even when git itself started pasejo.
+
 ## Concurrency
 
 Operations on a **store file** (add/show/edit a secret, OTP, recipient, merge, export, the browser host, …) take an exclusive advisory lock for the pull hooks and the decrypt → mutate → encrypt window, so concurrent pasejo invocations against the same store are safe and never lose a write, including changes a pull hook brings in. The lock is held on a sidecar file next to the store, named after the store file with `.lock` appended (`pasejo.store.lock` for `pasejo.store`). pasejo creates it on first use and never removes it. It carries no data; when the store lives in a Git repository, add it to `.gitignore` (see [Using pasejo with Git](../guides/how-to-use-pasejo-with-git.md)). Push hooks run after the lock is released.

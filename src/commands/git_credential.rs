@@ -136,9 +136,7 @@ fn credential(
         &args.uri_keys,
         &args.username_keys,
         || None,
-    )
-    // Git would try an empty password instead of asking for one.
-    .filter(|credential| !credential.password.is_empty()))
+    ))
 }
 
 fn answer(registration: &StoreRegistration, credential: &Credential) -> Result<()> {

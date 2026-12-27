@@ -17,6 +17,28 @@ use crate::hooks::files::{last_pull_paths, last_push_paths, should_execute, writ
 use crate::hooks::reentry;
 use crate::models::configuration::{Configuration, StoreRegistration};
 
+/// The variables that tie a git process to one repository, as listed by
+/// `git rev-parse --local-env-vars`. Git exports them to the programs it
+/// starts, a credential helper among them, and a hook that inherited them
+/// would act on the caller's repository instead of the store's.
+const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
 pub struct HookExecutor<'a> {
     configuration: &'a Configuration,
     registration: &'a StoreRegistration,
@@ -154,7 +176,11 @@ impl HookExecutor<'_> {
             // critically — stops a hook from consuming the parent's stdin,
             // which under `browser host` is the native-messaging byte stream
             // the host is mid-parse on.
-            let output = Command::new(binary)
+            let mut hook = Command::new(binary);
+            for variable in GIT_REPOSITORY_VARIABLES {
+                hook.env_remove(variable);
+            }
+            let output = hook
                 .args(rest)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
