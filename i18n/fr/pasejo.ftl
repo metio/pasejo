@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } ne satisfait pas l'attestation exi
        *[boot] il n'a pas démarré un système d'exploitation accepté par l'organisation.
     }
 error-remote-device-user-not-member = { $email } n'est pas membre de l'organisation. Ajoutez cette personne d'abord avec 'pasejo org role { $email } member'.
+error-remote-approval-no-match = Aucun appareil en attente n'a ce code d'approbation ou cette empreinte.
 error-remote-fingerprint-mismatch = L'empreinte ne correspond pas. Le serveur indique { $expected }.
 error-remote-fingerprint-not-confirmed = L'empreinte n'a pas été confirmée.
 error-remote-fingerprint-required = Comparez l'empreinte { $expected } par un autre canal, puis passez-la avec --fingerprint.
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = La commande du jeton de charge
 error-remote-workload-token-sources-conflict = L'enregistrement de { $url } nomme à la fois un fichier et une commande de jeton de charge de travail ; supprimez l'un des deux.
 error-remote-workload-token-unreadable = Le jeton de charge de travail à { $path } ne peut pas être lu.
 error-remote-wrong-object-kind = L'entrée '{ $name }' contient des données d'un type inattendu.
-prompt-remote-confirm-fingerprint = L'empreinte { $fingerprint } correspond-elle à celle affichée de l'autre côté ?
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] L'empreinte { $fingerprint } correspond-elle à celle affichée de l'autre côté ?
+       *[other] L'empreinte { $fingerprint } (code d'approbation { $code }) correspond-elle à celle affichée de l'autre côté ?
+    }
 prompt-remote-delete-store = Supprimer le coffre '{ $name }' sur le serveur pour tous les appareils ?
 remote-action-approve-device = approuver l'appareil '{ $label }' de { $email } (empreinte { $fingerprint })
 remote-action-cosign-checkpoint = cosigner le checkpoint d'audit { $seq }
@@ -449,6 +453,12 @@ remote-change-recorded = { $kind } inscrit dans le journal des adhésions.
 remote-device-active = Cet appareil est actif dans { $org }.
 remote-device-pending = Cet appareil attend une approbation dans { $org }. Donnez à un administrateur ou approbateur son identifiant { $device } et son empreinte { $fingerprint }.
 remote-device-fingerprint = L'empreinte de cet appareil est { $fingerprint }.
+remote-device-approval-code = Le code d'approbation de cet appareil est { $code }. Approuvez-le sur un autre de vos appareils avec 'pasejo org approve --fingerprint { $code }', ou donnez le code à un administrateur ou approbateur.
+remote-enrollment-refused = L'appareil en attente { $device } a été refusé.
+remote-own-device-pending = Votre appareil '{ $label }' attend une approbation dans { $org } depuis { $requested }. S'il affiche le code d'approbation { $code }, approuvez-le avec 'pasejo org approve --fingerprint { $code }'. S'il n'est pas à vous, quelqu'un d'autre s'est connecté à votre place : refusez-le avec 'pasejo org refuse { $device }'.
+remote-own-device-pending-automatic = Votre appareil '{ $label }' (code d'approbation { $code }) a demandé à rejoindre { $org } le { $requested } et sera approuvé sans que personne ne compare son empreinte, car l'organisation approuve les appareils automatiquement. S'il n'est pas à vous, quelqu'un d'autre s'est connecté à votre place : refusez-le avec 'pasejo org refuse { $device }'.
+remote-own-devices-more = { $count } autres de vos appareils attendent une approbation dans { $org }. Listez-les avec 'pasejo org devices'.
+remote-own-devices-unchecked = Impossible de rechercher les appareils en attente : { $error }
 remote-logged-in = Connecté à { $url } en tant que { $email }.
 remote-logged-out = Déconnecté de { $url }.
 remote-login-visit = Ouvrez { $url } dans un navigateur et confirmez le code { $code }.

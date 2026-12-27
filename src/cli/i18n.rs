@@ -1506,6 +1506,10 @@ fl_string!(
     email
 );
 fl_string!(
+    error_remote_approval_no_match,
+    "error-remote-approval-no-match"
+);
+fl_string!(
     error_remote_fingerprint_mismatch,
     "error-remote-fingerprint-mismatch",
     expected
@@ -1845,7 +1849,8 @@ fl_string!(
 fl_string!(
     prompt_remote_confirm_fingerprint,
     "prompt-remote-confirm-fingerprint",
-    fingerprint
+    fingerprint,
+    code
 );
 fl_string!(
     prompt_remote_delete_store,
@@ -1996,6 +2001,51 @@ fl_log!(
     org,
     device,
     fingerprint
+);
+fl_log!(
+    info,
+    remote_device_approval_code,
+    "remote-device-approval-code",
+    code
+);
+fl_log!(
+    info,
+    remote_enrollment_refused,
+    "remote-enrollment-refused",
+    device
+);
+fl_log!(
+    warn,
+    remote_own_device_pending,
+    "remote-own-device-pending",
+    label,
+    org,
+    requested,
+    code,
+    device
+);
+fl_log!(
+    warn,
+    remote_own_device_pending_automatic,
+    "remote-own-device-pending-automatic",
+    label,
+    org,
+    requested,
+    code,
+    device
+);
+fl_log!(
+    warn,
+    remote_own_devices_more,
+    "remote-own-devices-more",
+    count,
+    org
+);
+fl_log!(
+    debug,
+    remote_own_devices_unchecked,
+    "remote-own-devices-unchecked",
+    error
 );
 fl_log!(
     info,

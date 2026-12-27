@@ -17,6 +17,7 @@ Commands:
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
+  refuse        Refuse a pending device, or withdraw this device's own request
   recover       Decrypt every store with the organization's recovery identity
   recovery      Manage the organization's recovery recipient
   review        Review who has access to a remote store
@@ -55,6 +56,7 @@ Commands:
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
+  refuse        Refuse a pending device, or withdraw this device's own request
   recover       Decrypt every store with the organization's recovery identity
   recovery      Manage the organization's recovery recipient
   review        Review who has access to a remote store
@@ -93,6 +95,7 @@ Commands:
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
+  refuse        Refuse a pending device, or withdraw this device's own request
   recover       Decrypt every store with the organization's recovery identity
   recovery      Manage the organization's recovery recipient
   review        Review who has access to a remote store

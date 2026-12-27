@@ -296,6 +296,9 @@ pub enum OrgCommands {
     /// List changes waiting for a second admin
     Proposals(OrgSelectionArgs),
 
+    /// Refuse a pending device, or withdraw this device's own request
+    Refuse(OrgRefuseArgs),
+
     /// Decrypt every store with the organization's recovery identity
     Recover(OrgRecoverArgs),
 
@@ -404,7 +407,7 @@ pub struct OrgPaperDeviceApproveArgs {
     /// The identifier of the device to approve
     pub device: String,
 
-    /// The device's fingerprint, as the new device shows it
+    /// The device's approval code or fingerprint, as the new device shows it
     #[arg(long)]
     pub fingerprint: String,
 }
@@ -544,12 +547,22 @@ pub struct OrgJoinArgs {
 
 #[derive(Args)]
 pub struct OrgApproveArgs {
-    /// The device's identifier
-    pub device: String,
+    /// The device's identifier; without it, --fingerprint selects the device
+    #[arg(required_unless_present = "fingerprint")]
+    pub device: Option<String>,
 
-    /// The device's fingerprint, compared with the one its owner sees
+    /// The approval code or fingerprint the new device shows
     #[arg(long)]
     pub fingerprint: Option<String>,
+
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+}
+
+#[derive(Args)]
+pub struct OrgRefuseArgs {
+    /// The device's identifier
+    pub device: String,
 
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,

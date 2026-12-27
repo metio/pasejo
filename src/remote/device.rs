@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: 0BSD
 
 //! A device's files in the local data directory: its composite ML-DSA-87 +
-//! ECDSA P-384 signing key, its session and the organization logs it
-//! verified, all mode `0600`.
+//! ECDSA P-384 signing key, its session, the organization logs it verified
+//! and when it last looked for pending devices, all mode `0600`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,7 +41,7 @@ impl DeviceFiles {
     ///
     /// Fails when no data directory exists.
     #[cfg(test)]
-    const fn at(dir: PathBuf) -> Self {
+    pub const fn at(dir: PathBuf) -> Self {
         Self { dir }
     }
 
@@ -161,6 +162,27 @@ impl DeviceFiles {
     pub fn save_log(&self, org: Id, log: &OrgLog) -> Result<()> {
         let text = serde_json::to_string(log.entries())?;
         atomic_write::write(&self.log_path(org), text.as_bytes())
+    }
+
+    fn notices_path(&self) -> PathBuf {
+        self.dir.join("notices.json")
+    }
+
+    /// When this device last looked for pending devices of its user, by
+    /// organization. A missing or unreadable file counts as never.
+    pub fn notice_checks(&self) -> BTreeMap<Id, Millis> {
+        fs::read_to_string(self.notices_path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// # Errors
+    ///
+    /// Fails when the file cannot be written.
+    pub fn save_notice_checks(&self, checks: &BTreeMap<Id, Millis>) -> Result<()> {
+        let text = serde_json::to_string(checks)?;
+        atomic_write::write(&self.notices_path(), text.as_bytes())
     }
 
     /// Removes every file of this device.

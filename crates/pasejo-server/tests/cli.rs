@@ -827,6 +827,149 @@ async fn approving_a_device_hands_it_the_keys_of_the_approvers_stores() {
     );
 }
 
+/// The approval code `org join` printed in `text`.
+fn approval_code(text: &str) -> String {
+    between(text, "approval code is ", ".").unwrap()
+}
+
+/// Lets the next command of `installation` look for pending devices again.
+fn forget_notice_checks(installation: &Installation) {
+    let servers = installation.path().join("data/pasejo/servers");
+    for device in std::fs::read_dir(servers).unwrap() {
+        let file = device.unwrap().path().join("notices.json");
+        if file.exists() {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_device_of_the_same_person_is_announced_and_approved_by_its_code() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["store", "grant", "bob@example.com", "writer"]);
+    let store = alice.store_id("team");
+    bob.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    bob.add_secret("db", "s3cret\n");
+
+    let laptop = Installation::new(&harness);
+    laptop.login(&harness, "bob").await;
+    let joined = laptop.ok(&[
+        "org",
+        "join",
+        &laptop.url,
+        &org,
+        "--fingerprint",
+        &fingerprint,
+    ]);
+    // Without a terminal there is no QR code to scan.
+    assert_eq!(joined.stdout, "");
+    let code = approval_code(&joined.all());
+    let device = between(&joined.all(), "its identifier ", " and fingerprint").unwrap();
+
+    // Another person's device is nobody else's business.
+    forget_notice_checks(&alice);
+    let others = alice.ok(&["secret", "list"]);
+    assert!(!others.stderr.contains(&code), "{}", others.stderr);
+
+    forget_notice_checks(&bob);
+    let references = r#"{"DB": {"secret": "db"}}"#;
+    let resolved = bob.run_with_input(&["secret", "resolve"], references);
+    assert!(resolved.success, "{}", resolved.all());
+    assert!(!resolved.stderr.contains(&code), "{}", resolved.stderr);
+    let shown = bob.ok(&["secret", "show", "db"]);
+    assert_eq!(shown.stdout, "s3cret\n\n");
+    for part in [
+        "Your device 'bob' waits for approval in acme".to_owned(),
+        format!("pasejo org approve --fingerprint {code}"),
+        format!("pasejo org refuse {device}"),
+    ] {
+        assert!(shown.stderr.contains(&part), "{part}: {}", shown.stderr);
+    }
+    // One notice holds for a while.
+    let again = bob.ok(&["secret", "show", "db"]);
+    assert!(!again.stderr.contains(&code), "{}", again.stderr);
+    forget_notice_checks(&bob);
+    let german = sync(|| {
+        Run::from(
+            &bob.command(&["secret", "list"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(
+        german.stderr.contains("Ihr Gerät 'bob' wartet seit"),
+        "{}",
+        german.stderr
+    );
+
+    let wrong = bob.fails(&["org", "approve", "--fingerprint", "0000-0000-0000-0000"]);
+    assert!(wrong.contains("No pending device has this"), "{wrong}");
+    let german = sync(|| {
+        Run::from(
+            &bob.command(&["org", "approve", "--fingerprint", "0000-0000-0000-0000"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german.stderr.contains("Kein wartendes Gerät hat diesen"),
+        "{}",
+        german.stderr
+    );
+    bob.ok(&["org", "approve", "--fingerprint", &code.to_lowercase()]);
+    laptop.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(laptop.ok(&["secret", "show", "db"]).stdout, "s3cret\n\n");
+    forget_notice_checks(&bob);
+    let quiet = bob.ok(&["secret", "list"]);
+    assert!(
+        !quiet.stderr.contains("waits for approval"),
+        "{}",
+        quiet.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_device_is_not_announced_again() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let stranger = Installation::new(&harness);
+    stranger.login(&harness, "alice").await;
+    let (device, _) = stranger.join(&org, &fingerprint);
+
+    forget_notice_checks(&alice);
+    let noticed = alice.ok(&["secret", "list"]).stderr;
+    assert!(noticed.contains(&device), "{noticed}");
+    let refused = alice.ok(&["org", "refuse", &device]).all();
+    assert!(refused.contains("Refused the pending device"), "{refused}");
+    forget_notice_checks(&alice);
+    let after = alice.ok(&["secret", "list"]).stderr;
+    assert!(!after.contains(&device), "{after}");
+    let twice = alice.fails(&["org", "refuse", &device]);
+    assert!(twice.contains("No such device"), "{twice}");
+
+    // Under automatic approval the notice offers refusal only.
+    alice.ok(&["org", "settings", "--device-approval", "automatic"]);
+    let (device, _) = stranger.join(&org, &fingerprint);
+    forget_notice_checks(&alice);
+    let automatic = alice.ok(&["secret", "list"]).stderr;
+    assert!(
+        automatic.contains("will be approved without anyone comparing"),
+        "{automatic}"
+    );
+    assert!(
+        automatic.contains(&format!("pasejo org refuse {device}")),
+        "{automatic}"
+    );
+    assert!(!automatic.contains("pasejo org approve"), "{automatic}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_admin_without_a_role_on_a_store_says_its_keys_still_wait() {
     let harness = Harness::start().await;

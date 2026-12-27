@@ -9,7 +9,7 @@ Arguments:
 
 Options:
       --key <KEY>                  The paper key file
-      --fingerprint <FINGERPRINT>  The device's fingerprint, as the new device shows it
+      --fingerprint <FINGERPRINT>  The device's approval code or fingerprint, as the new device shows it
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help
@@ -27,7 +27,7 @@ Arguments:
 
 Options:
       --key <KEY>                  The paper key file
-      --fingerprint <FINGERPRINT>  The device's fingerprint, as the new device shows it
+      --fingerprint <FINGERPRINT>  The device's approval code or fingerprint, as the new device shows it
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help
@@ -45,7 +45,7 @@ Arguments:
 
 Options:
       --key <KEY>                  The paper key file
-      --fingerprint <FINGERPRINT>  The device's fingerprint, as the new device shows it
+      --fingerprint <FINGERPRINT>  The device's approval code or fingerprint, as the new device shows it
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help

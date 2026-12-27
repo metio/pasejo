@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device } falls short of the attestation the
        *[boot] it did not boot an operating system the organization accepts.
     }
 error-remote-device-user-not-member = { $email } is not a member of the organization. Add them first with 'pasejo org role { $email } member'.
+error-remote-approval-no-match = No pending device has this approval code or fingerprint.
 error-remote-fingerprint-mismatch = The fingerprint does not match. The server reports { $expected }.
 error-remote-fingerprint-not-confirmed = The fingerprint was not confirmed.
 error-remote-fingerprint-required = Compare the fingerprint { $expected } over another channel, then pass it with --fingerprint.
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = The workload token command { $
 error-remote-workload-token-sources-conflict = The registration of { $url } names both a workload token file and a workload token command; remove one of them.
 error-remote-workload-token-unreadable = The workload token at { $path } cannot be read.
 error-remote-wrong-object-kind = The entry '{ $name }' holds data of an unexpected kind.
-prompt-remote-confirm-fingerprint = Does the fingerprint { $fingerprint } match the one shown on the other side?
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] Does the fingerprint { $fingerprint } match the one shown on the other side?
+       *[other] Does the fingerprint { $fingerprint } (approval code { $code }) match the one shown on the other side?
+    }
 prompt-remote-delete-store = Delete the store '{ $name }' on the server for every device?
 remote-action-approve-device = approve device '{ $label }' of { $email } (fingerprint { $fingerprint })
 remote-action-cosign-checkpoint = co-sign audit checkpoint { $seq }
@@ -449,6 +453,12 @@ remote-change-recorded = Recorded { $kind } in the membership log.
 remote-device-active = This device is active in { $org }.
 remote-device-pending = This device waits for approval in { $org }. Give an admin or approver its identifier { $device } and fingerprint { $fingerprint }.
 remote-device-fingerprint = This device's fingerprint is { $fingerprint }.
+remote-device-approval-code = This device's approval code is { $code }. Approve it on another device of yours with 'pasejo org approve --fingerprint { $code }', or give the code to an admin or approver.
+remote-enrollment-refused = Refused the pending device { $device }.
+remote-own-device-pending = Your device '{ $label }' waits for approval in { $org } since { $requested }. If it shows the approval code { $code }, approve it with 'pasejo org approve --fingerprint { $code }'. If it is not yours, somebody else signed in as you: refuse it with 'pasejo org refuse { $device }'.
+remote-own-device-pending-automatic = Your device '{ $label }' (approval code { $code }) asked to join { $org } at { $requested } and will be approved without anyone comparing its fingerprint, because the organization approves devices automatically. If it is not yours, somebody else signed in as you: refuse it with 'pasejo org refuse { $device }'.
+remote-own-devices-more = { $count } more devices of yours wait for approval in { $org }. List them with 'pasejo org devices'.
+remote-own-devices-unchecked = Could not look for pending devices: { $error }
 remote-logged-in = Signed in to { $url } as { $email }.
 remote-logged-out = Signed out of { $url }.
 remote-login-visit = Open { $url } in a browser and confirm the code { $code }.

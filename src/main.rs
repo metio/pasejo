@@ -28,7 +28,7 @@ use models::configuration::Configuration;
 
 use crate::cli::i18n;
 use crate::commands::stores;
-use crate::models::cli::Commands;
+use crate::models::cli::{Commands, SecretCommands};
 
 fn main() -> Result<()> {
     setup_panic!(
@@ -60,6 +60,9 @@ fn main() -> Result<()> {
     // reach the connection as a refusal, before the process exits.
     if let Commands::SystemdCredential { command } = &cli.command {
         return commands::systemd_credentials::dispatch(command);
+    }
+    if announces_pending_devices(&cli.command) {
+        remote::notice::enable();
     }
     let configuration = Configuration::cached()?;
 
@@ -98,5 +101,63 @@ fn main() -> Result<()> {
         Commands::Server { command } => commands::server::dispatch(command, configuration),
         Commands::Store { command } => stores::dispatch(command, configuration, cli.offline),
         Commands::SystemdCredential { .. } => unreachable!("dispatched before loading"),
+    }
+}
+
+/// Whether `command` may name pending devices of the same person on
+/// standard error. Commands another program drives never do: their
+/// standard error belongs to that program.
+const fn announces_pending_devices(command: &Commands) -> bool {
+    match command {
+        Commands::Browser { .. }
+        | Commands::Provider(_)
+        | Commands::SecretService { .. }
+        | Commands::SystemdCredential { .. } => false,
+        Commands::Secret { command } => !matches!(command, SecretCommands::Resolve(_)),
+        Commands::Audit { .. }
+        | Commands::Config { .. }
+        | Commands::Exec(_)
+        | Commands::Export { .. }
+        | Commands::Hook { .. }
+        | Commands::Identity { .. }
+        | Commands::Import { .. }
+        | Commands::Org { .. }
+        | Commands::Otp { .. }
+        | Commands::Passkey { .. }
+        | Commands::Recipient { .. }
+        | Commands::Server { .. }
+        | Commands::Store { .. } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn announces(arguments: &[&str]) -> bool {
+        let cli = Cli::try_parse_from([&["pasejo"], arguments].concat()).unwrap();
+        announces_pending_devices(&cli.command)
+    }
+
+    #[test]
+    fn commands_another_program_drives_announce_nothing() {
+        for arguments in [
+            &["browser", "host"][..],
+            &["browser", "query", "example.com"],
+            &["provider"],
+            &["secret-service", "serve"],
+            &["systemd-credential", "serve"],
+            &["secret", "resolve"],
+        ] {
+            assert!(!announces(arguments), "{arguments:?}");
+        }
+        for arguments in [
+            &["secret", "list"][..],
+            &["secret", "show", "db"],
+            &["org", "stores"],
+            &["exec", "--env", "A=b", "--", "true"],
+        ] {
+            assert!(announces(arguments), "{arguments:?}");
+        }
     }
 }

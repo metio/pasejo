@@ -13,7 +13,7 @@ use pasejo_protocol::Id;
 use pasejo_protocol::log::{Body, OrgLog, Role};
 
 use crate::cli::i18n;
-use crate::commands::org::{OrgContext, confirm_fingerprint, declined};
+use crate::commands::org::{OrgContext, confirm_device, declined};
 use crate::models::cli::{
     OrgPaperDeviceApproveArgs, OrgPaperDeviceCommands, OrgPaperDeviceCreateArgs,
     OrgPaperDeviceRevokeArgs,
@@ -146,7 +146,7 @@ fn approve(args: &OrgPaperDeviceApproveArgs) -> Result<()> {
         if enrollment.device.user != session.key.user {
             anyhow::bail!(i18n::error_remote_paper_other_user(&args.device));
         }
-        confirm_fingerprint(&enrollment.fingerprint, Some(&args.fingerprint))?;
+        confirm_device(&enrollment.device, Some(&args.fingerprint))?;
         session
             .client
             .append_fresh(

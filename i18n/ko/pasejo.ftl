@@ -346,6 +346,7 @@ error-remote-device-attestation = { $device }은(는) 조직이 요구하는 증
        *[boot] 조직이 허용하는 운영 체제로 부팅하지 않았습니다.
     }
 error-remote-device-user-not-member = { $email }은(는) 조직의 구성원이 아닙니다. 먼저 'pasejo org role { $email } member'로 추가하세요.
+error-remote-approval-no-match = 이 승인 코드나 지문을 가진 대기 중인 기기가 없습니다.
 error-remote-fingerprint-mismatch = 지문이 일치하지 않습니다. 서버가 보고한 값은 { $expected }입니다.
 error-remote-fingerprint-not-confirmed = 지문이 확인되지 않았습니다.
 error-remote-fingerprint-required = 지문 { $expected }을(를) 다른 경로로 대조한 다음 --fingerprint로 전달하세요.
@@ -408,7 +409,10 @@ error-remote-workload-token-command-unstartable = 워크로드 토큰 명령 { $
 error-remote-workload-token-sources-conflict = { $url }의 등록에 워크로드 토큰 파일과 워크로드 토큰 명령이 모두 지정되어 있습니다. 둘 중 하나를 제거하세요.
 error-remote-workload-token-unreadable = { $path }에 있는 워크로드 토큰을 읽을 수 없습니다.
 error-remote-wrong-object-kind = 항목 '{ $name }'에 예상하지 못한 종류의 데이터가 있습니다.
-prompt-remote-confirm-fingerprint = 지문 { $fingerprint }이(가) 상대편에 표시된 지문과 일치합니까?
+prompt-remote-confirm-fingerprint = { $code ->
+        [none] 지문 { $fingerprint }이(가) 상대편에 표시된 지문과 일치합니까?
+       *[other] 지문 { $fingerprint }(승인 코드 { $code })이(가) 상대편에 표시된 지문과 일치합니까?
+    }
 prompt-remote-delete-store = 서버에서 모든 기기의 저장소 '{ $name }'을(를) 삭제하시겠습니까?
 remote-action-approve-device = { $email }의 기기 '{ $label }' 승인 (지문 { $fingerprint })
 remote-action-cosign-checkpoint = 감사 체크포인트 { $seq }에 공동 서명
@@ -449,6 +453,12 @@ remote-change-recorded = { $kind }을(를) 구성원 로그에 기록했습니�
 remote-device-active = 이 기기는 { $org }에서 활성 상태입니다.
 remote-device-pending = 이 기기는 { $org }에서 승인을 기다립니다. 관리자나 승인자에게 식별자 { $device }와 지문 { $fingerprint }을(를) 전달하세요.
 remote-device-fingerprint = 이 기기의 지문은 { $fingerprint }입니다.
+remote-device-approval-code = 이 기기의 승인 코드는 { $code }입니다. 본인의 다른 기기에서 'pasejo org approve --fingerprint { $code }'로 승인하거나 관리자나 승인자에게 코드를 전달하세요.
+remote-enrollment-refused = 대기 중인 기기 { $device }을(를) 거부했습니다.
+remote-own-device-pending = 본인의 기기 '{ $label }'이(가) { $requested }부터 { $org }에서 승인을 기다립니다. 그 기기에 승인 코드 { $code }이(가) 표시되면 'pasejo org approve --fingerprint { $code }'로 승인하세요. 본인의 기기가 아니라면 다른 사람이 본인으로 로그인한 것입니다. 'pasejo org refuse { $device }'로 거부하세요.
+remote-own-device-pending-automatic = 본인의 기기 '{ $label }'(승인 코드 { $code })이(가) { $requested }에 { $org } 참여를 요청했습니다. 조직이 기기를 자동으로 승인하므로 아무도 지문을 비교하지 않은 채 승인됩니다. 본인의 기기가 아니라면 다른 사람이 본인으로 로그인한 것입니다. 'pasejo org refuse { $device }'로 거부하세요.
+remote-own-devices-more = 본인의 기기 { $count }대가 더 { $org }에서 승인을 기다립니다. 'pasejo org devices'로 목록을 확인하세요.
+remote-own-devices-unchecked = 대기 중인 기기를 확인할 수 없습니다: { $error }
 remote-logged-in = { $url }에 { $email }(으)로 로그인했습니다.
 remote-logged-out = { $url }에서 로그아웃했습니다.
 remote-login-visit = 브라우저에서 { $url }을(를) 열고 코드 { $code }을(를) 확인하세요.
