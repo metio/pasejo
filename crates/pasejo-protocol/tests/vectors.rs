@@ -327,7 +327,7 @@ fn verdict_json(verdict: &Result<(), Denial>) -> Value {
 type Layer = (Source, Vec<(&'static str, Scope, Value)>);
 
 /// Layer sets with their merged policy and `decide`'s verdicts on it,
-/// which the console's `policy.js` must reproduce.
+/// which the console's `core.wasm` must reproduce.
 fn policy_vectors() -> Value {
     let org = Source::Organization {
         seq: 4,

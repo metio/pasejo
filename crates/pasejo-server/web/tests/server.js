@@ -12,8 +12,8 @@ import { Context, envelopeJson, open, parseEnvelope, parsePublicKey, publicKeyJs
 import { importPrivate } from "../js/hpke.js";
 import { OrgLog } from "../js/log.js";
 import { proofMessage } from "../js/request.js";
-import { prove, root, treeDigest } from "../js/tree.js";
 import { deviceKeys, errorResponse, fakeFetch, signingKey, vectorKey, vectors } from "./helpers.js";
+import { digest, prove, root } from "./merkle.js";
 
 export const ORG = vectors.store.log.state.org;
 export const STORE = vectors.store.store;
@@ -144,7 +144,7 @@ export async function fakeServer(options = {}) {
         time: NOW,
         size: sorted.length,
         root: await root(sorted),
-        prev: previous ? await treeDigest(previous.head) : b64(new Uint8Array(32)),
+        prev: previous ? await digest(previous.head) : b64(new Uint8Array(32)),
       }),
     );
     const head = { payload: b64(payload), signature: b64(await sign(Context.TreeHead, payload, treeKey)) };
@@ -202,7 +202,7 @@ export async function fakeServer(options = {}) {
   route(
     "GET /v1/server",
     () => ({
-      version: "test",
+      version: "2026.12.20",
       checkpoint_key: state.serverKey,
       oidc: true,
       break_glass: true,

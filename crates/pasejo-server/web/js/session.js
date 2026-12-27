@@ -7,14 +7,13 @@
 // so the views stay independent of the transport.
 
 import { ApiError } from "./api.js";
-import { b64, randomId, sha256 } from "./encoding.js";
-import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, seal } from "./envelope.js";
+import { b64, randomId, sha256, unb64 } from "./encoding.js";
+import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, publicKeyJson, sign } from "./envelope.js";
 import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
-import { OrgLog, ProtocolError, Rejection, entryJson, foundingSettings, genesisEntry, nextEntry, parseEntry } from "./log.js";
+import { OrgLog, ProtocolError, foundingSettings, genesisPayload, parseEntry } from "./log.js";
+import { call, hold, load } from "./core.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
-import { cosign, verifyCheckpoint, verifyTrail } from "./audit.js";
-import { checkAnchor, checkLeaf, verifyTreeHead } from "./tree.js";
 
 /** Exchanges the single-use console cookie for a session bound to the device key. */
 export async function signIn(api, device) {
@@ -57,9 +56,11 @@ export async function serverKey(api, store) {
  * refuse.
  */
 export async function createOrg(api, device, name, org = randomId()) {
+  await load();
   const record = deviceRecord(device, api.session.user);
-  const entry = genesisEntry(org, name, record, foundingSettings(record), api.now());
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
+  const payload = await genesisPayload(org, name, record, foundingSettings(record), api.now());
+  const signature = await sign(Context.LogEntry, payload, signerOf(device));
+  const envelope = { payload, signatures: [{ device: device.id, signature }] };
   const log = await OrgLog.genesis(envelope);
   const summary = await api.post("/v1/orgs", { genesis: envelopeJson(envelope) });
   return { org: summary, log };
@@ -125,38 +126,38 @@ export async function fetchLog(api, org, known = null, pinnedGenesis = null) {
   return log;
 }
 
-/**
- * Signs and appends an entry. The entry is first appended to a copy of the
- * log, so the console never sends what its own replay refuses; an entry
- * that needs a second admin becomes a proposal instead.
- */
-export async function append(api, log, device, kind, body) {
-  const entry = nextEntry(log, device.id, api.now(), kind, body);
-  const envelope = await seal(Context.LogEntry, entryJson(entry), device.id, signerOf(device));
-  const trial = log.clone();
-  try {
-    await trial.append(envelope);
-  } catch (error) {
-    if (error instanceof Rejection && error.code === "SecondAdminRequired") {
-      const proposal = await api.post(`/v1/orgs/${log.state.org}/log/proposals`, {
-        entry: envelopeJson(envelope),
-      });
-      return { log, proposal };
-    }
-    throw error;
-  }
-  await api.post(`/v1/orgs/${log.state.org}/log`, { entry: envelopeJson(envelope) });
-  return { log: trial, proposal: null };
+/** What this console is, as the policy sees it; `version` is the server's, which serves the console. */
+export function consoleFacts(version) {
+  return { version, protection: "browser", machine: false };
 }
 
-/** `append`, refetching the log and retrying once when another entry took the slot. */
-export async function appendFresh(api, log, device, kind, body) {
+async function changeOnce(api, log, device, facts, operation, operator) {
+  const draft = log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator);
+  const signature = await sign(Context.LogEntry, unb64(draft.payload), signerOf(device));
+  const { envelope, log: extended } = log.finish(draft, signature);
+  const org = log.state.org;
+  if (extended === null) {
+    const proposal = await api.post(`/v1/orgs/${org}/log/proposals`, { entry: envelopeJson(envelope) });
+    return { log, proposal };
+  }
+  await api.post(`/v1/orgs/${org}/log`, { entry: envelopeJson(envelope) });
+  return { log: extended, proposal: null };
+}
+
+/**
+ * Makes `operation` as `device`: checked against the log, the policy with
+ * the server's `operator` layer and the log's rules, signed and appended,
+ * or proposed when it needs a second admin. When another entry took the
+ * slot, the log is refetched and the operation checked and drafted again,
+ * once.
+ */
+export async function change(api, log, device, facts, operation, operator = {}) {
   try {
-    return await append(api, log, device, kind, body);
+    return await changeOnce(api, log, device, facts, operation, operator);
   } catch (error) {
     if (error instanceof ApiError && error.code === "conflict") {
       const fresh = await fetchLog(api, log.state.org, log);
-      return append(api, fresh, device, kind, body);
+      return changeOnce(api, fresh, device, facts, operation, operator);
     }
     throw error;
   }
@@ -210,101 +211,81 @@ export async function loadStore(api, log, device, store, pin) {
 
 const PAGE = 500;
 
-/** Every audit event at `path` after `since`, following the pages. */
-export async function auditEvents(api, path, since) {
-  const events = [];
-  let cursor = since;
+/** The audit events at `path` from the first kept one on, page by page. */
+export async function* eventPages(api, path) {
+  let cursor = 0;
   for (;;) {
     const page = await api.get(`${path}?since=${cursor}&limit=${PAGE}`);
-    events.push(...page.events);
+    yield page.events;
     if (page.next === null || page.next === undefined || page.next <= cursor) {
-      return events;
+      return;
     }
     cursor = page.next;
   }
 }
 
-function checkPayload(org, seq, payload, log) {
-  if (payload.org !== org || payload.seq !== seq) {
-    throw new ProtocolError(`checkpoint ${seq} names another chain or position`);
-  }
-  if (!payload.log_head || log.seqOf(payload.log_head) === undefined) {
-    throw new ProtocolError(`checkpoint ${seq} names a membership log head this client never saw`);
-  }
-}
-
-/** Signed audit tree heads after `since` up to `until`, oldest first, following the pages. */
-export async function treeHeads(api, since, until) {
-  const heads = [];
+/** Signed audit tree heads after `since` up to `until`, oldest first, page by page. */
+export async function* treeHeadPages(api, since, until) {
   let cursor = since;
   for (;;) {
     const page = await api.get(`/v1/audit/trees?since=${cursor}&until=${until}`);
-    heads.push(...page.heads);
+    yield page.heads;
     if (page.next === null || page.next === undefined || page.next <= cursor || page.next >= until) {
-      return heads;
+      return;
     }
     cursor = page.next;
   }
 }
 
 /**
- * Checks the place of `chain` in the latest audit tree head, served at
- * `route`, against the pin kept in `store` under `audit-tree:<chain>` and
- * against `events`, the chain's events verified from the first kept one.
- * Without a store nothing is pinned and every check trusts the first tree
- * head it sees. Returns `{tree, leaf}`: the latest tree head's sequence
- * number (null while the server has signed none) and the chain's leaf in
- * it (null while the chain is younger than the tree).
+ * Fetches the audit chain `name`, served under `path`, and has core.wasm
+ * verify it: every checkpoint, the chain's place in the latest audit tree
+ * head, and the hash chain of the events from the first kept one. `start`
+ * begins the verification against a pin. The pin is kept in `store` under
+ * `audit-tree:<name>`; without a store every check trusts the first tree
+ * head it sees. Returns the events with what the module verified.
  */
-export async function verifyAnchor(api, { route, chain, key, store, events }) {
-  const pinKey = `audit-tree:${chain}`;
+async function verifyChain(api, { name, path, store, start }) {
+  const pinKey = `audit-tree:${name}`;
   const pin = store ? ((await store.get(pinKey)) ?? null) : null;
-  const anchor = await api.get(route);
-  let heads = [];
-  if (anchor.head && pin) {
-    let until;
-    try {
-      until = (await verifyTreeHead(anchor.head, key)).seq;
-    } catch {
-      throw new ProtocolError("an audit tree head is not signed by the server");
+  await load();
+  const audit = hold(start(pin), "audit");
+  const { checkpoints } = await api.get(`${path}/checkpoints?since=0`);
+  call("audit.checkpoints", { audit, checkpoints });
+  const wanted = call("audit.anchor", { audit, anchor: await api.get(`${path}/tree`) });
+  if (wanted) {
+    for await (const heads of treeHeadPages(api, wanted.since, wanted.until)) {
+      call("audit.heads", { audit, heads });
     }
-    heads = until <= pin.tree ? [anchor.head] : await treeHeads(api, pin.tree, until);
-  } else if (anchor.head) {
-    heads = [anchor.head];
   }
-  const checked = await checkAnchor(chain, key, pin, heads, anchor.proof ?? null);
-  if (checked.leaf) {
-    const zero = b64(new Uint8Array(32));
-    const last = events.length === 0 ? [0, zero] : [events.at(-1).seq, events.at(-1).hash];
-    const firstSeq = events.length === 0 ? 0 : events[0].seq;
-    const hashes = new Map(events.map((event) => [event.seq, event.hash]));
-    checkLeaf(checked.leaf, firstSeq, last, (seq) => hashes.get(seq));
+  call("audit.tree_done", { audit });
+  const kept = [];
+  for await (const events of eventPages(api, path)) {
+    call("audit.events", { audit, events });
+    kept.push(...events);
   }
-  if (store && checked.pin) {
-    await store.put(pinKey, checked.pin);
+  const verified = call("audit.finish", { audit });
+  if (store && verified.pin) {
+    await store.put(pinKey, verified.pin);
   }
-  return { tree: checked.tree?.seq ?? null, leaf: checked.leaf };
+  return { ...verified, events: kept };
 }
 
 /**
- * Fetches and verifies the audit trail of `org`, as `pasejo audit verify`
- * does: every checkpoint's server signature and co-signatures, the hash
- * chain of the events from the first kept one, and the chain's place in the
- * latest audit tree head, pinned in `store` when given.
+ * Verifies the audit trail of the log's organization as `pasejo audit
+ * verify` does, including the devices' co-signatures. The tree head is
+ * pinned in `store` when given.
  */
 export async function verifyAudit(api, log, key, store = null) {
   const org = log.state.org;
-  const { checkpoints } = await api.get(`/v1/orgs/${org}/audit/checkpoints?since=0`);
-  const events = await auditEvents(api, `/v1/orgs/${org}/audit`, 0);
-  const result = await verifyTrail({
-    checkpoints,
-    events,
-    serverKey: key,
-    check: (seq, payload) => checkPayload(org, seq, payload, log),
-    cosigner: (device) => log.state.devices.get(device)?.record?.signingKey,
-  });
-  const anchor = await verifyAnchor(api, { route: `/v1/orgs/${org}/audit/tree`, chain: org, key, store, events });
-  return { events, ...result, ...anchor };
+  const start = (pin) => log.ask("audit.start", { chain: { org }, server_key: publicKeyJson(key), pin });
+  return verifyChain(api, { name: org, path: `/v1/orgs/${org}/audit`, store, start });
+}
+
+/** Verifies the operator's own audit chain, which break-glass sessions read. */
+export async function verifyServerAudit(api, key, store = null) {
+  const start = (pin) => call("audit.start", { chain: "server", server_key: publicKeyJson(key), pin });
+  return verifyChain(api, { name: "server", path: "/v1/audit", store, start });
 }
 
 /**
@@ -318,9 +299,9 @@ export async function cosignCheckpoint(api, log, device, key, seq) {
   if (!entry) {
     throw new ProtocolError(`checkpoint ${seq} is gone`);
   }
-  const payload = await verifyCheckpoint(entry.checkpoint, key);
-  checkPayload(org, seq, payload, log);
+  log.ask("audit.cosignable", { server_key: publicKeyJson(key), entry });
+  const signature = await sign(Context.Checkpoint, unb64(entry.checkpoint.payload), signerOf(device));
   await api.post(`/v1/orgs/${org}/audit/checkpoints/${seq}/cosign`, {
-    signature: await cosign(entry.checkpoint, device.id, signerOf(device)),
+    signature: { device: device.id, signature: b64(signature) },
   });
 }

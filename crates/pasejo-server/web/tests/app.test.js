@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
-import { appendFresh } from "../js/session.js";
+import { change, consoleFacts } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { orgFingerprint, recordFingerprint } from "../js/device.js";
 import { deviceFingerprint, signerOf } from "../js/devicekeys.js";
@@ -50,6 +50,8 @@ async function opened(options, extra) {
 }
 
 const LABEL = vectors.store.index_plain.label;
+
+const FACTS = consoleFacts("2026.12.20");
 
 describe("signing in", () => {
   test("exchanges the console cookie for a session bound to the device key", async () => {
@@ -507,6 +509,22 @@ describe("pending actions", () => {
     assert.match(text(view()), /Done\./);
   });
 
+  test("synchronizes groups that share a name", async () => {
+    const teams = ["7".repeat(32), "8".repeat(32)];
+    const actions = teams.map((team) => ({ action: "sync-team", team, name: "ops", exists: false, add: [WRITER], remove: [] }));
+    const { server, view } = await opened({ actions: [actions[0]] });
+    await click(view(), "Pending actions");
+    for (const next of [[actions[1]], []]) {
+      server.state.actions = next;
+      await click(view(), "Run");
+      assert.deepEqual(alerts(view()), []);
+    }
+    for (const team of teams) {
+      assert.equal(server.state.log.state.teams.get(team).name, "ops");
+      assert.ok(server.state.log.state.teams.get(team).members.has(WRITER));
+    }
+  });
+
   test("retries once when another entry took the next slot", async () => {
     const actions = [{ action: "remove-member", user: READER }];
     const { server, view } = await opened({ actions, conflictOnce: true });
@@ -557,9 +575,9 @@ describe("pending actions", () => {
     const { record } = await strangerDevice(41, WRITER);
     const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
     const { app, api, device, server, view } = await opened({ actions: [{ action: "approve-device", enrollment }] });
-    await appendFresh(api, app.model.log, device, "org.policy", {
-      set: new Map([["attestation_required", { scope: "server", value: "hardware" }]]),
-      unset: [],
+    await change(api, app.model.log, device, FACTS, {
+      operation: "set_policy",
+      set: { attestation_required: { scope: "server", value: "hardware" } },
     });
     await click(view(), "Pending actions");
     const fingerprint = await recordFingerprint({ ...record, signingKey: parsePublicKey(record.signing_key) });
@@ -819,12 +837,9 @@ describe("rendering", () => {
 describe("policies", () => {
   test("shows each policy in force with who set it, and the changes", async () => {
     const { app, api, device, view } = await opened({ operatorPolicy: { clipboard_clear_seconds: { scope: "client", value: 30 } } });
-    await appendFresh(api, app.model.log, device, "org.policy", {
-      set: new Map([
-        ["clipboard_allowed", { scope: "client", value: false }],
-        ["min_client_version", { scope: "client", value: "2026.12.7" }],
-      ]),
-      unset: [],
+    await change(api, app.model.log, device, FACTS, {
+      operation: "set_policy",
+      set: { clipboard_allowed: { scope: "client", value: false }, min_client_version: { scope: "client", value: "2026.12.7" } },
     });
     await click(view(), "← Organizations");
     await click(view(), "Open");

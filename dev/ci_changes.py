@@ -64,6 +64,7 @@ JOB_PACKAGES = {
             "pasejo-protocol",
             "pasejo-server-workers",
             "pasejo-console-wasm",
+            "pasejo-console-core",
             "pasejo-admin",
         },
         False,
@@ -109,8 +110,8 @@ JOB_PATHS = (
     ("dev/verify-windows-e2e.ps1", {"build"}),
     # The container the build job builds the CLI's musl binaries in.
     ("dev/static.Containerfile", {"build"}),
-    # Rebuilds the console's WebAssembly module and compares it with the
-    # committed one.
+    # Rebuilds the console's WebAssembly modules and compares them with the
+    # committed ones.
     ("dev/build-console-wasm.sh", {"wasm"}),
     # Snapshot tests of the CLI, run by the check job only.
     ("tests/*", {"check"}),
@@ -120,9 +121,10 @@ JOB_PATHS = (
 # Files of a workspace package that a job outside the package's dependents
 # reads as well.
 PACKAGE_FILE_JOBS = (
-    # The committed console module, which the wasm job compares with a
-    # rebuild of crates/pasejo-console-wasm.
+    # The committed console modules, which the wasm job compares with a
+    # rebuild of crates/pasejo-console-wasm and crates/pasejo-console-core.
     ("crates/pasejo-server/web/js/xwing.wasm", {"wasm"}),
+    ("crates/pasejo-server/web/js/core.wasm", {"wasm"}),
 )
 
 # Source of the CLI outside src/.

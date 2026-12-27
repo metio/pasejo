@@ -17,23 +17,26 @@ import {
 } from "../js/devicekeys.js";
 import { postQuantum, recordFingerprint } from "../js/device.js";
 import { b64, unb64, utf8 } from "../js/encoding.js";
-import { Context, parseEnvelope, publicKeyJson, verify, verifyBy } from "../js/envelope.js";
+import { Context, parseEnvelope, parsePublicKey, publicKeyJson, sign, verify, verifyBy } from "../js/envelope.js";
 import { PUBLIC_KEY_LEN } from "../js/composite.js";
 import * as hpke from "../js/hpke.js";
 import { proofMessage } from "../js/request.js";
 import { MLDSA87_PUBLIC_LEN, MLDSA87_SIGNATURE_LEN, mlDsa87PublicKey, mlkemPublicKey } from "../js/xwing.js";
 import {
-  append,
-  appendFresh,
-  auditEvents,
+  change,
+  consoleFacts,
+  cosignCheckpoint,
   cosignProposal,
+  eventPages,
   fetchLog,
   proposals,
   serverKey,
-  treeHeads,
+  treeHeadPages,
+  verifyAudit,
 } from "../js/session.js";
-import { errorResponse, fakeFetch, memoryStore, publicKey, vectorKey } from "./helpers.js";
-import { ADMIN, NOW, ORG, READER, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
+import { errorResponse, fakeFetch, memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
+import { digest } from "./merkle.js";
+import { ADMIN, NOW, ORG, READER, SERVER_SEED, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
   const api = new Api({ signingKey: signerOf(device), fetch: server.fetch, now: () => NOW });
@@ -225,6 +228,10 @@ describe("the server key", () => {
   });
 });
 
+const FACTS = consoleFacts("2026.12.20");
+const setRole = (user, role) => ({ operation: "set_role", user, role });
+const changeSettings = (settings) => ({ operation: "change_settings", settings });
+
 describe("the membership log", () => {
   test("continues a known log from its last entry", async () => {
     const server = await fakeServer();
@@ -248,7 +255,7 @@ describe("the membership log", () => {
     const server = await fakeServer();
     const api = await signedApi(server, await browserDevice());
     const log = await fetchLog(api, ORG);
-    await assert.rejects(append(api, log, await browserDevice(), "member.role", { user: ADMIN, role: "member" }));
+    await assert.rejects(change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")));
     assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/log`));
   });
 
@@ -257,10 +264,10 @@ describe("the membership log", () => {
     const device = await browserDevice();
     const api = await signedApi(server, device);
     const log = await fetchLog(api, ORG);
-    const { log: after } = await appendFresh(api, log, device, "member.role", { user: READER, role: "auditor" });
+    const { log: after } = await change(api, log, device, FACTS, setRole(READER, "auditor"));
     assert.equal(after.state.members.get(READER), "auditor");
     server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(409, "conflict", "taken"));
-    await assert.rejects(appendFresh(api, after, device, "member.role", { user: READER, role: "member" }), { code: "conflict" });
+    await assert.rejects(change(api, after, device, FACTS, setRole(READER, "member")), { code: "conflict" });
   });
 
   test("settings entries open and close the periods of offline reads", async () => {
@@ -270,15 +277,14 @@ describe("the membership log", () => {
     let log = await fetchLog(api, ORG);
     assert.equal(log.state.settings.offline_reads, false);
     assert.deepEqual(log.offlineReadPeriods(), []);
-    const settings = { ...log.state.settings, offline_reads: true };
-    ({ log } = await append(api, log, device, "org.settings", { settings }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ offline_reads: true })));
     const opened = log.parsed.at(-1).time;
     assert.equal(log.state.settings.offline_reads, true);
     assert.equal(server.state.log.state.settings.offline_reads, true);
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: null }]);
-    ({ log } = await append(api, log, device, "org.settings", { settings: { ...settings, auto_join: true } }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ auto_join: true })));
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: null }]);
-    ({ log } = await append(api, log, device, "org.settings", { settings: { ...settings, offline_reads: false } }));
+    ({ log } = await change(api, log, device, FACTS, changeSettings({ offline_reads: false })));
     assert.deepEqual(log.offlineReadPeriods(), [{ from: opened, until: log.parsed.at(-1).time }]);
     assert.equal(server.state.log.offlineReadPeriods().length, 1);
   });
@@ -288,10 +294,8 @@ describe("the membership log", () => {
     const device = await browserDevice();
     const api = await signedApi(server, device);
     let log = await fetchLog(api, ORG);
-    ({ log } = await append(api, log, device, "member.role", { user: WRITER, role: "admin" }));
-    const settings = { device_approval: "manual", two_admin: true, auto_join: false };
-
-    const result = await append(api, log, device, "org.settings", { settings });
+    ({ log } = await change(api, log, device, FACTS, setRole(WRITER, "admin")));
+    const result = await change(api, log, device, FACTS, changeSettings({ two_admin: true }));
     assert.notEqual(result.proposal, null);
     assert.equal(result.log, log);
     assert.equal(server.state.log.state.settings.two_admin, false);
@@ -318,7 +322,7 @@ describe("audit pages", () => {
     const events = Array.from({ length: 1203 }, (_, index) => ({ seq: index + 1 }));
     const server = await fakeServer({ events });
     const api = await signedApi(server, await browserDevice());
-    const all = await auditEvents(api, `/v1/orgs/${ORG}/audit`, 0);
+    const all = (await Array.fromAsync(eventPages(api, `/v1/orgs/${ORG}/audit`))).flat();
     assert.equal(all.length, 1203);
     assert.deepEqual(
       server.requests.filter((request) => request.path.endsWith("/audit")).map((request) => request.query),
@@ -339,11 +343,74 @@ describe("audit pages", () => {
       return { heads, next: heads.length === 2 ? since + 2 : null };
     });
     const api = await signedApi(server, await browserDevice());
-    const heads = await treeHeads(api, 0, 5);
+    const heads = (await Array.fromAsync(treeHeadPages(api, 0, 5))).flat();
     assert.deepEqual(heads, server.state.trees.map((tree) => tree.head));
     assert.deepEqual(
       server.requests.filter((request) => request.path === "/v1/audit/trees").map((request) => request.query),
       ["?since=0&until=5", "?since=2&until=5", "?since=4&until=5"],
     );
+  });
+});
+
+describe("checkpoints", () => {
+  /** The context of a signed-in admin device, with a checkpoint of the organization's chain at event 4. */
+  async function checkpointed(changes = {}, seed = SERVER_SEED) {
+    const server = await fakeServer({ events: vectors.audit.events });
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG, null);
+    const payload = utf8(
+      JSON.stringify({ org: ORG, seq: 4, hash: vectors.audit.events[3].hash, log_head: log.genesisHash, time: NOW, ...changes }),
+    );
+    const checkpoint = {
+      payload: b64(payload),
+      server_signature: b64(await sign(Context.Checkpoint, payload, await signingKey(seed))),
+      cosignatures: [],
+    };
+    server.state.checkpoints = [{ seq: 4, checkpoint }];
+    let signature = null;
+    server.on(`POST /v1/orgs/${ORG}/audit/checkpoints/4/cosign`, (request, body) => {
+      signature = (body ?? JSON.parse(request.body)).signature;
+      return {};
+    });
+    const key = parsePublicKey(vectors.audit.server_key);
+    return { server, api, log, device, key, checkpoint, cosigned: () => signature };
+  }
+
+  test("a co-signature is by this device and verifies with the trail", async () => {
+    const { api, log, device, key, checkpoint, cosigned } = await checkpointed();
+    await cosignCheckpoint(api, log, device, key, 4);
+    assert.equal(cosigned().device, device.id);
+    checkpoint.cosignatures.push(cosigned());
+    const result = await verifyAudit(api, log, key);
+    assert.deepEqual([result.events.length, result.checkpoints, result.cosignatures], [vectors.audit.events.length, 1, 1]);
+    checkpoint.cosignatures = [{ ...cosigned(), device: "9".repeat(32) }];
+    await assert.rejects(verifyAudit(api, log, key), /co-signature by an unknown device/);
+  });
+
+  test("a checkpoint the module refuses is not co-signed", async () => {
+    const cases = [
+      [{ log_head: b64(new Uint8Array(32)) }, SERVER_SEED, /never saw/],
+      [{ seq: 5 }, SERVER_SEED, /another chain or position/],
+      [{}, vectorKey(9), /not signed by the server/],
+    ];
+    for (const [changes, seed, message] of cases) {
+      const { api, log, device, key, cosigned } = await checkpointed(changes, seed);
+      await assert.rejects(cosignCheckpoint(api, log, device, key, 4), message);
+      assert.equal(cosigned(), null);
+    }
+  });
+
+  test("a pin a browser already stores is read, verified and moved forward", async () => {
+    const { server, api, log, key } = await checkpointed();
+    const kv = memoryStore();
+    const event = vectors.audit.events[3];
+    const first = await server.signTree([{ chain: ORG, seq: 4, hash: event.hash }]);
+    await kv.put(`audit-tree:${ORG}`, { tree: 1, digest: await digest(first), leaf: [4, event.hash] });
+    const last = vectors.audit.events.at(-1);
+    await server.signTree([{ chain: ORG, seq: last.seq, hash: last.hash }]);
+    const result = await verifyAudit(api, log, key, kv);
+    assert.equal(result.tree, 2);
+    assert.deepEqual((await kv.get(`audit-tree:${ORG}`)).leaf, [last.seq, last.hash]);
   });
 });

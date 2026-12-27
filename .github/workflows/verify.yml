@@ -184,7 +184,7 @@ jobs:
           PASEJO_TEST_POSTGRES: ${{ matrix.database == 'postgres' && 'postgres://postgres:postgres@localhost:5432/postgres' || '' }}
   # The server's rules and storage traits, and the Worker with its Durable
   # Objects, which run on wasm32-unknown-unknown in workerd, and the admin
-  # operations, which the console will load as WebAssembly.
+  # operations, which the console loads as WebAssembly.
   wasm:
     name: Server core on wasm32
     needs: changes
@@ -200,16 +200,14 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
           name: wasm32
-      - name: Set up Rust Target
-        run: rustup target add wasm32-unknown-unknown
       - name: Build the server core, the protocol and the Worker
         run: cargo build --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown
       # Alone, so its own manifest has to provide everything wasm32 needs.
-      - name: Build the admin operations
-        run: cargo build --package pasejo-admin --target wasm32-unknown-unknown
-      # crates/pasejo-server/web/js/xwing.wasm is committed; a rebuild with
+      - name: Build the console core
+        run: cargo build --package pasejo-console-core --target wasm32-unknown-unknown
+      # The console's xwing.wasm and core.wasm are committed; a rebuild with
       # the pinned toolchain and Cargo.lock must give the same bytes.
-      - name: Check the console's WebAssembly module
+      - name: Check the console's WebAssembly modules
         run: dev/build-console-wasm.sh --check
   # The Quint models of the mobile core (crates/pasejo-mobile/model): its
   # file stores and one phone's Device. No fixed seed: every run explores new

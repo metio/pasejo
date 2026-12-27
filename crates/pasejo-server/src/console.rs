@@ -122,9 +122,11 @@ mod tests {
             asset("js/app.js").headers()[header::CONTENT_TYPE],
             "text/javascript; charset=utf-8"
         );
-        let module = asset("js/xwing.wasm");
-        assert_eq!(module.status(), StatusCode::OK);
-        assert_eq!(module.headers()[header::CONTENT_TYPE], "application/wasm");
+        for path in ["js/xwing.wasm", "js/core.wasm"] {
+            let module = asset(path);
+            assert_eq!(module.status(), StatusCode::OK, "{path}");
+            assert_eq!(module.headers()[header::CONTENT_TYPE], "application/wasm");
+        }
         for path in [
             "tests/e2e.js",
             "tests/server.js",

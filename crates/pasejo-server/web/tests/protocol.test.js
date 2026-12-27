@@ -5,11 +5,9 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { cosign, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { DecryptionError, MIN_PADDED, open, openPadded, pad, padme, seal, sealPadded, unpad } from "../js/crypto.js";
-import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, validName, validRecipient } from "../js/device.js";
+import { blank, fingerprintMatches, hasControl, parseRecord, postQuantum, recordJson, validName, validRecipient } from "../js/device.js";
 import { b64, concat, unb64 } from "../js/encoding.js";
-import { entryJson } from "../js/log.js";
 import {
   Context,
   addSignature,
@@ -27,7 +25,7 @@ import {
 import { MLDSA87_SIGNATURE_LEN } from "../js/xwing.js";
 import * as hpke from "../js/hpke.js";
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
-import { publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
+import { publicKey, signingKey, vectorKey } from "./helpers.js";
 
 const seed = vectorKey;
 const payload = new TextEncoder().encode("payload");
@@ -151,8 +149,7 @@ describe("device records", () => {
     assert.equal(parseRecord(record).protection, undefined);
     assert.equal(parseRecord({ ...record, protection: "hardware" }).protection, "hardware");
     assert.equal(parseRecord({ ...record, protection: "quantum" }).protection, undefined);
-    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
-    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    const signed = (device) => recordJson(parseRecord(device));
     assert.equal(signed({ ...record, protection: "sealed" }).protection, "sealed");
     assert.equal("protection" in signed(record), false);
   });
@@ -160,8 +157,7 @@ describe("device records", () => {
   test("records keep their attestation when signed again and refuse a malformed one", () => {
     const record = { id: "1".repeat(32), user: "2".repeat(32), kind: "age", recipient: "x", signing_key: publicKeyJson(new Uint8Array(32)), label: "l" };
     const attestation = { platform: "android", signing: ["AA==", "AQ=="], agreement: ["Ag=="] };
-    const entry = { org: "3".repeat(32), seq: 1, prev: null, time: 0, author: "1".repeat(32), kind: "device.add" };
-    const signed = (device) => entryJson({ ...entry, body: { device: parseRecord(device) } }).body.device;
+    const signed = (device) => recordJson(parseRecord(device));
     assert.deepEqual(signed({ ...record, attestation }).attestation, attestation);
     assert.equal("attestation" in signed(record), false);
     for (const malformed of [{ platform: 1, signing: [], agreement: [] }, { platform: "android", signing: [1], agreement: [] }, "chain"]) {
@@ -267,34 +263,5 @@ describe("browser wrappings", () => {
       const { privateKey, raw, wrapped } = await sealedPlain(plain);
       await assert.rejects(unwrapNames(store, 0, device, { privateKey, publicKey: raw }, wrapped), DecryptionError, JSON.stringify(plain));
     }
-  });
-});
-
-describe("audit checkpoints", () => {
-  test("refuse a checkpoint not signed by the pinned server key", async () => {
-    await assert.rejects(verifyCheckpoint(vectors.audit.checkpoint, await publicKey(seed(9))), /not signed by the server/);
-    const payload = await verifyCheckpoint(vectors.audit.checkpoint, parsePublicKey(vectors.audit.server_key));
-    assert.equal(payload.seq, vectors.audit.checkpoint_payload.seq);
-  });
-
-  test("co-signatures verify for their device only", async () => {
-    const key = await signingKey(seed(10));
-    const signature = await cosign(vectors.audit.checkpoint, "a".repeat(32), key);
-    const checkpoint = { ...vectors.audit.checkpoint, cosignatures: [signature] };
-    assert.equal(await verifyCosignature(checkpoint, "a".repeat(32), await publicKey(seed(10))), true);
-    assert.equal(await verifyCosignature(checkpoint, "b".repeat(32), await publicKey(seed(10))), false);
-    assert.equal(await verifyCosignature(checkpoint, "a".repeat(32), await publicKey(seed(11))), false);
-  });
-
-  test("chains refuse gaps, broken links and altered events", async () => {
-    const events = vectors.audit.events;
-    const start = vectors.audit.start;
-    assert.equal(await verifyChain(start, 1, events), events.at(-1).hash);
-    await assert.rejects(verifyChain(start, 2, events), /gap/);
-    await assert.rejects(verifyChain(start, 1, [events[0], events[2]]), /gap/);
-    await assert.rejects(verifyChain(b64(new Uint8Array(32).fill(1)), 1, events), /broken/);
-    const altered = structuredClone(events);
-    altered[1].outcome = "denied";
-    await assert.rejects(verifyChain(start, 1, altered), /altered/);
   });
 });

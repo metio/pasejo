@@ -187,6 +187,10 @@ pub fn body(
                 name: name.clone(),
             }
         }
+        Operation::CreateSyncedTeam { team, name } => Body::TeamCreate {
+            team: *team,
+            name: name.clone(),
+        },
         Operation::SetTeamMember { team, user, member } => Body::TeamMember {
             team: *team,
             user: *user,

@@ -160,9 +160,7 @@ jobs:
           lookup-only: true
       - name: Build the server core and the protocol
         if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          rustup target add wasm32-unknown-unknown
-          cargo build --package pasejo-server-core --package pasejo-protocol --target wasm32-unknown-unknown
+        run: cargo build --package pasejo-server-core --package pasejo-protocol --target wasm32-unknown-unknown
   model:
     name: Cargo model
     runs-on: ubuntu-latest

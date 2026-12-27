@@ -140,6 +140,15 @@ class Paths(unittest.TestCase):
             {"check", "server", "wasm", "model", "container"},
         )
 
+    def test_the_console_core_runs_the_wasm_job(self):
+        self.assertEqual(
+            running("crates/pasejo-console-core/src/lib.rs"), {"check", "wasm"}
+        )
+        self.assertEqual(
+            running("crates/pasejo-server/web/js/core.wasm"),
+            {"check", "server", "wasm", "model", "container"},
+        )
+
     def test_container_inputs(self):
         self.assertEqual(running(".dockerignore"), {"container"})
         self.assertEqual(running("LICENSES/AGPL-3.0-or-later.txt"), {"container"})

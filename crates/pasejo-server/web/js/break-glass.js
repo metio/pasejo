@@ -7,12 +7,10 @@
 
 import { ApiError } from "./api.js";
 import { b64, random } from "./encoding.js";
-import { verifyTrail } from "./audit.js";
 import * as composite from "./composite.js";
 import { parseCheckedPublicKey, publicKeyJson } from "./envelope.js";
 import { MLDSA_SEED_LEN } from "./xwing.js";
-import { ProtocolError } from "./log.js";
-import { auditEvents, serverKey, verifyAnchor } from "./session.js";
+import { serverKey, verifyServerAudit } from "./session.js";
 import { userDisplay } from "./orgview.js";
 import { fieldValue, h } from "./view.js";
 import { anchorLine, errorText } from "./views.js";
@@ -272,21 +270,8 @@ export class BreakGlass {
         const info = await this.api.anonymous("GET", "/v1/server");
         key = await parseCheckedPublicKey(info.checkpoint_key, "checkpoint key");
       }
-      const { checkpoints } = await this.api.get("/v1/audit/checkpoints?since=0");
-      const events = await auditEvents(this.api, "/v1/audit", 0);
-      const result = await verifyTrail({
-        checkpoints,
-        events,
-        serverKey: key,
-        check: (seq, payload) => {
-          if (payload.seq !== seq || payload.org !== null || payload.log_head !== null) {
-            throw new ProtocolError(`checkpoint ${seq} names another chain or position`);
-          }
-        },
-        cosigner: () => undefined,
-      });
-      const anchor = await verifyAnchor(this.api, { route: "/v1/audit/tree", chain: "server", key, store: this.kv, events });
-      this.set({ audit: { events, checkpoints: result.checkpoints, pinned: this.kv !== null, key: b64(key), ...anchor } });
+      const verified = await verifyServerAudit(this.api, key, this.kv);
+      this.set({ audit: { ...verified, pinned: this.kv !== null, key: b64(key) } });
       return null;
     });
   }

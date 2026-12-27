@@ -237,3 +237,8 @@ panic = "abort"
 debug = false
 strip = true
 incremental = false
+
+# crates/pasejo-console-core, committed the same way.
+[profile.console-core]
+inherits = "console-wasm"
+opt-level = "z"

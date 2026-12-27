@@ -4333,7 +4333,6 @@ name = "pasejo-admin"
 version = "1.0.0"
 dependencies = [
  "age",
- "getrandom 0.2.17",
  "pasejo-protocol",
  "serde",
  "serde_json",
@@ -4375,6 +4374,17 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "zeroize",
+]
+
+[[package]]
+name = "pasejo-console-core"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "pasejo-admin",
+ "pasejo-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

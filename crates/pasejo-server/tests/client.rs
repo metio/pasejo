@@ -29,6 +29,7 @@ use pasejo_protocol::log::{
     Approval, Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange,
 };
 use pasejo_protocol::passkey::{ES256, Passkey};
+use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
 use reqwest::StatusCode;
 
@@ -300,6 +301,8 @@ async fn a_store_round_trips_between_two_members() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -496,6 +499,8 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -582,6 +587,8 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -614,6 +621,8 @@ async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -686,6 +695,8 @@ async fn automatic_approval_admits_members_devices_only() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -723,6 +734,8 @@ async fn automatic_approval_admits_members_devices_only() {
             &mut manual_log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -793,6 +806,144 @@ async fn two_admin_changes_go_through_proposals() {
         bob_log.state().members[&carol.user()],
         pasejo_protocol::log::Role::Admin
     );
+}
+
+/// Creates the SCIM resource `body` under `path` and answers its identifier.
+async fn provision(
+    harness: &Harness,
+    org: Id,
+    token: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Id {
+    let reply = harness
+        .http
+        .post(format!("{}/scim/v2/{org}/{path}", harness.url))
+        .bearer_auth(token)
+        .header("content-type", "application/scim+json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::CREATED);
+    let created: serde_json::Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    created["id"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn team_syncs_create_their_teams_whatever_names_are_in_use() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    // A team an admin named by hand, and two groups of the same name.
+    let by_hand = Body::TeamCreate {
+        team: Id::random(),
+        name: "ops".into(),
+    };
+    sync(|| alice.client.append(&mut log, by_hand)).unwrap();
+    let token = sync(|| alice.client.create_scim_token(org)).unwrap().token;
+    let bob = provision(
+        &harness,
+        org,
+        &token,
+        "Users",
+        serde_json::json!({"userName": "bob", "emails": [{"value": "bob@example.com", "primary": true}], "active": true}),
+    )
+    .await;
+    let mut groups = Vec::new();
+    for name in ["ops", "OPS"] {
+        let group =
+            serde_json::json!({"displayName": name, "members": [{"value": bob.to_string()}]});
+        groups.push(provision(&harness, org, &token, "Groups", group).await);
+    }
+    // The first run makes bob a member, the second adds members to teams.
+    for _ in 0..2 {
+        let outcomes = sync(|| {
+            alice.client.run_actions(
+                &mut log,
+                &alice.identities(),
+                &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
+            )
+        })
+        .unwrap();
+        assert!(
+            !outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, Outcome::Failed(Action::SyncTeam { .. }, _))),
+            "{outcomes:?}"
+        );
+    }
+    for group in groups {
+        assert!(log.state().teams[&group].members.contains(&bob));
+    }
+    let pending = sync(|| alice.client.actions(org)).unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|action| matches!(action, Action::SyncTeam { .. })),
+        "{pending:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn actions_needing_a_second_admin_fail_and_propose_nothing() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let token = sync(|| alice.client.create_scim_token(org)).unwrap().token;
+    let person = |active| serde_json::json!({"userName": "bob", "emails": [{"value": "bob@example.com", "primary": true}], "active": active});
+    let user = provision(&harness, org, &token, "Users", person(true)).await;
+    let bob = signed_in(&harness, "bob").await;
+    assert_eq!(bob.user(), user);
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Admin));
+    let two_admin = Body::OrgSettings {
+        settings: Settings {
+            two_admin: true,
+            ..Settings::default()
+        },
+    };
+    let proposal = sync(|| alice.client.propose(&log, two_admin)).unwrap();
+    let mut bob_log = sync(|| bob.client.fetch_log(org, None, None)).unwrap();
+    sync(|| bob.client.cosign_proposal(&mut bob_log, &proposal)).unwrap();
+    let suspended = harness
+        .http
+        .put(format!("{}/scim/v2/{org}/Users/{user}", harness.url))
+        .bearer_auth(&token)
+        .header("content-type", "application/scim+json")
+        .body(person(false).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(suspended.status(), StatusCode::OK);
+
+    for _ in 0..2 {
+        let outcomes = sync(|| {
+            alice.client.run_actions(
+                &mut log,
+                &alice.identities(),
+                &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
+            )
+        })
+        .unwrap();
+        assert!(
+            outcomes.iter().any(|outcome| matches!(
+                outcome,
+                Outcome::Failed(
+                    Action::RemoveMember { user },
+                    pasejo_client::Error::NeedsSecondAdmin
+                ) if *user == bob.user()
+            )),
+            "{outcomes:?}"
+        );
+    }
+    assert!(sync(|| alice.client.proposals(org)).unwrap().is_empty());
+    assert!(log.state().members.contains_key(&bob.user()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -880,6 +1031,8 @@ async fn reviews_and_their_revocations_run_through_actions() {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1303,6 +1456,8 @@ async fn shared() -> Shared {
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1535,6 +1690,8 @@ async fn a_names_only_device_reads_names_but_not_values() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1597,6 +1754,8 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1613,6 +1772,8 @@ async fn the_recovery_identity_opens_every_store_and_only_admins_export_them() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1691,6 +1852,8 @@ async fn a_recovery_export_with_a_withheld_object_is_detected() {
             &mut s.log,
             &s.alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1871,6 +2034,8 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();
@@ -1907,6 +2072,8 @@ async fn devices_short_of_key_protection_are_refused_and_left_out_of_new_epochs(
             &mut log,
             &alice.identities(),
             &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
         )
     })
     .unwrap();

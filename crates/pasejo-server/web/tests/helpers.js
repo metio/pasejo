@@ -6,11 +6,14 @@ import { readFileSync } from "node:fs";
 import { publicKey as compositePublicKey } from "../js/composite.js";
 import { sealSigningSeed } from "../js/devicekeys.js";
 import { b64, unb64 } from "../js/encoding.js";
+import * as core from "../js/core.js";
 import { provide } from "../js/xwing.js";
 
-// Node's fetch reads no file URLs, so the console's WebAssembly module is
-// handed to xwing.js from disk for every script that imports these helpers.
+// Node's fetch reads no file URLs, so the console's WebAssembly modules are
+// handed over from disk for every script that imports these helpers.
 provide(readFileSync(new URL("../js/xwing.wasm", import.meta.url)));
+await core.provide(readFileSync(new URL("../js/core.wasm", import.meta.url)));
+await core.load();
 
 const VECTORS = new URL("../../../pasejo-protocol/vectors/console.json", import.meta.url);
 

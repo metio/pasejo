@@ -1143,7 +1143,9 @@ impl Device {
                 .decide(PolicyAction::Administer, &facts)
                 .map_err(|denial| pasejo_client::Error::Declined(Refusal::Policy(denial)))?;
             Ok(client
-                .run_actions_where(log, &[], &server_key, |action| store_of(action).is_none())?
+                .run_actions_where(log, &[], &server_key, policy, &facts, |action| {
+                    store_of(action).is_none()
+                })?
                 .into_iter()
                 .map(ActionOutcome::from)
                 .collect())

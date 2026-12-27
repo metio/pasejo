@@ -7,8 +7,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { b64, unb64 } from "../js/encoding.js";
-import { parseEnvelope, parsePublicKey, Context, envelopeJson, seal, sign, verify } from "../js/envelope.js";
-import { OrgLog, defaultSettings, entitled, entryJson, foundingSettings, genesisEntry, parseEntry, settingsJson } from "../js/log.js";
+import { parseEnvelope, parsePublicKey, Context, envelopeJson, sign, verify } from "../js/envelope.js";
+import { call, hold, load } from "../js/core.js";
+import { OrgLog, defaultSettings, effective, foundingSettings, genesisPayload } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
 import { fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
@@ -18,12 +19,10 @@ import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwin
 import { unwrapNames, wrapNames } from "../js/wrapping.js";
 import { openNames } from "../js/keys.js";
 import { checkChain, openIndex } from "../js/store.js";
-import { eventHash, verifyChain, verifyCheckpoint, verifyCosignature } from "../js/audit.js";
 import { proofMessage } from "../js/request.js";
-import { checkAnchor, leafHash, prove, root, verifyInclusion } from "../js/tree.js";
 import { deviceKeys, vectors, publicKey, signingKey } from "./helpers.js";
+import { prove, root } from "./merkle.js";
 import { claim, signerOf } from "../js/devicekeys.js";
-import { decide, fromEntries, fromLog, merge, parseVersion, policySummary } from "../js/policy.js";
 
 const sorted = (set) => [...set].sort();
 
@@ -52,7 +51,7 @@ function summary(state) {
   return {
     org: state.org,
     name: state.name,
-    settings: settingsJson(state.settings),
+    settings: state.settings,
     members: sortedObject([...state.members]),
     devices: sortedObject(
       [...state.devices].map(([id, device]) => [
@@ -64,7 +63,6 @@ function summary(state) {
     teams: sortedObject([...state.teams].map(([id, team]) => [id, { name: team.name, members: sorted(team.members) }])),
     stores: sortedObject(
       [...state.stores].map(([id, store]) => {
-        const rights = entitled(state, id, state.lastTime);
         return [
           id,
           {
@@ -79,7 +77,6 @@ function summary(state) {
               seq: epoch.seq,
               time: epoch.time,
             })),
-            entitled: { full: sorted(rights.full), names_only: sorted(rights.namesOnly) },
           },
         ];
       }),
@@ -90,6 +87,23 @@ function summary(state) {
     next_seq: state.nextSeq,
     head: state.head,
     last_time: state.lastTime,
+  };
+}
+
+/** The vectors' summary as the console holds it: every settings flag, and no computed rights. */
+function expected(state) {
+  const stores = Object.entries(state.stores).map(([id, { entitled: _, ...store }]) => [id, store]);
+  return { ...state, settings: { offline_reads: false, pq_wrappings: false, ...state.settings }, stores: Object.fromEntries(stores) };
+}
+
+/** The policy the console holds a log to, in the vectors' summary form. */
+function policySummary(policy) {
+  return {
+    ...policy,
+    min_client_version: policy.min_client_version?.join(".") ?? null,
+    unsupported: [...policy.unsupported],
+    server_only: Object.fromEntries(policy.server_only),
+    sources: Object.fromEntries(policy.sources),
   };
 }
 
@@ -114,16 +128,8 @@ describe("membership log scenarios", () => {
   for (const scenario of vectors.scenarios) {
     test(`${scenario.name}: every verdict and the final state match`, async () => {
       const log = await replay(scenario);
-      assert.deepEqual(summary(log.state), scenario.state);
-      assert.deepEqual(policySummary(fromLog(log)), scenario.policy);
-    });
-
-    test(`${scenario.name}: entries re-serialize to the signed bytes`, () => {
-      for (const step of scenario.steps.filter((candidate) => candidate.result === "ok" && candidate.serialized)) {
-        const envelope = parseEnvelope(step.envelope);
-        const text = new TextDecoder().decode(envelope.payload);
-        assert.equal(JSON.stringify(entryJson(parseEntry(envelope.payload))), text, step.note);
-      }
+      assert.deepEqual(summary(log.state), expected(scenario.state));
+      assert.deepEqual(policySummary(effective(log)), scenario.policy);
     });
 
     test(`${scenario.name}: replay reaches the state of appending and reconstructs earlier states`, async () => {
@@ -132,7 +138,7 @@ describe("membership log scenarios", () => {
         ...scenario.steps.filter((step) => step.result === "ok").map((step) => step.envelope),
       ].map(parseEnvelope);
       const log = await OrgLog.replay(accepted);
-      assert.deepEqual(summary(log.state), scenario.state);
+      assert.deepEqual(summary(log.state), expected(scenario.state));
       for (let seq = 0; seq < accepted.length; seq++) {
         const prefix = await OrgLog.replay(accepted.slice(0, seq + 1));
         assert.deepEqual(summary(log.stateAt(seq)), summary(prefix.state), `state after ${seq}`);
@@ -184,48 +190,76 @@ describe("store keys and indexes", () => {
 
 describe("audit", () => {
   const audit = vectors.audit;
+  const unsigned = { head: null, proof: null };
 
-  test("event hashes match, including escapes and non-ASCII details", async () => {
-    for (const event of audit.events) {
-      assert.equal(await eventHash(event), event.hash, JSON.stringify(event.detail));
+  async function started(checkpoints = []) {
+    await load();
+    const handle = hold(call("audit.start", { chain: "server", server_key: audit.server_key }), "audit");
+    call("audit.checkpoints", { audit: handle, checkpoints });
+    assert.equal(call("audit.anchor", { audit: handle, anchor: unsigned }), null);
+    call("audit.tree_done", { audit: handle });
+    return handle;
+  }
+
+  test("the chain verifies, including escapes and non-ASCII details", async () => {
+    const handle = await started();
+    call("audit.events", { audit: handle, events: audit.events });
+    const verified = call("audit.finish", { audit: handle });
+    assert.deepEqual(verified.last, [audit.checkpoint_payload.seq, audit.checkpoint_payload.hash]);
+    assert.equal(verified.events, audit.events.length);
+  });
+
+  test("gaps, broken links and altered events are refused", async () => {
+    const [first, second, third] = audit.events;
+    const cases = [
+      [[first, third], /gap/],
+      [[{ ...first, prev_hash: b64(new Uint8Array(32).fill(1)) }], /broken/],
+      [[first, { ...second, outcome: "denied" }], /altered/],
+    ];
+    for (const [events, message] of cases) {
+      const handle = await started();
+      assert.throws(() => call("audit.events", { audit: handle, events }), message);
     }
   });
 
-  test("the chain verifies and ends at the checkpoint's hash", async () => {
-    const end = await verifyChain(audit.start, audit.first_seq, audit.events);
-    const payload = await verifyCheckpoint(audit.checkpoint, parsePublicKey(audit.server_key));
-    assert.deepEqual(payload, audit.checkpoint_payload);
-    assert.equal(payload.hash, end);
-    assert.ok(await verifyCosignature(audit.checkpoint, audit.cosigner.device, parsePublicKey(audit.cosigner.key)));
-    assert.equal(await verifyCosignature(audit.checkpoint, audit.cosigner.device, parsePublicKey(audit.server_key)), false);
+  test("the organization's checkpoint is refused for the operator's chain", async () => {
+    await assert.rejects(started([{ seq: audit.checkpoint_payload.seq, checkpoint: audit.checkpoint }]), /another chain/);
   });
 });
 
 describe("tree", () => {
   const tree = vectors.tree;
 
-  test("leaf hashes and the roots of every prefix match", async () => {
-    assert.deepEqual(await Promise.all(tree.leaves.map(leafHash)), tree.leaf_hashes);
+  test("the fake server's roots and proofs are the Rust implementation's", async () => {
     for (const entry of tree.roots) {
       assert.equal(await root(tree.leaves.slice(0, entry.size)), entry.root, String(entry.size));
     }
-  });
-
-  test("every leaf's proof matches and verifies against the full root", async () => {
-    const top = await root(tree.leaves);
     for (const [index, proof] of tree.proofs.entries()) {
       assert.deepEqual(await prove(tree.leaves, index), proof);
-      await verifyInclusion(proof, tree.leaves.length, top);
     }
-    assert.equal(await prove(tree.leaves, tree.leaves.length), null);
   });
 
   for (const vector of tree.anchors) {
     test(`anchor: ${vector.name}`, async () => {
+      const { seed, device } = vectors.browser_genesis;
+      const browser = await vectorDevice(device.id, seed, { label: device.label, hpkePublic: unb64(device.recipient) });
+      const record = deviceRecord(browser, device.user);
+      const payload = await genesisPayload(tree.chain, "vectors", record, foundingSettings(record), 1);
+      const signature = await sign(Context.LogEntry, payload, signerOf(browser));
+      const log = await OrgLog.genesis({ payload, signatures: [{ device: browser.id, signature }] });
+      // The vectors hold no events for these heads, so the leaf's own event
+      // is trusted and the tree's checks alone decide.
+      const leaf = vector.proof?.leaf;
+      const trusted = leaf ? [leaf.seq, leaf.hash] : null;
+      const audit = hold(log.ask("audit.start", { chain: { org: tree.chain }, server_key: tree.server_key, trusted, pin: vector.pin }), "audit");
       let verdict;
       try {
-        const anchor = await checkAnchor(tree.chain, parsePublicKey(tree.server_key), vector.pin, vector.heads, vector.proof);
-        verdict = { ok: anchor.pin };
+        call("audit.checkpoints", { audit, checkpoints: [] });
+        if (call("audit.anchor", { audit, anchor: { head: vector.heads.at(-1) ?? null, proof: vector.proof } })) {
+          call("audit.heads", { audit, heads: vector.heads });
+        }
+        call("audit.tree_done", { audit });
+        verdict = { ok: call("audit.finish", { audit }).pin };
       } catch (error) {
         verdict = { error: error.message };
       }
@@ -258,7 +292,7 @@ test("session claims: the sealed claim matches the Rust one", async () => {
 });
 
 test("founding settings: the console founds with the settings of `org create`", () => {
-  assert.deepEqual(settingsJson(defaultSettings()), vectors.founding_settings);
+  assert.deepEqual(defaultSettings(), { offline_reads: false, pq_wrappings: false, ...vectors.founding_settings });
   assert.equal(foundingSettings({ kind: "age", recipient: "age1pq1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq" }).pq_wrappings, true);
 });
 
@@ -268,8 +302,8 @@ test("browser genesis: the console's genesis matches the Rust one and founds the
   assert.deepEqual(parsePublicKey(device.signing_key), browser.signingPublic);
   const record = deviceRecord(browser, device.user);
   assert.equal(foundingSettings(record).pq_wrappings, false);
-  const entry = genesisEntry(org, name, record, foundingSettings(record), time);
-  const sealed = await seal(Context.LogEntry, entryJson(entry), browser.id, signerOf(browser));
+  const payload = await genesisPayload(org, name, record, foundingSettings(record), time);
+  const sealed = { payload, signatures: [{ device: browser.id, signature: await sign(Context.LogEntry, payload, signerOf(browser)) }] };
   await assertSameEnvelope(envelopeJson(sealed), envelope, Context.LogEntry, browser.signingPublic);
   const log = await OrgLog.genesis(sealed);
   assert.equal(log.state.members.get(device.user), "admin");
@@ -354,38 +388,4 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
-});
-
-describe("policies", () => {
-  for (const policyCase of vectors.policy) {
-    test(`${policyCase.name}: layers, merge and decisions match`, () => {
-      const layers = policyCase.layers.map((layer) => fromEntries(layer.entries, layer.source));
-      layers.forEach((layer, index) => assert.deepEqual(policySummary(layer), policyCase.layers[index].policy));
-      const merged = merge(layers);
-      assert.deepEqual(policySummary(merged), policyCase.merged);
-      assert.deepEqual(policySummary(merge([...layers].reverse())), policyCase.merged);
-      for (const decision of policyCase.decisions) {
-        const client = { ...decision.client, version: parseVersion(decision.client.version) };
-        const denial = decide(merged, decision.action, client);
-        assert.deepEqual(denial ?? "ok", decision.verdict, JSON.stringify(decision));
-      }
-    });
-  }
-});
-
-describe("attestation vectors", () => {
-  test("every device meets the shortfall the Rust check finds", async () => {
-    const { anchors, requirementOf, shortfall } = await import("../js/attestation.js");
-    const trust = anchors(vectors.attestation.google, vectors.attestation.yubico, []);
-    for (const testCase of vectors.attestation.cases) {
-      const policy = new Map();
-      for (const key of ["attestation_required", "attestation_boot_keys"]) {
-        if (testCase[key] !== null) {
-          policy.set(key, { scope: "server", value: testCase[key] });
-        }
-      }
-      const found = await shortfall(requirementOf({ policy }), trust, parseRecord(testCase.record), vectors.attestation.now);
-      assert.equal(found, testCase.expected, testCase.name);
-    }
-  });
 });

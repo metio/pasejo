@@ -135,7 +135,7 @@ describe("the server audit log", () => {
     const checkpoints = [await serverCheckpoint(2, EVENTS[1].hash), await serverCheckpoint(4, EVENTS[3].hash)];
     const { view } = await signedIn({ events: EVENTS.slice(2), serverCheckpoints: checkpoints });
     await click(view(), "Load and verify");
-    assert.match(text(view()), new RegExp(`Verified ${EVENTS.length - 2} events, 2 checkpoints`));
+    assert.match(text(view()), new RegExp(`Verified ${EVENTS.length - 2} events, 1 checkpoints`));
   });
 
   test("refuses a pruned chain that no checkpoint vouches for", async () => {
