@@ -994,3 +994,75 @@ describe("billing", () => {
     assert.deepEqual(alerts(context.view()), ["The customer portal could not be opened. Try again later."]);
   });
 });
+
+describe("the account's audit log", () => {
+  const { events, checkpoint } = vectors.audit.account;
+  const SERVED = { accountEvents: events, accountCheckpoints: [{ seq: events.length, checkpoint }] };
+  const OPEN = "Account audit log";
+
+  async function onAccount(options = {}) {
+    const context = await setup({ ...SERVED, ...options });
+    await context.app.start();
+    await click(context.view(), OPEN);
+    assert.equal(context.app.model.screen, "account");
+    return context;
+  }
+
+  test("opens from the organization list, the start screen and an organization, and leads back", async () => {
+    const list = await onAccount();
+    await click(list.view(), "← Organizations");
+    assert.equal(list.app.model.screen, "orgs");
+    const start = await onAccount({ orgs: [] });
+    await click(start.view(), "← Organizations");
+    assert.equal(start.app.model.screen, "start");
+    const { app, view } = await opened(SERVED);
+    await click(view(), OPEN);
+    assert.equal(app.model.screen, "account");
+  });
+
+  test("shows the verified events newest first with address and client", async () => {
+    const { server, view } = await onAccount();
+    await server.signTree([leafOf(`account:${ADMIN}`, events.at(-1)), OTHER_LEAVES[1]]);
+    await click(view(), "Load and verify");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes("Verified 3 events and 1 checkpoints."));
+    assert.ok(text(view()).includes("The chain up to event 3 is part of audit tree head 1."));
+    const cells = findAll(view(), (node) => node.tag === "tr").map((row) => findAll(row, (node) => node.tag === "td").map(text)).slice(1);
+    assert.deepEqual(cells.map((row) => row[1]), ["audit.read", "auth.session", "auth.device"]);
+    assert.deepEqual(cells[0].slice(2), ["2001:db8::1", "pasejo/1.0 (Linux)", "ok", "2 events"]);
+  });
+
+  test("a server without the routes shows a notice instead of a failure", async () => {
+    const unavailable = await onAccount({ accountAudit: false });
+    await click(unavailable.view(), "Load and verify");
+    const missing = await onAccount();
+    missing.server.on("GET /v1/me/audit/checkpoints", () => new Response(JSON.stringify({ code: "not_found", message: "no" }), { status: 404 }));
+    await click(missing.view(), "Load and verify");
+    for (const { view } of [unavailable, missing]) {
+      assert.deepEqual(alerts(view()), []);
+      assert.ok(text(view()).includes("This server does not offer the account's audit log."));
+    }
+  });
+
+  test("a server that cannot be reached is a failure, not a missing offer", async () => {
+    const { api, app, view } = await onAccount();
+    api.fetch = () => Promise.reject(new TypeError("network down"));
+    await click(view(), "Load and verify");
+    assert.equal(app.model.accountAudit.state, "error");
+    assert.match(alerts(view()).join(), /network down/);
+  });
+
+  test("a forged checkpoint is a failed verification", async () => {
+    const forged = { ...checkpoint, server_signature: vectors.audit.checkpoint.server_signature };
+    const { view } = await onAccount({ accountCheckpoints: [{ seq: events.length, checkpoint: forged }] });
+    await click(view(), "Load and verify");
+    assert.match(alerts(view()).join(), /Verification failed/);
+  });
+
+  test("a lost session returns to the sign-in screen", async () => {
+    const { app, server, view } = await onAccount();
+    server.state.token = null;
+    await click(view(), "Load and verify");
+    assert.equal(app.model.screen, "sign-in");
+  });
+});

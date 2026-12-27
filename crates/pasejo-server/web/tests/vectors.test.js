@@ -225,6 +225,20 @@ describe("audit", () => {
   test("the organization's checkpoint is refused for the operator's chain", async () => {
     await assert.rejects(started([{ seq: audit.checkpoint_payload.seq, checkpoint: audit.checkpoint }]), /another chain/);
   });
+
+  test("an account's chain verifies for its user and for nobody else", async () => {
+    await load();
+    const { user, events, checkpoint, checkpoint_payload: payload } = audit.account;
+    const start = (account) => hold(call("audit.start", { chain: { account }, server_key: audit.server_key }), "audit");
+    const checkpoints = [{ seq: payload.seq, checkpoint }];
+    const own = start(user);
+    call("audit.checkpoints", { audit: own, checkpoints });
+    call("audit.anchor", { audit: own, anchor: { head: null, proof: null } });
+    call("audit.tree_done", { audit: own });
+    call("audit.events", { audit: own, events });
+    assert.deepEqual(call("audit.finish", { audit: own }).last, [payload.seq, payload.hash]);
+    assert.throws(() => call("audit.checkpoints", { audit: start("f".repeat(32)), checkpoints }), /another chain/);
+  });
 });
 
 describe("tree", () => {

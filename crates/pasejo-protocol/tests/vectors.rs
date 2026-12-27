@@ -20,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pasejo_protocol::api::ChainLink;
 use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::audit::Chain;
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
 use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
@@ -2317,6 +2318,51 @@ fn audit_event(seq: u64, prev: Hash, detail: Option<&str>, org: Option<Id>) -> A
     event
 }
 
+/// The audit chain of a user's account: events outside organizations and a
+/// checkpoint that names the chain instead of an organization.
+fn account_audit(server: &Det) -> Value {
+    let user = user(1);
+    let mut events = Vec::new();
+    let mut prev = Hash([0; 32]);
+    for (offset, (action, detail)) in [
+        ("auth.device", None),
+        ("auth.session", Some("person")),
+        ("audit.read", Some("2 events")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut event = audit_event(offset as u64 + 1, prev, detail, None);
+        event.actor_user = Some(user);
+        event.action = action.into();
+        event.store = None;
+        event.object = None;
+        event.version = None;
+        event.hash = event.compute_hash();
+        prev = event.hash;
+        events.push(event);
+    }
+    let payload = CheckpointPayload {
+        chain: Some(format!("account:{user}")),
+        org: None,
+        seq: events.len() as u64,
+        hash: prev,
+        log_head: None,
+        time: 1_700_000_000_100,
+    };
+    let payload_bytes = serde_json::to_vec(&payload).unwrap();
+    json!({
+        "user": user,
+        "events": events,
+        "checkpoint": Checkpoint {
+            payload: Bytes(payload_bytes.clone()),
+            server_signature: Bytes(sign(Context::Checkpoint, &payload_bytes, server).unwrap()),
+            cosignatures: Vec::new(),
+        },
+        "checkpoint_payload": payload,
+    })
+}
+
 fn audit() -> Value {
     let server = det(0x5e);
     let founder = founder();
@@ -2362,6 +2408,7 @@ fn audit() -> Value {
         "checkpoint": checkpoint,
         "checkpoint_payload": payload,
         "cosigner": {"device": founder.id(), "key": founder.record.signing_key},
+        "account": account_audit(&server),
     })
 }
 
@@ -3334,6 +3381,27 @@ fn verify_audit(vectors: &Value) {
             &public_key(&vectors["cosigner"]["key"]),
         )
         .unwrap();
+    verify_account_audit(&vectors["account"], &public_key(&vectors["server_key"]));
+}
+
+fn verify_account_audit(vectors: &Value, server_key: &PublicKey) {
+    let user = id(&vectors["user"]);
+    let events: Vec<AuditEvent> = serde_json::from_value(vectors["events"].clone()).unwrap();
+    let end = verify_chain(Hash([0; 32]), 1, &events).unwrap();
+    let checkpoint: Checkpoint = serde_json::from_value(vectors["checkpoint"].clone()).unwrap();
+    let payload = checkpoint.verify_server(server_key).unwrap();
+    assert_eq!(payload.hash, end);
+    assert_eq!(
+        serde_json::to_value(&payload).unwrap(),
+        vectors["checkpoint_payload"]
+    );
+    let seq = events.len() as u64;
+    Chain::Account(user)
+        .check_payload(seq, &payload, None)
+        .unwrap();
+    Chain::Account(Id([0xff; 16]))
+        .check_payload(seq, &payload, None)
+        .unwrap_err();
 }
 
 fn verify_tree(vectors: &Value) {

@@ -83,6 +83,18 @@ assert.ok(app.model.audit.result.events.some((event) => event.action === "log.ap
 assert.match(text(tree), /audit tree head/);
 step("verified the audit chain");
 
+await click(tree, "Account audit log");
+expectScreen("account");
+for (const read of ["first", "second"]) {
+  await click(tree, "Load and verify");
+  assert.equal(app.model.accountAudit.state, "done", `${read}: ${alerts(tree).join()}`);
+}
+const own = app.model.accountAudit.result;
+assert.ok(own.events.some((event) => event.action.startsWith("auth.")));
+assert.ok(own.events.some((event) => event.action === "audit.read"));
+assert.ok(own.checkpoints > 0);
+step("verified the account audit chain");
+
 await click(tree, "Sign out");
 expectScreen("sign-in");
 step("signed out");
