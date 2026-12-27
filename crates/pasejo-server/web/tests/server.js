@@ -87,11 +87,29 @@ export const USERS = [
   { id: READER, name: "", email: "linus@example.com", machine: false, active: true },
 ];
 
+/** The plan view of an organization without a plan record. */
+export const NO_PLAN = {
+  plan: null,
+  status: null,
+  updated: null,
+  phase: "active",
+  lapsed_at: null,
+  disabled_from: null,
+  deletable_from: null,
+  limits: { seats: null, devices_per_person: null, stores: null, storage_bytes: null },
+  usage: { seats: 3, stores: 1, storage_bytes: 1536, devices_per_person: { most: 2, at_limit: [] } },
+};
+
+/** What a disabled organization still answers, as the server's `route_gate` has it. */
+const DISABLED_ROUTES = new Set(["GET log", "GET recovery", "GET export", "GET plan", "POST billing/portal"]);
+
 const json = (status, body) => new Response(JSON.stringify(body), { status });
 
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
- * sign-in is waiting), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
+ * sign-in is waiting), `user` (who signs in), `plan` (the organization's
+ * plan view; while its phase is `disabled` the server refuses what the real
+ * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
  * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
@@ -101,6 +119,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 export async function fakeServer(options = {}) {
   const state = {
     cookie: true,
+    user: ADMIN,
+    plan: NO_PLAN,
     actions: [],
     reviews: [],
     proposals: [],
@@ -199,6 +219,9 @@ export async function fakeServer(options = {}) {
           return refused;
         }
       }
+      if (state.plan.phase === "disabled" && key.includes(` /v1/orgs/${ORG}/`) && !DISABLED_ROUTES.has(key.replace(`/v1/orgs/${ORG}/`, ""))) {
+        return errorResponse(402, "plan_disabled", "the organization is disabled");
+      }
       return handler(request, request.body ? JSON.parse(request.body) : undefined);
     };
   };
@@ -227,7 +250,7 @@ export async function fakeServer(options = {}) {
       const claim = open(parseEnvelope(body.claim));
       state.sessionKey = parsePublicKey(claim.signing_key);
       state.token = `token-${state.sessionKey[0]}`;
-      return { token: state.token, expires: NOW + 3_600_000, user: ADMIN };
+      return { token: state.token, expires: NOW + 3_600_000, user: state.user };
     },
     { anonymous: true },
   );
@@ -236,7 +259,7 @@ export async function fakeServer(options = {}) {
     return undefined;
   });
   route("GET /v1/me", () => ({
-    user: ADMIN,
+    user: state.user,
     name: "Ada",
     email: "ada@example.com",
     machine: false,
@@ -274,6 +297,7 @@ export async function fakeServer(options = {}) {
     state.founded.set(org, { log, envelopes: [body.genesis] });
     state.orgs = [...state.orgs, { id: org, name: log.state.name }];
     route(`GET /v1/orgs/${org}/log`, () => ({ entries: state.founded.get(org).envelopes }));
+    route(`GET /v1/orgs/${org}/plan`, () => NO_PLAN);
     route(`GET /v1/orgs/${org}/users`, () => ({ users: [USERS[0]] }));
     route(`GET /v1/orgs/${org}/enrollments/${founder.id}`, () => ({ pending: false, active: true }));
     return json(201, { id: org, name: log.state.name });
@@ -313,6 +337,9 @@ export async function fakeServer(options = {}) {
   });
   route(`POST /v1/orgs/${ORG}/billing/portal`, () =>
     state.portal === null ? errorResponse(404, "not_found", "no subscription pays for this organization") : state.portal,
+  );
+  route(`GET /v1/orgs/${ORG}/plan`, () =>
+    state.log.state.members.get(state.user) === "admin" ? state.plan : errorResponse(403, "forbidden", "only admins read the plan"),
   );
   route(`GET /v1/orgs/${ORG}/log/proposals`, () => ({ proposals: state.proposals }));
   route(`POST /v1/orgs/${ORG}/log/proposals`, (request, body) => {

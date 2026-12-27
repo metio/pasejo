@@ -27,6 +27,40 @@ function nameOf(names, id) {
 
 const byText = (key) => (left, right) => key(left).localeCompare(key(right));
 
+/** Whether `user` is an admin in the verified log. */
+export function isAdmin(state, user) {
+  return state.members.get(user) === "admin";
+}
+
+/**
+ * What the organization uses of each limit of its plan, from the server's
+ * plan view. `limit` is `null` when unlimited; `state` is `reached` or
+ * `over`, which a change to a smaller plan leads to. The limits of a plan
+ * the server's catalog lacks are all zero and say nothing about the usage,
+ * so its rows carry no state.
+ */
+export function planRows({ limits, usage, unknown_plan }) {
+  const row = (key, used, limit, bytes = false) => {
+    const reached = unknown_plan || limit === null || used < limit ? null : "reached";
+    return { key, used, limit, bytes, state: reached && used > limit ? "over" : reached };
+  };
+  return [
+    row("seats", usage.seats, limits.seats),
+    row("devices", usage.devices_per_person.most, limits.devices_per_person),
+    row("stores", usage.stores, limits.stores),
+    row("storage", usage.storage_bytes, limits.storage_bytes, true),
+  ];
+}
+
+/** The names of the users who cannot add another device. */
+export function atDeviceLimit(plan, users) {
+  if (plan.unknown_plan) {
+    return [];
+  }
+  const names = directory(users);
+  return plan.usage.devices_per_person.at_limit.map((user) => nameOf(names, user)).sort(byText((name) => name));
+}
+
 export function memberRows(state, users) {
   const names = directory(users);
   const emails = new Map(users.map((user) => [user.id, user.email]));

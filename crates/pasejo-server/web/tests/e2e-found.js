@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Drives the console through founding an organization against a running
-// server. crates/pasejo-server/tests/console.rs runs it twice with
+// server. crates/pasejo-server/tests/console.rs runs it three times with
 // PASEJO_CONSOLE_E2E: phase "found" signs in an account without
 // organization and founds one, printing its identifier; phase "approve"
-// signs in again and approves the founder's next device.
+// signs in again and approves the founder's next device; phase "plan"
+// opens the organization once its lapsed subscription disabled it.
 
 import assert from "node:assert/strict";
 import { Api } from "../js/api.js";
@@ -16,6 +17,7 @@ import { unb64 } from "../js/encoding.js";
 import { importPrivate } from "../js/hpke.js";
 import { translator } from "../js/i18n.js";
 import { deviceKeys, memoryStore } from "./helpers.js";
+import { findAll } from "../js/view.js";
 import { alerts, click, submit, text } from "./tree.js";
 
 const config = JSON.parse(process.env.PASEJO_CONSOLE_E2E);
@@ -54,6 +56,17 @@ if (config.phase === "found") {
   expectScreen("confirm");
   await click(tree, "The fingerprints match");
   expectScreen("org");
+}
+if (config.phase === "plan") {
+  assert.match(text(tree), /The organization is disabled since/);
+  assert.deepEqual(alerts(tree), []);
+  await click(tree, "Plan");
+  assert.match(text(tree), /Plan: team/);
+  const limits = findAll(tree, (node) => node.tag === "tr").slice(1).map((row) => text(row.children[2]));
+  assert.deepEqual(limits, config.limits);
+  step("read the disabled organization's plan");
+}
+if (config.phase === "approve") {
   await click(tree, "Pending actions");
   const approval = app.model.actions.find(
     (item) => item.action.action === "approve-device" && item.action.enrollment.device.id === config.approve,

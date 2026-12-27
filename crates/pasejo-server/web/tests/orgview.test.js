@@ -6,12 +6,15 @@ import { before, describe, test } from "node:test";
 import { parseEnvelope } from "../js/envelope.js";
 import { OrgLog } from "../js/log.js";
 import {
+  atDeviceLimit,
   auditRows,
   describeAction,
   describeEntry,
   deviceRows,
   directory,
+  isAdmin,
   memberRows,
+  planRows,
   principalName,
   readableStores,
   storeName,
@@ -20,7 +23,7 @@ import {
   userDisplay,
 } from "../js/orgview.js";
 import { vectors } from "./helpers.js";
-import { ADMIN, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
+import { ADMIN, NO_PLAN, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
 
 let state;
 let teams;
@@ -136,6 +139,45 @@ describe("rows", () => {
     const events = [{ seq: 1, time: 1, actor_user: ADMIN, action: "object.read", store: STORE, object: "o1", outcome: "ok", detail: null }];
     const [row] = auditRows(events, directory(USERS), new Map(), new Map());
     assert.deepEqual([row.store, row.storeNamed, row.object, row.objectNamed], [STORE, false, "o1", false]);
+  });
+});
+
+describe("the plan", () => {
+  const limited = {
+    ...NO_PLAN,
+    plan: "team",
+    limits: { seats: 4, devices_per_person: 2, stores: 0, storage_bytes: 2048 },
+    usage: { ...NO_PLAN.usage, devices_per_person: { most: 2, at_limit: [WRITER, "f".repeat(32), ADMIN] } },
+  };
+
+  test("only admins by the log are admins", () => {
+    assert.equal(isAdmin(state, ADMIN), true);
+    assert.equal(isAdmin(state, READER), false);
+    assert.equal(isAdmin(state, "f".repeat(32)), false);
+  });
+
+  test("rows tell usage below, at and above a limit apart", () => {
+    assert.deepEqual(planRows(limited), [
+      { key: "seats", used: 3, limit: 4, bytes: false, state: null },
+      { key: "devices", used: 2, limit: 2, bytes: false, state: "reached" },
+      { key: "stores", used: 1, limit: 0, bytes: false, state: "over" },
+      { key: "storage", used: 1536, limit: 2048, bytes: true, state: null },
+    ]);
+  });
+
+  test("rows without limits have no state", () => {
+    assert.ok(planRows(NO_PLAN).every((row) => row.limit === null && row.state === null));
+  });
+
+  test("the zero limits of an unknown plan mark nothing", () => {
+    const unknown = { ...limited, unknown_plan: true, limits: { seats: 0, devices_per_person: 0, stores: 0, storage_bytes: 0 } };
+    assert.ok(planRows(unknown).every((row) => row.limit === 0 && row.state === null));
+    assert.deepEqual(atDeviceLimit(unknown, USERS), []);
+  });
+
+  test("users at the device limit are named, unknown ones by identifier", () => {
+    assert.deepEqual(atDeviceLimit(limited, USERS), ["Ada", "f".repeat(32), "Grace"]);
+    assert.deepEqual(atDeviceLimit(NO_PLAN, USERS), []);
   });
 });
 

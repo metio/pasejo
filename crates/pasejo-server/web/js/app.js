@@ -11,7 +11,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { activeDevice, effective } from "./log.js";
-import { ownPending, readableStores, userDisplay } from "./orgview.js";
+import { isAdmin, ownPending, readableStores, userDisplay } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -39,6 +39,8 @@ const MAX_ORG_NAME = 200;
 const SESSION_MARGIN = 60_000;
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
+
+const planDisabled = (error) => error instanceof ApiError && error.code === "plan_disabled";
 
 /**
  * Whether the server answered that it does not serve a route. A request
@@ -327,24 +329,40 @@ export class Console {
    * Opens `org`, enrolling this browser on the first visit. A request this
    * browser made before and the server no longer holds was refused or
    * withdrawn, so the person decides whether to ask again.
+   *
+   * The server refuses every enrollment request of a disabled
+   * organization but still serves its log, so a browser the log knows
+   * opens it all the same: its admin reads the plan there and reaches the
+   * billing portal.
    */
   openOrg(org) {
     this.set({ screen: "loading" });
     return this.guard(async () => {
       const asked = `enrolled:${org.id}`;
-      if ((await this.kv.get(asked)) === this.device.id && !(await enrollmentStatus(this.api, org.id, this.device.id))) {
-        this.set({ screen: "refused", org });
-        return;
+      let disabled = null;
+      try {
+        if ((await this.kv.get(asked)) === this.device.id && !(await enrollmentStatus(this.api, org.id, this.device.id))) {
+          this.set({ screen: "refused", org });
+          return;
+        }
+        await enroll(this.api, org.id, this.device);
+        await this.kv.put(asked, this.device.id);
+      } catch (error) {
+        if (!planDisabled(error)) {
+          throw error;
+        }
+        disabled = error;
       }
-      await enroll(this.api, org.id, this.device);
-      await this.kv.put(asked, this.device.id);
       const pinned = (await this.kv.get(`genesis:${org.id}`)) ?? null;
       const log = await fetchLog(this.api, org.id, null, pinned);
+      if (disabled && !activeDevice(log.state, this.device.id)) {
+        throw disabled;
+      }
       if (pinned === null) {
-        this.set({ screen: "confirm", org, log, orgFingerprint: orgFingerprint(unb64(log.fingerprintHash)) });
+        this.set({ screen: "confirm", org, log, disabled, orgFingerprint: orgFingerprint(unb64(log.fingerprintHash)) });
         return;
       }
-      await this.enterOrg(org, log);
+      await this.enterOrg(org, log, disabled);
     });
   }
 
@@ -356,14 +374,19 @@ export class Console {
   }
 
   confirmOrg() {
-    const { org, log } = this.model;
+    const { org, log, disabled } = this.model;
     return this.guard(async () => {
       await this.kv.put(`genesis:${org.id}`, log.genesisHash);
-      await this.enterOrg(org, log);
+      await this.enterOrg(org, log, disabled);
     });
   }
 
-  async enterOrg(org, log) {
+  /**
+   * Shows `org`. With `disabled`, the server's refusal of a disabled
+   * organization, it asks for nothing the server would refuse as well,
+   * since each refusal goes into the organization's audit chain.
+   */
+  async enterOrg(org, log, disabled = null) {
     if (!activeDevice(log.state, this.device.id)) {
       this.set({
         screen: "pending",
@@ -392,15 +415,20 @@ export class Console {
       audit: { state: "idle" },
       integrations: null,
       refusing: null,
+      plan: null,
+      planError: null,
     };
-    const [directory, stores, fingerprints, pendingDevices] = await Promise.all([
-      this.users(org.id),
-      this.stores(org.id, log),
+    const [directory, stores, fingerprints, pendingDevices, plan] = await Promise.all([
+      disabled ? { users: [], usersError: disabled } : this.users(org.id),
+      disabled ? { labels: new Map(), indexes: new Map(), objects: new Map(), storeErrors: new Map() } : this.stores(org.id, log),
       this.fingerprints(log),
-      this.pendingDevices(org.id, log),
+      disabled ? [] : this.pendingDevices(org.id, log),
+      this.loadPlan(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, fingerprints, pendingDevices, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
-    this.armLock();
+    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
+    if (!disabled) {
+      this.armLock();
+    }
     this.set({});
   }
 
@@ -448,6 +476,36 @@ export class Console {
       }
       return { users: [], usersError: error };
     }
+  }
+
+  /**
+   * The model changes a read of the organization's plan leads to. Only
+   * admins may read it, so nobody else asks. A failed read keeps the plan
+   * read before.
+   */
+  async loadPlan(org, log) {
+    if (!isAdmin(log.state, this.api.session.user)) {
+      return {};
+    }
+    try {
+      return { plan: await this.api.get(`/v1/orgs/${org}/plan`), planError: null };
+    } catch (error) {
+      if (unauthorized(error)) {
+        throw error;
+      }
+      return { planError: error };
+    }
+  }
+
+  /** Reads the plan again, and drops the answer once another screen is open. */
+  refreshPlan() {
+    const model = this.model;
+    return this.guard(async () => {
+      const changes = await this.loadPlan(model.org.id, model.log);
+      if (this.model === model) {
+        this.set(changes);
+      }
+    });
   }
 
   /**
@@ -529,6 +587,9 @@ export class Console {
   selectTab(tab) {
     this.set({ tab, notice: null });
     this.hideSecret();
+    if (tab === "plan") {
+      return this.refreshPlan();
+    }
     if (tab === "integrations" && this.model.integrations === null) {
       return this.loadIntegrations();
     }
