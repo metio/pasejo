@@ -243,14 +243,19 @@ export async function* treeHeadPages(api, since, until) {
  * head, and the hash chain of the events from the first kept one. `start`
  * begins the verification against a pin. The pin is kept in `store` under
  * `audit-tree:<name>`; without a store every check trusts the first tree
- * head it sees. Returns the events with what the module verified.
+ * head it sees. With `cosigned` false, a checkpoint carrying a
+ * co-signature is refused. Returns the events with what the module verified.
  */
-async function verifyChain(api, { name, path, store, start }) {
+async function verifyChain(api, { name, path, store, start, cosigned = true }) {
   const pinKey = `audit-tree:${name}`;
   const pin = store ? ((await store.get(pinKey)) ?? null) : null;
   await load();
   const audit = hold(start(pin), "audit");
   const { checkpoints } = await api.get(`${path}/checkpoints?since=0`);
+  const foreign = cosigned ? undefined : checkpoints.find(({ checkpoint }) => checkpoint.cosignatures?.length > 0);
+  if (foreign) {
+    throw new ProtocolError(`checkpoint ${foreign.seq} carries a co-signature by an unknown device`);
+  }
   call("audit.checkpoints", { audit, checkpoints });
   const wanted = call("audit.anchor", { audit, anchor: await api.get(`${path}/tree`) });
   if (wanted) {
@@ -280,6 +285,18 @@ export async function verifyAudit(api, log, key, store = null) {
   const org = log.state.org;
   const start = (pin) => log.ask("audit.start", { chain: { org }, server_key: publicKeyJson(key), pin });
   return verifyChain(api, { name: org, path: `/v1/orgs/${org}/audit`, store, start });
+}
+
+/**
+ * Verifies the audit chain of the signed-in account `user`, which holds
+ * its sign-ins and what else it did outside organizations, as `pasejo
+ * audit account` does. No device co-signs its checkpoints, so a
+ * co-signature fails the verification. Reading the chain adds an
+ * `audit.read` event to it.
+ */
+export async function verifyAccountAudit(api, user, key, store = null) {
+  const start = (pin) => call("audit.start", { chain: { account: user }, server_key: publicKeyJson(key), pin });
+  return verifyChain(api, { name: `account:${user}`, path: "/v1/me/audit", store, start, cosigned: false });
 }
 
 /** Verifies the operator's own audit chain, which break-glass sessions read. */

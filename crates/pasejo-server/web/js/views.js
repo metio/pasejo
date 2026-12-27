@@ -7,7 +7,7 @@
 
 import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
-import { auditRows, describeAction, describeEntry, deviceRows, directory, memberRows, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, auditRows, describeAction, describeEntry, deviceRows, directory, memberRows, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -26,12 +26,22 @@ function code(text) {
   return h("code", { class: "code" }, text);
 }
 
-export function header(t, signedIn, onSignOut) {
+/** The top of a screen; `onAccount` opens the signed-in account's audit log. */
+export function header(t, signedIn, onSignOut, onAccount = null) {
   return h(
     "header",
     { class: "top" },
     h("h1", {}, t("title")),
-    signedIn ? h("p", { class: "muted" }, t("signed-in-as", { name: signedIn }), " ", button(t("sign-out"), onSignOut, { class: "link" })) : null,
+    signedIn
+      ? h(
+          "p",
+          { class: "muted" },
+          t("signed-in-as", { name: signedIn }),
+          " ",
+          onAccount ? [button(t("account-audit-open"), onAccount, { class: "link" }), " "] : null,
+          button(t("sign-out"), onSignOut, { class: "link" }),
+        )
+      : null,
   );
 }
 
@@ -65,11 +75,11 @@ export function signIn(t) {
   );
 }
 
-export function organizations(t, me, onOpen, onSignOut) {
+export function organizations(t, me, onOpen, onSignOut, onAccount) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, onSignOut),
+    header(t, me.name || me.email, onSignOut, onAccount),
     h("h2", {}, t("orgs-title")),
     me.orgs.length === 0
       ? h("p", {}, t("no-orgs"))
@@ -90,7 +100,7 @@ export function startOrganization(t, me, status, handlers) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, handlers.signOut),
+    header(t, me.name || me.email, handlers.signOut, handlers.account),
     h("h2", {}, t("start-title")),
     forbidden
       ? [
@@ -690,6 +700,50 @@ function auditTab(t, model, handlers) {
   );
 }
 
+/** The signed-in account's own audit log: its sign-ins and other events outside organizations. */
+export function account(t, model, handlers) {
+  const audit = model.accountAudit;
+  return h(
+    "main",
+    { class: "wide" },
+    header(t, model.me.name || model.me.email, handlers.signOut),
+    h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
+    h("h2", {}, t("account-audit-title")),
+    h("p", {}, t("account-audit-intro")),
+    button(t("audit-load"), handlers.loadAccountAudit, { disabled: audit.state === "loading" }),
+    audit.state === "loading" ? h("p", { class: "muted" }, t("loading")) : null,
+    audit.state === "unoffered" ? h("p", { class: "muted", role: "status" }, t("account-audit-unavailable")) : null,
+    audit.state === "error" ? sectionError(t, audit.error) : null,
+    audit.state === "done" ? accountEvents(t, audit.result) : null,
+  );
+}
+
+function accountEvents(t, result) {
+  return h(
+    "div",
+    {},
+    h("p", { class: "ok" }, t("account-audit-verified", { events: result.events.length, checkpoints: result.checkpoints })),
+    anchorLine(t, result),
+    result.events.length === 0
+      ? h("p", {}, t("audit-empty"))
+      : table(
+          [t("col-time"), t("col-action"), t("col-ip"), t("col-user-agent"), t("col-outcome"), t("col-detail")],
+          accountAuditRows(result.events).map((row) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, t.date(row.time)),
+              h("td", {}, code(row.action)),
+              h("td", {}, row.ip),
+              h("td", {}, row.userAgent),
+              h("td", {}, row.outcome),
+              h("td", {}, row.detail),
+            ),
+          ),
+        ),
+  );
+}
+
 /** A secret the server answered once, with the warning that it is not shown again. */
 function revealedSecret(t, secret, handlers) {
   return h(
@@ -834,7 +888,7 @@ export function organization(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.userName, handlers.signOut),
+    header(t, model.userName, handlers.signOut, handlers.openAccount),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
     billing(t, model, handlers),

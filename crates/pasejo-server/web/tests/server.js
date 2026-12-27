@@ -92,7 +92,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
- * `checkpoints`, `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
@@ -107,6 +107,9 @@ export async function fakeServer(options = {}) {
     rotation: { user: WRITER, ended: NOW - 1000, items: [] },
     events: [],
     checkpoints: [],
+    accountEvents: [],
+    accountCheckpoints: [],
+    accountAudit: true,
     serverCheckpoints: [],
     serverKey: vectors.audit.server_key,
     index: vectors.store.checks[0].index,
@@ -359,13 +362,21 @@ export async function fakeServer(options = {}) {
   });
   route(`GET /v1/orgs/${ORG}/reviews`, () => ({ reviews: state.reviews }));
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/rotation`, () => state.rotation);
-  route(`GET /v1/orgs/${ORG}/audit`, (request) => {
+  const auditPage = (all, request) => {
     const params = new URLSearchParams(request.query);
     const since = Number(params.get("since"));
     const limit = Number(params.get("limit"));
-    const events = state.events.filter((event) => event.seq > since).slice(0, limit);
+    const events = all.filter((event) => event.seq > since).slice(0, limit);
     return { events, next: events.length === limit ? events.at(-1).seq : null };
-  });
+  };
+  route(`GET /v1/orgs/${ORG}/audit`, (request) => auditPage(state.events, request));
+  const accountRoute = (path, answer) =>
+    route(`GET /v1/me/audit${path}`, (request) =>
+      state.accountAudit ? answer(request) : errorResponse(503, "unavailable", "this server does not serve the route yet"),
+    );
+  accountRoute("", (request) => auditPage(state.accountEvents, request));
+  accountRoute("/checkpoints", () => ({ checkpoints: state.accountCheckpoints }));
+  accountRoute("/tree", () => anchorOf(`account:${ADMIN}`));
   route(`GET /v1/orgs/${ORG}/audit/checkpoints`, () => ({ checkpoints: state.checkpoints }));
   route(`GET /v1/orgs/${ORG}/audit/tree`, () => anchorOf(ORG));
   route("GET /v1/audit/tree", (request) => anchorOf(new URLSearchParams(request.query).get("chain") ?? "server"));

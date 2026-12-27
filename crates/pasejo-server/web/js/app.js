@@ -27,6 +27,7 @@ import {
   serverKey,
   signIn,
   signOut,
+  verifyAccountAudit,
   verifyAudit,
 } from "./session.js";
 import * as views from "./views.js";
@@ -38,6 +39,14 @@ const MAX_ORG_NAME = 200;
 const SESSION_MARGIN = 60_000;
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
+
+/**
+ * Whether the server answered that it does not serve a route. A request
+ * that never reached the server carries the code `unavailable` too, with
+ * status 0.
+ */
+const unoffered = (error) =>
+  error instanceof ApiError && (error.status === 404 || (error.status === 503 && error.code === "unavailable"));
 
 export class Console {
   constructor({
@@ -77,6 +86,8 @@ export class Console {
       decide: (review, principal, decision) => this.decide(review, principal, decision),
       showRotation: (store, user) => this.showRotation(store, user),
       loadAudit: () => this.loadAudit(),
+      openAccount: () => this.openAccount(),
+      loadAccountAudit: () => this.loadAccountAudit(),
       unlockNames: () => this.unlockNames(),
       copyStoreId: (store) => this.copyStoreId(store),
       createScimToken: () => this.createScimToken(),
@@ -107,7 +118,7 @@ export class Console {
       case "sign-in":
         return views.signIn(t);
       case "orgs":
-        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut());
+        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount());
       case "start":
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
@@ -116,7 +127,10 @@ export class Console {
           checkout: this.checkout && !model.me.invite_only ? () => this.openCheckout() : null,
           checkAgain: () => this.organizations(),
           signOut: () => this.signOut(),
+          account: () => this.openAccount(),
         });
+      case "account":
+        return views.account(t, model, this.handlers);
       case "confirm":
         return views.confirmOrganization(
           t,
@@ -679,6 +693,27 @@ export class Console {
           throw error;
         }
         this.set({ audit: { state: "error", error } });
+      }
+    });
+  }
+
+  /** Shows the account's own audit log, which belongs to no organization. */
+  openAccount() {
+    this.model = { screen: "account", me: this.me, accountAudit: { state: "idle" } };
+    this.set({});
+  }
+
+  loadAccountAudit() {
+    this.set({ accountAudit: { state: "loading" } });
+    return this.guard(async () => {
+      try {
+        const result = await verifyAccountAudit(this.api, this.me.user, this.serverKey, this.kv);
+        this.set({ accountAudit: { state: "done", result } });
+      } catch (error) {
+        if (unauthorized(error)) {
+          throw error;
+        }
+        this.set({ accountAudit: unoffered(error) ? { state: "unoffered" } : { state: "error", error } });
       }
     });
   }

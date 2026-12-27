@@ -206,6 +206,22 @@ export function describeAction(action, state, names, labels) {
   }
 }
 
+/**
+ * The events of an account's own audit chain, newest first, with the
+ * address and client that let a person recognise a foreign sign-in.
+ */
+export function accountAuditRows(events) {
+  return [...events].reverse().map((event) => ({
+    seq: event.seq,
+    time: event.time,
+    action: event.action,
+    ip: event.ip ?? "",
+    userAgent: event.user_agent ?? "",
+    outcome: event.outcome,
+    detail: event.detail ?? "",
+  }));
+}
+
 /** Audit events with actors, stores and objects named where this browser can. */
 export function auditRows(events, names, labels, objects) {
   return [...events].reverse().map((event) => ({
