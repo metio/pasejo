@@ -26,13 +26,30 @@ function code(text) {
   return h("code", { class: "code" }, text);
 }
 
-export function header(t, signedIn, onSignOut) {
+/**
+ * The top of a screen; `links` are further ways out of it, each a
+ * `{label, onClick}`, beside signing out.
+ */
+export function header(t, signedIn, onSignOut, links = []) {
   return h(
     "header",
     { class: "top" },
     h("h1", {}, t("title")),
-    signedIn ? h("p", { class: "muted" }, t("signed-in-as", { name: signedIn }), " ", button(t("sign-out"), onSignOut, { class: "link" })) : null,
+    signedIn
+      ? h(
+          "p",
+          { class: "muted" },
+          t("signed-in-as", { name: signedIn }),
+          " ",
+          links.map(({ label, onClick }) => [button(label, onClick, { class: "link" }), " "]),
+          button(t("sign-out"), onSignOut, { class: "link" }),
+        )
+      : null,
   );
+}
+
+function sessionsLink(t, handlers) {
+  return { label: t("sessions-open"), onClick: handlers.openSessions };
 }
 
 export function loading(t) {
@@ -65,11 +82,11 @@ export function signIn(t) {
   );
 }
 
-export function organizations(t, me, onOpen, onSignOut) {
+export function organizations(t, me, onOpen, handlers) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, onSignOut),
+    header(t, me.name || me.email, handlers.signOut, [sessionsLink(t, handlers)]),
     h("h2", {}, t("orgs-title")),
     me.orgs.length === 0
       ? h("p", {}, t("no-orgs"))
@@ -90,7 +107,7 @@ export function startOrganization(t, me, status, handlers) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, handlers.signOut),
+    header(t, me.name || me.email, handlers.signOut, [sessionsLink(t, handlers)]),
     h("h2", {}, t("start-title")),
     forbidden
       ? [
@@ -173,6 +190,78 @@ function foundingRequest(t, state, onRequest) {
     default:
       return [h("p", {}, t("start-forbidden"))];
   }
+}
+
+/** What a session may do, by the kind the server names. */
+const SESSION_KINDS = {
+  person: { key: "session-kind-person" },
+  machine: { key: "session-kind-machine" },
+  emergency: { key: "session-kind-emergency" },
+  paper: { key: "session-kind-paper" },
+};
+
+/** The sign-in routes a server records with a session. */
+const SESSION_SOURCES = {
+  "device-code": { key: "session-source-device-code" },
+  console: { key: "session-source-console" },
+  app: { key: "session-source-app" },
+  workload: { key: "session-source-workload" },
+  emergency: { key: "session-source-emergency" },
+  paper: { key: "session-source-paper" },
+};
+
+const known = (table, name) => (Object.hasOwn(table, name ?? "") ? table[name] : null);
+
+function sessionDevice(t, row) {
+  if (row.own) {
+    return t("sessions-this-browser");
+  }
+  return row.device === null ? h("span", { class: "muted" }, t("sessions-unknown-device")) : `${row.device} (${row.org})`;
+}
+
+function sessionRow(t, row, handlers) {
+  const kind = known(SESSION_KINDS, row.kind);
+  const source = known(SESSION_SOURCES, row.source);
+  return h(
+    "tr",
+    {},
+    h("td", {}, sessionDevice(t, row), row.current ? h("span", { class: "muted" }, ` – ${t("sessions-current")}`) : null),
+    h("td", {}, kind ? t(kind.key) : row.kind, ", ", source ? t(source.key) : t("session-source-unknown")),
+    h("td", {}, t.date(row.created)),
+    h("td", {}, row.lastUsed === null ? t("sessions-last-used-never") : t.date(row.lastUsed)),
+    h("td", {}, t.date(row.expires)),
+    h("td", {}, button(t(row.current ? "sessions-end-current" : "sessions-end"), () => handlers.endSession(row))),
+  );
+}
+
+function sessionList(t, model, handlers) {
+  const { rows } = model.sessions;
+  return [
+    table(
+      [t("col-device"), t("col-session"), t("col-signed-in"), t("col-last-used"), t("col-expires"), ""],
+      rows.map((row) => sessionRow(t, row, handlers)),
+    ),
+    model.unnamedOrgs.length > 0 ? h("p", { class: "muted" }, t("sessions-unnamed-orgs", { orgs: model.unnamedOrgs.join(", ") })) : null,
+    rows.some((row) => !row.current) ? h("p", { class: "actions" }, button(t("sessions-end-others"), handlers.endOtherSessions)) : null,
+  ];
+}
+
+/** The account's live sessions, each with a way to end it. */
+export function sessions(t, model, handlers) {
+  const { state, error } = model.sessions;
+  return h(
+    "main",
+    { class: "wide" },
+    header(t, model.me.name || model.me.email, handlers.signOut),
+    h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
+    h("h2", {}, t("sessions-title")),
+    h("p", {}, t("sessions-intro")),
+    notice(model),
+    state === "loading" ? h("p", { class: "muted", role: "status" }, t("loading")) : null,
+    state === "unoffered" ? h("p", { class: "muted", role: "status" }, t("sessions-unavailable")) : null,
+    state === "error" ? sectionError(t, error) : null,
+    state === "done" ? sessionList(t, model, handlers) : null,
+  );
 }
 
 export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
@@ -834,7 +923,7 @@ export function organization(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.userName, handlers.signOut),
+    header(t, model.userName, handlers.signOut, [sessionsLink(t, handlers)]),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
     billing(t, model, handlers),

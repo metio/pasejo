@@ -32,6 +32,21 @@ export async function signOut(api) {
   }
 }
 
+/** The live sessions of the signed-in account, this one first. */
+export async function listSessions(api) {
+  return (await api.get("/v1/me/sessions")).sessions;
+}
+
+/** Ends the account's session `id`; its device has to sign in again. */
+export async function endSession(api, id) {
+  await api.delete(`/v1/me/sessions/${encodeURIComponent(id)}`);
+}
+
+/** Ends every session of the account but this one and answers how many. */
+export async function endOtherSessions(api) {
+  return (await api.post("/v1/me/sessions/revoke-others")).ended;
+}
+
 /**
  * The server's checkpoint key, pinned in `store` on first use. A later
  * change is refused, as the CLI refuses it.

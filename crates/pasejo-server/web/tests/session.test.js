@@ -27,8 +27,11 @@ import {
   consoleFacts,
   cosignCheckpoint,
   cosignProposal,
+  endOtherSessions,
+  endSession,
   eventPages,
   fetchLog,
+  listSessions,
   proposals,
   serverKey,
   treeHeadPages,
@@ -36,7 +39,7 @@ import {
 } from "../js/session.js";
 import { errorResponse, fakeFetch, memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 import { digest } from "./merkle.js";
-import { ADMIN, NOW, ORG, READER, SERVER_SEED, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
+import { ADMIN, NOW, ORG, OWN_SESSION, READER, SERVER_SEED, WRITER, accountSession, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
   const api = new Api({ signingKey: signerOf(device), fetch: server.fetch, now: () => NOW });
@@ -211,6 +214,30 @@ describe("device keys", () => {
     assert.equal(browserName("Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36"), "Chrome");
     assert.equal(browserName("Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15"), "Safari");
     assert.equal(browserName("curl/8"), "Browser");
+  });
+});
+
+describe("the account's sessions", () => {
+  async function withSessions() {
+    const other = await publicKey(vectorKey(9));
+    const server = await fakeServer({ sessions: [accountSession("one", other), accountSession("two", other)] });
+    return { server, api: await signedApi(server, await browserDevice()) };
+  }
+  const ids = async (api) => (await listSessions(api)).map((session) => session.id);
+
+  test("are listed and ended by their identifier", async () => {
+    const { server, api } = await withSessions();
+    assert.deepEqual(await ids(api), [OWN_SESSION, "one", "two"]);
+    await endSession(api, "one");
+    assert.ok(server.paths().includes("DELETE /v1/me/sessions/one"));
+    assert.deepEqual(await ids(api), [OWN_SESSION, "two"]);
+    await assert.rejects(endSession(api, "one"), (error) => error instanceof ApiError && error.status === 404);
+  });
+
+  test("end all but this one, answering how many", async () => {
+    const { api } = await withSessions();
+    assert.equal(await endOtherSessions(api), 2);
+    assert.deepEqual(await ids(api), [OWN_SESSION]);
   });
 });
 

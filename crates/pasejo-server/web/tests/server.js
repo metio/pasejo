@@ -22,6 +22,23 @@ export const WRITER = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2";
 export const READER = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3";
 export const NOW = 1_800_000_000_000;
 
+/** The identifier of the caller's own session. */
+export const OWN_SESSION = "own-session-0000000000";
+
+/** A session of the account bound to `signingKey`, from the device flow. */
+export function accountSession(id, signingKey, changes = {}) {
+  return {
+    id,
+    kind: "person",
+    source: "device-code",
+    signing_key: publicKeyJson(signingKey),
+    created: NOW - 7_200_000,
+    expires: NOW + 1_800_000,
+    current: false,
+    ...changes,
+  };
+}
+
 /** The server key the audit vectors are signed with. */
 export const SERVER_SEED = vectorKey(0x5e);
 
@@ -93,7 +110,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * A fake server. `options` override its state: `cookie` (whether a console
  * sign-in is waiting), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
  * `checkpoints`, `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
- * answered with 403), `conflictOnce` (the next append answers conflict) and
+ * answered with 403), `sessions` (the account's sessions beside the caller's; `null` for a server without the routes), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
  * it sorts by chain name.
@@ -115,6 +132,7 @@ export async function fakeServer(options = {}) {
     enrolled: [],
     pendingDevices: [],
     decisions: [],
+    sessions: [],
     sessionKey: null,
     token: null,
     emergencyUntil: null,
@@ -231,6 +249,31 @@ export async function fakeServer(options = {}) {
   route("POST /v1/auth/logout", () => {
     state.token = null;
     return undefined;
+  });
+  const noSessions = () => errorResponse(503, "unavailable", "this server does not serve this route yet");
+  route("GET /v1/me/sessions", () =>
+    state.sessions === null
+      ? noSessions()
+      : {
+          sessions: [
+            {
+              id: OWN_SESSION,
+              kind: "person",
+              source: "console",
+              signing_key: publicKeyJson(state.sessionKey),
+              created: NOW - 60_000,
+              expires: NOW + 3_600_000,
+              last_used: NOW,
+              current: true,
+            },
+            ...state.sessions,
+          ],
+        },
+  );
+  route("POST /v1/me/sessions/revoke-others", () => {
+    const ended = state.sessions.length;
+    state.sessions = [];
+    return { ended };
   });
   route("GET /v1/me", () => ({
     user: ADMIN,
@@ -421,6 +464,14 @@ export async function fakeServer(options = {}) {
             const before = state.pendingDevices.length;
             state.pendingDevices = state.pendingDevices.filter((enrollment) => enrollment.device.id !== refused[1]);
             return state.pendingDevices.length < before ? new Response(null, { status: 204 }) : errorResponse(404, "not_found", "no such enrollment");
+          });
+        }
+        const ended = typeof key === "string" && key.match(/^DELETE \/v1\/me\/sessions\/([\w-]+)$/);
+        if (ended && !Object.hasOwn(target, key)) {
+          route(key, () => {
+            const before = state.sessions.length;
+            state.sessions = state.sessions.filter((session) => session.id !== ended[1]);
+            return state.sessions.length < before ? new Response(null, { status: 204 }) : errorResponse(404, "not_found", "no live session of this account has this identifier");
           });
         }
         const match = typeof key === "string" && key.match(new RegExp(`^GET /v1/orgs/${ORG}/enrollments/([0-9a-f]{32})$`));

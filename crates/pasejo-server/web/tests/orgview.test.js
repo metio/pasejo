@@ -15,6 +15,7 @@ import {
   principalName,
   readableStores,
   storeName,
+  sessionRows,
   storeRows,
   teamRows,
   userDisplay,
@@ -136,6 +137,40 @@ describe("rows", () => {
     const events = [{ seq: 1, time: 1, actor_user: ADMIN, action: "object.read", store: STORE, object: "o1", outcome: "ok", detail: null }];
     const [row] = auditRows(events, directory(USERS), new Map(), new Map());
     assert.deepEqual([row.store, row.storeNamed, row.object, row.objectNamed], [STORE, false, "o1", false]);
+  });
+});
+
+describe("sessions", () => {
+  const session = (key, changes = {}) => ({
+    id: key,
+    kind: "person",
+    signing_key: { algorithm: "mldsa87-p384", key },
+    created: 1,
+    expires: 3,
+    current: false,
+    ...changes,
+  });
+
+  test("are named by the device holding their key and keep the server's order", () => {
+    const devices = new Map([["laptop", { label: "Laptop", org: "Acme" }]]);
+    const rows = sessionRows(
+      [session("browser", { current: true, source: "console", last_used: 2 }), session("stranger"), session("laptop"), session("browser")],
+      devices,
+      "browser",
+    );
+    assert.deepEqual(
+      rows.map((row) => [row.device, row.org, row.own, row.current]),
+      [
+        [null, "", true, true],
+        [null, "", false, false],
+        ["Laptop", "Acme", false, false],
+        [null, "", true, false],
+      ],
+    );
+    assert.equal(rows[0].source, "console");
+    assert.equal(rows[0].lastUsed, 2);
+    assert.equal(rows[1].source, null);
+    assert.equal(rows[1].lastUsed, null);
   });
 });
 

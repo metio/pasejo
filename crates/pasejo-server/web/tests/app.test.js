@@ -13,7 +13,7 @@ import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
 import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { ADMIN, NOW, ORG, OTHER_LEAVES, OWN_SESSION, READER, STORE, WRITER, accountSession, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -121,6 +121,130 @@ describe("signing in", () => {
     assert.equal(app.model.screen, "sign-in");
     assert.equal(server.state.token, null);
     assert.equal(await kv.get("session"), undefined);
+  });
+});
+
+describe("the account's sessions", () => {
+  const logReads = (server) => server.paths().filter((path) => path === `GET /v1/orgs/${ORG}/log`).length;
+  /** Two other sessions: one of a device in the organization's log, one of an unknown key. */
+  async function others() {
+    const log = await fakeServer();
+    const laptop = [...log.state.log.state.devices.values()].find(({ record }) => record.kind === "age").record;
+    return {
+      laptop,
+      sessions: [accountSession("laptop", laptop.signingKey, { last_used: NOW - 5000 }), accountSession("stranger", await publicKey(vectorKey(77)), { source: "carrier-pigeon" })],
+    };
+  }
+  const row = (view, id, app) => findAll(view(), (node) => node.tag === "tr")[1 + app.model.sessions.rows.findIndex((each) => each.id === id)];
+
+  test("open from the organization list, the start screen and an organization", async () => {
+    const list = await setup();
+    await list.app.start();
+    await click(list.view(), "Sessions");
+    assert.equal(list.app.model.screen, "sessions");
+    await click(list.view(), "← Organizations");
+    assert.equal(list.app.model.screen, "orgs");
+
+    const start = await setup({ orgs: [] });
+    await start.app.start();
+    await click(start.view(), "Sessions");
+    assert.equal(start.app.model.sessions.state, "done");
+
+    const inside = await opened();
+    await click(inside.view(), "Sessions");
+    assert.equal(inside.app.model.sessions.state, "done");
+  });
+
+  test("are named from the logs of confirmed organizations", async () => {
+    const { laptop, sessions } = await others();
+    const { app, view } = await opened({ sessions });
+    await app.openSessions();
+    assert.match(text(row(view, OWN_SESSION, app)), /^This browser – this session.*console.*Sign out here$/);
+    assert.ok(text(row(view, "laptop", app)).startsWith(`${laptop.label} (store)`));
+    assert.match(text(row(view, "laptop", app)), /device code/);
+    const stranger = text(row(view, "stranger", app));
+    assert.match(stranger, /^Unknown devicePerson, unknown sign-in/);
+    assert.match(stranger, /Not used yet/);
+    assert.doesNotMatch(text(view()), /are not named/);
+  });
+
+  test("an organization this browser has not confirmed names no device and is not read", async () => {
+    const { sessions } = await others();
+    const { app, server, view } = await setup({ sessions });
+    await app.start();
+    await click(view(), "Sessions");
+    assert.equal(logReads(server), 0);
+    assert.match(text(row(view, "laptop", app)), /^Unknown device/);
+    assert.match(text(view()), /are not named.*: store/);
+  });
+
+  test("ending another session reloads the list", async () => {
+    const { sessions } = await others();
+    const { app, server, view } = await setup({ sessions });
+    await app.start();
+    await app.openSessions();
+    const [button] = buttons(row(view, "laptop", app));
+    await button.attributes.on.click();
+    assert.ok(server.paths().includes("DELETE /v1/me/sessions/laptop"));
+    assert.deepEqual(app.model.sessions.rows.map((each) => each.id), [OWN_SESSION, "stranger"]);
+    assert.match(text(view()), /Sessions ended: 1/);
+  });
+
+  test("ending this session signs out", async () => {
+    const { app, server, kv, view } = await setup();
+    await app.start();
+    await app.openSessions();
+    await click(view(), "Sign out here");
+    assert.equal(app.model.screen, "sign-in");
+    assert.equal(server.state.token, null);
+    assert.equal(await kv.get("session"), undefined);
+  });
+
+  test("all others end at once while there are any", async () => {
+    const { sessions } = await others();
+    const { app, view } = await setup({ sessions });
+    await app.start();
+    await app.openSessions();
+    await click(view(), "End all other sessions");
+    assert.match(text(view()), /Sessions ended: 2/);
+    assert.ok(!buttons(view()).some((node) => text(node) === "End all other sessions"));
+  });
+
+  test("a server without the routes is no error", async () => {
+    const { app, view } = await setup({ sessions: null });
+    await app.start();
+    await app.openSessions();
+    assert.match(text(view()), /does not list sessions/);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("a refusal and an unreachable server show as errors", async () => {
+    const { app, api, view } = await setup({ forbid: new Set(["GET /v1/me/sessions"]) });
+    await app.start();
+    await app.openSessions();
+    assert.equal(app.model.sessions.state, "error");
+    assert.equal(alerts(view()).length, 1);
+    api.fetch = () => Promise.reject(new TypeError("connection refused"));
+    await app.openSessions();
+    assert.equal(app.model.sessions.state, "error");
+  });
+
+  test("a session ended elsewhere leads to the sign-in screen", async () => {
+    const { app, server } = await setup();
+    await app.start();
+    server.state.token = "another";
+    await app.openSessions();
+    assert.equal(app.model.screen, "sign-in");
+  });
+
+  test("a list arriving after the person left changes nothing", async () => {
+    const { app } = await setup();
+    await app.start();
+    const loading = app.openSessions();
+    await app.organizations();
+    await loading;
+    assert.equal(app.model.screen, "orgs");
+    assert.equal(app.model.sessions, undefined);
   });
 });
 

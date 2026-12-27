@@ -9,9 +9,9 @@
 import { ApiError } from "./api.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
-import { unb64, utf8 } from "./encoding.js";
+import { b64, unb64, utf8 } from "./encoding.js";
 import { activeDevice, effective } from "./log.js";
-import { ownPending, readableStores, userDisplay } from "./orgview.js";
+import { ownPending, readableStores, sessionRows, userDisplay } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -19,9 +19,12 @@ import {
   cosignCheckpoint,
   cosignProposal,
   createOrg,
+  endOtherSessions,
+  endSession,
   enroll,
   enrollmentStatus,
   fetchLog,
+  listSessions,
   loadStore,
   proposals,
   serverKey,
@@ -38,6 +41,13 @@ const MAX_ORG_NAME = 200;
 const SESSION_MARGIN = 60_000;
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
+
+/**
+ * Whether the server answered that it does not serve a route. A request
+ * that never reached it carries the code `unavailable` too, with status 0.
+ */
+const unoffered = (error) =>
+  error instanceof ApiError && (error.status === 404 || (error.status !== 0 && error.code === "unavailable"));
 
 export class Console {
   constructor({
@@ -87,6 +97,9 @@ export class Console {
       copySecret: () => this.copySecret(),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
+      openSessions: () => this.openSessions(),
+      endSession: (row) => this.endSession(row),
+      endOtherSessions: () => this.endOtherSessions(),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
     };
@@ -107,7 +120,9 @@ export class Console {
       case "sign-in":
         return views.signIn(t);
       case "orgs":
-        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut());
+        return views.organizations(t, model.me, (org) => this.openOrg(org), this.handlers);
+      case "sessions":
+        return views.sessions(t, model, this.handlers);
       case "start":
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
@@ -116,6 +131,7 @@ export class Console {
           checkout: this.checkout && !model.me.invite_only ? () => this.openCheckout() : null,
           checkAgain: () => this.organizations(),
           signOut: () => this.signOut(),
+          openSessions: () => this.openSessions(),
         });
       case "confirm":
         return views.confirmOrganization(
@@ -306,6 +322,80 @@ export class Console {
       }
       this.model = { screen: "sign-in" };
       this.set({});
+    });
+  }
+
+  /** Shows the account's live sessions, which belong to no organization. */
+  openSessions() {
+    this.model = { screen: "sessions", me: this.me, sessions: { state: "loading" }, unnamedOrgs: [], notice: null };
+    this.set({});
+    return this.guard(() => this.loadSessions());
+  }
+
+  /** Lists the sessions into the screen, unless the person left it meanwhile. */
+  async loadSessions() {
+    const { model } = this;
+    const [listed, names] = await Promise.allSettled([listSessions(this.api), this.deviceNames()]);
+    if (this.model !== model) {
+      return;
+    }
+    if (listed.status === "rejected") {
+      const error = listed.reason;
+      if (unauthorized(error)) {
+        throw error;
+      }
+      this.set({ sessions: unoffered(error) ? { state: "unoffered" } : { state: "error", error } });
+      return;
+    }
+    const { devices, unnamed } = names.value;
+    const rows = sessionRows(listed.value, devices, b64(this.device.signingPublic));
+    this.set({ sessions: { state: "done", rows }, unnamedOrgs: unnamed });
+  }
+
+  /**
+   * The devices in the verified logs of the account's organizations, by
+   * signing key, and the organizations whose log named none: this browser
+   * has not confirmed their fingerprint, or could not read their log.
+   */
+  async deviceNames() {
+    const devices = new Map();
+    const unnamed = [];
+    const read = await Promise.allSettled(
+      this.me.orgs.map(async (org) => {
+        const pinned = await this.kv.get(`genesis:${org.id}`);
+        return pinned ? fetchLog(this.api, org.id, null, pinned) : null;
+      }),
+    );
+    this.me.orgs.forEach((org, index) => {
+      const log = read[index].value;
+      if (!log) {
+        unnamed.push(org.name);
+        return;
+      }
+      for (const { record } of log.state.devices.values()) {
+        devices.set(b64(record.signingKey), { label: record.label, org: org.name });
+      }
+    });
+    return { devices, unnamed };
+  }
+
+  /** Ends a listed session; ending this browser's current one signs out. */
+  endSession(row) {
+    if (row.current) {
+      return this.signOut();
+    }
+    return this.attempt(async () => {
+      await endSession(this.api, row.id);
+      await this.loadSessions();
+      return this.t("sessions-ended", { count: 1 });
+    });
+  }
+
+  endOtherSessions() {
+    return this.attempt(async () => {
+      const count = await endOtherSessions(this.api);
+      await this.loadSessions();
+      return this.t("sessions-ended", { count });
     });
   }
 
