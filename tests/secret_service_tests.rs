@@ -26,6 +26,7 @@ use zbus::{
 };
 
 mod common;
+use common::bus::{Bus, TIMEOUT, tool_available};
 use common::plugin::{
     FAKE_PLUGIN, PIN_BASE64, PLUGIN_IDENTITY, fake_pinentry, reencrypt_for_plugin, write_executable,
 };
@@ -36,85 +37,9 @@ const ROOT: &str = "/org/freedesktop/secrets";
 const DEFAULT_ALIAS: &str = "/org/freedesktop/secrets/aliases/default";
 const SERVICE_IFACE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION_IFACE: &str = "org.freedesktop.Secret.Collection";
-const TIMEOUT: Duration = Duration::from_secs(20);
+const ITEM_IFACE: &str = "org.freedesktop.Secret.Item";
 
 type SecretStruct = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
-
-fn have(program: &str) -> bool {
-    StdCommand::new(program)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
-
-/// Whether the test can run; outside CI a missing tool skips it.
-fn tool_available(program: &str) -> bool {
-    if have(program) {
-        return true;
-    }
-    assert!(
-        std::env::var_os("CI").is_none(),
-        "{program} is required on CI for the Secret Service tests"
-    );
-    eprintln!("skipping: {program} is not installed");
-    false
-}
-
-/// A private session bus.
-struct Bus {
-    child: Child,
-    address: String,
-}
-
-impl Bus {
-    fn start(dir: &Path) -> Self {
-        let socket = dir.join("bus");
-        let config = dir.join("bus.conf");
-        std::fs::write(
-            &config,
-            format!(
-                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:path={}</listen>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>
-"#,
-                socket.display()
-            ),
-        )
-        .unwrap();
-        let child = StdCommand::new("dbus-daemon")
-            .arg("--nofork")
-            .arg(format!("--config-file={}", config.display()))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + TIMEOUT;
-        while !socket.exists() {
-            assert!(Instant::now() < deadline, "dbus-daemon did not start");
-            thread::sleep(Duration::from_millis(20));
-        }
-        Self {
-            child,
-            address: format!("unix:path={}", socket.display()),
-        }
-    }
-}
-
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 /// A sandbox with a config, stores, a private bus and a `bin` directory
 /// holding the fake age plugin, which is the service's whole `PATH`, so no
@@ -348,6 +273,43 @@ impl Client {
             )
             .unwrap();
         R::try_from(value).unwrap()
+    }
+
+    /// A property as it arrives, so a test can compare its signature.
+    fn variant(&self, path: &str, interface: &str, name: &str) -> OwnedVariant {
+        self.call(
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            &(interface, name),
+        )
+        .unwrap()
+    }
+
+    /// A property converted to `R`, after its signature was compared with
+    /// `signature`.
+    fn typed<R>(&self, path: &str, interface: &str, name: &str, signature: &str) -> R
+    where
+        R: TryFrom<OwnedVariant>,
+        R::Error: std::fmt::Debug,
+    {
+        let value = self.variant(path, interface, name);
+        assert_eq!(
+            value.value_signature().to_string(),
+            signature,
+            "{interface}.{name}"
+        );
+        R::try_from(value).unwrap()
+    }
+
+    fn set(&self, path: &str, interface: &str, name: &str, value: Variant<'_>) {
+        self.call::<_, ()>(
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            &(interface, name, value),
+        )
+        .unwrap();
     }
 
     fn open_plain_session(&self) -> OwnedObjectPath {
@@ -879,6 +841,81 @@ fn aliases_resolve_and_new_collections_and_aliases_are_refused() {
 }
 
 #[test]
+fn item_and_collection_properties_keep_their_signatures_and_setters() {
+    if !tool_available("dbus-daemon") {
+        return;
+    }
+    let world = World::new();
+    world.store("desktop", &[], false);
+    world.export(&desktop_table(""));
+    let _service = world.serve(&[]);
+    let client = world.client();
+    let session = client.open_plain_session();
+    client.unlock(DEFAULT_ALIAS).unwrap();
+    let item = client
+        .create_item(
+            DEFAULT_ALIAS,
+            &session,
+            "Token",
+            &[("application", "test")],
+            b"s3cret",
+        )
+        .unwrap();
+    let path = item.as_str();
+
+    let label: String = client.typed(path, ITEM_IFACE, "Label", "s");
+    assert_eq!(label, "Token");
+    let attributes: HashMap<String, String> = client.typed(path, ITEM_IFACE, "Attributes", "a{ss}");
+    assert_eq!(
+        attributes.get("application").map(String::as_str),
+        Some("test")
+    );
+    let created: u64 = client.typed(path, ITEM_IFACE, "Created", "t");
+    let modified: u64 = client.typed(path, ITEM_IFACE, "Modified", "t");
+    assert!(created > 0 && modified >= created, "{created} {modified}");
+    let locked: bool = client.typed(path, ITEM_IFACE, "Locked", "b");
+    assert!(!locked);
+
+    client.set(path, ITEM_IFACE, "Label", Variant::from("Renamed"));
+    let renamed: HashMap<&str, &str> = HashMap::from([("application", "other"), ("tier", "one")]);
+    client.set(path, ITEM_IFACE, "Attributes", Variant::from(renamed));
+    let label: String = client.typed(path, ITEM_IFACE, "Label", "s");
+    assert_eq!(label, "Renamed");
+    let attributes: HashMap<String, String> = client.typed(path, ITEM_IFACE, "Attributes", "a{ss}");
+    assert_eq!(
+        attributes.get("application").map(String::as_str),
+        Some("other")
+    );
+    assert_eq!(attributes.get("tier").map(String::as_str), Some("one"));
+    assert_eq!(
+        client.search(DEFAULT_ALIAS, &[("application", "other"), ("tier", "one")]),
+        vec![item.clone()]
+    );
+    assert!(
+        client
+            .search(DEFAULT_ALIAS, &[("application", "test")])
+            .is_empty()
+    );
+
+    let items: Vec<OwnedObjectPath> = client.typed(DEFAULT_ALIAS, COLLECTION_IFACE, "Items", "ao");
+    assert_eq!(items, vec![item]);
+    let label: String = client.typed(DEFAULT_ALIAS, COLLECTION_IFACE, "Label", "s");
+    assert_eq!(label, "desktop");
+    let created: u64 = client.typed(DEFAULT_ALIAS, COLLECTION_IFACE, "Created", "t");
+    let modified: u64 = client.typed(DEFAULT_ALIAS, COLLECTION_IFACE, "Modified", "t");
+    assert!(modified >= created, "{created} {modified}");
+    let locked: bool = client.typed(DEFAULT_ALIAS, COLLECTION_IFACE, "Locked", "b");
+    assert!(!locked);
+    let collections: Vec<OwnedObjectPath> = client.typed(ROOT, SERVICE_IFACE, "Collections", "ao");
+    assert!(
+        collections
+            .iter()
+            .any(|path| path.as_str() == "/org/freedesktop/secrets/collection/desktop"),
+        "{collections:?}"
+    );
+}
+
+#[test]
 fn secret_tool_stores_looks_up_and_clears_through_libsecret() {
     if !tool_available("dbus-daemon") || !tool_available("secret-tool") {
         return;
@@ -913,6 +950,31 @@ fn secret_tool_stores_looks_up_and_clears_through_libsecret() {
         String::from_utf8_lossy(&lookup.stderr)
     );
     assert_eq!(lookup.stdout, b"t0ken");
+    // libsecret reads the label, the attributes and both times as
+    // properties, and `secret-tool` may split what it prints between its
+    // two streams.
+    let search = world
+        .secret_tool()
+        .args(["search", "service", "example"])
+        .output()
+        .unwrap();
+    let mut found = String::from_utf8_lossy(&search.stdout).into_owned();
+    found.push_str(&String::from_utf8_lossy(&search.stderr));
+    assert!(search.status.success(), "{found}");
+    for line in [
+        "label = Example token",
+        "attribute.service = example",
+        "attribute.user = alice",
+    ] {
+        assert!(found.lines().any(|found| found == line), "{found}");
+    }
+    for key in ["created = ", "modified = "] {
+        let time = found
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_else(|| panic!("{found}"));
+        assert!(time.starts_with("20"), "{found}");
+    }
     let clear = world
         .secret_tool()
         .args(["clear", "service", "example"])

@@ -10,6 +10,8 @@
 
 #![allow(dead_code)]
 
+#[cfg(target_os = "linux")]
+pub mod bus;
 #[cfg(unix)]
 pub mod plugin;
 
