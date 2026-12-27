@@ -87,6 +87,28 @@ pub enum MobileError {
         failure: AuditFailure,
         reason: String,
     },
+    /// An emergency sign-in the core or the server refused; the app words
+    /// the reason.
+    #[error("the emergency sign-in was refused: {refusal:?}")]
+    Emergency { refusal: EmergencyRefusal },
+}
+
+/// Why an emergency sign-in was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EmergencyRefusal {
+    /// The app did not verify the person for this sign-in.
+    VerificationRequired,
+    /// The server has no emergency window open.
+    WindowClosed,
+    /// No active device of an organization on the server holds this
+    /// device's key, or its user is suspended.
+    NotAdmitted,
+}
+
+impl From<EmergencyRefusal> for MobileError {
+    fn from(refusal: EmergencyRefusal) -> Self {
+        Self::Emergency { refusal }
+    }
 }
 
 /// Why the organization's archive was not exported. `reason` is an English

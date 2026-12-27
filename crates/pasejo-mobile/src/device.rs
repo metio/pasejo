@@ -39,7 +39,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::audit::{AuditTrust, audit_error};
 use crate::authenticator::{self, covers};
-use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
+use crate::error::{EmergencyRefusal, InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
 use crate::founding::{Founding, FoundingRefusal, FoundingRequestState};
@@ -70,6 +70,11 @@ pub struct ServerInfo {
     pub oidc: bool,
     /// Whether the server signs people in with passkeys on its own pages.
     pub passkeys: bool,
+    /// When the server's emergency window closes, in milliseconds since the
+    /// Unix epoch, while one is open. Only then does
+    /// [`Device::emergency_sign_in`] work.
+    #[uniffi(default = None)]
+    pub emergency_until: Option<u64>,
 }
 
 impl ServerInfo {
@@ -79,8 +84,17 @@ impl ServerInfo {
             checkpoint_key,
             oidc: info.oidc,
             passkeys: info.passkeys,
+            emergency_until: info.emergency_until,
         }
     }
+}
+
+fn no_checkpoint_key() -> MobileError {
+    MobileError::verification("no checkpoint key is pinned")
+}
+
+fn foreign_checkpoint_key() -> MobileError {
+    MobileError::verification("the server's checkpoint key differs from the pinned one")
 }
 
 /// How the app takes part in a passkey ceremony as its own WebAuthn client.
@@ -1277,9 +1291,7 @@ impl Device {
             .into_iter()
             .any(|expected| expected.trim() != offered)
         {
-            return Err(MobileError::verification(
-                "the server's checkpoint key differs from the pinned one",
-            ));
+            return Err(foreign_checkpoint_key());
         }
         inner.state.checkpoint_key = Some(offered.clone());
         inner.state.operator = info.policy.clone();
@@ -1326,6 +1338,55 @@ impl Device {
         inner.state.login = None;
         inner.remember_session(&session);
         Ok(())
+    }
+
+    /// Signs this device in by its key alone while the server's emergency
+    /// window is open, and returns when the session ends, in milliseconds
+    /// since the Unix epoch: at most an hour later, and no later than the
+    /// window. Closing the window revokes the session.
+    ///
+    /// No identity provider verifies the person here, so the app verifies
+    /// them with a biometric or the device credential first and says so in
+    /// `user_verified`. A failed call keeps the session the device has.
+    ///
+    /// # Errors
+    ///
+    /// `Emergency` with `VerificationRequired`, before anything is sent,
+    /// with `WindowClosed`, or with `NotAdmitted` for a device that is not
+    /// active. `Invalid` with `NotJoined` before the device joined an
+    /// organization, and `Verification` when [`Device::connect`] pinned no
+    /// checkpoint key or the server offers another one.
+    pub fn emergency_sign_in(&self, user_verified: bool) -> Result<u64, MobileError> {
+        if !user_verified {
+            return Err(EmergencyRefusal::VerificationRequired.into());
+        }
+        let mut inner = self.lock_inner();
+        inner.org()?;
+        let pinned = inner
+            .state
+            .checkpoint_key
+            .clone()
+            .ok_or_else(no_checkpoint_key)?;
+        let info = inner.client.server_info()?;
+        if pinned.trim() != b64(info.checkpoint_key.bytes()) {
+            return Err(foreign_checkpoint_key());
+        }
+        let session = inner
+            .client
+            .emergency_login()
+            .map_err(|error| match error {
+                pasejo_client::Error::Api {
+                    code: Some(ErrorCode::Forbidden),
+                    ..
+                } => EmergencyRefusal::WindowClosed.into(),
+                pasejo_client::Error::Api {
+                    code: Some(ErrorCode::Unauthorized),
+                    ..
+                } => EmergencyRefusal::NotAdmitted.into(),
+                error => MobileError::from(error),
+            })?;
+        inner.remember_session(&session);
+        Ok(session.expires)
     }
 
     /// Starts creating an account named `display_name` with a new passkey,
@@ -2486,8 +2547,7 @@ impl Device {
     /// The server's checkpoint key pinned at [`Device::connect`].
     pub(crate) fn checkpoint_key(&self) -> Result<PublicKey, MobileError> {
         let pinned = self.lock_inner().state.checkpoint_key.clone();
-        let pinned =
-            pinned.ok_or_else(|| MobileError::verification("no checkpoint key is pinned"))?;
+        let pinned = pinned.ok_or_else(no_checkpoint_key)?;
         pasejo_protocol::encoding::unb64(&pinned)
             .ok()
             .and_then(|bytes| {
@@ -2639,6 +2699,18 @@ mod tests {
         let passkey_only = parse(r#""passkeys":true,"#);
         assert!(passkey_only.passkeys && !passkey_only.oidc);
         assert!(!parse("").passkeys);
+    }
+
+    #[test]
+    fn server_info_reports_when_the_emergency_window_closes() {
+        let key = b64(&[7; 2689]);
+        for (json, until) in [("null", None), ("1700000000000", Some(1_700_000_000_000))] {
+            let info = format!(
+                r#"{{"version":"1","checkpoint_key":{{"algorithm":"mldsa87-p384","key":"{key}"}},"oidc":true,"break_glass":true,"emergency_until":{json}}}"#
+            );
+            let info = ServerInfo::new(serde_json::from_str(&info).unwrap(), key.clone());
+            assert_eq!(info.emergency_until, until);
+        }
     }
 
     #[test]
