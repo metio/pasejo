@@ -24,7 +24,9 @@ use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, ver
 use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
 };
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint, recovery_id};
+use pasejo_protocol::device::{
+    ApprovalLink, DeviceKind, DeviceRecord, org_fingerprint, recovery_id,
+};
 use pasejo_protocol::encoding::{Hash, Id, b64, unb64};
 use pasejo_protocol::envelope::{
     Context, Envelope, PublicKey, Signature, Signer, TokenClaim, sign,
@@ -2824,12 +2826,18 @@ fn xwing_vectors() -> Value {
     })
 }
 
+/// The organization the approval link of the fingerprint vectors names.
+const APPROVAL_ORG: Id = Id([0x5a; 16]);
+
 fn fingerprints() -> Value {
     let admin = founder();
     let hash = Hash([0xab; 32]);
     json!({
         "device": admin.record,
         "fingerprint": admin.record.fingerprint(),
+        "approval_code": admin.record.approval_code(),
+        "approval_org": APPROVAL_ORG,
+        "approval_link": ApprovalLink::for_record(APPROVAL_ORG, &admin.record).to_string(),
         "genesis": hash,
         "org_fingerprint": org_fingerprint(&hash),
         "recovery": RECOVERY,
@@ -3476,6 +3484,12 @@ fn verify_fingerprints(vectors: &Value) {
         device.fingerprint(),
         vectors["fingerprint"].as_str().unwrap()
     );
+    let code = vectors["approval_code"].as_str().unwrap();
+    assert_eq!(device.approval_code(), code);
+    assert!(device.confirmed_by(code));
+    let org: Id = serde_json::from_value(vectors["approval_org"].clone()).unwrap();
+    let link: ApprovalLink = vectors["approval_link"].as_str().unwrap().parse().unwrap();
+    assert!(link.confirms(org, &device));
     let genesis: Hash = serde_json::from_value(vectors["genesis"].clone()).unwrap();
     assert_eq!(
         org_fingerprint(&genesis),

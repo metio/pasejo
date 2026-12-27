@@ -837,6 +837,9 @@
     "store": "51515151515151515151515151515151"
   },
   "fingerprints": {
+    "approval_code": "89RS-B6KE-BPEX-RNEQ",
+    "approval_link": "pasejo-approve:1:5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a:01010101010101010101010101010101:4271959a6e5d9ddc55d79f0c234291406dbd5afd",
+    "approval_org": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
     "device": {
       "id": "01010101010101010101010101010101",
       "kind": "age",

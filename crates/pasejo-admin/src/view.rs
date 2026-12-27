@@ -9,6 +9,7 @@
 //! the server's user list, which each client joins in on its own.
 
 use pasejo_protocol::Id;
+use pasejo_protocol::api::Enrollment;
 use pasejo_protocol::log::{OrgState, Role};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,25 @@ pub fn members(state: &OrgState) -> Vec<MemberView> {
         .collect();
     members.sort_by_key(|member| member.role);
     members
+}
+
+/// The pending devices of the person `device` belongs to, other than
+/// `device` itself: what that person's active devices announce.
+///
+/// Empty while `device` is not active, since only an active device may
+/// approve or refuse another one.
+#[must_use]
+pub fn own_pending(state: &OrgState, device: Id, enrollments: &[Enrollment]) -> Vec<Enrollment> {
+    let Some(current) = state.active_device(device) else {
+        return Vec::new();
+    };
+    enrollments
+        .iter()
+        .filter(|enrollment| {
+            enrollment.device.user == current.user && enrollment.device.id != device
+        })
+        .cloned()
+        .collect()
 }
 
 /// Every team of the organization, by name without regard to case.
