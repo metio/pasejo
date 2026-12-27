@@ -20,7 +20,7 @@
 // clear only while one signature is made.
 
 import { b64, concat, idBytes, random, randomId, utf8 } from "./encoding.js";
-import { fingerprint } from "./device.js";
+import { approvalCode, fingerprint } from "./device.js";
 import { Context, seal, envelopeJson, publicKeyJson } from "./envelope.js";
 import * as composite from "./composite.js";
 import * as xwing from "./xwing.js";
@@ -169,6 +169,11 @@ export function deviceRecord(device, user) {
 
 export function deviceFingerprint(device) {
   return fingerprint("hpke", b64(device.hpkePublic), device.signingPublic);
+}
+
+/** What a person types on another device to approve this one. */
+export function deviceApprovalCode(device) {
+  return approvalCode({ kind: "hpke", recipient: b64(device.hpkePublic), signingKey: device.signingPublic });
 }
 
 /** A signed session claim for `purpose`, naming the device's signing key. */

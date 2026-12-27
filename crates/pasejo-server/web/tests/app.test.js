@@ -6,8 +6,8 @@ import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
 import { change, consoleFacts } from "../js/session.js";
 import { Console } from "../js/app.js";
-import { orgFingerprint, recordFingerprint } from "../js/device.js";
-import { deviceFingerprint, signerOf } from "../js/devicekeys.js";
+import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
+import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
 import { parsePublicKey, publicKeyJson } from "../js/envelope.js";
 import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
@@ -359,9 +359,34 @@ describe("opening an organization", () => {
     assert.equal(app.model.screen, "pending");
     const fingerprint = await deviceFingerprint(device);
     assert.ok(text(view()).includes(fingerprint));
-    assert.ok(text(view()).includes(`pasejo org approve ${device.id}`));
+    const code = await deviceApprovalCode(device);
+    assert.match(code, /^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/);
+    assert.ok(text(view()).includes(`pasejo org approve --fingerprint ${code}`));
     await click(view(), "Check again");
     assert.equal(app.model.screen, "pending");
+  });
+
+  test("a refused device says so and enrolls again only when asked to", async () => {
+    const { device } = await strangerDevice();
+    const kv = memoryStore();
+    const { app, server, view } = await setup({}, { device, kv });
+    const enrollments = () => server.paths().filter((path) => path === `POST /v1/orgs/${ORG}/enrollments`).length;
+    await app.start();
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    assert.equal(enrollments(), 1);
+    server.state.enrolled = [];
+    await click(view(), "Check again");
+    assert.equal(app.model.screen, "refused");
+    assert.match(text(view()), /refused or withdrawn/);
+    // Neither does opening the organization anew.
+    await app.organizations();
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "refused");
+    assert.equal(enrollments(), 1);
+    await click(view(), "Ask again");
+    assert.equal(app.model.screen, "pending");
+    assert.equal(enrollments(), 2);
   });
 });
 
@@ -609,6 +634,60 @@ describe("pending actions", () => {
     const { view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
     await click(view(), "Pending actions");
     assert.match(alerts(view()).join(), /may not see this/);
+  });
+});
+
+describe("pending devices of the same person", () => {
+  const enrollment = (record) => ({ device: record, fingerprint: "", requested: NOW, user_name: "Ada", user_email: "ada@example.com" });
+
+  test("announces only this person's other devices", async () => {
+    const own = await strangerDevice();
+    const other = await strangerDevice(40, WRITER);
+    other.record.label = "Foreign";
+    const { app, view } = await opened({ pendingDevices: [enrollment(own.record), enrollment(other.record)] });
+    assert.deepEqual(app.model.pendingDevices.map(({ record }) => record.id), [own.record.id]);
+    assert.match(text(view()), /Your device Chrome waits for approval/);
+    assert.doesNotMatch(text(view()), /Foreign/);
+    await click(view(), "Review");
+    assert.equal(app.model.tab, "actions");
+  });
+
+  test("announces nothing without pending devices or when the server lists none", async () => {
+    const quiet = await opened();
+    assert.doesNotMatch(text(quiet.view()), /waits for approval/);
+    const forbidden = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/enrollments`]) });
+    assert.deepEqual(forbidden.app.model.pendingDevices, []);
+    assert.deepEqual(alerts(forbidden.view()), []);
+  });
+
+  test("a device that is not theirs is refused after a confirmation", async () => {
+    const { record } = await strangerDevice();
+    const { server, view } = await opened({ pendingDevices: [enrollment(record)] });
+    const refusal = `DELETE /v1/orgs/${ORG}/enrollments/${record.id}`;
+    await click(view(), "Not mine");
+    assert.match(text(view()), /somebody else signed in as you/);
+    await click(view(), "Cancel");
+    assert.ok(!server.paths().includes(refusal));
+    await click(view(), "Not mine");
+    await click(view(), "Refuse the device");
+    assert.ok(server.paths().includes(refusal));
+    assert.match(text(view()), /The device was refused\./);
+    assert.doesNotMatch(text(view()), /waits for approval/);
+  });
+
+  test("is approved by its code, which ends the announcement", async () => {
+    const { record } = await strangerDevice();
+    const pending = enrollment(record);
+    const { app, server, view } = await opened({ pendingDevices: [pending], actions: [{ action: "approve-device", enrollment: pending }] });
+    await click(view(), "Review");
+    const code = await approvalCode(parseRecord(record));
+    await submit(view(), { fingerprint: code.slice(0, 14) });
+    assert.match(text(view()), /does not match/);
+    server.state.actions = [];
+    server.state.pendingDevices = [];
+    await submit(view(), { fingerprint: code.toLowerCase() });
+    assert.ok(app.model.log.state.devices.get(record.id).active);
+    assert.doesNotMatch(text(view()), /waits for approval/);
   });
 });
 

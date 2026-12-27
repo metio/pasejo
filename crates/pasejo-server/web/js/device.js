@@ -172,12 +172,54 @@ function groups(hash) {
  * zero bytes.
  */
 export async function fingerprint(kind, recipient, signingKey) {
+  return groups(await digest(kind, recipient, signingKey));
+}
+
+function digest(kind, recipient, signingKey) {
   const zero = new Uint8Array([0]);
-  return groups(await sha256(concat(utf8(kind), zero, utf8(recipient), zero, utf8(ALGORITHM), zero, signingKey)));
+  return sha256(concat(utf8(kind), zero, utf8(recipient), zero, utf8(ALGORITHM), zero, signingKey));
 }
 
 export function recordFingerprint(record) {
   return fingerprint(record.kind, record.recipient, record.signingKey);
+}
+
+// Crockford's base32 alphabet: no I, L, O or U.
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** The 16 characters of an approval code, five bits each. */
+function codeCharacters(hash) {
+  let bits = 0n;
+  for (const byte of hash.subarray(0, 10)) {
+    bits = (bits << 8n) | BigInt(byte);
+  }
+  return Array.from({ length: 16 }, (_, index) => CROCKFORD[Number((bits >> BigInt(75 - 5 * index)) & 31n)]).join("");
+}
+
+/**
+ * The first 10 bytes of the record's fingerprint in Crockford's base32, as
+ * four groups of four characters: what a person types instead of the
+ * fingerprint.
+ */
+export async function approvalCode(record) {
+  return codeCharacters(await digest(record.kind, record.recipient, record.signingKey))
+    .match(/.{4}/g)
+    .join("-");
+}
+
+/**
+ * Whether `typed` is the whole fingerprint or the whole approval code of
+ * `record`, computed here from its keys. Spacing and case do not count, nor
+ * do dashes and look-alike characters in a code.
+ */
+export async function confirmedBy(typed, record) {
+  const hash = await digest(record.kind, record.recipient, record.signingKey);
+  const compact = typed.replace(/\s+/g, "");
+  if (compact.toLowerCase() === groups(hash).replaceAll(" ", "")) {
+    return true;
+  }
+  const code = compact.replaceAll("-", "").toUpperCase().replaceAll("O", "0").replace(/[IL]/g, "1");
+  return code === codeCharacters(hash);
 }
 
 /** The fingerprint of an organization: its genesis hash, grouped. */
@@ -189,10 +231,4 @@ export function orgFingerprint(genesisHash) {
 export async function recoveryId(recipient) {
   const hash = await sha256(concat(utf8("pasejo recovery v1"), new Uint8Array([0]), utf8(recipient)));
   return hex(hash.subarray(0, 16));
-}
-
-/** Compares a typed fingerprint with the expected one, ignoring spacing and case. */
-export function fingerprintMatches(typed, expected) {
-  const normalize = (text) => text.replace(/\s+/g, "").toLowerCase();
-  return normalize(typed) !== "" && normalize(typed) === normalize(expected);
 }

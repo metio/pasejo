@@ -91,7 +91,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
 
 /**
  * A fake server. `options` override its state: `cookie` (whether a console
- * sign-in is waiting), `actions`, `reviews`, `rotation`, `events`,
+ * sign-in is waiting), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
  * `checkpoints`, `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
@@ -113,6 +113,7 @@ export async function fakeServer(options = {}) {
     forbid: new Set(),
     conflictOnce: false,
     enrolled: [],
+    pendingDevices: [],
     decisions: [],
     sessionKey: null,
     token: null,
@@ -288,6 +289,7 @@ export async function fakeServer(options = {}) {
     state.enrolled.push(body);
     return json(201, {});
   });
+  route(`GET /v1/orgs/${ORG}/enrollments`, () => ({ enrollments: state.pendingDevices }));
   route(`GET /v1/orgs/${ORG}/log`, (request) => {
     const since = new URLSearchParams(request.query).get("since");
     const from = since === null ? 0 : Number(since) + 1;
@@ -413,6 +415,14 @@ export async function fakeServer(options = {}) {
   const server = fakeFetch(
     new Proxy(routes, {
       get(target, key) {
+        const refused = typeof key === "string" && key.match(new RegExp(`^DELETE /v1/orgs/${ORG}/enrollments/([0-9a-f]{32})$`));
+        if (refused && !Object.hasOwn(target, key)) {
+          route(key, () => {
+            const before = state.pendingDevices.length;
+            state.pendingDevices = state.pendingDevices.filter((enrollment) => enrollment.device.id !== refused[1]);
+            return state.pendingDevices.length < before ? new Response(null, { status: 204 }) : errorResponse(404, "not_found", "no such enrollment");
+          });
+        }
         const match = typeof key === "string" && key.match(new RegExp(`^GET /v1/orgs/${ORG}/enrollments/([0-9a-f]{32})$`));
         if (match && !Object.hasOwn(target, key)) {
           route(key, () => statusOf(match[1]));

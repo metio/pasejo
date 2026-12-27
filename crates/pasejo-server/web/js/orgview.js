@@ -5,7 +5,8 @@
 // directory and the store indexes this browser could open. Pure functions:
 // they take data and return data.
 
-import { parsePrincipalKey, storeRoleRank } from "./log.js";
+import { parseRecord, validRecord } from "./device.js";
+import { activeDevice, parsePrincipalKey, storeRoleRank } from "./log.js";
 
 /** How a user is named: `machine:NAME` for machines, else name or email. */
 export function userDisplay(user) {
@@ -151,6 +152,27 @@ export function describeEntry(entry, state, names, labels) {
     default:
       return { key: "entry-unknown", args: { kind: entry.kind } };
   }
+}
+
+/**
+ * The pending devices of the person `device` belongs to, other than
+ * `device` itself, as `pasejo_admin::view::own_pending` picks them. Empty
+ * while `device` is not active, and without records the log would refuse.
+ */
+export function ownPending(state, device, enrollments) {
+  const current = activeDevice(state, device);
+  if (!current) {
+    return [];
+  }
+  return enrollments.flatMap(({ device: value, requested }) => {
+    let record;
+    try {
+      record = parseRecord(value);
+    } catch {
+      return [];
+    }
+    return record.user === current.user && record.id !== device && validRecord(record) ? [{ record, requested }] : [];
+  });
 }
 
 /** A message key and arguments describing a pending action. */

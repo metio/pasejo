@@ -7,11 +7,11 @@
 // without a browser.
 
 import { ApiError } from "./api.js";
-import { fingerprintMatches, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
-import { deviceFingerprint } from "./devicekeys.js";
+import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
+import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { activeDevice, effective } from "./log.js";
-import { readableStores, userDisplay } from "./orgview.js";
+import { ownPending, readableStores, userDisplay } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -20,6 +20,7 @@ import {
   cosignProposal,
   createOrg,
   enroll,
+  enrollmentStatus,
   fetchLog,
   loadStore,
   proposals,
@@ -86,6 +87,8 @@ export class Console {
       copySecret: () => this.copySecret(),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
+      askRefusal: (device) => this.set({ refusing: device }),
+      refuseEnrollment: (device) => this.refuseEnrollment(device),
     };
   }
 
@@ -123,7 +126,9 @@ export class Console {
           () => this.organizations(),
         );
       case "pending":
-        return views.pending(t, model.org, this.device.id, model.deviceFingerprint, () => this.openOrg(model.org));
+        return views.pending(t, model.org, model.approvalCode, model.deviceFingerprint, () => this.openOrg(model.org));
+      case "refused":
+        return views.refused(t, model.org, () => this.askAgain(model.org), () => this.organizations());
       case "org":
         return views.organization(t, model, this.handlers);
       default:
@@ -304,10 +309,21 @@ export class Console {
     });
   }
 
+  /**
+   * Opens `org`, enrolling this browser on the first visit. A request this
+   * browser made before and the server no longer holds was refused or
+   * withdrawn, so the person decides whether to ask again.
+   */
   openOrg(org) {
     this.set({ screen: "loading" });
     return this.guard(async () => {
+      const asked = `enrolled:${org.id}`;
+      if ((await this.kv.get(asked)) === this.device.id && !(await enrollmentStatus(this.api, org.id, this.device.id))) {
+        this.set({ screen: "refused", org });
+        return;
+      }
       await enroll(this.api, org.id, this.device);
+      await this.kv.put(asked, this.device.id);
       const pinned = (await this.kv.get(`genesis:${org.id}`)) ?? null;
       const log = await fetchLog(this.api, org.id, null, pinned);
       if (pinned === null) {
@@ -315,6 +331,13 @@ export class Console {
         return;
       }
       await this.enterOrg(org, log);
+    });
+  }
+
+  askAgain(org) {
+    return this.guard(async () => {
+      await this.kv.delete(`enrolled:${org.id}`);
+      await this.openOrg(org);
     });
   }
 
@@ -328,7 +351,12 @@ export class Console {
 
   async enterOrg(org, log) {
     if (!activeDevice(log.state, this.device.id)) {
-      this.set({ screen: "pending", org, deviceFingerprint: await deviceFingerprint(this.device) });
+      this.set({
+        screen: "pending",
+        org,
+        deviceFingerprint: await deviceFingerprint(this.device),
+        approvalCode: await deviceApprovalCode(this.device),
+      });
       return;
     }
     const base = {
@@ -349,13 +377,15 @@ export class Console {
       rotation: null,
       audit: { state: "idle" },
       integrations: null,
+      refusing: null,
     };
-    const [directory, stores, fingerprints] = await Promise.all([
+    const [directory, stores, fingerprints, pendingDevices] = await Promise.all([
       this.users(org.id),
       this.stores(org.id, log),
       this.fingerprints(log),
+      this.pendingDevices(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, fingerprints, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
+    this.model = { ...base, ...directory, ...stores, fingerprints, pendingDevices, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
     this.armLock();
     this.set({});
   }
@@ -404,6 +434,44 @@ export class Console {
       }
       return { users: [], usersError: error };
     }
+  }
+
+  /**
+   * The pending devices of this browser's person. Announcing them is an
+   * aid, so a server that does not list them leaves the console as it is.
+   */
+  async pendingDevices(org, log) {
+    try {
+      const { enrollments } = await this.api.get(`/v1/orgs/${org}/enrollments`);
+      return ownPending(log.state, this.device.id, enrollments);
+    } catch (error) {
+      if (unauthorized(error)) {
+        throw error;
+      }
+      return [];
+    }
+  }
+
+  /** Takes back the request of a device the person does not recognize. */
+  refuseEnrollment(device) {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      this.set({ refusing: null });
+      try {
+        await this.api.delete(`/v1/orgs/${org}/enrollments/${device}`);
+      } catch (error) {
+        // Somebody else settled it first; the reload shows how.
+        if (!(error instanceof ApiError && error.status === 404)) {
+          throw error;
+        }
+      }
+      const log = await this.refreshLog();
+      this.set({ fingerprints: await this.fingerprints(log), pendingDevices: await this.pendingDevices(org, log) });
+      if (this.model.actions !== null) {
+        await this.loadActions();
+      }
+      return this.t(log.state.devices.has(device) ? "refuse-too-late" : "refuse-done");
+    });
   }
 
   async fingerprints(log) {
@@ -519,7 +587,7 @@ export class Console {
         // Every check runs before the fingerprint counts, so a device that
         // may not be approved is refused for that reason.
         log.draft({ device: this.device.id, now: this.api.now(), client: this.facts }, operations[0], this.operator);
-        if (!fingerprintMatches(typed ?? "", await recordFingerprint(planned.device))) {
+        if (!(await confirmedBy(typed ?? "", planned.device))) {
           throw Object.assign(new Error(this.t("approve-mismatch")), { localized: true });
         }
       }
@@ -534,7 +602,7 @@ export class Console {
       } else {
         return null;
       }
-      this.set({ log, fingerprints: await this.fingerprints(log) });
+      this.set({ log, fingerprints: await this.fingerprints(log), pendingDevices: await this.pendingDevices(this.model.org.id, log) });
       await this.loadActions();
       if (proposed) {
         return this.t("action-proposed");
