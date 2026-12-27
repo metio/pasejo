@@ -233,12 +233,15 @@ pub async fn refuse_enrollment<B: Backend>(
     device: Id,
 ) -> ApiResult<()> {
     let user = authed.user()?;
+    // An approval of the same device lands either before the log is read, so
+    // that nothing waits any more, or after the refusal.
+    let _guard = backend.lock_appends(org).await;
     let access = OrgAccess::load(backend, authed, org).await?;
     let record = pending_enrollments(backend, org)
         .await?
         .into_iter()
         .map(|enrollment| enrollment.device)
-        .find(|record| record.id == device)
+        .find(|record| record.id == device && !access.log.state().devices.contains_key(&device))
         .ok_or_else(|| ApiError::not_found("no such enrollment"))?;
     let own = record.user == user;
     let action = if own && record.signing_key == authed.session.signing_key {
