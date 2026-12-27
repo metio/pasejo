@@ -16,7 +16,7 @@ use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Committed, Enrollments, LogPage};
+use pasejo_protocol::api::{Committed, Enrollments, LogPage, Redeemed};
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint};
@@ -284,10 +284,7 @@ async fn the_console_revokes_devices_and_a_revoked_browser_returns_with_new_keys
         run_console(node, "e2e-revoke.js", &config),
         approve_next_enrollment(&alice, org),
     );
-    assert!(
-        stdout.contains("returned with new device keys"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("returned with new device keys"), "{stdout}");
 
     let log = alice.log(org).await;
     let devices = &log.state().devices;
@@ -304,6 +301,82 @@ async fn the_console_revokes_devices_and_a_revoked_browser_returns_with_new_keys
             .await
             .status,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn the_console_creates_lists_and_revokes_invitations() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
+    let browser = DeviceRecord {
+        id: Id::random(),
+        user: alice.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&hpke_public),
+        signing_key: browser_key.public_key(),
+        label: "Firefox console".into(),
+        protection: Some(Protection::Browser),
+        attestation: None,
+    };
+    alice
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: browser.clone(),
+            },
+        )
+        .await
+        .ok::<Value>();
+    let fingerprint = org_fingerprint(&alice.log(org).await.fingerprint_hash());
+    let config = |phase: &str, cookie: String| {
+        json!({
+            "phase": phase,
+            "url": harness.url,
+            "cookie": cookie,
+            "org": org,
+            "fingerprint": fingerprint,
+            "device": {
+                "id": browser.id,
+                "signing_seed": seed,
+                "hpke_private": b64(&hpke_private),
+                "hpke_public": b64(&hpke_public),
+            },
+        })
+    };
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(
+        node.clone(),
+        "e2e-invitations.js",
+        &config("create", cookie),
+    )
+    .await;
+    let token = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("token "))
+        .expect("the token of the open invitation");
+
+    // Enrolling makes Bob one of the people the organization's directory
+    // names.
+    let bob = harness.member("bob").await;
+    let redeemed: Redeemed = bob
+        .client
+        .post("/v1/invitations/redeem", &json!({ "token": token }))
+        .await
+        .ok();
+    assert_eq!(redeemed.org, org);
+    bob.enroll(org).await.ok::<Value>();
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(node, "e2e-invitations.js", &config("used", cookie)).await;
+    assert!(
+        stdout.contains("listed the redeemed invitation as used"),
+        "{stdout}"
     );
 }
 

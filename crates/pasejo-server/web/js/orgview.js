@@ -619,6 +619,53 @@ export function ownPending(state, device, enrollments) {
   });
 }
 
+/** What an invitation is at `now`, decided in the server's order. */
+function invitationState(invitation, now) {
+  if (invitation.used !== undefined && invitation.used !== null) {
+    return "used";
+  }
+  if (invitation.revoked) {
+    return "revoked";
+  }
+  return now >= invitation.expires ? "expired" : "open";
+}
+
+/** The invitations in the server's order, newest first, with their state at `now`. */
+export function invitationRows(invitations, users, now) {
+  const names = directory(users);
+  return invitations.map((invitation) => ({
+    id: invitation.id,
+    createdBy: nameOf(names, invitation.created_by),
+    created: invitation.created,
+    expires: invitation.expires,
+    state: invitationState(invitation, now),
+    usedBy: invitation.used_by ? nameOf(names, invitation.used_by) : null,
+  }));
+}
+
+/**
+ * What an admin passes on to the invited person: the organization, the
+ * fingerprint this browser verified, and the ways to use the token. A
+ * sign-up spends the token, so whoever signs up joins without it. The
+ * server does not publish whether it admits invited sign-ups, so that way
+ * is worded as a condition.
+ */
+export function invitationMessage(t, { origin, org, name, fingerprint, token, passkeys }) {
+  const join = joinCommand(origin, org, fingerprint);
+  return [
+    t("invitation-message-intro", { org: name }),
+    t("invitation-message-server", { url: origin }),
+    t("invitation-message-org", { id: org }),
+    t("invitation-message-fingerprint", { fingerprint }),
+    "",
+    t("invitation-message-account"),
+    `${join} --invitation ${token}`,
+    ...(passkeys
+      ? ["", t("invitation-message-sign-up"), `${origin}/auth/signup?invitation=${token}`, t("invitation-message-signed-up"), join]
+      : []),
+  ].join("\n");
+}
+
 /** A message key and arguments describing a pending action. */
 export function describeAction(action, state, names, labels) {
   const user = (id) => nameOf(names, id);

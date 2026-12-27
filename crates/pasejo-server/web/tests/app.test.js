@@ -1403,6 +1403,101 @@ describe("integrations", () => {
   });
 });
 
+describe("invitations", () => {
+  const OLD = { id: "a".repeat(32), created_by: WRITER, created: NOW - 5, expires: NOW + 1000, revoked: false };
+  const LIST = `GET /v1/orgs/${ORG}/invitations`;
+  const CREATE = `POST /v1/orgs/${ORG}/invitations`;
+
+  test("a new one is shown once with what to pass on, and copied as token or message", async () => {
+    const context = await opened({ passkeys: true });
+    const { app, server, view } = context;
+    const copied = [];
+    app.copy = async (value) => void copied.push(value);
+    await click(view(), "Integrations");
+    assert.ok(text(view()).includes("No invitations."));
+    await click(view(), "Create invitation");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(`expires on ${t.date(NOW + 7 * 86_400_000)}`));
+    await click(view(), "Copy");
+    await click(view(), "Copy message");
+    assert.equal(copied[0], "pasejo-invite-1");
+    const fingerprint = orgFingerprint(unb64(server.state.log.genesisHash));
+    assert.ok(copied[1].includes(`pasejo org join https://pasejo.example ${ORG} --fingerprint "${fingerprint}" --invitation pasejo-invite-1`));
+    assert.ok(copied[1].includes("https://pasejo.example/auth/signup?invitation=pasejo-invite-1"));
+    assert.ok(text(view()).includes(copied[1]));
+
+    await click(view(), "Members");
+    await click(view(), "Integrations");
+    assert.ok(!text(view()).includes("pasejo-invite-1"));
+    assert.ok(text(view()).includes("1".repeat(32)));
+    await click(view(), "Create token");
+    assert.equal(buttons(view()).filter((node) => text(node) === "Copy message").length, 0);
+  });
+
+  test("only open ones are revoked", async () => {
+    const used = { ...OLD, id: "b".repeat(32), used: NOW - 1, used_by: READER };
+    const expired = { ...OLD, id: "c".repeat(32), expires: NOW };
+    const { server, view } = await opened({ invitations: [{ ...OLD }, used, expired] });
+    await click(view(), "Integrations");
+    const row = (id) => rows(view()).find((node) => text(node).includes(id));
+    assert.match(text(row(used.id)), /Used by linus@example.com/);
+    assert.match(text(row(expired.id)), /Expired/);
+    assert.equal(buttons(row(used.id)).length + buttons(row(expired.id)).length, 0);
+    await clickInRow(view(), OLD.id, "Revoke");
+    assert.equal(server.state.invitations[0].revoked, true);
+    assert.match(text(view()), /Invitation revoked\./);
+    assert.equal(buttons(row(OLD.id)).length, 0);
+  });
+
+  test("one used in the meantime is shown as such instead of revoked", async () => {
+    const { server, view } = await opened({ invitations: [{ ...OLD }] });
+    await click(view(), "Integrations");
+    Object.assign(server.state.invitations[0], { used: NOW, used_by: READER });
+    await clickInRow(view(), OLD.id, "Revoke");
+    assert.deepEqual(alerts(view()), ["The invitation was used or revoked in the meantime."]);
+    assert.match(text(view()), /Used by linus@example.com/);
+  });
+
+  test("a server without invitations says so and offers none", async () => {
+    const { server, view } = await opened({ invitations: null });
+    await click(view(), "Integrations");
+    assert.match(text(view()), /does not offer invitations yet/);
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Create invitation").length, 0);
+    assert.ok(server.paths().includes(LIST));
+  });
+
+  test("a refused creation names the reason", async () => {
+    const { server, view } = await opened();
+    await click(view(), "Integrations");
+    const answers = [
+      ["forbidden", 403, "Only admins with an active device create invitations."],
+      ["plan_limit", 402, t("plan-limit")],
+      ["unavailable", 503, "This server does not offer invitations yet."],
+    ];
+    for (const [code, status, expected] of answers) {
+      server.on(CREATE, () => new Response(JSON.stringify({ code, message: code }), { status }));
+      await click(view(), "Create invitation");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+  });
+
+  test("a server that cannot be reached is an error, not a missing offer", async () => {
+    const { api, server, view } = await opened();
+    await click(view(), "Integrations");
+    api.fetch = (url, init) => (url.endsWith("/invitations") ? Promise.reject(new Error("offline")) : server.fetch(url, init));
+    await click(view(), "Create invitation");
+    assert.deepEqual(alerts(view()), [t("error", { message: "offline" })]);
+  });
+
+  test("a member sees no invitations and the console asks for none", async () => {
+    const { server, view } = await opened({ user: WRITER });
+    await click(view(), "Integrations");
+    assert.ok(!text(view()).includes("Invitations"));
+    assert.ok(!server.paths().includes(LIST));
+  });
+});
+
 describe("the audit log", () => {
   test("verifies the hash chain before showing events", async () => {
     const { view } = await opened({ events: vectors.audit.events });

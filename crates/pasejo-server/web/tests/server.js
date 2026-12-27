@@ -117,7 +117,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * sign-in is waiting), `user` (who signs in), `plan` (the organization's
  * plan view; while its phase is `disabled` the server refuses what the real
  * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
- * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `invitations` (as the server lists them, `null` answers their routes as the hosted Worker does), `passkeys`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
  * device records before the next append, which then answers conflict),
  * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal),
@@ -165,6 +165,8 @@ export async function fakeServer(options = {}) {
     founded: new Map(),
     scimTokens: [],
     webhook: null,
+    invitations: [],
+    passkeys: false,
     trees: [],
     tamperProof: (proof) => proof,
     archive: () => new Response(archiveOf(state.serverKey)),
@@ -262,6 +264,7 @@ export async function fakeServer(options = {}) {
       version: "2026.12.20",
       checkpoint_key: state.serverKey,
       oidc: true,
+      passkeys: state.passkeys,
       break_glass: true,
       emergency_until: state.emergencyUntil,
       policy: state.operatorPolicy,
@@ -431,6 +434,34 @@ export async function fakeServer(options = {}) {
   route(`DELETE /v1/orgs/${ORG}/scim-tokens/${"1".repeat(32)}`, () => {
     state.scimTokens = state.scimTokens.filter((token) => token.id !== "1".repeat(32));
     return undefined;
+  });
+  const invitationRoute = (method, path, answer) =>
+    route(`${method} /v1/orgs/${ORG}/invitations${path}`, () => {
+      if (state.invitations === null) {
+        return errorResponse(503, "unavailable", "this server does not serve the route yet");
+      }
+      if (state.log.state.members.get(state.user) !== "admin") {
+        return errorResponse(403, "forbidden", "only admins");
+      }
+      return answer();
+    });
+  const revocable = (id) =>
+    invitationRoute("DELETE", `/${id}`, () => {
+      const open = state.invitations.find((invitation) => invitation.id === id && !invitation.used && !invitation.revoked);
+      if (!open) {
+        return errorResponse(404, "not_found", "no such open invitation");
+      }
+      open.revoked = true;
+      return new Response(null, { status: 204 });
+    });
+  state.invitations?.forEach(({ id }) => revocable(id));
+  invitationRoute("GET", "", () => ({ invitations: state.invitations }));
+  invitationRoute("POST", "", () => {
+    const id = String(state.invitations.length + 1).repeat(32);
+    const expires = NOW + 7 * 86_400_000;
+    state.invitations.unshift({ id, created_by: ADMIN, created: NOW, expires, revoked: false });
+    revocable(id);
+    return json(201, { id, token: `pasejo-invite-${id.slice(0, 1)}`, expires });
   });
   route(`GET /v1/orgs/${ORG}/webhook`, () => state.webhook ?? errorResponse(404, "not_found", "the organization has no webhook"));
   route(`PUT /v1/orgs/${ORG}/webhook`, (request, body) => {

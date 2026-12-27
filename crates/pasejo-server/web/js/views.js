@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, revocationWarnings, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, revocationWarnings, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -1432,9 +1432,60 @@ function revealedSecret(t, secret, handlers) {
   return h(
     "div",
     { class: "card", role: "status" },
-    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`)),
+    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`, secret.expires ? { date: t.date(secret.expires) } : {})),
     h("p", {}, code(secret.value)),
-    h("p", { class: "actions" }, button(t("secret-copy"), handlers.copySecret), " ", button(t("secret-hide"), handlers.hideSecret)),
+    secret.message ? [h("p", {}, t("invitation-pass-on")), h("pre", {}, secret.message)] : null,
+    h(
+      "p",
+      { class: "actions" },
+      button(t("secret-copy"), handlers.copySecret),
+      " ",
+      secret.message ? [button(t("invitation-copy-message"), handlers.copyMessage), " "] : null,
+      button(t("secret-hide"), handlers.hideSecret),
+    ),
+  );
+}
+
+const INVITATION_STATES = {
+  open: "invitation-open",
+  used: "invitation-used",
+  revoked: "invitation-revoked-state",
+  expired: "invitation-expired",
+};
+
+/** The organization's invitations, which only admins create, list and revoke. */
+function invitationSection(t, model, handlers) {
+  const { invitations, invitationsError, loaded, secret } = model.integrations;
+  if (invitationsError?.status === 503) {
+    return h("section", {}, h("h3", {}, t("invitation-title")), h("p", { class: "muted", role: "status" }, t("invitation-unavailable")));
+  }
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("invitation-title")),
+    h("p", { class: "muted" }, t("invitation-intro")),
+    secret?.kind === "invitation" ? revealedSecret(t, secret, handlers) : null,
+    sectionError(t, invitationsError),
+    invitations.length === 0
+      ? invitationsError
+        ? null
+        : h("p", {}, t("invitation-none"))
+      : table(
+          [t("col-invitation"), t("col-created-by"), t("col-created"), t("col-expires"), t("col-state"), ""],
+          invitationRows(invitations, model.users, loaded).map((row) =>
+            h(
+              "tr",
+              { class: row.state === "open" ? "" : "inactive" },
+              h("td", {}, code(row.id)),
+              h("td", {}, row.createdBy),
+              h("td", {}, t.date(row.created)),
+              h("td", {}, t.date(row.expires)),
+              h("td", {}, t(INVITATION_STATES[row.state], { user: row.usedBy ?? "" })),
+              h("td", {}, row.state === "open" ? button(t("invitation-revoke"), () => handlers.revokeInvitation(row.id), { class: "danger" }) : null),
+            ),
+          ),
+        ),
+    h("p", {}, button(t("invitation-create"), handlers.createInvitation, { class: "primary" })),
   );
 }
 
@@ -1512,7 +1563,7 @@ function integrationsTab(t, model, handlers) {
   if (integrations === null) {
     return h("p", { class: "muted" }, t("loading"));
   }
-  return h("div", {}, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
+  return h("div", {}, isAdmin(model.log.state, model.user) ? invitationSection(t, model, handlers) : null, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
 }
 
 const TAB_VIEWS = {

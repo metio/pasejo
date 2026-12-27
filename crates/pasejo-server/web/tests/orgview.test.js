@@ -24,6 +24,8 @@ import {
   grantable,
   heldAfter,
   heldBefore,
+  invitationMessage,
+  invitationRows,
   isAdmin,
   joinCommand,
   lastDay,
@@ -47,6 +49,7 @@ import {
   typedPolicies,
   userDisplay,
 } from "../js/orgview.js";
+import { translator } from "../js/i18n.js";
 import { RECIPIENTS, vectors } from "./helpers.js";
 import { ADMIN, NO_PLAN, ORG, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
 
@@ -144,6 +147,45 @@ describe("names", () => {
     assert.equal(principalName({ team }, teams, new Map()), teams.teams.get(team).name);
     assert.equal(principalName({ team: "f".repeat(32) }, teams, new Map()), "f".repeat(32));
     assert.equal(principalName({ user: ADMIN }, state, directory(USERS)), "Ada");
+  });
+});
+
+describe("invitations", () => {
+  const invitation = (fields) => ({ id: "1".repeat(32), created_by: ADMIN, created: 1, expires: 100, revoked: false, ...fields });
+  const stateOf = (fields, now) => invitationRows([invitation(fields)], USERS, now)[0].state;
+
+  test("are open until the millisecond they expire", () => {
+    assert.equal(stateOf({}, 99), "open");
+    assert.equal(stateOf({}, 100), "expired");
+  });
+
+  test("are used before revoked before expired, as the server decides", () => {
+    assert.equal(stateOf({ used: 5, used_by: WRITER, revoked: true }, 200), "used");
+    assert.equal(stateOf({ revoked: true }, 200), "revoked");
+    assert.equal(stateOf({ revoked: true }, 50), "revoked");
+  });
+
+  test("name who created and used them, in the server's order", () => {
+    const rows = invitationRows([invitation({ id: "b", used: 5, used_by: WRITER }), invitation({ id: "a", created_by: "gone" })], USERS, 50);
+    assert.deepEqual(rows.map(({ id, createdBy, usedBy }) => [id, createdBy, usedBy]), [
+      ["b", "Ada", "Grace"],
+      ["a", "gone", null],
+    ]);
+  });
+
+  test("the message quotes the fingerprint and names a sign-up only with passkeys", () => {
+    const facts = { origin: "https://pasejo.example", org: ORG, name: "Acme", fingerprint: "abcd ef01", token: "pasejo-invite-x" };
+    const join = `pasejo org join https://pasejo.example ${ORG} --fingerprint "abcd ef01"`;
+    const without = invitationMessage(translator("en"), { ...facts, passkeys: false }).split("\n");
+    assert.ok(without[0].includes("Acme"));
+    for (const line of ["Server: https://pasejo.example", `Organization: ${ORG}`, "Fingerprint: abcd ef01", `${join} --invitation pasejo-invite-x`]) {
+      assert.ok(without.includes(line), line);
+    }
+    assert.ok(!without.some((line) => line.includes("/auth/signup")));
+    const withPasskeys = invitationMessage(translator("en"), { ...facts, passkeys: true }).split("\n");
+    assert.deepEqual(withPasskeys.slice(0, without.length), without);
+    assert.ok(withPasskeys.includes("https://pasejo.example/auth/signup?invitation=pasejo-invite-x"));
+    assert.equal(withPasskeys.at(-1), join);
   });
 });
 

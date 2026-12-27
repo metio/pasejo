@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -66,6 +66,9 @@ const planDisabled = (error) => error instanceof ApiError && error.code === "pla
 const unoffered = (error) =>
   error instanceof ApiError && (error.status === 404 || (error.status === 503 && error.code === "unavailable"));
 
+/** An error whose text is the message `key` in the person's language. */
+const localized = (t, key) => Object.assign(new Error(t(key)), { localized: true });
+
 export class Console {
   constructor({
     t,
@@ -95,6 +98,7 @@ export class Console {
     this.save = save;
     this.navigate = navigate;
     this.origin = origin;
+    this.passkeys = false;
     this.checkout = false;
     this.billingPortal = false;
     this.lockTimer = null;
@@ -123,7 +127,10 @@ export class Console {
       setWebhook: (url) => this.setWebhook(url),
       rotateWebhook: () => this.rotateWebhook(),
       removeWebhook: () => this.removeWebhook(),
-      copySecret: () => this.copySecret(),
+      copySecret: () => this.copySecret("value"),
+      copyMessage: () => this.copySecret("message"),
+      createInvitation: () => this.createInvitation(),
+      revokeInvitation: (id) => this.revokeInvitation(id),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
       reviewSettings: (form) => this.reviewSettings(form),
@@ -241,6 +248,7 @@ export class Console {
       this.operator = pinned.info.policy ?? {};
       this.facts = consoleFacts(pinned.info.version ?? "");
       this.checkout = pinned.info.checkout === true;
+      this.passkeys = pinned.info.passkeys === true;
       this.billingPortal = pinned.info.billing_portal === true;
       await this.session();
       await this.organizations();
@@ -273,7 +281,7 @@ export class Console {
         created = await createOrg(this.api, this.device, trimmed);
       } catch (error) {
         if (error instanceof ApiError && error.status === 403) {
-          throw Object.assign(new Error(this.t("start-forbidden")), { localized: true });
+          throw localized(this.t, "start-forbidden");
         }
         throw error;
       }
@@ -321,16 +329,15 @@ export class Console {
    * opened at once and kept nowhere.
    */
   openBilling() {
-    const localized = (key) => Object.assign(new Error(this.t(key)), { localized: true });
     return this.attempt(async () => {
       let portal;
       try {
         portal = await this.api.post(`/v1/orgs/${this.model.org.id}/billing/portal`);
       } catch (error) {
-        throw error.code === "not_found" ? localized("billing-none") : error;
+        throw error.code === "not_found" ? localized(this.t, "billing-none") : error;
       }
       if (typeof portal?.overview !== "string" || !portal.overview.startsWith("https://")) {
-        throw localized("billing-unavailable");
+        throw localized(this.t, "billing-unavailable");
       }
       this.navigate(portal.overview);
       return null;
@@ -1020,7 +1027,7 @@ export class Console {
         // may not be approved is refused for that reason.
         draftChange(this.api, log, this.device, this.facts, operations[0], this.operator);
         if (!(await confirmedBy(typed ?? "", planned.device))) {
-          throw Object.assign(new Error(this.t("approve-mismatch")), { localized: true });
+          throw localized(this.t, "approve-mismatch");
         }
       }
       if (operations) {
@@ -1340,14 +1347,20 @@ export class Console {
   }
 
   /**
-   * Reads the organization's SCIM tokens and its audit webhook, neither
-   * with a secret: the server answers a secret only when it generates one.
+   * Reads the organization's SCIM tokens, its audit webhook and, for an
+   * admin, its invitations, none with a secret: the server answers a secret
+   * only when it generates one.
    */
   loadIntegrations() {
     const org = this.model.org.id;
+    const admin = isAdmin(this.model.log.state, this.model.user);
     return this.guard(async () => {
-      const [tokens, webhook] = await Promise.allSettled([this.api.get(`/v1/orgs/${org}/scim-tokens`), this.api.get(`/v1/orgs/${org}/webhook`)]);
-      for (const result of [tokens, webhook]) {
+      const [tokens, webhook, invitations] = await Promise.allSettled([
+        this.api.get(`/v1/orgs/${org}/scim-tokens`),
+        this.api.get(`/v1/orgs/${org}/webhook`),
+        admin ? this.api.get(`/v1/orgs/${org}/invitations`) : { invitations: [] },
+      ]);
+      for (const result of [tokens, webhook, invitations]) {
         if (result.status === "rejected" && unauthorized(result.reason)) {
           throw result.reason;
         }
@@ -1359,15 +1372,22 @@ export class Console {
           tokensError: tokens.status === "rejected" ? tokens.reason : null,
           webhook: webhook.status === "fulfilled" ? webhook.value : null,
           webhookError: webhook.status === "rejected" && !noWebhook ? webhook.reason : null,
+          invitations: invitations.status === "fulfilled" ? invitations.value.invitations : [],
+          invitationsError: invitations.status === "rejected" ? invitations.reason : null,
+          loaded: this.now(),
           secret: this.model.integrations?.secret ?? null,
         },
       });
     });
   }
 
-  /** Shows a secret the server answered once, until the tab changes or the person hides it. */
-  revealSecret(kind, value) {
-    this.model.integrations = { ...this.model.integrations, secret: { kind, value } };
+  /**
+   * Shows a secret the server answered once, until the tab changes or the
+   * person hides it. An invitation adds the `message` to pass on and when
+   * it `expires`.
+   */
+  revealSecret(kind, value, { message = null, expires = null } = {}) {
+    this.model.integrations = { ...this.model.integrations, secret: { kind, value, message, expires } };
   }
 
   hideSecret() {
@@ -1376,17 +1396,70 @@ export class Console {
     }
   }
 
-  async copySecret() {
+  /** Copies the `part` of the secret on screen: its `value`, or an invitation's `message`. */
+  async copySecret(part) {
     const secret = this.model.integrations?.secret;
     if (!secret) {
       return;
     }
     try {
-      await this.copy(secret.value);
+      await this.copy(secret[part]);
       this.set({ notice: { text: this.t("secret-copied"), error: false } });
     } catch {
       this.set({ notice: { text: this.t("copy-failed"), error: true } });
     }
+  }
+
+  /**
+   * Runs an invitation request. The hosted service has no invitations and
+   * answers 503, unlike a server that was never reached, whose status is 0.
+   */
+  async invitationRequest(step) {
+    try {
+      return await step();
+    } catch (error) {
+      throw error instanceof ApiError && error.status === 503 ? localized(this.t, "invitation-unavailable") : error;
+    }
+  }
+
+  createInvitation() {
+    const { org, log } = this.model;
+    return this.attempt(async () => {
+      let created;
+      try {
+        created = await this.invitationRequest(() => this.api.post(`/v1/orgs/${org.id}/invitations`));
+      } catch (error) {
+        throw error instanceof ApiError && error.code === "forbidden" ? localized(this.t, "invitation-forbidden") : error;
+      }
+      const message = invitationMessage(this.t, {
+        origin: this.origin,
+        org: org.id,
+        name: log.state.name,
+        fingerprint: orgFingerprint(unb64(log.fingerprintHash)),
+        token: created.token,
+        passkeys: this.passkeys,
+      });
+      this.revealSecret("invitation", created.token, { message, expires: created.expires });
+      await this.loadIntegrations();
+      return this.t("invitation-created");
+    });
+  }
+
+  revokeInvitation(id) {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      try {
+        await this.invitationRequest(() => this.api.delete(`/v1/orgs/${org}/invitations/${id}`));
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          throw error;
+        }
+        await this.loadIntegrations();
+        throw localized(this.t, "invitation-gone");
+      }
+      await this.loadIntegrations();
+      return this.t("invitation-revoked");
+    });
   }
 
   createScimToken() {
