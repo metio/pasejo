@@ -152,6 +152,7 @@ export default {
   "approve-attestation-missing": "Cet appareil ne présente pas l'attestation de ses clés exigée par l'organisation. Ne l'approuvez pas.",
   "approve-attestation-invalid": "L'attestation de cet appareil ne se vérifie pas. Ne l'approuvez pas.",
   "approve-attestation-foreign": "L'attestation de cet appareil désigne d'autres clés que les siennes. Ne l'approuvez pas.",
+  "approve-attestation-unbound": "L'attestation de cet appareil ne lie pas la moitié ML-KEM de sa clé X-Wing. Ne l'approuvez pas.",
   "approve-attestation-software": "L'attestation de cet appareil ne place pas ses clés dans du matériel sécurisé, comme l'exige l'organisation. Ne l'approuvez pas.",
   "approve-attestation-boot": "Cet appareil n'a pas démarré un système d'exploitation accepté par l'organisation. Ne l'approuvez pas.",
   "proposals-title": "Modifications en attente d'un second administrateur",

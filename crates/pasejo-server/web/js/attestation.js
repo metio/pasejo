@@ -9,13 +9,18 @@
 // tests/vectors.test.js pins it to the Rust implementation through the
 // `attestation` vectors.
 
-import { hex, unb64 } from "./encoding.js";
+import { concat, hex, sha256, unb64, utf8 } from "./encoding.js";
 import { GOOGLE, REVOKED, YUBICO_PIV } from "./anchors.js";
 import { ECDSA_PUBLIC_KEY_LEN, PUBLIC_KEY_LEN } from "./composite.js";
+import { XWING_PUBLIC_KEY_LEN } from "./device.js";
 
 export const MAX_CHAIN = 8;
 export const MAX_CERTIFICATE = 4096;
 export const MAX_BOOT_KEYS = 32;
+/** Mirrors `requirement::XWING_BINDING_LABEL`. */
+const XWING_BINDING_LABEL = "pasejo x-wing attestation v1";
+/** The length of the ML-KEM-768 key an X-Wing public key starts with. */
+const MLKEM_PUBLIC_KEY_LEN = 1184;
 
 const KEY_DESCRIPTION = "1.3.6.1.4.1.11129.2.1.17";
 const PIV_POLICY = "1.3.6.1.4.1.41482.3.8";
@@ -563,6 +568,33 @@ function agreementKey(kind, recipient) {
   return decoded && decoded.hrp === "age" && decoded.data.length === 32 ? decoded.data : null;
 }
 
+/** Mirrors `device::xwing_halves`: the ML-KEM-768 and X25519 halves, or null. */
+function xwingHalves(kind, recipient) {
+  let key;
+  if (kind === "hpke") {
+    try {
+      key = unb64(recipient);
+    } catch {
+      return null;
+    }
+  } else {
+    const decoded = bech32(recipient);
+    if (decoded === null || decoded.hrp !== "age1pq") {
+      return null;
+    }
+    key = decoded.data;
+  }
+  if (key.length !== XWING_PUBLIC_KEY_LEN) {
+    return null;
+  }
+  return { mlkem: key.subarray(0, MLKEM_PUBLIC_KEY_LEN), x25519: key.subarray(MLKEM_PUBLIC_KEY_LEN) };
+}
+
+/** Mirrors `requirement::xwing_challenge`. */
+function xwingChallenge(mlkem) {
+  return sha256(concat(utf8(XWING_BINDING_LABEL), new Uint8Array([0]), mlkem));
+}
+
 /**
  * Whether a P-256 point in SEC1 form (`attested`, compressed or not) is the
  * compressed point of an `age1yubikey` recipient: same x coordinate and the
@@ -586,7 +618,7 @@ function samePoint(compressed, attested) {
 /** Mirrors `requirement::attests_recipient`. */
 export function attestsRecipient(attested, kind, recipient) {
   if (attested.algorithm === "x25519") {
-    const key = agreementKey(kind, recipient);
+    const key = agreementKey(kind, recipient) ?? xwingHalves(kind, recipient)?.x25519 ?? null;
     return key !== null && hex(key) === hex(attested.key);
   }
   if (attested.algorithm === "p256" && kind === "age") {
@@ -626,7 +658,7 @@ function booted(requirement, attested) {
 /**
  * Mirrors `requirement::check`: null when `record` meets `requirement` at
  * `now` (seconds), else the shortfall: `missing`, `invalid`, `foreign`,
- * `software` or `boot`.
+ * `unbound`, `software` or `boot`.
  */
 export async function shortfall(requirement, trust, record, now) {
   if (requirement.level === "none" || record.protection === "machine") {
@@ -652,6 +684,10 @@ export async function shortfall(requirement, trust, record, now) {
     signing === null || (signing.algorithm === "p384" && ecdsaHalf !== null && hex(signing.key) === hex(ecdsaHalf));
   if (!attestsRecipient(agreement, record.kind, record.recipient) || !signingMatches) {
     return "foreign";
+  }
+  const halves = xwingHalves(record.kind, record.recipient);
+  if (halves !== null && hex(agreement.challenge) !== hex(await xwingChallenge(halves.mlkem))) {
+    return "unbound";
   }
   const attested = signing === null ? [agreement] : [signing, agreement];
   if (attested.some((key) => LEVELS.indexOf(key.security) < 1)) {

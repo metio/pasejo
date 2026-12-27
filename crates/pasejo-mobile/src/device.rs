@@ -26,6 +26,7 @@ use pasejo_client::tls::KeyExchange;
 use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
 use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
+use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, PublicKey, Signer};
@@ -202,7 +203,7 @@ struct State {
     /// The hardware attestation of the device keys, which goes into the
     /// enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
+    attestation: Option<DeviceAttestation>,
     /// The server operator's policy layer, as the server last published it,
     /// so it also holds while the server cannot be reached.
     #[serde(default)]
@@ -359,6 +360,11 @@ pub fn parse_id(text: &str) -> Result<Id, MobileError> {
     text.trim()
         .parse()
         .map_err(|_| MobileError::invalid(InvalidReason::NotAnIdentifier))
+}
+
+/// A certificate chain as a device attestation carries it: base64 DER.
+fn encode_chain(chain: &[Vec<u8>]) -> Vec<String> {
+    chain.iter().map(|der| STANDARD.encode(der)).collect()
 }
 
 /// Every key exchange, recording a classic one in `classic` for
@@ -619,6 +625,26 @@ impl Inner {
         self.forget();
         self.state.session = None;
         self.client.set_session(None);
+    }
+
+    /// Replaces the device's recipient with `identity`'s and its attestation
+    /// with `attestation`, and forgets everything sealed to the old one.
+    fn change_keys(
+        &mut self,
+        identity: &DecryptionIdentity,
+        attestation: Option<DeviceAttestation>,
+    ) -> Result<(), MobileError> {
+        let recipient = identity.recipient();
+        let mut log = self.fetch_log()?.clone();
+        self.client
+            .change_keys(&mut log, &recipient, attestation.clone())?;
+        self.state.log = log.entries().to_vec();
+        self.log = Some(log);
+        self.state.recipient = recipient;
+        self.state.attestation = attestation;
+        self.state.offline.clear();
+        self.stores.clear();
+        Ok(())
     }
 
     fn fetch_log(&mut self) -> Result<&OrgLog, MobileError> {
@@ -1783,7 +1809,9 @@ impl Device {
     /// whose keys the device holds get a new epoch, wrapped to the new
     /// recipient, once an admin's client runs their pending actions; until
     /// then their current keys open only with the old identity. The offline
-    /// copy, sealed to the old recipient, is cleared.
+    /// copy, sealed to the old recipient, is cleared. The entry carries no
+    /// attestation, so an organization requiring one refuses it;
+    /// [`Device::change_keys_attested`] carries one.
     ///
     /// # Errors
     ///
@@ -1791,16 +1819,34 @@ impl Device {
     /// equal to the current one, and when the organization requires
     /// post-quantum wrappings and `identity` is classic.
     pub fn change_keys(&self, identity: Arc<DecryptionIdentity>) -> Result<(), MobileError> {
-        let recipient = identity.recipient();
+        self.lock_inner().change_keys(&identity, None)
+    }
+
+    /// [`Device::change_keys`] with the attestation of the new keys:
+    /// `agreement_chain` is the Android Key Attestation chain of
+    /// `identity`'s X25519 key, leaf first, and the signing key keeps the
+    /// chain [`Device::attest`] attached. For a split X-Wing identity the
+    /// X25519 key must have been generated with the challenge
+    /// [`crate::xwing_attestation_challenge`] answers.
+    ///
+    /// # Errors
+    ///
+    /// Fails before any request when the device has no attested signing key,
+    /// and otherwise like [`Device::change_keys`]. The server checks both
+    /// chains again, so it refuses a signing chain that expired since.
+    pub fn change_keys_attested(
+        &self,
+        identity: Arc<DecryptionIdentity>,
+        agreement_chain: Vec<Vec<u8>>,
+    ) -> Result<(), MobileError> {
         let mut inner = self.lock_inner();
-        let mut log = inner.fetch_log()?.clone();
-        inner.client.change_keys(&mut log, &recipient, None)?;
-        inner.state.log = log.entries().to_vec();
-        inner.log = Some(log);
-        inner.state.recipient = recipient;
-        inner.state.offline.clear();
-        inner.stores.clear();
-        Ok(())
+        let mut attestation = inner
+            .state
+            .attestation
+            .clone()
+            .ok_or_else(|| MobileError::key("the device's signing key is not attested"))?;
+        attestation.agreement = encode_chain(&agreement_chain);
+        inner.change_keys(&identity, Some(attestation))
     }
 
     /// Opens the keys of every store this device holds a wrapping for,
@@ -1978,11 +2024,10 @@ impl Device {
     /// enrollment, so call it before [`Device::join`]; an organization
     /// requiring an attestation refuses a device without one.
     pub fn attest(&self, signing_chain: Vec<Vec<u8>>, agreement_chain: Vec<Vec<u8>>) {
-        let encode = |chain: Vec<Vec<u8>>| chain.iter().map(|der| STANDARD.encode(der)).collect();
-        let attestation = pasejo_protocol::attestation::DeviceAttestation {
+        let attestation = DeviceAttestation {
             platform: "android".to_owned(),
-            signing: encode(signing_chain),
-            agreement: encode(agreement_chain),
+            signing: encode_chain(&signing_chain),
+            agreement: encode_chain(&agreement_chain),
         };
         let mut inner = self.lock_inner();
         inner.state.attestation = Some(attestation.clone());

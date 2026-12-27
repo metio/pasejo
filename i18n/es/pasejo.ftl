@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } no cumple la atestación que exige
         [missing] no presenta ninguna atestación de sus claves.
         [invalid] su atestación no se puede verificar.
         [foreign] su atestación nombra claves distintas de las suyas.
+        [unbound] su atestación no vincula la mitad ML-KEM de su clave X-Wing.
         [software] su atestación no sitúa sus claves en hardware seguro.
        *[boot] no arrancó un sistema operativo que la organización acepte.
     }

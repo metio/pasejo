@@ -42,8 +42,8 @@ pub fn attestation_policy(config: &Config, log: &OrgLog) -> Requirement {
     pasejo_server_core::admission::attestation_policy(&config.policy, log)
 }
 
-/// Refuses a `device.add` whose device lacks the attestation the
-/// organization `log` describes asks for.
+/// Refuses a `device.add` or `device.keys` that leaves the device without
+/// the attestation the organization `log` describes asks for.
 ///
 /// # Errors
 ///

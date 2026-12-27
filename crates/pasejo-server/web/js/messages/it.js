@@ -152,6 +152,7 @@ export default {
   "approve-attestation-missing": "Questo dispositivo non presenta l'attestazione delle chiavi richiesta dall'organizzazione. Non approvarlo.",
   "approve-attestation-invalid": "L'attestazione di questo dispositivo non è verificabile. Non approvarlo.",
   "approve-attestation-foreign": "L'attestazione di questo dispositivo indica chiavi diverse dalle sue. Non approvarlo.",
+  "approve-attestation-unbound": "L'attestazione di questo dispositivo non vincola la metà ML-KEM della sua chiave X-Wing. Non approvarlo.",
   "approve-attestation-software": "L'attestazione di questo dispositivo non colloca le chiavi in hardware sicuro, come richiede l'organizzazione. Non approvarlo.",
   "approve-attestation-boot": "Questo dispositivo non ha avviato un sistema operativo accettato dall'organizzazione. Non approvarlo.",
   "proposals-title": "Modifiche in attesa di un secondo amministratore",
