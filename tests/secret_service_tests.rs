@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 use assert_cmd::cargo::cargo_bin;
 use assert_fs::TempDir;
 use futures_lite::StreamExt;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream};
+use zbus::{
+    Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Variant,
+};
 
 mod common;
 use common::plugin::{
@@ -291,7 +292,7 @@ fn wait_with_timeout(child: &mut Child) -> Option<std::process::ExitStatus> {
 }
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-    async_io::block_on(future)
+    zbus::block_on(future)
 }
 
 /// A client of the service on the private bus.
@@ -303,7 +304,6 @@ impl Client {
     fn connect(address: &str) -> Self {
         let connection = block_on(async {
             zbus::connection::Builder::address(address)
-                .unwrap()
                 .build()
                 .await
                 .unwrap()
@@ -322,8 +322,8 @@ impl Client {
 
     fn call<B, R>(&self, path: &str, interface: &str, method: &str, body: &B) -> zbus::Result<R>
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
-        R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
+        B: serde::Serialize + zbus::DynamicType,
+        R: for<'d> serde::Deserialize<'d> + zbus::Type,
     {
         block_on(async {
             let reply = self
@@ -336,10 +336,10 @@ impl Client {
 
     fn property<R>(&self, path: &str, interface: &str, name: &str) -> R
     where
-        R: TryFrom<OwnedValue>,
+        R: TryFrom<OwnedVariant>,
         R::Error: std::fmt::Debug,
     {
-        let value: OwnedValue = self
+        let value: OwnedVariant = self
             .call(
                 path,
                 "org.freedesktop.DBus.Properties",
@@ -351,12 +351,12 @@ impl Client {
     }
 
     fn open_plain_session(&self) -> OwnedObjectPath {
-        let (_, session): (OwnedValue, OwnedObjectPath) = self
+        let (_, session): (OwnedVariant, OwnedObjectPath) = self
             .call(
                 ROOT,
                 SERVICE_IFACE,
                 "OpenSession",
-                &("plain", Value::from("")),
+                &("plain", Variant::from("")),
             )
             .unwrap();
         session
@@ -376,10 +376,9 @@ impl Client {
             let rule = MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
                 .path(prompt.as_str())
-                .unwrap()
                 .member("Completed")
-                .unwrap()
-                .build();
+                .build()
+                .unwrap();
             let mut stream = MessageStream::for_match_rule(rule, &self.connection, None)
                 .await
                 .unwrap();
@@ -400,7 +399,7 @@ impl Client {
             .await
             .expect("the prompt did not complete in time")
             .unwrap();
-            let (dismissed, result): (bool, OwnedValue) = message.body().deserialize().unwrap();
+            let (dismissed, result): (bool, OwnedVariant) = message.body().deserialize().unwrap();
             let paths = Vec::<OwnedObjectPath>::try_from(result).unwrap_or_default();
             Some((dismissed, paths))
         })
@@ -433,11 +432,11 @@ impl Client {
         value: &[u8],
     ) -> zbus::Result<OwnedObjectPath> {
         let attributes: HashMap<&str, &str> = attributes.iter().copied().collect();
-        let mut properties: HashMap<&str, Value<'_>> = HashMap::new();
-        properties.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
+        let mut properties: HashMap<&str, Variant<'_>> = HashMap::new();
+        properties.insert("org.freedesktop.Secret.Item.Label", Variant::from(label));
         properties.insert(
             "org.freedesktop.Secret.Item.Attributes",
-            Value::from(attributes),
+            Variant::from(attributes),
         );
         let secret = (session, Vec::<u8>::new(), value.to_vec(), "text/plain");
         let (item, _): (OwnedObjectPath, OwnedObjectPath) = self.call(
@@ -790,7 +789,7 @@ fn replace_names_an_owner_that_does_not_allow_replacement() {
     block_on(async {
         owner
             .connection
-            .request_name_with_flags(SERVICE, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+            .request_name_with_flags(SERVICE, zbus::fdo::RequestNameFlags::DO_NOT_QUEUE)
             .await
             .unwrap();
     });
@@ -833,7 +832,7 @@ fn aliases_resolve_and_new_collections_and_aliases_are_refused() {
         .call(ROOT, SERVICE_IFACE, "ReadAlias", &("work",))
         .unwrap();
     assert_eq!(unknown.as_str(), "/");
-    let properties: HashMap<&str, Value<'_>> = HashMap::new();
+    let properties: HashMap<&str, Variant<'_>> = HashMap::new();
     let (created, _): (OwnedObjectPath, OwnedObjectPath) = client
         .call(
             ROOT,
@@ -849,9 +848,10 @@ fn aliases_resolve_and_new_collections_and_aliases_are_refused() {
         "CreateCollection",
         &(&properties, "work"),
     );
-    assert!(
-        matches!(refused, Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == "org.freedesktop.DBus.Error.NotSupported")
-    );
+    assert!(matches!(
+        refused,
+        Err(zbus::Error::FDO(error)) if matches!(*error, zbus::fdo::Error::NotSupported(_))
+    ));
     let refused: zbus::Result<()> = client.call(
         ROOT,
         SERVICE_IFACE,

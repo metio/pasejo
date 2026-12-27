@@ -259,8 +259,7 @@ mod platform {
 mod platform {
     use std::collections::HashMap;
 
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::Value;
+    use zbus::{Connection, Proxy, Variant};
 
     use super::{Outcome, POLKIT_ACTION, polkit_outcome, start_time_of};
 
@@ -283,26 +282,32 @@ mod platform {
         HashMap<String, String>,
     );
 
-    fn authority(connection: &Connection) -> zbus::Result<Proxy<'_>> {
+    async fn authority(connection: &Connection) -> zbus::Result<Proxy<'_>> {
         Proxy::new(
             connection,
             "org.freedesktop.PolicyKit1",
             "/org/freedesktop/PolicyKit1/Authority",
             "org.freedesktop.PolicyKit1.Authority",
         )
+        .await
     }
 
+    async fn listed() -> zbus::Result<bool> {
+        let connection = Connection::system().await?;
+        let actions: Vec<ActionDescription> = authority(&connection)
+            .await?
+            .call("EnumerateActions", &("",))
+            .await?;
+        Ok(actions.iter().any(|action| action.0 == POLKIT_ACTION))
+    }
+
+    /// The host calls this and [`verify`] from plain worker threads, never
+    /// from a task, so `zbus::block_on` does not nest.
     pub fn available() -> bool {
-        let listed = || -> zbus::Result<bool> {
-            let connection = Connection::system()?;
-            let actions: Vec<ActionDescription> =
-                authority(&connection)?.call("EnumerateActions", &("",))?;
-            Ok(actions.iter().any(|action| action.0 == POLKIT_ACTION))
-        };
-        listed().unwrap_or(false)
+        zbus::block_on(listed()).unwrap_or(false)
     }
 
-    fn check(
+    async fn check(
         authority: &Proxy<'_>,
         flags: u32,
     ) -> zbus::Result<(bool, bool, HashMap<String, String>)> {
@@ -311,20 +316,22 @@ mod platform {
             .as_deref()
             .and_then(start_time_of)
             .ok_or_else(|| zbus::Error::Failure("no start time".to_owned()))?;
-        let mut details: HashMap<&str, Value<'_>> = HashMap::new();
-        details.insert("pid", Value::from(std::process::id()));
-        details.insert("start-time", Value::from(start_time));
+        let mut details: HashMap<&str, Variant<'_>> = HashMap::new();
+        details.insert("pid", Variant::from(std::process::id()));
+        details.insert("start-time", Variant::from(start_time));
         let subject = ("unix-process", details);
-        authority.call(
-            "CheckAuthorization",
-            &(
-                subject,
-                POLKIT_ACTION,
-                HashMap::<&str, &str>::new(),
-                flags,
-                "",
-            ),
-        )
+        authority
+            .call(
+                "CheckAuthorization",
+                &(
+                    subject,
+                    POLKIT_ACTION,
+                    HashMap::<&str, &str>::new(),
+                    flags,
+                    "",
+                ),
+            )
+            .await
     }
 
     /// Checks without interaction first: an action the system grants
@@ -333,17 +340,17 @@ mod platform {
     /// verifier. Only an action that needs a challenge is then checked with
     /// interaction, so an authorization means the person authenticated.
     pub fn verify(_reason: &str) -> Outcome {
-        let asked = || -> zbus::Result<Outcome> {
-            let connection = Connection::system()?;
-            let authority = authority(&connection)?;
-            let (authorized, challenge, _) = check(&authority, 0)?;
+        let asked = async {
+            let connection = Connection::system().await?;
+            let authority = authority(&connection).await?;
+            let (authorized, challenge, _) = check(&authority, 0).await?;
             if authorized || !challenge {
                 return Ok(Outcome::Unavailable);
             }
-            let (authorized, _, details) = check(&authority, ALLOW_USER_INTERACTION)?;
-            Ok(polkit_outcome(authorized, &details))
+            let (authorized, _, details) = check(&authority, ALLOW_USER_INTERACTION).await?;
+            zbus::Result::Ok(polkit_outcome(authorized, &details))
         };
-        asked().unwrap_or(Outcome::Unavailable)
+        zbus::block_on(asked).unwrap_or(Outcome::Unavailable)
     }
 }
 

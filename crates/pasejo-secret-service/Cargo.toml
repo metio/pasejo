@@ -28,8 +28,9 @@ zeroize = { version = "1.8.2" }
 # enters the binaries that host the service.
 [target.'cfg(target_os = "linux")'.dependencies]
 async-channel = { version = "2.5.0" }
+async-executor = { version = "1.14.1" }
 async-io = { version = "2.6.0" }
 async-lock = { version = "3.5.0" }
 blocking = { version = "1.7.0" }
 futures-lite = { version = "2.6.1" }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
