@@ -808,6 +808,144 @@ async fn two_admin_changes_go_through_proposals() {
     );
 }
 
+/// Creates the SCIM resource `body` under `path` and answers its identifier.
+async fn provision(
+    harness: &Harness,
+    org: Id,
+    token: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> Id {
+    let reply = harness
+        .http
+        .post(format!("{}/scim/v2/{org}/{path}", harness.url))
+        .bearer_auth(token)
+        .header("content-type", "application/scim+json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::CREATED);
+    let created: serde_json::Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+    created["id"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn team_syncs_create_their_teams_whatever_names_are_in_use() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    // A team an admin named by hand, and two groups of the same name.
+    let by_hand = Body::TeamCreate {
+        team: Id::random(),
+        name: "ops".into(),
+    };
+    sync(|| alice.client.append(&mut log, by_hand)).unwrap();
+    let token = sync(|| alice.client.create_scim_token(org)).unwrap().token;
+    let bob = provision(
+        &harness,
+        org,
+        &token,
+        "Users",
+        serde_json::json!({"userName": "bob", "emails": [{"value": "bob@example.com", "primary": true}], "active": true}),
+    )
+    .await;
+    let mut groups = Vec::new();
+    for name in ["ops", "OPS"] {
+        let group =
+            serde_json::json!({"displayName": name, "members": [{"value": bob.to_string()}]});
+        groups.push(provision(&harness, org, &token, "Groups", group).await);
+    }
+    // The first run makes bob a member, the second adds members to teams.
+    for _ in 0..2 {
+        let outcomes = sync(|| {
+            alice.client.run_actions(
+                &mut log,
+                &alice.identities(),
+                &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
+            )
+        })
+        .unwrap();
+        assert!(
+            !outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, Outcome::Failed(Action::SyncTeam { .. }, _))),
+            "{outcomes:?}"
+        );
+    }
+    for group in groups {
+        assert!(log.state().teams[&group].members.contains(&bob));
+    }
+    let pending = sync(|| alice.client.actions(org)).unwrap();
+    assert!(
+        !pending
+            .iter()
+            .any(|action| matches!(action, Action::SyncTeam { .. })),
+        "{pending:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn actions_needing_a_second_admin_fail_and_propose_nothing() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let token = sync(|| alice.client.create_scim_token(org)).unwrap().token;
+    let person = |active| serde_json::json!({"userName": "bob", "emails": [{"value": "bob@example.com", "primary": true}], "active": active});
+    let user = provision(&harness, org, &token, "Users", person(true)).await;
+    let bob = signed_in(&harness, "bob").await;
+    assert_eq!(bob.user(), user);
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Admin));
+    let two_admin = Body::OrgSettings {
+        settings: Settings {
+            two_admin: true,
+            ..Settings::default()
+        },
+    };
+    let proposal = sync(|| alice.client.propose(&log, two_admin)).unwrap();
+    let mut bob_log = sync(|| bob.client.fetch_log(org, None, None)).unwrap();
+    sync(|| bob.client.cosign_proposal(&mut bob_log, &proposal)).unwrap();
+    let suspended = harness
+        .http
+        .put(format!("{}/scim/v2/{org}/Users/{user}", harness.url))
+        .bearer_auth(&token)
+        .header("content-type", "application/scim+json")
+        .body(person(false).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(suspended.status(), StatusCode::OK);
+
+    for _ in 0..2 {
+        let outcomes = sync(|| {
+            alice.client.run_actions(
+                &mut log,
+                &alice.identities(),
+                &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
+            )
+        })
+        .unwrap();
+        assert!(
+            outcomes.iter().any(|outcome| matches!(
+                outcome,
+                Outcome::Failed(
+                    Action::RemoveMember { user },
+                    pasejo_client::Error::NeedsSecondAdmin
+                ) if *user == bob.user()
+            )),
+            "{outcomes:?}"
+        );
+    }
+    assert!(sync(|| alice.client.proposals(org)).unwrap().is_empty());
+    assert!(log.state().members.contains_key(&bob.user()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_appends_are_retried_on_a_fresh_log() {
     let harness = Harness::start().await;

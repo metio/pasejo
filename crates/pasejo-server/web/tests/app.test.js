@@ -509,6 +509,22 @@ describe("pending actions", () => {
     assert.match(text(view()), /Done\./);
   });
 
+  test("synchronizes groups that share a name", async () => {
+    const teams = ["7".repeat(32), "8".repeat(32)];
+    const actions = teams.map((team) => ({ action: "sync-team", team, name: "ops", exists: false, add: [WRITER], remove: [] }));
+    const { server, view } = await opened({ actions: [actions[0]] });
+    await click(view(), "Pending actions");
+    for (const next of [[actions[1]], []]) {
+      server.state.actions = next;
+      await click(view(), "Run");
+      assert.deepEqual(alerts(view()), []);
+    }
+    for (const team of teams) {
+      assert.equal(server.state.log.state.teams.get(team).name, "ops");
+      assert.ok(server.state.log.state.teams.get(team).members.has(WRITER));
+    }
+  });
+
   test("retries once when another entry took the next slot", async () => {
     const actions = [{ action: "remove-member", user: READER }];
     const { server, view } = await opened({ actions, conflictOnce: true });

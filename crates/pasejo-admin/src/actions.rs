@@ -65,7 +65,7 @@ pub fn plan(state: &OrgState, action: &Action) -> Plan {
             add,
             remove,
         } => {
-            let create = (!exists).then(|| Operation::CreateTeam {
+            let create = (!exists).then(|| Operation::CreateSyncedTeam {
                 team: *team,
                 name: name.clone(),
             });

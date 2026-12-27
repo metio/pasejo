@@ -67,7 +67,7 @@ describe("planning actions", () => {
     const planned = log.plan({ action: "sync-team", team, name: "ops", exists: false, add: [WRITER], remove: [READER] });
     assert.deepEqual(
       planned.operations.map((operation) => [operation.operation, operation.member]),
-      [["create_team", undefined], ["set_team_member", true], ["set_team_member", false]],
+      [["create_synced_team", undefined], ["set_team_member", true], ["set_team_member", false]],
     );
     const existing = log.plan({ action: "sync-team", team, name: "ops", exists: true, add: [], remove: [] });
     assert.deepEqual(existing.operations, []);
@@ -87,5 +87,6 @@ describe("planning actions", () => {
     assert.deepEqual(log.plan({ action: "rotate-epoch", store: STORE, epoch: 2 }), { type: "needs-keys" });
     assert.deepEqual(log.plan({ action: "wrap-keys", store: STORE, epoch: 1, devices: [] }), { type: "needs-keys" });
     assert.deepEqual(log.plan({ action: "future" }), { type: "skip", reason: "unknown" });
+    assert.deepEqual(log.plan({ action: "replace-device", device: "7".repeat(32), user: WRITER, reason: "future" }), { type: "skip", reason: "unknown" });
   });
 });

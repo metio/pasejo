@@ -536,17 +536,14 @@ impl Core {
         }
     }
 
-    /// What `action` asks of this device. An action of a kind this release
-    /// does not know is skipped, since a newer server may list some.
+    /// What `action` asks of this device. An action of a kind, or with a
+    /// detail such as a reason, that this release does not know is skipped,
+    /// since a newer server may list some.
     fn plan(&self, log: u32, action: Value) -> Result<Value, Failure> {
         let state = self.log(log)?.state();
-        let unknown = format!(
-            "unknown variant `{}`",
-            action["action"].as_str().unwrap_or_default()
-        );
         match serde_json::from_value::<api::Action>(action) {
             Ok(action) => json(PlanView::from(pasejo_admin::actions::plan(state, &action))),
-            Err(error) if error.to_string().starts_with(&unknown) => {
+            Err(error) if error.to_string().starts_with("unknown variant") => {
                 json(PlanView::Skip { reason: "unknown" })
             }
             Err(error) => Err(Failure::request(error)),

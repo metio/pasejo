@@ -4,7 +4,7 @@
 //! Management operations through `pasejo-admin`: drafted and checked
 //! there, signed with this device's key and sent here.
 
-use pasejo_admin::{Actor, Operation, Refusal, Signed};
+use pasejo_admin::{Actor, Draft, Operation, Refusal, Route, Signed};
 use pasejo_protocol::api::{Append, Appended, ErrorCode, Proposal};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::policy::{ClientFacts, Policy};
@@ -41,32 +41,71 @@ impl Client {
         client: ClientFacts,
         operation: &Operation,
     ) -> Result<Changed> {
-        match self.change_once(log, policy, client, operation) {
-            Err(error) if error.is(ErrorCode::Conflict) => {
-                let org = log.state().org;
-                *log = self.fetch_log(org, Some(log.clone()), None)?;
-                self.change_once(log, policy, client, operation)
-            }
-            other => other,
-        }
+        self.retried(log, |log| {
+            let draft = self.drafted(log, policy, client, operation)?;
+            self.submit(log, &draft)
+        })
     }
 
-    fn change_once(
+    /// [`Client::change`] for a change this device makes alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NeedsSecondAdmin`], sending nothing, when the
+    /// change would only be proposed, and like [`Client::change`].
+    pub(crate) fn record(
         &self,
         log: &mut OrgLog,
         policy: &Policy,
         client: ClientFacts,
         operation: &Operation,
     ) -> Result<Changed> {
+        self.retried(log, |log| {
+            let draft = self.drafted(log, policy, client, operation)?;
+            if draft.route == Route::Propose {
+                return Err(Error::NeedsSecondAdmin);
+            }
+            self.submit(log, &draft)
+        })
+    }
+
+    /// Runs `attempt`, and once more on a refreshed log when another entry
+    /// took the next sequence number first.
+    fn retried(
+        &self,
+        log: &mut OrgLog,
+        attempt: impl Fn(&mut OrgLog) -> Result<Changed>,
+    ) -> Result<Changed> {
+        match attempt(log) {
+            Err(error) if error.is(ErrorCode::Conflict) => {
+                let org = log.state().org;
+                *log = self.fetch_log(org, Some(log.clone()), None)?;
+                attempt(log)
+            }
+            other => other,
+        }
+    }
+
+    fn drafted(
+        &self,
+        log: &OrgLog,
+        policy: &Policy,
+        client: ClientFacts,
+        operation: &Operation,
+    ) -> Result<Draft> {
         let actor = Actor {
             device: self.device.id,
             client,
             now: self.now(),
         };
-        let draft = pasejo_admin::draft(log, policy, &actor, operation)?;
-        let signature = pasejo_admin::sign(&draft, &*self.device.signer)?;
+        Ok(pasejo_admin::draft(log, policy, &actor, operation)?)
+    }
+
+    /// Signs `draft` and appends or proposes it.
+    fn submit(&self, log: &mut OrgLog, draft: &Draft) -> Result<Changed> {
+        let signature = pasejo_admin::sign(draft, &*self.device.signer)?;
         let org = log.state().org;
-        match pasejo_admin::finish(log, &draft, signature)? {
+        match pasejo_admin::finish(log, draft, signature)? {
             Signed::Append {
                 envelope,
                 log: extended,

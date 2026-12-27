@@ -613,6 +613,22 @@ fn a_team_name_is_taken_whatever_its_case() {
 }
 
 #[test]
+fn a_synced_team_may_share_a_name() {
+    let org = Org::new();
+    let team = Id::random();
+    let log = appended(
+        &org,
+        &org.a,
+        &Operation::CreateSyncedTeam {
+            team,
+            name: "Ops".into(),
+        },
+    );
+    assert_eq!(log.state().teams[&team].name, "Ops");
+    assert_eq!(log.state().teams[&org.team].name, "Ops");
+}
+
+#[test]
 fn team_names_and_identifiers_follow_the_log() {
     let org = Org::new();
     assert_eq!(
@@ -1493,7 +1509,7 @@ fn a_team_sync_creates_a_missing_team_before_its_members() {
         plan(org.log.state(), &sync(true)),
         Plan::Changes(members.to_vec())
     );
-    let create = Operation::CreateTeam {
+    let create = Operation::CreateSyncedTeam {
         team,
         name: "Dev".into(),
     };

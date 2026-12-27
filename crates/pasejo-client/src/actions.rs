@@ -16,7 +16,6 @@ use pasejo_protocol::log::{Approval, OrgLog};
 use pasejo_protocol::policy::{self, ClientFacts, Policy};
 use pasejo_protocol::store::Pin;
 
-use crate::admin::Changed;
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::store::{Changes, Snapshot};
@@ -53,9 +52,6 @@ pub enum Skip {
          owner enrolls one that meets the policy"
     )]
     ReplaceDevice { device: Id },
-    /// The change needs a second admin and waits for them as a proposal.
-    #[error("proposed as {proposal}: a second admin co-signs it")]
-    Proposed { proposal: Id },
 }
 
 /// What a purge of a store's classic wrappings did.
@@ -76,7 +72,10 @@ impl Client {
     /// goes. Device approvals run only in `automatic` mode and only for
     /// members; in `manual` mode an approver compares fingerprints first.
     /// Every change is held to `policy`, the one in force, for a client of
-    /// `facts`.
+    /// `facts`. A change that needs a second admin fails with
+    /// [`Error::NeedsSecondAdmin`] and proposes nothing: its action stays
+    /// pending until a second admin co-signs, so every run would add another
+    /// proposal.
     ///
     /// # Errors
     ///
@@ -293,13 +292,8 @@ impl Client {
         match plan(log.state(), action) {
             Plan::Changes(operations) => {
                 for operation in &operations {
-                    match self.change(log, policy, *facts, operation) {
-                        Ok(Changed::Recorded(_)) => {}
-                        Ok(Changed::Proposed(proposal)) => {
-                            return Ok(Some(Skip::Proposed {
-                                proposal: proposal.id,
-                            }));
-                        }
+                    match self.record(log, policy, *facts, operation) {
+                        Ok(_) => {}
                         Err(Error::Declined(Refusal::Attestation(shortfall))) => {
                             return Ok(Some(Skip::Attestation(shortfall)));
                         }

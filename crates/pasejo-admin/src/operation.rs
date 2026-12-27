@@ -34,8 +34,12 @@ pub enum Operation {
     },
     /// Removes policy keys.
     UnsetPolicy { keys: Vec<String> },
-    /// Creates a team under a fresh identifier.
+    /// Creates a team under a fresh identifier and a name no other team has.
     CreateTeam { team: Id, name: String },
+    /// Creates the team of an identity provider's group under the group's
+    /// identifier. The provider tells groups apart by identifier, so the
+    /// name may be one another team has.
+    CreateSyncedTeam { team: Id, name: String },
     /// Adds a user to a team, or removes them.
     SetTeamMember { team: Id, user: Id, member: bool },
     /// Deletes a team, and every store grant it held.
@@ -69,7 +73,7 @@ impl Operation {
             Self::SetRole { .. } => "member.role",
             Self::ChangeSettings { .. } => "org.settings",
             Self::SetPolicy { .. } | Self::UnsetPolicy { .. } => "org.policy",
-            Self::CreateTeam { .. } => "team.create",
+            Self::CreateTeam { .. } | Self::CreateSyncedTeam { .. } => "team.create",
             Self::SetTeamMember { .. } => "team.member",
             Self::DeleteTeam { .. } => "team.delete",
             Self::GrantStore { .. } => "store.grant",
