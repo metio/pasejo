@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: 0BSD
 
 use std::collections::HashMap;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,9 +10,34 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::Context;
 
+use crate::cli::environment_variables::PASEJO_HOOK_LOCKED_STORES;
 use crate::cli::i18n;
+use crate::commands::store_op::store_lock_path;
 use crate::hooks::files::{last_pull_paths, last_push_paths, should_execute, write_last_execution};
+use crate::hooks::reentry;
 use crate::models::configuration::{Configuration, StoreRegistration};
+
+/// The variables that tie a git process to one repository, as listed by
+/// `git rev-parse --local-env-vars`. Git exports them to the programs it
+/// starts, a credential helper among them, and a hook that inherited them
+/// would act on the caller's repository instead of the store's.
+const GIT_REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
 
 pub struct HookExecutor<'a> {
     configuration: &'a Configuration,
@@ -101,8 +127,8 @@ impl HookExecutor<'_> {
                 Phase::Pull => i18n::execute_pull_hooks(&self.registration.name),
                 Phase::Push => i18n::execute_push_hooks(&self.registration.name),
             }
-            self.execute(global_commands)?;
-            self.execute(store_commands)?;
+            self.execute(phase, global_commands)?;
+            self.execute(phase, store_commands)?;
             // Stamp the throttle marker only now that the commands have
             // succeeded — a `?` above bails before this, so a failed hook
             // leaves the previous timestamp intact and the next invocation
@@ -113,7 +139,7 @@ impl HookExecutor<'_> {
         Ok(())
     }
 
-    fn execute(&self, commands: &[String]) -> anyhow::Result<()> {
+    fn execute(&self, phase: Phase, commands: &[String]) -> anyhow::Result<()> {
         if commands.is_empty() {
             return Ok(());
         }
@@ -123,6 +149,16 @@ impl HookExecutor<'_> {
         let parent = store_path
             .parent()
             .with_context(|| i18n::error_cannot_determine_store_parent_path(&store_path_display))?;
+
+        // Pull hooks run while their caller holds the store lock; push hooks
+        // run after it is released.
+        let locked_stores = match phase {
+            Phase::Pull => reentry::extend(
+                env::var_os(PASEJO_HOOK_LOCKED_STORES).as_deref(),
+                &store_lock_path(store_path),
+            ),
+            Phase::Push => None,
+        };
 
         for command in commands {
             let command_display = format!("{command:?}");
@@ -140,11 +176,20 @@ impl HookExecutor<'_> {
             // critically — stops a hook from consuming the parent's stdin,
             // which under `browser host` is the native-messaging byte stream
             // the host is mid-parse on.
-            let output = Command::new(binary)
+            let mut hook = Command::new(binary);
+            for variable in GIT_REPOSITORY_VARIABLES {
+                hook.env_remove(variable);
+            }
+            let output = hook
                 .args(rest)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .current_dir(parent)
+                .envs(
+                    locked_stores
+                        .as_ref()
+                        .map(|stores| (PASEJO_HOOK_LOCKED_STORES, stores)),
+                )
                 .output()
                 .with_context(|| i18n::error_failed_to_run_hook(&command_display))?;
 
@@ -324,6 +369,50 @@ mod tests {
         assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(fnv1a_64(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial(pasejo_hook_env)]
+    fn only_pull_hooks_are_told_that_their_store_is_locked() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        // SAFETY: the `pasejo_hook_env` serial group keeps every test that
+        // touches these variables from running concurrently.
+        unsafe {
+            std::env::set_var(
+                crate::cli::environment_variables::PASEJO_DISABLE_HOOK_THROTTLING,
+                "1",
+            );
+        }
+        let command = |file: &str| {
+            format!(
+                "sh -c 'printf %s \"$PASEJO_HOOK_LOCKED_STORES\" > {}'",
+                temp.path().join(file).display()
+            )
+        };
+        let registration = StoreRegistration {
+            path: temp.path().join("store.age"),
+            name: "store".into(),
+            pull_commands: vec![command("pull")],
+            push_commands: vec![command("push")],
+            ..StoreRegistration::default()
+        };
+        let configuration = Configuration::default();
+        let hooks = HookExecutor::new(&configuration, &registration, false);
+        let pulled = hooks.execute_pull_commands();
+        let pushed = hooks.execute_push_commands();
+        unsafe {
+            std::env::remove_var(crate::cli::environment_variables::PASEJO_DISABLE_HOOK_THROTTLING);
+        }
+        pulled.unwrap();
+        pushed.unwrap();
+
+        let list =
+            |file: &str| OsString::from(std::fs::read_to_string(temp.path().join(file)).unwrap());
+        let lock = store_lock_path(&registration.path);
+        assert!(reentry::listed(Some(&list("pull")), &lock));
+        assert_eq!(list("push"), "");
     }
 
     #[cfg(unix)]

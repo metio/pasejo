@@ -682,3 +682,9 @@ transfer-one-time-password-moved = ワンタイムパスワード '{ $source_pat
 transfer-target-readers = ストア '{ $target_store }' にはストア '{ $source_store }' とは異なる読者がいます: { $readers }
 error-transfer-same-store-file = ストア '{ $source_store }' と '{ $target_store }' は同じファイル '{ $path }' を使用しています。1 つのストア内でコピーするには --to-store を省略してください。
 error-transfer-source-kept = '{ $target_path }' をストア '{ $target_store }' に書き込みましたが、ストア '{ $source_store }' から '{ $source_path }' を削除できませんでした。エントリは両方のストアに存在します。
+
+git-credential-store-in-pull-hook = ストア '{ $store }' のプルフックが、git を通じて同じストアの認証情報を要求しています。フックの実行中、このストアはロックされたままです。そのリモートの認証情報は別のストアに保存してください。
+git-credential-failed = ストア '{ $store }' から git に応答できませんでした: { $error }
+git-credential-several-matches = ストア '{ $store }' の複数のシークレットが '{ $host }' に一致します: { $names }。リモートの URL または credential.<url>.username でユーザー名を指定して 1 つを選んでください。
+git-credential-needs-confirmation = ストア '{ $store }' のシークレット '{ $name }' は入力前の確認を求めていますが、git では確認できません。
+git-credential-unsafe-value = ストア '{ $store }' のシークレット '{ $name }' のユーザー名またはパスワードに、git が受け取れない改行または NUL 文字が含まれています。

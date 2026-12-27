@@ -6,6 +6,7 @@ pub mod browser;
 pub mod config;
 pub mod environment;
 pub mod export;
+pub mod git_credential;
 pub mod hooks;
 pub mod identities;
 pub mod import;

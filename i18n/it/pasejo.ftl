@@ -682,3 +682,9 @@ transfer-one-time-password-moved = Password monouso '{ $source_path }' spostata 
 transfer-target-readers = L'archivio '{ $target_store }' ha lettori diversi dall'archivio '{ $source_store }': { $readers }
 error-transfer-same-store-file = Gli archivi '{ $source_store }' e '{ $target_store }' usano lo stesso file '{ $path }'. Copiare all'interno di un archivio omettendo --to-store.
 error-transfer-source-kept = '{ $target_path }' è stato scritto nell'archivio '{ $target_store }', ma non è stato possibile rimuovere '{ $source_path }' dall'archivio '{ $source_store }': la voce ora esiste in entrambi gli archivi.
+
+git-credential-store-in-pull-hook = Un hook di pull dell'archivio '{ $store }' chiede a git una credenziale dello stesso archivio, che resta bloccato durante l'esecuzione dell'hook. Conservare la credenziale di quel remoto in un altro archivio.
+git-credential-failed = Impossibile rispondere a git dall'archivio '{ $store }': { $error }
+git-credential-several-matches = Più segreti dell'archivio '{ $store }' corrispondono a '{ $host }': { $names }. Indicare l'utente nell'URL del remoto o in credential.<url>.username per sceglierne uno.
+git-credential-needs-confirmation = Il segreto '{ $name }' dell'archivio '{ $store }' richiede una conferma prima della compilazione, cosa non possibile per git.
+git-credential-unsafe-value = Il segreto '{ $name }' dell'archivio '{ $store }' contiene un'interruzione di riga o un carattere NUL nel nome utente o nella password, che git non può ricevere.

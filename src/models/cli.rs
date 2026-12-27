@@ -62,6 +62,9 @@ pub enum Commands {
         command: ExportCommands,
     },
 
+    /// Answer git's credential requests from a store (git starts this)
+    GitCredential(GitCredentialArgs),
+
     /// Manage hooks
     Hook {
         #[command(subcommand)]
@@ -1068,6 +1071,22 @@ pub struct QueryArgs {
     /// Toggle whether to print pretty JSON or not
     #[arg(long, default_missing_value="true", default_value("false"), num_args=0..=1)]
     pub pretty: Option<bool>,
+}
+
+#[derive(Args)]
+pub struct GitCredentialArgs {
+    #[command(flatten)]
+    pub store: StoreSelectionArgs,
+
+    #[arg(long, default_values_t = default_username_keys())]
+    pub username_keys: Vec<String>,
+
+    #[arg(long, default_values_t = default_uri_keys())]
+    pub uri_keys: Vec<String>,
+
+    /// The operation git appends. Only `get` is answered; every other one is
+    /// ignored
+    pub operation: String,
 }
 
 #[derive(Args, Default)]

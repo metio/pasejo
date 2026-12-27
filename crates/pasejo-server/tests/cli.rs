@@ -1898,6 +1898,59 @@ async fn the_browser_host_queries_the_lookup_object_and_reveals_one_secret() {
     assert!(browser_log.contains("web/github"), "{browser_log}");
 }
 
+const GIT_REQUEST: &str = "protocol=https\nhost=github.com\n\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn git_credential_answers_from_a_remote_store() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret(
+        "web/github",
+        "hunter2\nurl: https://github.com\nusername: alice\n",
+    );
+    alice.add_secret("web/other", "nope\nurl: https://other.example\n");
+    let reads = |log: &str, action: &str| log.matches(action).count();
+    let before = alice.ok(&["audit", "log"]).stdout;
+
+    let run = alice.run_with_input(&["git-credential", "get"], GIT_REQUEST);
+    assert!(run.success, "{}", run.all());
+    assert_eq!(run.stdout, "username=alice\npassword=hunter2\n\n");
+    let unknown = alice.run_with_input(
+        &["git-credential", "get"],
+        "protocol=https\nhost=gist.github.com\n\n",
+    );
+    assert!(unknown.success, "{}", unknown.all());
+    assert_eq!(unknown.stdout, "");
+
+    let after = alice.ok(&["audit", "log"]).stdout;
+    assert_eq!(
+        reads(&after, "lookup.read") - reads(&before, "lookup.read"),
+        2,
+        "{after}"
+    );
+    assert_eq!(
+        reads(&after, "object.read") - reads(&before, "object.read"),
+        1,
+        "only the released secret is fetched: {after}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn git_credential_answers_nothing_when_a_policy_refuses_to_fill() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\nurl: https://github.com\n");
+    alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
+    let run = alice.run_with_input(&["git-credential", "get"], GIT_REQUEST);
+    assert!(run.success, "{}", run.all());
+    assert_eq!(run.stdout, "");
+    assert!(
+        run.all().contains("Could not answer git from store 'team'"),
+        "{}",
+        run.all()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
     let harness = Harness::start().await;

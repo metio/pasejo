@@ -682,3 +682,9 @@ transfer-one-time-password-moved = Einmalpasswort '{ $source_path }' aus Speiche
 transfer-target-readers = Speicher '{ $target_store }' hat andere Leser als Speicher '{ $source_store }': { $readers }
 error-transfer-same-store-file = Die Speicher '{ $source_store }' und '{ $target_store }' verwenden dieselbe Datei '{ $path }'. Kopieren Sie innerhalb eines Speichers, indem Sie --to-store weglassen.
 error-transfer-source-kept = '{ $target_path }' wurde in Speicher '{ $target_store }' geschrieben, aber '{ $source_path }' konnte nicht aus Speicher '{ $source_store }' entfernt werden: Der Eintrag existiert jetzt in beiden Speichern.
+
+git-credential-store-in-pull-hook = Ein Pull-Hook des Speichers '{ $store }' fragt über git nach Zugangsdaten aus demselben Speicher, der gesperrt bleibt, solange der Hook läuft. Bewahren Sie die Zugangsdaten für dieses Remote in einem anderen Speicher auf.
+git-credential-failed = git konnte nicht aus Speicher '{ $store }' beantwortet werden: { $error }
+git-credential-several-matches = Mehrere Geheimnisse in Speicher '{ $store }' passen zu '{ $host }': { $names }. Geben Sie den Benutzernamen in der URL des Remotes oder in credential.<url>.username an, um eines auszuwählen.
+git-credential-needs-confirmation = Das Geheimnis '{ $name }' in Speicher '{ $store }' verlangt vor dem Ausfüllen eine Bestätigung, was für git nicht möglich ist.
+git-credential-unsafe-value = Das Geheimnis '{ $name }' in Speicher '{ $store }' enthält im Benutzernamen oder Passwort einen Zeilenumbruch oder ein NUL-Zeichen, das git nicht empfangen kann.

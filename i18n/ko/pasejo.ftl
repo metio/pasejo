@@ -682,3 +682,9 @@ transfer-one-time-password-moved = 일회용 비밀번호 '{ $source_path }'을(
 transfer-target-readers = 저장소 '{ $target_store }'에는 저장소 '{ $source_store }'와(과) 다른 읽기 권한자가 있습니다: { $readers }
 error-transfer-same-store-file = 저장소 '{ $source_store }'와(과) '{ $target_store }'이(가) 같은 파일 '{ $path }'을(를) 사용합니다. 한 저장소 안에서 복사하려면 --to-store를 생략하세요.
 error-transfer-source-kept = '{ $target_path }'을(를) 저장소 '{ $target_store }'에 기록했지만 저장소 '{ $source_store }'에서 '{ $source_path }'을(를) 제거하지 못했습니다. 항목이 이제 두 저장소 모두에 있습니다.
+
+git-credential-store-in-pull-hook = 저장소 '{ $store }'의 풀 훅이 git을 통해 같은 저장소의 자격 증명을 요청합니다. 이 저장소는 훅이 실행되는 동안 잠겨 있습니다. 해당 원격의 자격 증명은 다른 저장소에 보관하세요.
+git-credential-failed = 저장소 '{ $store }'에서 git에 응답할 수 없습니다: { $error }
+git-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 '{ $host }'와(과) 일치합니다: { $names }. 원격 URL 또는 credential.<url>.username에 사용자 이름을 지정하여 하나를 선택하세요.
+git-credential-needs-confirmation = 저장소 '{ $store }'의 비밀 '{ $name }'은(는) 채우기 전에 확인을 요구하지만 git에서는 확인할 수 없습니다.
+git-credential-unsafe-value = 저장소 '{ $store }'의 비밀 '{ $name }'의 사용자 이름 또는 비밀번호에 git이 받을 수 없는 줄바꿈이나 NUL 문자가 있습니다.

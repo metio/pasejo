@@ -682,3 +682,9 @@ transfer-one-time-password-moved = Contraseña de un solo uso '{ $source_path }'
 transfer-target-readers = El almacén '{ $target_store }' tiene otros lectores que el almacén '{ $source_store }': { $readers }
 error-transfer-same-store-file = Los almacenes '{ $source_store }' y '{ $target_store }' usan el mismo archivo '{ $path }'. Copie dentro de un almacén omitiendo --to-store.
 error-transfer-source-kept = Se escribió '{ $target_path }' en el almacén '{ $target_store }', pero no se pudo eliminar '{ $source_path }' del almacén '{ $source_store }': la entrada existe ahora en ambos almacenes.
+
+git-credential-store-in-pull-hook = Un hook de pull del almacén '{ $store }' pide a git una credencial del mismo almacén, que permanece bloqueado mientras se ejecuta el hook. Guarde la credencial de ese remoto en otro almacén.
+git-credential-failed = No se pudo responder a git desde el almacén '{ $store }': { $error }
+git-credential-several-matches = Varios secretos del almacén '{ $store }' coinciden con '{ $host }': { $names }. Indique el usuario en la URL del remoto o en credential.<url>.username para elegir uno.
+git-credential-needs-confirmation = El secreto '{ $name }' del almacén '{ $store }' pide una confirmación antes de rellenarse, lo que no es posible para git.
+git-credential-unsafe-value = El secreto '{ $name }' del almacén '{ $store }' contiene un salto de línea o un carácter NUL en el usuario o la contraseña, que git no puede recibir.

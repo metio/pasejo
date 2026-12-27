@@ -10,6 +10,7 @@ Commands:
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment
   export              Export passwords
+  git-credential      Answer git's credential requests from a store (git starts this)
   hook                Manage hooks
   identity            Manage identities
   import              Import passwords
@@ -46,6 +47,7 @@ Commands:
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment
   export              Export passwords
+  git-credential      Answer git's credential requests from a store (git starts this)
   hook                Manage hooks
   identity            Manage identities
   import              Import passwords
@@ -82,6 +84,7 @@ Commands:
   config              Manage pasejo configuration
   exec                Run a command with values from secrets in its environment
   export              Export passwords
+  git-credential      Answer git's credential requests from a store (git starts this)
   hook                Manage hooks
   identity            Manage identities
   import              Import passwords

@@ -17,6 +17,7 @@ use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, Policy};
 use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin, StoreSettings};
+use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, i18n};
 use crate::models::configuration::{
@@ -520,6 +521,28 @@ impl Opened {
         write_pin(&self.pin_path, snapshot.pin())?;
         self.snapshot = snapshot;
         Ok(())
+    }
+
+    /// The value of the secret `name`, for a store opened with
+    /// [`Fetch::Lookup`]. It reads one object with the keys already open, so
+    /// the identities are not asked again. `None` when the store holds no
+    /// secret of that name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses or the object does not verify.
+    pub fn fetch_secret(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
+        if !exists(&self.snapshot, Kind::Secret, name) {
+            return Ok(None);
+        }
+        let wanted = [(Kind::Secret, name.to_owned())];
+        let values = self
+            .remote
+            .client
+            .objects(&self.log, &self.ring, &self.snapshot, &wanted)
+            .localized()?;
+        let mut store = build(&self.snapshot, &values)?;
+        Ok(store.secrets.remove(name).map(Zeroizing::new))
     }
 
     /// Commits what changed from the opened content to `current`, retrying

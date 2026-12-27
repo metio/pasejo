@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod downloader;
 mod exporters;
+mod git_credential;
 mod hooks;
 mod identities;
 mod importers;
@@ -76,6 +77,9 @@ fn main() -> Result<()> {
         Commands::Export { command } => {
             commands::export::dispatch(command, configuration, cli.offline)
         }
+        Commands::GitCredential(args) => {
+            commands::git_credential::dispatch(args, configuration, cli.offline)
+        }
         Commands::Hook { command } => commands::hooks::dispatch(command, configuration),
         Commands::Identity { command } => commands::identities::dispatch(command, configuration),
         Commands::Import { command } => {
@@ -110,6 +114,7 @@ fn main() -> Result<()> {
 const fn announces_pending_devices(command: &Commands) -> bool {
     match command {
         Commands::Browser { .. }
+        | Commands::GitCredential(_)
         | Commands::Provider(_)
         | Commands::SecretService { .. }
         | Commands::SystemdCredential { .. } => false,
@@ -144,6 +149,7 @@ mod tests {
         for arguments in [
             &["browser", "host"][..],
             &["browser", "query", "example.com"],
+            &["git-credential", "get"],
             &["provider"],
             &["secret-service", "serve"],
             &["systemd-credential", "serve"],
