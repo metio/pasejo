@@ -103,6 +103,12 @@ fn cli_tests_export() {
 
 #[test]
 #[cfg(not(windows))]
+fn cli_tests_git_credential() {
+    english_test_cases().case("tests/cmd/git-credential/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
 fn cli_tests_help() {
     english_test_cases().case("tests/cmd/help/*.md");
 }

@@ -682,3 +682,9 @@ transfer-one-time-password-moved = Moved one-time password '{ $source_path }' fr
 transfer-target-readers = Store '{ $target_store }' has other readers than store '{ $source_store }': { $readers }
 error-transfer-same-store-file = Stores '{ $source_store }' and '{ $target_store }' use the same file '{ $path }'. Copy within one store by leaving out --to-store.
 error-transfer-source-kept = Wrote '{ $target_path }' to store '{ $target_store }', but could not remove '{ $source_path }' from store '{ $source_store }': the entry now exists in both stores.
+
+git-credential-store-in-pull-hook = A pull hook of store '{ $store }' asks git for a credential of the same store, which stays locked while the hook runs. Keep the credential of that remote in another store.
+git-credential-failed = Could not answer git from store '{ $store }': { $error }
+git-credential-several-matches = Several secrets in store '{ $store }' match '{ $host }': { $names }. Name the user in the remote's URL or in credential.<url>.username to choose one.
+git-credential-needs-confirmation = Secret '{ $name }' in store '{ $store }' asks for a confirmation before it is filled, which is not possible for git.
+git-credential-unsafe-value = Secret '{ $name }' in store '{ $store }' holds a line break or a NUL character in its username or password, which git cannot receive.

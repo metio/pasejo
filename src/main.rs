@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod downloader;
 mod exporters;
+mod git_credential;
 mod hooks;
 mod identities;
 mod importers;
@@ -75,6 +76,9 @@ fn main() -> Result<()> {
         Commands::Exec(args) => commands::environment::exec(configuration, args, cli.offline),
         Commands::Export { command } => {
             commands::export::dispatch(command, configuration, cli.offline)
+        }
+        Commands::GitCredential(args) => {
+            commands::git_credential::dispatch(args, configuration, cli.offline)
         }
         Commands::Hook { command } => commands::hooks::dispatch(command, configuration),
         Commands::Identity { command } => commands::identities::dispatch(command, configuration),

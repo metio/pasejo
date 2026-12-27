@@ -682,3 +682,9 @@ transfer-one-time-password-moved = Mot de passe à usage unique '{ $source_path 
 transfer-target-readers = Le coffre '{ $target_store }' a d'autres lecteurs que le coffre '{ $source_store }' : { $readers }
 error-transfer-same-store-file = Les coffres '{ $source_store }' et '{ $target_store }' utilisent le même fichier '{ $path }'. Copiez au sein d'un seul coffre en omettant --to-store.
 error-transfer-source-kept = '{ $target_path }' a été écrit dans le coffre '{ $target_store }', mais '{ $source_path }' n'a pas pu être supprimé du coffre '{ $source_store }' : l'entrée existe maintenant dans les deux coffres.
+
+git-credential-store-in-pull-hook = Un hook de pull du coffre '{ $store }' demande à git un identifiant du même coffre, qui reste verrouillé pendant l'exécution du hook. Conservez l'identifiant de ce dépôt distant dans un autre coffre.
+git-credential-failed = Impossible de répondre à git depuis le coffre '{ $store }' : { $error }
+git-credential-several-matches = Plusieurs secrets du coffre '{ $store }' correspondent à '{ $host }' : { $names }. Indiquez l'utilisateur dans l'URL du dépôt distant ou dans credential.<url>.username pour en choisir un.
+git-credential-needs-confirmation = Le secret '{ $name }' du coffre '{ $store }' demande une confirmation avant d'être rempli, ce qui n'est pas possible pour git.
+git-credential-unsafe-value = Le secret '{ $name }' du coffre '{ $store }' contient un saut de ligne ou un caractère NUL dans son nom d'utilisateur ou son mot de passe, que git ne peut pas recevoir.

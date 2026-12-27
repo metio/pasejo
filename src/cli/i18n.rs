@@ -350,6 +350,41 @@ fl_log!(
 fl_log!(warn, export_hotp_omitted, "export-hotp-omitted", names);
 fl_log!(
     warn,
+    git_credential_store_in_pull_hook,
+    "git-credential-store-in-pull-hook",
+    store
+);
+fl_log!(
+    warn,
+    git_credential_failed,
+    "git-credential-failed",
+    store,
+    error
+);
+fl_log!(
+    warn,
+    git_credential_several_matches,
+    "git-credential-several-matches",
+    store,
+    host,
+    names
+);
+fl_log!(
+    warn,
+    git_credential_needs_confirmation,
+    "git-credential-needs-confirmation",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    git_credential_unsafe_value,
+    "git-credential-unsafe-value",
+    store,
+    name
+);
+fl_log!(
+    warn,
     transfer_target_readers,
     "transfer-target-readers",
     target_store,
