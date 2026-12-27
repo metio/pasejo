@@ -114,6 +114,7 @@ fn main() -> Result<()> {
 const fn announces_pending_devices(command: &Commands) -> bool {
     match command {
         Commands::Browser { .. }
+        | Commands::GitCredential(_)
         | Commands::Provider(_)
         | Commands::SecretService { .. }
         | Commands::SystemdCredential { .. } => false,
@@ -148,6 +149,7 @@ mod tests {
         for arguments in [
             &["browser", "host"][..],
             &["browser", "query", "example.com"],
+            &["git-credential", "get"],
             &["provider"],
             &["secret-service", "serve"],
             &["systemd-credential", "serve"],
