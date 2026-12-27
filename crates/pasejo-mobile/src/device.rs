@@ -36,6 +36,7 @@ use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::audit::{AuditTrust, audit_error};
 use crate::authenticator::{self, covers};
 use crate::error::{InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
@@ -206,6 +207,12 @@ struct State {
     /// so it also holds while the server cannot be reached.
     #[serde(default)]
     operator: BTreeMap<String, PolicySetting>,
+    /// What the last verification of each audit chain accepted, by chain
+    /// name, which the next one holds the server to. It outlives a
+    /// sign-out: it holds no secret, and an account's chain is named after
+    /// its user.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    audit: BTreeMap<String, AuditTrust>,
 }
 
 /// An app sign-in in progress, as [`AppLogin`] without its URL.
@@ -601,12 +608,17 @@ impl Inner {
         result.map_err(|error| {
             let error = MobileError::from(error);
             if error == MobileError::NotSignedIn {
-                self.forget();
-                self.state.session = None;
-                self.client.set_session(None);
+                self.end_session();
             }
             error
         })
+    }
+
+    /// Drops the session and every opened key.
+    fn end_session(&mut self) {
+        self.forget();
+        self.state.session = None;
+        self.client.set_session(None);
     }
 
     fn fetch_log(&mut self) -> Result<&OrgLog, MobileError> {
@@ -1131,6 +1143,7 @@ impl Device {
             protection: None,
             attestation: None,
             operator: BTreeMap::new(),
+            audit: BTreeMap::new(),
         };
         let classic = Arc::default();
         Ok(Arc::new(Self {
@@ -2466,6 +2479,67 @@ impl Device {
         inner.log = Some(log);
         inner.checked(result)
     }
+
+    /// The client as it is signed in now, to make requests with while the
+    /// device stays free for other calls.
+    pub(crate) fn detached(&self) -> Client {
+        self.lock_inner().client.clone()
+    }
+
+    /// The organization this device joined.
+    pub(crate) fn joined(&self) -> Result<Id, MobileError> {
+        self.lock_inner().org().map(|(org, _)| org)
+    }
+
+    /// The freshly verified log.
+    pub(crate) fn verified_log(&self) -> Result<OrgLog, MobileError> {
+        self.lock_inner().fetch_log().cloned()
+    }
+
+    /// Converts the outcome of audit requests `client`, a
+    /// [`Device::detached`] one, made. A session the server no longer
+    /// accepts ends here too, unless the device signed in again meanwhile.
+    pub(crate) fn audited<T>(
+        &self,
+        client: &Client,
+        result: pasejo_client::Result<T>,
+    ) -> Result<T, MobileError> {
+        result.map_err(|error| {
+            let error = audit_error(error);
+            if error == MobileError::NotSignedIn {
+                let mut inner = self.lock_inner();
+                let token = |client: &Client| client.session().map(|session| session.token.clone());
+                if token(&inner.client) == token(client) {
+                    inner.end_session();
+                }
+            }
+            error
+        })
+    }
+
+    /// What the last verification of `chain` accepted.
+    pub(crate) fn audit_trust(&self, chain: &str) -> AuditTrust {
+        self.lock_inner()
+            .state
+            .audit
+            .get(chain)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Keeps `reached` for `chain`, unless another verification that
+    /// started from `from` as well finished first.
+    pub(crate) fn advance_audit_trust(
+        &self,
+        chain: String,
+        from: &AuditTrust,
+        reached: AuditTrust,
+    ) {
+        let audit = &mut self.lock_inner().state.audit;
+        if audit.get(&chain).cloned().unwrap_or_default() == *from {
+            audit.insert(chain, reached);
+        }
+    }
 }
 
 mod stores;
@@ -2562,6 +2636,8 @@ mod tests {
         assert_eq!(restored.device_id(), created.device_id());
         assert_eq!(restored.fingerprint(), created.fingerprint());
         assert_eq!(restored.state(), state);
+        // A state saved before the core verified audit trails has none.
+        assert!(!state.contains("\"audit\""));
         assert!(!restored.signed_in());
         assert!(!restored.unlocked());
     }

@@ -23,12 +23,13 @@ use common::phones::{
 use common::{Harness, NewStore};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
-    AdminRefusal, AppRequest, ChangeOutcome, Device, DeviceSigner, DeviceTier, DomainVerifier,
-    FileStores, FillRequest, Founding, FoundingRefusal, FoundingRequestState, InvalidReason,
-    KeyAgreement, MobileError, OrgChange, OrgRole, PasskeyClient, PasskeyRefusal, PasskeySignUp,
-    PendingPasskeySignUp, PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource,
-    PolicyValue, RoleChoice, SaveOutcome, SettingsChange, SettingsNotice, StoreRef, TransferEntry,
-    TransferMode, TransferOutcome, TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
+    AdminRefusal, AppRequest, AuditFailure, AuditRefusal, ChangeOutcome, Device, DeviceSigner,
+    DeviceTier, DomainVerifier, FileStores, FillRequest, Founding, FoundingRefusal,
+    FoundingRequestState, InvalidReason, KeyAgreement, MobileError, OrgChange, OrgRole,
+    PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal, PolicyDenial,
+    PolicyEntry, PolicyReason, PolicySource, PolicyValue, RoleChoice, SaveOutcome, SettingsChange,
+    SettingsNotice, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
+    TransferRequest, WriteRefusal, autofill_secret,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::b64;
@@ -3907,4 +3908,366 @@ async fn an_admins_phone_sets_and_clears_the_recovery_recipient() {
         );
         assert_eq!(sync(|| alice.admin_view()).unwrap().recovery, wanted);
     }
+}
+
+/// A server that signs an audit tree head every second.
+fn quick_trees() -> common::Options {
+    common::Options {
+        extra: "[audit]\ncheckpoint_every = 3\ntree_interval_seconds = 1\n".into(),
+        ..common::Options::default()
+    }
+}
+
+/// Signs the next audit tree head. The clock moves too little for a
+/// phone's request proofs, which carry the system's time, to go stale.
+async fn next_tree(harness: &Harness) {
+    harness.advance(1_500);
+    assert!(
+        pasejo_server::audit::sign_tree_due(&harness.state)
+            .await
+            .unwrap()
+    );
+}
+
+/// The trust points the device's state keeps, by chain name.
+fn audit_trust(device: &Device) -> serde_json::Value {
+    let state: serde_json::Value = serde_json::from_str(&device.state()).unwrap();
+    state["audit"].clone()
+}
+
+fn audit_failure(
+    result: Result<pasejo_mobile::AuditVerification, MobileError>,
+) -> (AuditFailure, String) {
+    match result {
+        Err(MobileError::AuditFailed { failure, reason }) => (failure, reason),
+        other => panic!("{other:?} is no failed audit"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_reads_and_verifies_the_organizations_trail() {
+    let w = world_with(quick_trees()).await;
+    let phone = &w.phone.device;
+    let chain = w.org.to_string();
+
+    let first = sync(|| phone.org_audit_page(0, 3)).unwrap();
+    assert_eq!(
+        first.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(first.next, Some(3));
+    let founding = &first.events[0];
+    assert_eq!(founding.actor_name.as_deref(), Some("Alice"));
+    assert_eq!(
+        founding.actor_device,
+        Some(w.alice.client.device.id.to_string())
+    );
+    assert_eq!(founding.outcome, "ok");
+    let rest = sync(|| phone.org_audit_page(3, 1000)).unwrap();
+    assert_eq!(rest.events[0].seq, 4);
+    assert_eq!(rest.next, None);
+    assert!(
+        rest.events
+            .iter()
+            .any(|event| event.store == Some(w.store.to_string()))
+    );
+    assert_eq!(sync(|| phone.org_audit_page(0, 0)).unwrap().events.len(), 1);
+
+    assert!(audit_trust(phone).is_null());
+    next_tree(&w.harness).await;
+    let verified = sync(|| phone.verify_org_audit()).unwrap();
+    assert_eq!(Some(verified.events), verified.last_seq, "{verified:?}");
+    assert!(verified.checkpoints >= 2, "{verified:?}");
+    assert_eq!(verified.tree, Some(1));
+    assert_eq!(verified.anchored_seq, verified.last_seq);
+    let trust = audit_trust(phone);
+    assert_eq!(trust[&chain]["last"][0].as_u64(), verified.last_seq);
+    assert_eq!(trust[&chain]["pin"]["tree"], 1);
+
+    // The restored device goes on from the trust point: the one new event
+    // is the read the first verification made.
+    let restored = Device::restore(phone.state(), Arc::clone(&w.phone.signer), vec![]).unwrap();
+    let again = sync(|| restored.verify_org_audit()).unwrap();
+    assert_eq!(again.events, 1, "{again:?}");
+    assert_eq!(again.last_seq, verified.last_seq.map(|seq| seq + 1));
+    next_tree(&w.harness).await;
+    next_tree_after_a_read(&w).await;
+    let moved = sync(|| restored.verify_org_audit()).unwrap();
+    assert_eq!(moved.tree, Some(3));
+    assert!(moved.anchored_seq > verified.anchored_seq, "{moved:?}");
+
+    // The trust point outlives a sign-out.
+    let kept = audit_trust(&restored);
+    sync(|| restored.sign_out()).unwrap();
+    assert_eq!(audit_trust(&restored), kept);
+    assert_eq!(
+        sync(|| restored.verify_account_audit()).err(),
+        Some(MobileError::NotSignedIn)
+    );
+}
+
+/// Signs a tree head over a chain that moved since the last one.
+async fn next_tree_after_a_read(w: &World) {
+    sync(|| w.alice.client.audit_page(w.org, 0, 1)).unwrap();
+    next_tree(&w.harness).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reads_and_verifies_its_accounts_trail() {
+    let w = world_with(quick_trees()).await;
+    let phone = &w.phone.device;
+    let user = w.alice.client.session().unwrap().user.unwrap();
+    let page = sync(|| phone.account_audit_page(0, 1)).unwrap();
+    assert_eq!((page.events.len(), page.next), (1, Some(1)));
+    assert_eq!(page.events[0].actor_user, Some(user.to_string()));
+    assert_eq!(page.events[0].actor_name.as_deref(), Some("Alice"));
+    assert!(page.events[0].action.starts_with("auth."), "{page:?}");
+
+    next_tree(&w.harness).await;
+    let verified = sync(|| phone.verify_account_audit()).unwrap();
+    assert!(verified.events >= 2, "{verified:?}");
+    assert_eq!(verified.tree, Some(1));
+    let trust = audit_trust(phone);
+    let chain = format!("account:{user}");
+    assert_eq!(trust[&chain]["last"][0].as_u64(), verified.last_seq);
+    // Each chain keeps its own trust point.
+    sync(|| phone.verify_org_audit()).unwrap();
+    assert_eq!(audit_trust(phone)[&chain], trust[&chain]);
+    assert_eq!(audit_trust(phone).as_object().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_need_the_auditor_role_for_the_organizations_trail() {
+    let mut w = world().await;
+    let (bob, user) = members_phone(&mut w, phone).await;
+    let refused = MobileError::Audit {
+        refusal: AuditRefusal::NotPermitted,
+    };
+    assert_eq!(
+        sync(|| bob.device.org_audit_page(0, 10)).err(),
+        Some(refused.clone())
+    );
+    assert_eq!(sync(|| bob.device.verify_org_audit()).err(), Some(refused));
+    assert!(audit_trust(&bob.device).is_null());
+    sync(|| bob.device.verify_account_audit()).unwrap();
+
+    sync(|| {
+        w.alice.client.append_fresh(
+            &mut w.log,
+            Body::MemberRole {
+                user,
+                role: RoleChange::Auditor,
+            },
+        )
+    })
+    .unwrap();
+    assert!(
+        !sync(|| bob.device.org_audit_page(0, 10))
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert!(sync(|| bob.device.verify_org_audit()).unwrap().events > 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tampered_trail_fails_and_leaves_the_trust_point() {
+    let w = world_with(quick_trees()).await;
+    let phone = &w.phone.device;
+    next_tree(&w.harness).await;
+    let fresh = Device::restore(phone.state(), Arc::clone(&w.phone.signer), vec![]).unwrap();
+    sync(|| phone.verify_org_audit()).unwrap();
+    let trust = audit_trust(phone);
+    let db = &w.harness.state.db;
+
+    // Another chain's leaf changed in the stored tree, so the proof no
+    // longer leads to the signed root.
+    sqlx::query(db.sql("UPDATE audit_tree_leaves SET hash = $1 WHERE chain <> $2"))
+        .bind(vec![9_u8; 32])
+        .bind(w.org.to_string())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let (failure, reason) = audit_failure(sync(|| phone.verify_org_audit()));
+    assert_eq!(failure, AuditFailure::Tree);
+    assert!(reason.contains("inclusion proof"), "{reason}");
+    assert_eq!(audit_trust(phone), trust);
+
+    // A new tree over the changed heads, then a rewritten event.
+    next_tree_after_a_read(&w).await;
+    sync(|| phone.verify_org_audit()).unwrap();
+    let (text,): (String,) =
+        sqlx::query_as(db.sql("SELECT event FROM audit_events WHERE chain = $1 AND seq = 2"))
+            .bind(w.org.to_string())
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    let mut event: serde_json::Value = serde_json::from_str(&text).unwrap();
+    event["detail"] = "rewritten".into();
+    sqlx::query(db.sql("UPDATE audit_events SET event = $1 WHERE chain = $2 AND seq = 2"))
+        .bind(event.to_string())
+        .bind(w.org.to_string())
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        audit_failure(sync(|| fresh.verify_org_audit())),
+        (AuditFailure::Chain, "audit event was altered".into())
+    );
+    assert!(audit_trust(&fresh).is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_read_periods_follow_the_settings() {
+    let mut w = world().await;
+    let phone = Arc::clone(&w.phone.device);
+    assert_eq!(sync(|| phone.offline_read_periods()).unwrap(), []);
+    set_offline_reads(&mut w, true);
+    let open = sync(|| phone.offline_read_periods()).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].until, None);
+    set_offline_reads(&mut w, false);
+    let closed = sync(|| phone.offline_read_periods()).unwrap();
+    assert_eq!((closed.len(), closed[0].from), (1, open[0].from));
+    assert!(closed[0].until.unwrap() >= closed[0].from);
+    set_offline_reads(&mut w, true);
+    assert_eq!(sync(|| phone.offline_read_periods()).unwrap().len(), 2);
+}
+
+/// A server whose requests to paths ending in `path` first pass `gate`.
+fn gated(
+    path: &'static str,
+    gate: impl Fn() -> std::pin::Pin<Box<dyn Future<Output = Option<axum::response::Response>> + Send>>
+    + Clone
+    + Send
+    + Sync
+    + 'static,
+) -> common::Options {
+    common::Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let gate = gate.clone();
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let gate = request.uri().path().ends_with(path).then(&gate);
+                    async move {
+                        if let Some(gate) = gate
+                            && let Some(answer) = gate.await
+                        {
+                            return answer;
+                        }
+                        next.run(request).await
+                    }
+                },
+            ))
+        })),
+        ..common::Options::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_audit_trails_is_no_outage() {
+    use axum::response::IntoResponse;
+    let w = world_with(gated("/audit", || {
+        Box::pin(async {
+            Some(
+                pasejo_server_core::error::ApiError::new(
+                    pasejo_protocol::api::ErrorCode::Unavailable,
+                    "not served",
+                )
+                .into_response(),
+            )
+        })
+    }))
+    .await;
+    let phone = &w.phone.device;
+    let refused = Some(MobileError::Audit {
+        refusal: AuditRefusal::NotOffered,
+    });
+    assert_eq!(sync(|| phone.org_audit_page(0, 10)).err(), refused);
+    assert_eq!(sync(|| phone.account_audit_page(0, 10)).err(), refused);
+    assert_eq!(sync(|| phone.verify_org_audit()).err(), refused);
+    assert_eq!(sync(|| phone.verify_account_audit()).err(), refused);
+    let offline = without_network(phone, &w.phone.signer);
+    assert!(matches!(
+        sync(|| offline.org_audit_page(0, 10)).err(),
+        Some(MobileError::Network { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_in_progress_blocks_no_other_call() {
+    let arrived = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (at_gate, open) = (Arc::clone(&arrived), Arc::clone(&release));
+    let w = world_with(gated("/audit/checkpoints", move || {
+        let (at_gate, open) = (Arc::clone(&at_gate), Arc::clone(&open));
+        Box::pin(async move {
+            at_gate.add_permits(1);
+            open.acquire().await.unwrap().forget();
+            None
+        })
+    }))
+    .await;
+    let device = &w.phone.device;
+    sync(|| device.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let verifying = {
+        let device = Arc::clone(device);
+        tokio::task::spawn_blocking(move || device.verify_org_audit())
+    };
+    arrived.acquire().await.unwrap().forget();
+
+    // The other calls run on their own thread, so a device that is held
+    // fails the test instead of hanging it.
+    let other = {
+        let (device, store) = (Arc::clone(device), w.store.to_string());
+        tokio::task::spawn_blocking(move || {
+            assert!(!device.state().is_empty());
+            device.reveal(store, "mail".into()).unwrap();
+            device.lock();
+        })
+    };
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), other).await;
+    assert!(!verifying.is_finished());
+    release.add_permits(1);
+    outcome.expect("the device is held").unwrap();
+    assert!(!device.unlocked());
+    assert!(verifying.await.unwrap().unwrap().events > 5);
+    assert!(!audit_trust(device).is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_verification_that_finishes_first_keeps_its_trust_point() {
+    let arrived = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let first_only = Arc::new(AtomicBool::new(true));
+    let (at_gate, open, waiting) = (
+        Arc::clone(&arrived),
+        Arc::clone(&release),
+        Arc::clone(&first_only),
+    );
+    // Holds the first verification until the second one is done.
+    let w = world_with(gated("/audit/tree", move || {
+        let held = waiting.swap(false, Ordering::SeqCst);
+        let (at_gate, open) = (Arc::clone(&at_gate), Arc::clone(&open));
+        Box::pin(async move {
+            if held {
+                at_gate.add_permits(1);
+                open.acquire().await.unwrap().forget();
+            }
+            None
+        })
+    }))
+    .await;
+    let device = &w.phone.device;
+    let slow = {
+        let device = Arc::clone(device);
+        tokio::task::spawn_blocking(move || device.verify_org_audit())
+    };
+    arrived.acquire().await.unwrap().forget();
+    let first = sync(|| device.verify_org_audit()).unwrap();
+    let trust = audit_trust(device);
+    release.add_permits(1);
+    let second = slow.await.unwrap().unwrap();
+    assert!(second.last_seq > first.last_seq, "{first:?} {second:?}");
+    assert_eq!(audit_trust(device), trust);
 }

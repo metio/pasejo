@@ -16,6 +16,7 @@
 mod admin;
 mod archive;
 mod attestation;
+mod audit;
 mod authenticator;
 mod device;
 mod error;
@@ -43,13 +44,14 @@ pub use admin::{
 };
 pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};
+pub use audit::{AuditEventView, AuditPageView, AuditVerification, OfflineReadPeriod};
 pub use device::{
     Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, PasskeyClient, PasskeySignUp,
     PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
 };
 pub use error::{
-    ExportRefusal, FileRefusal, ImportRefusal, InvalidReason, MobileError, PasskeyRefusal,
-    PasswordRefusal, PlanRefusal, TransferRefusal, WriteRefusal,
+    AuditFailure, AuditRefusal, ExportRefusal, FileRefusal, ImportRefusal, InvalidReason,
+    MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, TransferRefusal, WriteRefusal,
 };
 pub use files::{
     FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,

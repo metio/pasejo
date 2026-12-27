@@ -240,16 +240,127 @@ pub struct Anchor {
     pub pin: Option<TreePin>,
 }
 
-/// Checks the tree heads a client received for `chain`.
+/// Checks the tree heads a client receives for one chain, one after the
+/// other, and keeps only the last.
 ///
-/// `heads` are the tree heads after the pinned one up to the latest, oldest
+/// The heads are the ones after the pinned one up to the latest, oldest
 /// first; without a pin, the latest alone. Each must carry the server's
 /// signature, follow its predecessor by sequence number and name its
 /// digest as `prev`; the first must continue the pin (or be the pinned
-/// tree head itself). `proof` must place `chain`'s leaf in the latest tree
-/// head. Once a pin holds a leaf, the chain may never leave the tree and
-/// its leaf may only move forward: an equal sequence number must carry the
-/// same hash.
+/// tree head itself). [`HeadChain::finish`] then checks the chain's place
+/// in the last one.
+#[derive(Debug, Clone)]
+pub struct HeadChain {
+    server_key: PublicKey,
+    pin: Option<TreePin>,
+    latest: Option<(TreeHeadPayload, Hash)>,
+}
+
+impl HeadChain {
+    /// A run of heads signed with `server_key` that continues `pin`.
+    #[must_use]
+    pub const fn new(server_key: PublicKey, pin: Option<TreePin>) -> Self {
+        Self {
+            server_key,
+            pin,
+            latest: None,
+        }
+    }
+
+    /// Checks the next tree head.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the signature or the link to its predecessor does not
+    /// hold.
+    pub fn push(&mut self, head: &TreeHead) -> Result<(), Error> {
+        let payload = head
+            .verify(&self.server_key)
+            .map_err(|_| Error::Invalid("an audit tree head is not signed by the server"))?;
+        let digest = head.digest();
+        let previous = match (&self.latest, &self.pin) {
+            (Some((latest, digest)), _) => Some((latest.seq, *digest)),
+            (None, Some(pin)) if payload.seq == pin.tree => {
+                if digest != pin.digest {
+                    return Err(Error::Invalid(
+                        "the audit tree head contradicts the pinned one",
+                    ));
+                }
+                None
+            }
+            (None, Some(pin)) => Some((pin.tree, pin.digest)),
+            (None, None) => None,
+        };
+        if let Some((seq, prev)) = previous
+            && (seq.checked_add(1) != Some(payload.seq) || payload.prev != prev)
+        {
+            return Err(Error::Invalid(
+                "the audit tree heads do not continue the pinned one",
+            ));
+        }
+        self.latest = Some((payload, digest));
+        Ok(())
+    }
+
+    /// Checks `chain`'s place in the last tree head: `proof` must place its
+    /// leaf there. Once a pin holds a leaf, the chain may never leave the
+    /// tree and its leaf may only move forward: an equal sequence number
+    /// must carry the same hash.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a tree head when one is pinned or `proof` is given,
+    /// and when the proof or the leaf's progress does not hold.
+    pub fn finish(self, chain: &str, proof: Option<&InclusionProof>) -> Result<Anchor, Error> {
+        let Some((latest, digest)) = self.latest else {
+            if self.pin.is_some() {
+                return Err(Error::Invalid("the server withholds the audit tree heads"));
+            }
+            if proof.is_some() {
+                return Err(Error::Invalid("an inclusion proof without a tree head"));
+            }
+            return Ok(Anchor {
+                tree: None,
+                leaf: None,
+                pin: None,
+            });
+        };
+        let pinned_leaf = self.pin.and_then(|pin| pin.leaf);
+        let leaf = match proof {
+            Some(proof) => {
+                if proof.leaf.chain != chain {
+                    return Err(Error::Invalid("the inclusion proof is for another chain"));
+                }
+                verify_inclusion(proof, latest.size, &latest.root)?;
+                if let Some((seq, hash)) = pinned_leaf
+                    && (proof.leaf.seq < seq || (proof.leaf.seq == seq && proof.leaf.hash != hash))
+                {
+                    return Err(Error::Invalid(
+                        "the audit tree rolled the chain back behind the pinned head",
+                    ));
+                }
+                Some(proof.leaf.clone())
+            }
+            None if pinned_leaf.is_some() => {
+                return Err(Error::Invalid("the audit tree head omits the chain"));
+            }
+            None => None,
+        };
+        let pin = TreePin {
+            tree: latest.seq,
+            digest,
+            leaf: leaf.as_ref().map(|leaf| (leaf.seq, leaf.hash)),
+        };
+        Ok(Anchor {
+            tree: Some(latest),
+            leaf,
+            pin: Some(pin),
+        })
+    }
+}
+
+/// Checks the tree heads a client received for `chain` all at once, by the
+/// rules of [`HeadChain`].
 ///
 /// # Errors
 ///
@@ -262,75 +373,11 @@ pub fn check_anchor(
     heads: &[TreeHead],
     proof: Option<&InclusionProof>,
 ) -> Result<Anchor, Error> {
-    let Some(latest_head) = heads.last() else {
-        if pin.is_some() {
-            return Err(Error::Invalid("the server withholds the audit tree heads"));
-        }
-        if proof.is_some() {
-            return Err(Error::Invalid("an inclusion proof without a tree head"));
-        }
-        return Ok(Anchor {
-            tree: None,
-            leaf: None,
-            pin: None,
-        });
-    };
-    let mut previous: Option<(u64, Hash)> = pin.map(|pin| (pin.tree, pin.digest));
-    let mut latest = None;
-    for (offset, head) in heads.iter().enumerate() {
-        let payload = head
-            .verify(server_key)
-            .map_err(|_| Error::Invalid("an audit tree head is not signed by the server"))?;
-        match previous {
-            Some((seq, digest)) if offset == 0 && payload.seq == seq => {
-                if head.digest() != digest {
-                    return Err(Error::Invalid(
-                        "the audit tree head contradicts the pinned one",
-                    ));
-                }
-            }
-            Some((seq, digest)) if payload.seq != seq + 1 || payload.prev != digest => {
-                return Err(Error::Invalid(
-                    "the audit tree heads do not continue the pinned one",
-                ));
-            }
-            Some(_) | None => {}
-        }
-        previous = Some((payload.seq, head.digest()));
-        latest = Some(payload);
+    let mut checked = HeadChain::new(server_key.clone(), pin.cloned());
+    for head in heads {
+        checked.push(head)?;
     }
-    let latest = latest.unwrap_or_else(|| unreachable!("heads is not empty"));
-    let pinned_leaf = pin.and_then(|pin| pin.leaf);
-    let leaf = match proof {
-        Some(proof) => {
-            if proof.leaf.chain != chain {
-                return Err(Error::Invalid("the inclusion proof is for another chain"));
-            }
-            verify_inclusion(proof, latest.size, &latest.root)?;
-            if let Some((seq, hash)) = pinned_leaf
-                && (proof.leaf.seq < seq || (proof.leaf.seq == seq && proof.leaf.hash != hash))
-            {
-                return Err(Error::Invalid(
-                    "the audit tree rolled the chain back behind the pinned head",
-                ));
-            }
-            Some(proof.leaf.clone())
-        }
-        None if pinned_leaf.is_some() => {
-            return Err(Error::Invalid("the audit tree head omits the chain"));
-        }
-        None => None,
-    };
-    let pin = TreePin {
-        tree: latest.seq,
-        digest: latest_head.digest(),
-        leaf: leaf.as_ref().map(|leaf| (leaf.seq, leaf.hash)),
-    };
-    Ok(Anchor {
-        tree: Some(latest),
-        leaf,
-        pin: Some(pin),
-    })
+    checked.finish(chain, proof)
 }
 
 /// Checks a chain's leaf against the events a client verified: events

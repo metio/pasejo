@@ -23,6 +23,10 @@ pub enum Error {
     /// Something the server returned failed verification.
     #[error("verification failed: {0}")]
     Verification(String),
+    /// An audit chain, its checkpoints or its place in the audit tree
+    /// failed verification.
+    #[error("verification failed: {0}")]
+    Audit(pasejo_protocol::audit::Failure),
     /// A protocol operation failed.
     #[error(transparent)]
     Protocol(#[from] pasejo_protocol::Error),
@@ -80,6 +84,12 @@ impl Error {
         } else {
             Self::Refused(rejection)
         }
+    }
+}
+
+impl From<pasejo_protocol::audit::Failure> for Error {
+    fn from(failure: pasejo_protocol::audit::Failure) -> Self {
+        Self::Audit(failure)
     }
 }
 

@@ -35,6 +35,7 @@ pub fn system_clock() -> Clock {
 }
 
 /// The keys and description of this installation.
+#[derive(Clone)]
 pub struct DeviceIdentity {
     pub id: Id,
     /// Signs with the device key, which may live outside this process,
@@ -91,7 +92,10 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// A connection to one server as one device.
+/// A connection to one server as one device. A clone shares the
+/// connection pool and the signer, and keeps the session it was cloned
+/// with.
+#[derive(Clone)]
 pub struct Client {
     base: String,
     agent: ureq::Agent,

@@ -11,6 +11,7 @@
 pub mod api;
 pub mod archive;
 pub mod attestation;
+pub mod audit;
 pub mod checkpoint;
 pub mod composite;
 pub mod crypto;

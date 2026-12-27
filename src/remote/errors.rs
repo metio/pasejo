@@ -47,7 +47,9 @@ pub fn message(error: &Error) -> String {
         Error::PurgePending(_) => i18n::error_remote_conflict(),
         Error::Api { code: None, .. } => i18n::error_remote_server_failed(),
         Error::Transport(_) => i18n::error_remote_unreachable(),
-        Error::Verification(_) | Error::Protocol(_) => i18n::error_remote_verification_failed(),
+        Error::Verification(_) | Error::Audit(_) | Error::Protocol(_) => {
+            i18n::error_remote_verification_failed()
+        }
         Error::NoSession => i18n::error_remote_no_session(),
         Error::Unavailable(pasejo_client::Unavailable::PasskeysRefused(name)) => {
             i18n::error_passkeys_refused(name)
@@ -104,6 +106,10 @@ mod tests {
             api(None),
             Error::Transport("down".into()),
             Error::Verification("bad".into()),
+            Error::Audit(pasejo_protocol::audit::Failure {
+                kind: pasejo_protocol::audit::FailureKind::Chain,
+                message: "audit chain is broken".into(),
+            }),
             Error::NoSession,
             Error::Unavailable(pasejo_client::Unavailable::StoreWithoutKeys),
             Error::NeedsSecondAdmin,
