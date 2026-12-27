@@ -368,6 +368,23 @@ error-remote-plan-limit = Der Tarif der Organisation lässt nicht mehr davon zu.
 error-remote-plan-lapsed = Das Abonnement der Organisation ist abgelaufen. Bis es wieder bezahlt ist, ist sie schreibgeschützt; nur Zugriffe entziehen und entfernen sowie bestehende Einträge einzeln ändern geht noch.
 error-remote-plan-lapsed-limit = Das Abonnement der Organisation ist abgelaufen, und die heutigen Änderungen bestehender Einträge sind aufgebraucht. Morgen sind wieder welche möglich, oder sobald es wieder bezahlt ist.
 error-remote-plan-disabled = Die Organisation ist deaktiviert, weil ihr Abonnement abgelaufen ist. Nur der Datenexport ist noch möglich.
+error-remote-plan-not-reported = Der Server unter { $url } gibt keine Auskunft über die Tarife von Organisationen.
+remote-plan-name = Tarif: { $plan }
+remote-plan-none = Kein Tarif: Der Server setzt dieser Organisation keine Grenzen.
+remote-plan-unknown = Der Katalog des Servers enthält diesen Tarif nicht; bis der Betreiber des Servers das korrigiert, kann nichts hinzugefügt werden.
+remote-plan-phase = Status: { $phase ->
+    [active] aktiv
+    [past_due] Zahlung überfällig. Eine Verlängerungszahlung ist fehlgeschlagen; noch ist nichts eingeschränkt.
+    [lapsed] abgelaufen seit { $lapsed }. Die Organisation ist schreibgeschützt; nur Zugriffe entziehen und entfernen sowie bestehende Einträge einzeln ändern geht noch. Wird sie nicht bezahlt, ist sie ab { $disabled } deaktiviert, und ihre Daten dürfen ab { $deletable } gelöscht werden.
+   *[disabled] deaktiviert seit { $disabled }, weil das Abonnement am { $lapsed } abgelaufen ist. Nur der Datenexport und das Bezahlen sind noch möglich. Die Daten dürfen ab { $deletable } gelöscht werden.
+}
+remote-plan-usage = { $what }: { $used } von { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, unbegrenzt
+remote-plan-seats = Plätze
+remote-plan-devices = Meiste Geräte einer Person
+remote-plan-stores = Speicher
+remote-plan-storage = Speicherplatz
+remote-plan-at-device-limit = An der Gerätegrenze: { $users }
 error-remote-invitation-other-org = Die Einladung gilt für die Organisation { $invited }, nicht für { $org }.
 error-remote-not-logged-in = Dieses Gerät ist nicht bei { $url } angemeldet. Führen Sie 'pasejo server login { $url }' aus.
 error-remote-org-ambiguous = Mehrere Organisationen passen zu '{ $org }'. Übergeben Sie die Kennung der Organisation.

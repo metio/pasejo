@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: Aucune organisation enregistrée ne correspond à 'nope'.
 
+$ pasejo org plan --org nope
+? 1
+Error: Aucune organisation enregistrée ne correspond à 'nope'.
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: Aucun serveur n'est enregistré à https://other.example. Lancez 'pasejo server login https://other.example'.

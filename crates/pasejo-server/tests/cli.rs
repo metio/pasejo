@@ -16,15 +16,17 @@ mod common;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::OnceLock;
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret;
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
+use pasejo_protocol::Id;
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_server_core::export::{self, OrgArchive};
+use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::plans::PlanStorage;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -3315,5 +3317,164 @@ async fn a_classic_device_registers_only_when_it_accepts_classic_keys() {
     assert!(
         refused.contains("is classic") && refused.contains("--allow-classic"),
         "{refused}"
+    );
+}
+
+/// Runs a command with the German locale.
+fn german(installation: &Installation, args: &[&str]) -> Run {
+    sync(|| {
+        Run::from(
+            &installation
+                .command(args)
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_organization_without_a_plan_shows_unlimited_usage() {
+    let harness = Harness::start().await;
+    let (alice, ..) = founder(&harness).await;
+    let shown = alice.ok(&["org", "plan"]).stdout;
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[..4],
+        [
+            "No plan: the server sets this organization no limits.",
+            "Seats: 1, unlimited",
+            "Most devices held by one person: 1, unlimited",
+            "Stores: 1, unlimited",
+        ],
+        "{shown}"
+    );
+    assert_eq!(lines.len(), 5, "{shown}");
+    assert!(
+        lines[4].starts_with("Storage: ") && lines[4].ends_with(", unlimited"),
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn admins_see_the_plan_its_usage_and_its_lapse_until_after_it_is_disabled() {
+    const DAY: u64 = 86_400_000;
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"team\"\n[plans.catalog.team]\nseats = 5\n\
+                devices_per_person = 1\nstores = 3\nstorage_bytes = 1048576\n"
+            .into(),
+        ..Options::default()
+    })
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    alice.add_secret("db", "hunter2");
+    let id: Id = org.parse().unwrap();
+    let bytes = harness.state.db.storage_bytes(id).await.unwrap();
+    assert!((1024..1 << 20).contains(&bytes), "{bytes}");
+    let tenths = bytes * 10 / 1024;
+    let active = alice.ok(&["org", "plan"]).stdout;
+    assert_eq!(
+        active.lines().collect::<Vec<_>>(),
+        [
+            "Plan: team",
+            "Status: active",
+            "Seats: 1 of 5",
+            "Most devices held by one person: 1 of 1",
+            "Stores: 1 of 3",
+            &format!("Storage: {}.{} KiB of 1.0 MiB", tenths / 10, tenths % 10),
+            "At the device limit: alice@example.com",
+        ],
+        "{active}"
+    );
+
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    let refused = bob.fails(&["org", "plan"]);
+    assert!(
+        refused.contains("you lack the permission for this"),
+        "{refused}"
+    );
+    assert!(!refused.contains("Plan: "), "{refused}");
+
+    pasejo_server::plans::set_plan(&harness.state, id, None, Some(Status::Lapsed))
+        .await
+        .unwrap();
+    let lapsed = alice.ok(&["org", "plan"]).stdout;
+    assert!(lapsed.contains("Status: lapsed since 20"), "{lapsed}");
+    assert!(lapsed.contains("The organization is read-only"), "{lapsed}");
+    assert!(lapsed.contains("its data may be deleted from"), "{lapsed}");
+    assert!(
+        lapsed.contains("At the device limit: ") && lapsed.contains("bob@example.com"),
+        "{lapsed}"
+    );
+    let german = german(&alice, &["org", "plan"]);
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german.stdout.contains("Status: abgelaufen seit 20"),
+        "{}",
+        german.stdout
+    );
+
+    // Moving the lapse back leaves the clock, and so the session, alone.
+    let record = harness.state.db.plan(id).await.unwrap().unwrap();
+    let lapsed_at = record.lapsed_at.unwrap() - 8 * DAY;
+    harness
+        .state
+        .db
+        .put_plan(
+            id,
+            &PlanRecord {
+                lapsed_at: Some(lapsed_at),
+                ..record
+            },
+        )
+        .await
+        .unwrap();
+    let members = alice.fails(&["org", "members"]);
+    assert!(
+        members.contains("The organization is disabled"),
+        "{members}"
+    );
+    let disabled = alice.ok(&["org", "plan"]).stdout;
+    assert!(disabled.contains("Status: disabled since 20"), "{disabled}");
+    let at_limit = disabled
+        .lines()
+        .find_map(|line| line.strip_prefix("At the device limit: "))
+        .unwrap();
+    let users: Vec<&str> = at_limit.split(", ").collect();
+    assert_eq!(users.len(), 2, "{disabled}");
+    assert!(
+        users.iter().all(|user| user.parse::<Id>().is_ok()),
+        "{disabled}"
+    );
+}
+
+/// A server released before the plan route answers its path like any path
+/// it does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_without_the_plan_route_is_not_taken_for_an_unlimited_plan() {
+    let harness = Harness::start_with(Options {
+        wrap: Some(Arc::new(|router: axum::Router| {
+            axum::Router::new()
+                .route(
+                    "/v1/orgs/{org}/plan",
+                    axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+                )
+                .fallback_service(router)
+        })),
+        ..Options::default()
+    })
+    .await;
+    let (alice, ..) = founder(&harness).await;
+    let run = alice.run(&["org", "plan"]);
+    assert!(!run.success, "{}", run.all());
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains(&format!(
+            "The server at {} does not report the plans of organizations.",
+            harness.url
+        )),
+        "{}",
+        run.stderr
     );
 }

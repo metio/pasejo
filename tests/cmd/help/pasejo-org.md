@@ -14,6 +14,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -53,6 +54,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -92,6 +94,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin

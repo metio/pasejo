@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: 'nope' に一致する登録済みの組織はありません。
 
+$ pasejo org plan --org nope
+? 1
+Error: 'nope' に一致する登録済みの組織はありません。
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example にはサーバーが登録されていません。'pasejo server login https://other.example' を実行してください。

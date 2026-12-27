@@ -368,6 +368,23 @@ error-remote-plan-limit = The organization's plan allows no more of this. An adm
 error-remote-plan-lapsed = The organization's subscription lapsed. It is read-only, apart from revoking and removing access and updating existing entries one at a time, until it is paid again.
 error-remote-plan-lapsed-limit = The organization's subscription lapsed, and today's updates of existing entries are used up. More are possible tomorrow, or as soon as it is paid again.
 error-remote-plan-disabled = The organization is disabled because its subscription lapsed. Only its data export remains.
+error-remote-plan-not-reported = The server at { $url } does not report the plans of organizations.
+remote-plan-name = Plan: { $plan }
+remote-plan-none = No plan: the server sets this organization no limits.
+remote-plan-unknown = The server's catalog does not contain this plan, so nothing can be added until the server's operator corrects it.
+remote-plan-phase = Status: { $phase ->
+    [active] active
+    [past_due] payment overdue. A renewal payment failed; nothing is restricted yet.
+    [lapsed] lapsed since { $lapsed }. The organization is read-only, apart from revoking and removing access and updating existing entries one at a time. Unless it is paid, it is disabled from { $disabled } and its data may be deleted from { $deletable }.
+   *[disabled] disabled since { $disabled }, because the subscription lapsed on { $lapsed }. Only exporting the data and paying remain possible. The data may be deleted from { $deletable }.
+}
+remote-plan-usage = { $what }: { $used } of { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, unlimited
+remote-plan-seats = Seats
+remote-plan-devices = Most devices held by one person
+remote-plan-stores = Stores
+remote-plan-storage = Storage
+remote-plan-at-device-limit = At the device limit: { $users }
 error-remote-invitation-other-org = The invitation is for organization { $invited }, not { $org }.
 error-remote-not-logged-in = This device is not signed in to { $url }. Run 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Several organizations match '{ $org }'. Pass the organization's identifier.

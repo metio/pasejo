@@ -368,6 +368,23 @@ error-remote-plan-limit = 组织的套餐不允许再增加。管理员可以更
 error-remote-plan-lapsed = 组织的订阅已失效。在重新付款之前为只读，只能撤销和移除访问权限，以及逐个更新现有条目。
 error-remote-plan-lapsed-limit = 组织的订阅已失效，今天更新现有条目的次数已用完。明天或重新付款后即可再次更新。
 error-remote-plan-disabled = 由于订阅失效，组织已被停用。只能导出其数据。
+error-remote-plan-not-reported = { $url } 处的服务器不提供组织的套餐信息。
+remote-plan-name = 套餐：{ $plan }
+remote-plan-none = 没有套餐：服务器未对此组织设置限制。
+remote-plan-unknown = 服务器的目录中没有此套餐，因此在服务器运营者更正之前无法添加任何内容。
+remote-plan-phase = 状态：{ $phase ->
+    [active] 有效
+    [past_due] 付款逾期。续订付款失败；目前尚无任何限制。
+    [lapsed] 已于 { $lapsed } 失效。组织为只读，只能撤销和移除访问权限，以及逐个更新现有条目。如不付款，将从 { $disabled } 起停用，其数据从 { $deletable } 起可能被删除。
+   *[disabled] 自 { $disabled } 起停用，因为订阅已于 { $lapsed } 失效。只能导出数据和付款。数据从 { $deletable } 起可能被删除。
+}
+remote-plan-usage = { $what }：{ $used } / { $limit }
+remote-plan-usage-unlimited = { $what }：{ $used }，无限制
+remote-plan-seats = 席位
+remote-plan-devices = 单人持有的最多设备数
+remote-plan-stores = 存储
+remote-plan-storage = 存储空间
+remote-plan-at-device-limit = 已达设备上限：{ $users }
 error-remote-invitation-other-org = 该邀请属于组织 { $invited }，而不是 { $org }。
 error-remote-not-logged-in = 此设备未登录 { $url }。请运行 'pasejo server login { $url }'。
 error-remote-org-ambiguous = 有多个组织与 '{ $org }' 匹配。请传入组织的标识符。

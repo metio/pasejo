@@ -284,6 +284,10 @@ pub enum OrgCommands {
     /// List the organization's members with their roles and teams
     Members(OrgSelectionArgs),
 
+    /// Show the organization's plan, its limits and what is used of them
+    /// (admins only)
+    Plan(OrgSelectionArgs),
+
     /// Show and change the organization's policies
     Policy {
         #[command(subcommand)]

@@ -1650,6 +1650,38 @@ fl_string!(
 );
 fl_string!(error_remote_plan_disabled, "error-remote-plan-disabled");
 fl_string!(
+    error_remote_plan_not_reported,
+    "error-remote-plan-not-reported",
+    url
+);
+fl_string!(remote_plan_name, "remote-plan-name", plan);
+fl_string!(remote_plan_none, "remote-plan-none");
+fl_string!(remote_plan_unknown, "remote-plan-unknown");
+fl_string!(
+    remote_plan_phase,
+    "remote-plan-phase",
+    phase,
+    lapsed,
+    disabled,
+    deletable
+);
+fl_string!(remote_plan_usage, "remote-plan-usage", what, used, limit);
+fl_string!(
+    remote_plan_usage_unlimited,
+    "remote-plan-usage-unlimited",
+    what,
+    used
+);
+fl_string!(remote_plan_seats, "remote-plan-seats");
+fl_string!(remote_plan_devices, "remote-plan-devices");
+fl_string!(remote_plan_stores, "remote-plan-stores");
+fl_string!(remote_plan_storage, "remote-plan-storage");
+fl_string!(
+    remote_plan_at_device_limit,
+    "remote-plan-at-device-limit",
+    users
+);
+fl_string!(
     error_remote_invitation_other_org,
     "error-remote-invitation-other-org",
     invited,

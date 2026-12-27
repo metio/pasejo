@@ -13,6 +13,7 @@ pub mod import;
 pub mod one_time_passwords;
 pub mod org;
 pub mod org_export;
+pub mod org_plan;
 pub mod paper;
 pub mod passkeys;
 pub mod policies;
