@@ -3077,6 +3077,72 @@ async fn a_refused_account_requests_early_access_and_follows_its_request() {
     assert_eq!(front.notes().len(), 2);
 }
 
+/// A member's phone sees that person's other pending devices, approves one
+/// by the link it scanned and refuses one nobody recognizes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_approves_and_refuses_the_persons_other_devices() {
+    let w = world().await;
+    let alice = &w.phone.device;
+    assert_eq!(sync(|| alice.own_pending_devices()).unwrap(), Vec::new());
+    let genesis = w.log.genesis_hash().to_string();
+    let join = async |name: &str| {
+        let new = newcomer(&w.harness, name).await;
+        sync(|| new.device.join(w.org.to_string(), genesis.clone())).unwrap();
+        new
+    };
+    let tablet = join("alice").await;
+    let stranger = join("alice").await;
+    let bob = join("bob").await;
+
+    let pending = sync(|| alice.own_pending_devices()).unwrap();
+    let ids: Vec<_> = pending.iter().map(|device| device.device.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(!ids.contains(&bob.device.device_id()));
+    let own = pending
+        .iter()
+        .find(|device| device.device == tablet.device.device_id())
+        .unwrap();
+    assert_eq!(own.fingerprint, tablet.device.fingerprint());
+    assert_eq!(own.approval_code.len(), 19);
+    assert!(!own.automatic);
+
+    let link = format!(
+        "pasejo-approve:1:{}:{}:{}",
+        w.org,
+        own.device,
+        own.fingerprint.replace(' ', "")
+    );
+    let scanned = pasejo_mobile::parse_approval_link(link.clone()).unwrap();
+    assert_eq!(scanned.device, own.device);
+    let approve = |device: String| {
+        sync(|| {
+            alice.administer_org(OrgChange::ApproveDevice {
+                device,
+                fingerprint: link.clone(),
+            })
+        })
+    };
+    assert_eq!(
+        approve(stranger.device.device_id()),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::FingerprintMismatch
+        })
+    );
+    assert_eq!(approve(own.device.clone()), Ok(ChangeOutcome::Recorded));
+
+    let refuse = || sync(|| alice.refuse_device(stranger.device.device_id()));
+    assert_eq!(refuse(), Ok(()));
+    assert_eq!(
+        refuse(),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::NotPending {
+                device: stranger.device.device_id()
+            }
+        })
+    );
+    assert_eq!(sync(|| alice.own_pending_devices()).unwrap(), Vec::new());
+}
+
 /// Alice's phone, an admin's device, approves Bob's phone after comparing
 /// its fingerprint, manages a team and turns two-admin on, which Bob's
 /// phone co-signs once Bob is an admin.

@@ -31,6 +31,7 @@ mod keys;
 mod links;
 mod offline;
 mod otp;
+mod pending;
 mod policy;
 mod reviews;
 mod transfer;
@@ -73,6 +74,7 @@ pub use keys::{
 };
 pub use links::{verify_app_domain, verify_statements_at};
 pub use otp::TotpCode;
+pub use pending::{ApprovalLink, parse_approval_link};
 pub use policy::{
     DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
 };

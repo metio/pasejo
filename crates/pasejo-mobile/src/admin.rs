@@ -21,7 +21,7 @@ use pasejo_client::admin::Changed;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
 use pasejo_protocol::attestation::DeviceAttestation;
-use pasejo_protocol::device::DeviceRecord;
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord};
 use pasejo_protocol::log::{
     Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
 };
@@ -214,10 +214,15 @@ pub struct PendingDevice {
     /// The fingerprint its owner sees, which an admin compares before
     /// approving.
     pub fingerprint: String,
+    /// The short form of the fingerprint, which the new device shows too.
+    pub approval_code: String,
     /// Whether the owner is a member already; approving needs that.
     pub member: bool,
     pub requested: u64,
     pub attestation: Option<AttestationReport>,
+    /// Whether the organization approves it without anyone comparing its
+    /// keys.
+    pub automatic: bool,
 }
 
 /// A store role.
@@ -318,7 +323,8 @@ pub struct OrgAdminView {
     pub members: Vec<MemberView>,
     pub teams: Vec<TeamView>,
     pub devices: Vec<DeviceView>,
-    /// Empty unless this device's user may approve devices.
+    /// Every pending device for admins and approvers, and the user's own for
+    /// anyone else.
     pub pending: Vec<PendingDevice>,
     pub stores: Vec<StoreGrants>,
 }
@@ -346,7 +352,10 @@ pub struct PolicyAssignment {
 /// A change of the organization.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum OrgChange {
-    /// Approves a pending device after the admin compared its fingerprint.
+    /// Approves a pending device, one of the person's own or any as an
+    /// admin or approver. `fingerprint` is what the person compared: the
+    /// device's fingerprint, its approval code, or the text of the QR code
+    /// it shows.
     ApproveDevice {
         device: String,
         fingerprint: String,
@@ -455,8 +464,11 @@ pub enum AdminRefusal {
         key: String,
     },
     BadSignature,
-    /// The fingerprint the admin typed differs from the pending device's.
+    /// The fingerprint, approval code or link given is not the pending
+    /// device's.
     FingerprintMismatch,
+    /// The scanned text is not a new device's approval link.
+    InvalidApprovalLink,
     /// No device with this identifier waits for approval.
     NotPending {
         device: String,
@@ -593,7 +605,7 @@ impl From<&Action> for PendingAction {
             Action::ApproveDevice { enrollment } => Self::ApproveDevice {
                 device: enrollment.device.id.to_string(),
                 user: enrollment.device.user.to_string(),
-                fingerprint: enrollment.fingerprint.clone(),
+                fingerprint: enrollment.device.fingerprint(),
             },
             Action::JoinMember { user, name, email } => Self::JoinMember {
                 user: user.to_string(),
@@ -805,13 +817,13 @@ impl From<Outcome> for ActionOutcome {
     }
 }
 
-/// The fingerprint without separators or case, as a person types it.
-fn normalized(fingerprint: &str) -> String {
-    fingerprint
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .collect::<String>()
-        .to_ascii_lowercase()
+/// Whether `typed` confirms the keys of `record`, which asks to join `org`:
+/// its fingerprint, its approval code, or the text of its QR code.
+fn confirms(org: Id, record: &DeviceRecord, typed: &str) -> bool {
+    typed.trim().parse::<ApprovalLink>().map_or_else(
+        |_| record.confirmed_by(typed),
+        |link| link.confirms(org, record),
+    )
 }
 
 fn report(attestation: &DeviceAttestation, now: u64) -> AttestationReport {
@@ -830,6 +842,27 @@ fn device_view(record: &DeviceRecord, now: u64) -> DeviceView {
             .attestation
             .as_ref()
             .map(|attestation| report(attestation, now)),
+    }
+}
+
+/// What a person compares and decides about one pending enrollment.
+pub fn pending_device(state: &OrgState, enrollment: &Enrollment, now: u64) -> PendingDevice {
+    let device = &enrollment.device;
+    PendingDevice {
+        device: device.id.to_string(),
+        user: device.user.to_string(),
+        email: enrollment.user_email.clone(),
+        name: enrollment.user_name.clone(),
+        label: device.label.clone(),
+        fingerprint: device.fingerprint(),
+        approval_code: device.approval_code(),
+        member: state.members.contains_key(&device.user),
+        requested: enrollment.requested,
+        attestation: device
+            .attestation
+            .as_ref()
+            .map(|attestation| report(attestation, now)),
+        automatic: state.settings.device_approval == Approval::Automatic,
     }
 }
 
@@ -882,21 +915,7 @@ pub fn view(
         .collect();
     let pending = enrollments
         .iter()
-        .map(|enrollment| PendingDevice {
-            device: enrollment.device.id.to_string(),
-            user: enrollment.device.user.to_string(),
-            email: enrollment.user_email.clone(),
-            name: enrollment.user_name.clone(),
-            label: enrollment.device.label.clone(),
-            fingerprint: enrollment.fingerprint.clone(),
-            member: state.members.contains_key(&enrollment.device.user),
-            requested: enrollment.requested,
-            attestation: enrollment
-                .device
-                .attestation
-                .as_ref()
-                .map(|attestation| report(attestation, now)),
-        })
+        .map(|enrollment| pending_device(state, enrollment, now))
         .collect();
     let stores = state
         .stores
@@ -937,9 +956,14 @@ pub fn view(
 }
 
 /// The operation `change` names, once its identifiers and values parse.
-/// An approval takes the record of the pending device from `enrollments`
-/// and refuses a fingerprint that differs from the one its owner sees.
-pub fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Operation, MobileError> {
+/// An approval takes the record of the pending device from `enrollments`,
+/// the ones of the organization `org`, and refuses what does not confirm
+/// that record's keys.
+pub fn operation(
+    org: Id,
+    change: &OrgChange,
+    enrollments: &[Enrollment],
+) -> Result<Operation, MobileError> {
     Ok(match change {
         OrgChange::ApproveDevice {
             device,
@@ -952,9 +976,7 @@ pub fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Opera
                 .ok_or_else(|| AdminRefusal::NotPending {
                     device: device.clone(),
                 })?;
-            if normalized(fingerprint).is_empty()
-                || normalized(fingerprint) != normalized(&enrollment.fingerprint)
-            {
+            if !confirms(org, &enrollment.device, fingerprint) {
                 return Err(AdminRefusal::FingerprintMismatch.into());
             }
             Operation::ApproveDevice {
@@ -1045,8 +1067,8 @@ impl From<Changed> for ChangeOutcome {
 #[allow(clippy::needless_pass_by_value)]
 impl Device {
     /// What an admin reads about the organization, from the freshly
-    /// verified log. Pending devices are listed for admins and approvers
-    /// only; for anyone else the list is empty.
+    /// verified log. Admins and approvers see every pending device, anyone
+    /// else their own.
     ///
     /// # Errors
     ///
@@ -1096,7 +1118,7 @@ impl Device {
         } else {
             Vec::new()
         };
-        let operation = operation(&change, &enrollments)?;
+        let operation = operation(self.joined()?, &change, &enrollments)?;
         let outcome = self.administer(|client, log, policy, facts| {
             client
                 .change(log, policy, facts, &operation)
@@ -1113,8 +1135,8 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Fails like [`Device::admin_view`]; the server lists actions for
-    /// admins only.
+    /// Fails like [`Device::admin_view`]. Anyone but an admin sees the
+    /// approvals of their own devices and what their own device can do.
     pub fn pending_actions(&self) -> Result<Vec<PendingAction>, MobileError> {
         self.administer(|client, log, _, _| {
             Ok(client
@@ -1210,6 +1232,11 @@ mod tests {
     use super::*;
 
     const TIME: u64 = 1_800_000_000_000;
+    const ORG: Id = Id([7; 16]);
+
+    fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Operation, MobileError> {
+        super::operation(ORG, change, enrollments)
+    }
 
     fn record(user: Id, key: &CompositeKey) -> DeviceRecord {
         DeviceRecord {
@@ -1345,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_needs_the_pending_devices_fingerprint() {
+    fn an_approval_needs_the_pending_devices_fingerprint_code_or_link() {
         let pending = record(Id::random(), &CompositeKey::generate());
         let enrollments = [enrollment(pending.clone())];
         let approve = |fingerprint: &str| {
@@ -1369,6 +1396,22 @@ mod tests {
                 device: pending.clone()
             }
         );
+        let link = ApprovalLink::for_record(ORG, &pending).to_string();
+        for typed in [pending.approval_code(), link.clone(), format!("{link}\n")] {
+            assert!(approve(&typed).is_ok(), "{typed}");
+        }
+        let stranger = record(Id::random(), &CompositeKey::generate());
+        for typed in [
+            stranger.approval_code(),
+            ApprovalLink::for_record(ORG, &stranger).to_string(),
+            ApprovalLink::for_record(Id::random(), &pending).to_string(),
+        ] {
+            assert_eq!(
+                approve(&typed),
+                Err(AdminRefusal::FingerprintMismatch.into()),
+                "{typed}"
+            );
+        }
         assert_eq!(approve("00"), Err(AdminRefusal::FingerprintMismatch.into()));
         assert_eq!(approve(""), Err(AdminRefusal::FingerprintMismatch.into()));
         let other = Id::random().to_string();
