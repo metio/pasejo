@@ -169,8 +169,16 @@ describe("device records", () => {
     const device = parseRecord(vectors.fingerprints.device);
     const fingerprint = await recordFingerprint(device);
     const code = await approvalCode(device);
-    const lookalikes = code.replaceAll("0", "o").replaceAll("1", "l");
-    for (const typed of [fingerprint, ` ${fingerprint.toUpperCase()} `, code, code.toLowerCase(), code.replaceAll("-", " "), lookalikes]) {
+    assert.equal(code, "6MG1-DA22-31Z6-TJB0");
+    const lookalikes = [
+      "6MG1-DA22-31Z6-TJBO",
+      "6mg1-da22-31z6-tjbo",
+      "6MGI-DA22-3IZ6-TJB0",
+      "6mgi-da22-3iz6-tjb0",
+      "6MGL-DA22-3LZ6-TJB0",
+      "6mgl-da22-3lz6-tjb0",
+    ];
+    for (const typed of [fingerprint, ` ${fingerprint.toUpperCase()} `, code, code.toLowerCase(), code.replaceAll("-", " "), ...lookalikes]) {
       assert.equal(await confirmedBy(typed, device), true, typed);
     }
     const other = `${code[0] === "0" ? "2" : "0"}${code.slice(1)}`;

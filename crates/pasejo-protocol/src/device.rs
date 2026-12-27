@@ -484,7 +484,7 @@ pub fn recovery_id(recipient: &str) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composite::CompositeKey;
+    use crate::composite::{CompositeKey, EcdsaKey, MlDsaKey};
     use crate::encoding::{Bytes, b64};
     use crate::envelope::Signer;
 
@@ -577,10 +577,6 @@ mod tests {
             code.to_lowercase(),
             code.replace('-', ""),
             code.replace('-', " "),
-            code.replace('0', "O"),
-            code.replace('0', "o"),
-            code.replace('1', "I"),
-            code.replace('1', "l"),
         ] {
             assert!(device.confirmed_by(&typed), "{typed} for {print} {code}");
         }
@@ -600,6 +596,32 @@ mod tests {
             other.approval_code(),
         ] {
             assert!(!device.confirmed_by(&typed), "{typed} for {print} {code}");
+        }
+    }
+
+    #[test]
+    fn look_alike_characters_of_a_code_count_as_its_digits() {
+        let key = CompositeKey {
+            ml_dsa: MlDsaKey::from_seed(&[5; 32]),
+            ecdsa: EcdsaKey::from_scalar(&[5; 48]).unwrap(),
+        };
+        let device = DeviceRecord {
+            signing_key: key.public_key(),
+            ..record()
+        };
+        assert_eq!(device.approval_code(), "6MG1-DA22-31Z6-TJB0");
+        for typed in [
+            "6MG1-DA22-31Z6-TJBO",
+            "6mg1-da22-31z6-tjbo",
+            "6MGI-DA22-3IZ6-TJB0",
+            "6mgi-da22-3iz6-tjb0",
+            "6MGL-DA22-3LZ6-TJB0",
+            "6mgl-da22-3lz6-tjb0",
+        ] {
+            assert!(device.confirmed_by(typed), "{typed}");
+        }
+        for typed in ["6MG0-DA22-31Z6-TJB0", "6MG1-DA22-31Z6-TJBQ"] {
+            assert!(!device.confirmed_by(typed), "{typed}");
         }
     }
 

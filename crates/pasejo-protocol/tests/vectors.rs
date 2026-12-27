@@ -2829,15 +2829,19 @@ fn xwing_vectors() -> Value {
 /// The organization the approval link of the fingerprint vectors names.
 const APPROVAL_ORG: Id = Id([0x5a; 16]);
 
+/// Seeds a device whose approval code holds both a `0` and a `1`, the
+/// characters people type as `O`, `I` and `L`.
+const LOOKALIKE_SEED: u8 = 5;
+
 fn fingerprints() -> Value {
-    let admin = founder();
+    let device = Dev::new(LOOKALIKE_SEED, user(1), DeviceKind::Age).record;
     let hash = Hash([0xab; 32]);
     json!({
-        "device": admin.record,
-        "fingerprint": admin.record.fingerprint(),
-        "approval_code": admin.record.approval_code(),
+        "device": device,
+        "fingerprint": device.fingerprint(),
+        "approval_code": device.approval_code(),
         "approval_org": APPROVAL_ORG,
-        "approval_link": ApprovalLink::for_record(APPROVAL_ORG, &admin.record).to_string(),
+        "approval_link": ApprovalLink::for_record(APPROVAL_ORG, &device).to_string(),
         "genesis": hash,
         "org_fingerprint": org_fingerprint(&hash),
         "recovery": RECOVERY,
