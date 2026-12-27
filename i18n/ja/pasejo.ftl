@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } は組織が求める構成証明�
         [missing] 鍵の構成証明がありません。
         [invalid] 構成証明を検証できません。
         [foreign] 構成証明がデバイス自身以外の鍵を示しています。
+        [unbound] 構成証明が X-Wing 鍵の ML-KEM 側を結び付けていません。
         [software] 構成証明によると鍵が安全なハードウェアにありません。
        *[boot] 組織が認めるオペレーティングシステムで起動していません。
     }

@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "Este dispositivo no presenta la atestación de sus claves que exige la organización. No lo apruebes.",
   "approve-attestation-invalid": "La atestación de este dispositivo no se puede verificar. No lo apruebes.",
   "approve-attestation-foreign": "La atestación de este dispositivo nombra claves distintas de las suyas. No lo apruebes.",
+  "approve-attestation-unbound": "La atestación de este dispositivo no vincula la mitad ML-KEM de su clave X-Wing. No lo apruebes.",
   "approve-attestation-software": "La atestación de este dispositivo no sitúa sus claves en hardware seguro, como exige la organización. No lo apruebes.",
   "approve-attestation-boot": "Este dispositivo no arrancó un sistema operativo que la organización acepte. No lo apruebes.",
   "refusal-unchanged": "No cambia nada: la organización ya tiene estos valores.",

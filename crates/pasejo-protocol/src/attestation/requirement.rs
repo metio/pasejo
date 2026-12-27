@@ -7,25 +7,50 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{
     Anchors, AttestationError, Attested, BootState, KeyAlgorithm, SecurityLevel, Verified, hex,
 };
-use crate::device::{DeviceKind, DeviceRecord, agreement_key, yubikey_agreement_key};
+use crate::device::{DeviceKind, DeviceRecord, agreement_key, xwing_halves, yubikey_agreement_key};
 use crate::log::OrgState;
 use crate::policy::{Protection, Scope};
 
 /// The most verified boot keys one `attestation_boot_keys` value may list.
 pub const MAX_BOOT_KEYS: usize = 32;
 
+/// The label [`xwing_challenge`] hashes the ML-KEM-768 key under.
+pub const XWING_BINDING_LABEL: &[u8] = b"pasejo x-wing attestation v1";
+
+/// The attestation challenge that binds the ML-KEM-768 encapsulation key
+/// `pk_m` of an X-Wing key to its X25519 half:
+/// `SHA-256(label ‖ 0x00 ‖ pk_m)`.
+///
+/// A phone's key store holds the X25519 half, which can only agree and so
+/// signs nothing; the challenge its attestation carries is fixed when the
+/// key is generated. It proves that `pk_m` was chosen by then. It says
+/// nothing about where the ML-KEM seed is kept.
+#[must_use]
+pub fn xwing_challenge(pk_m: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(XWING_BINDING_LABEL);
+    digest.update([0]);
+    digest.update(pk_m);
+    digest.finalize().into()
+}
+
 /// What `attestation_required` asks of a person's device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Level {
     #[default]
     None,
-    /// Both device keys were generated in secure hardware; for a CLI with
-    /// an age-plugin-yubikey identity, whose signing key lives in a file,
-    /// the agreement key that opens store keys.
+    /// The keys the platform can attest were generated in secure hardware:
+    /// on a phone, the P-384 half of the signing key and the X25519
+    /// agreement key or X25519 half of an X-Wing key; for a CLI with an
+    /// age-plugin-yubikey identity, whose signing key lives in a file, the
+    /// agreement key that opens store keys. A phone's ML-DSA-87 and
+    /// ML-KEM-768 halves are software keys sealed under its key store,
+    /// which no attestation covers.
     Hardware,
     /// `Hardware`, on a phone whose locked bootloader verified the operating
     /// system with the manufacturer's key or with a key the organization
@@ -133,6 +158,8 @@ pub enum Shortfall {
     Invalid(AttestationError),
     #[error("the device's attestation names keys other than the device's")]
     ForeignKeys,
+    #[error("the device's attestation does not bind the ML-KEM half of its X-Wing key")]
+    Unbound,
     #[error("the device's attestation does not place its keys in secure hardware")]
     Software,
     #[error("the device did not boot an operating system the organization accepts")]
@@ -150,14 +177,17 @@ fn booted(requirement: &Requirement, attested: &Attested) -> bool {
     })
 }
 
-/// Whether `attested` is the key of the agreement `recipient`: an X25519
-/// age or HPKE key, or the P-256 key of an age-plugin-yubikey recipient.
+/// Whether `attested` is the key of the agreement `recipient`.
+///
+/// That is an X25519 age or HPKE key, the X25519 half of an X-Wing one, or the
+/// P-256 key of an age-plugin-yubikey recipient. [`check`] also asks for the
+/// binding of an X-Wing key's other half.
 #[must_use]
 pub fn attests_recipient(attested: &Attested, kind: DeviceKind, recipient: &str) -> bool {
     match attested.algorithm {
-        KeyAlgorithm::X25519 => {
-            agreement_key(kind, recipient).is_some_and(|key| attested.key == key)
-        }
+        KeyAlgorithm::X25519 => agreement_key(kind, recipient)
+            .or_else(|| xwing_halves(kind, recipient).map(|(_, pk_x)| pk_x))
+            .is_some_and(|key| attested.key == key),
         KeyAlgorithm::P256 => yubikey_agreement_key(kind, recipient).is_some_and(|key| {
             p256::PublicKey::from_sec1_bytes(&attested.key).is_ok_and(|point| point == key)
         }),
@@ -192,6 +222,11 @@ pub fn check(
     if !agreement_matches || !signing_matches {
         return Err(Shortfall::ForeignKeys);
     }
+    if let Some((pk_m, _)) = xwing_halves(device.kind, &device.recipient)
+        && agreement.challenge != xwing_challenge(&pk_m)
+    {
+        return Err(Shortfall::Unbound);
+    }
     let attested = || signing.iter().chain(std::iter::once(&agreement));
     if attested().any(|key| key.security < SecurityLevel::TrustedEnvironment) {
         return Err(Shortfall::Software);
@@ -203,4 +238,166 @@ pub fn check(
         return Err(Shortfall::Boot);
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::super::DeviceAttestation;
+    use super::super::testing::{Authority, Description, LeafKey};
+    use super::*;
+    use crate::composite::CompositeKey;
+    use crate::encoding::{Id, b64};
+    use crate::envelope::Signer;
+
+    const NOW: u64 = 1_795_910_400;
+    const DAY: u64 = 86_400;
+
+    fn phone(kind: DeviceKind, recipient: String) -> DeviceRecord {
+        DeviceRecord {
+            id: Id::random(),
+            user: Id::random(),
+            kind,
+            recipient,
+            signing_key: Signer::public_key(&CompositeKey::generate()),
+            label: "phone".into(),
+            protection: Some(Protection::Hardware),
+            attestation: None,
+        }
+    }
+
+    /// An HPKE phone with an X-Wing key, and that key's halves.
+    fn hpke_phone() -> (DeviceRecord, Vec<u8>, [u8; 32]) {
+        let (pk_m, pk_x) = (vec![3; 1184], [4; 32]);
+        let recipient = b64(&[pk_m.as_slice(), &pk_x].concat());
+        (phone(DeviceKind::Hpke, recipient), pk_m, pk_x)
+    }
+
+    fn bound(pk_m: &[u8]) -> Description {
+        Description {
+            challenge: xwing_challenge(pk_m).to_vec(),
+            ..Description::verified()
+        }
+    }
+
+    /// What `device` lacks for `level` when its key store attests the
+    /// device's signing key and `agreement` as the descriptions say.
+    fn checked(
+        level: Level,
+        mut device: DeviceRecord,
+        agreement: [u8; 32],
+        description: &Description,
+    ) -> Result<(), Shortfall> {
+        let authority = Authority::new();
+        let signing = device.signing_key.ecdsa_half().unwrap().try_into().unwrap();
+        device.attestation = Some(DeviceAttestation {
+            platform: "android".into(),
+            signing: authority.chain(
+                LeafKey::P384(signing),
+                &Description {
+                    boot: description.boot.clone(),
+                    ..Description::verified()
+                },
+                NOW - DAY,
+                NOW + DAY,
+            ),
+            agreement: authority.chain(
+                LeafKey::X25519(agreement),
+                description,
+                NOW - DAY,
+                NOW + DAY,
+            ),
+        });
+        let requirement = Requirement {
+            level,
+            boot_keys: BTreeSet::new(),
+        };
+        check(&requirement, &authority.anchors(), &device, NOW)
+    }
+
+    #[test]
+    fn the_challenge_hashes_the_label_a_zero_byte_and_the_ml_kem_key() {
+        let expected: [u8; 32] = Sha256::digest(b"pasejo x-wing attestation v1\0key").into();
+        assert_eq!(xwing_challenge(b"key"), expected);
+    }
+
+    #[test]
+    fn an_x_wing_phone_with_a_bound_challenge_meets_hardware() {
+        let (device, pk_m, pk_x) = hpke_phone();
+        assert_eq!(
+            checked(Level::Hardware, device, pk_x, &bound(&pk_m)),
+            Ok(())
+        );
+    }
+
+    #[cfg(feature = "age")]
+    #[test]
+    fn an_age_phone_with_a_bound_challenge_meets_hardware() {
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        let (pk_m, pk_x) = xwing_halves(DeviceKind::Age, &recipient).unwrap();
+        let device = phone(DeviceKind::Age, recipient);
+        assert_eq!(
+            checked(Level::Hardware, device.clone(), pk_x, &bound(&pk_m)),
+            Ok(())
+        );
+        assert_eq!(
+            checked(Level::Hardware, device, pk_x, &Description::verified()),
+            Err(Shortfall::Unbound)
+        );
+    }
+
+    #[test]
+    fn an_x_wing_phone_attesting_another_x25519_key_is_refused() {
+        let (device, pk_m, _) = hpke_phone();
+        assert_eq!(
+            checked(Level::Hardware, device, [5; 32], &bound(&pk_m)),
+            Err(Shortfall::ForeignKeys)
+        );
+    }
+
+    #[test]
+    fn an_x_wing_phone_without_the_binding_of_its_ml_kem_key_is_refused() {
+        let (device, _, pk_x) = hpke_phone();
+        for description in [Description::verified(), bound(&[6; 1184])] {
+            assert_eq!(
+                checked(Level::Hardware, device.clone(), pk_x, &description),
+                Err(Shortfall::Unbound)
+            );
+        }
+    }
+
+    #[test]
+    fn a_classic_phone_needs_no_binding() {
+        let device = phone(DeviceKind::Hpke, b64(&[4; 32]));
+        for description in [Description::verified(), bound(&[3; 1184])] {
+            assert_eq!(
+                checked(Level::Hardware, device.clone(), [4; 32], &description),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn a_bound_x_wing_phone_still_needs_hardware_and_a_verified_boot() {
+        let (device, pk_m, pk_x) = hpke_phone();
+        let software = Description {
+            security: SecurityLevel::Software,
+            ..bound(&pk_m)
+        };
+        assert_eq!(
+            checked(Level::Hardware, device.clone(), pk_x, &software),
+            Err(Shortfall::Software)
+        );
+        assert_eq!(
+            checked(Level::VerifiedBoot, device.clone(), pk_x, &bound(&pk_m)),
+            Ok(())
+        );
+        let unlocked = Description {
+            boot: Some((vec![7; 32], false, BootState::Unverified)),
+            ..bound(&pk_m)
+        };
+        assert_eq!(
+            checked(Level::VerifiedBoot, device, pk_x, &unlocked),
+            Err(Shortfall::Boot)
+        );
+    }
 }

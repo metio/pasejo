@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "このデバイスには組織が求める鍵の構成証明がありません。承認しないでください。",
   "approve-attestation-invalid": "このデバイスの構成証明を検証できません。承認しないでください。",
   "approve-attestation-foreign": "このデバイスの構成証明は自身以外の鍵を示しています。承認しないでください。",
+  "approve-attestation-unbound": "このデバイスの構成証明は X-Wing 鍵の ML-KEM 側を結び付けていません。承認しないでください。",
   "approve-attestation-software": "このデバイスの構成証明によると、鍵は組織が求める安全なハードウェアにありません。承認しないでください。",
   "approve-attestation-boot": "このデバイスは組織が認めるオペレーティングシステムで起動していません。承認しないでください。",
   "refusal-unchanged": "変更はありません。組織にはすでにこの値が設定されています。",

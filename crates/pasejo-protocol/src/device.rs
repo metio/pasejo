@@ -97,6 +97,9 @@ pub const MAX_LABEL_LEN: usize = 200;
 pub const MAX_RECIPIENT_LEN: usize = 2048;
 /// Length of an X25519 public key of an HPKE device.
 pub const X25519_PUBLIC_KEY_LEN: usize = 32;
+/// Length of the ML-KEM-768 encapsulation key an X-Wing public key starts
+/// with.
+const MLKEM_PUBLIC_KEY_LEN: usize = 1184;
 /// Length of an X-Wing public key of an HPKE device: the ML-KEM-768
 /// encapsulation key followed by the X25519 public key
 /// (draft-connolly-cfrg-xwing-kem-11, section 5.2).
@@ -203,6 +206,49 @@ pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
         }
     };
     bytes.try_into().ok()
+}
+
+/// Bech32 without its 1023-character limit, as age encodes `age1pq1…`
+/// recipients.
+// A marker without values, like the checksums of the bech32 crate.
+#[allow(clippy::empty_enums)]
+enum AgeBech32 {}
+
+impl bech32::Checksum for AgeBech32 {
+    type MidstateRepr = <bech32::Bech32 as bech32::Checksum>::MidstateRepr;
+    type CorrectionField = <bech32::Bech32 as bech32::Checksum>::CorrectionField;
+
+    const ROOT_GENERATOR: Self::CorrectionField = bech32::Bech32::ROOT_GENERATOR;
+    const ROOT_EXPONENTS: core::ops::RangeInclusive<usize> = bech32::Bech32::ROOT_EXPONENTS;
+    const CODE_LENGTH: usize = usize::MAX;
+    const CHECKSUM_LENGTH: usize = bech32::Bech32::CHECKSUM_LENGTH;
+    const GENERATOR_SH: [Self::MidstateRepr; 5] = bech32::Bech32::GENERATOR_SH;
+    const TARGET_RESIDUE: Self::MidstateRepr = bech32::Bech32::TARGET_RESIDUE;
+}
+
+/// The halves of the X-Wing key behind `recipient`: the ML-KEM-768
+/// encapsulation key and the X25519 public key of an X-Wing HPKE device or
+/// an `age1pq1…` recipient. Every other recipient has none.
+#[must_use]
+pub fn xwing_halves(kind: DeviceKind, recipient: &str) -> Option<(Vec<u8>, [u8; 32])> {
+    let mut mlkem = match kind {
+        DeviceKind::Hpke => unb64(recipient).ok()?,
+        DeviceKind::Age => {
+            let checked =
+                bech32::primitives::decode::CheckedHrpstring::new::<AgeBech32>(recipient).ok()?;
+            if !checked.hrp().as_str().eq_ignore_ascii_case("age1pq") {
+                return None;
+            }
+            // Leftover bits must be zero, so a key has one spelling.
+            checked.validate_segwit_padding().ok()?;
+            checked.byte_iter().collect()
+        }
+    };
+    if mlkem.len() != XWING_PUBLIC_KEY_LEN {
+        return None;
+    }
+    let x25519 = mlkem.split_off(MLKEM_PUBLIC_KEY_LEN).try_into().ok()?;
+    Some((mlkem, x25519))
 }
 
 #[must_use]
@@ -413,6 +459,86 @@ mod tests {
             serde_json::from_str::<DeviceKind>("\"age\"").unwrap(),
             DeviceKind::Age
         );
+    }
+
+    /// An `hrp` recipient over `data`, as age encodes long ones.
+    fn long_bech32(hrp: &str, data: &[u8]) -> String {
+        bech32::encode_lower::<AgeBech32>(bech32::Hrp::parse(hrp).unwrap(), data).unwrap()
+    }
+
+    fn xwing_key() -> Vec<u8> {
+        let mut key = vec![3; MLKEM_PUBLIC_KEY_LEN];
+        key.extend([4; 32]);
+        key
+    }
+
+    #[test]
+    fn the_unlimited_bech32_checksum_is_consistent() {
+        <AgeBech32 as bech32::Checksum>::sanity_check();
+    }
+
+    #[test]
+    fn an_x_wing_key_splits_into_its_halves() {
+        let halves = Some((vec![3; MLKEM_PUBLIC_KEY_LEN], [4; 32]));
+        let recipient = long_bech32("age1pq", &xwing_key());
+        assert_eq!(xwing_halves(DeviceKind::Age, &recipient), halves);
+        assert_eq!(
+            xwing_halves(DeviceKind::Age, &recipient.to_ascii_uppercase()),
+            halves
+        );
+        assert_eq!(xwing_halves(DeviceKind::Hpke, &b64(&xwing_key())), halves);
+        assert_eq!(xwing_halves(DeviceKind::Hpke, &recipient), None);
+    }
+
+    #[cfg(feature = "age")]
+    #[test]
+    fn a_recipient_age_generated_splits_into_its_halves() {
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        let (mut key, x25519) = xwing_halves(DeviceKind::Age, &recipient).unwrap();
+        assert_eq!(key.len(), MLKEM_PUBLIC_KEY_LEN);
+        key.extend(x25519);
+        assert_eq!(long_bech32("age1pq", &key), recipient);
+    }
+
+    #[test]
+    fn a_recipient_without_an_x_wing_key_has_no_halves() {
+        let recipient = long_bech32("age1pq", &xwing_key());
+        let mut broken = recipient.clone();
+        let last = if broken.pop() == Some('q') { 'p' } else { 'q' };
+        broken.push(last);
+        let mut mixed = recipient;
+        mixed.replace_range(..1, "A");
+        for refused in [
+            broken,
+            mixed,
+            long_bech32("age1tagpq", &xwing_key()),
+            long_bech32("age", &xwing_key()),
+            long_bech32("age1pq", &xwing_key()[1..]),
+            long_bech32("age1pq", &[4; 32]),
+            record().recipient,
+        ] {
+            assert_eq!(xwing_halves(DeviceKind::Age, &refused), None, "{refused}");
+        }
+        for length in [32, 1215, 1217] {
+            assert_eq!(xwing_halves(DeviceKind::Hpke, &b64(&vec![7; length])), None);
+        }
+    }
+
+    #[test]
+    fn an_x_wing_recipient_with_leftover_bits_is_refused() {
+        use bech32::primitives::iter::{ByteIterExt as _, Fe32IterExt as _};
+        // 1216 bytes leave two padding bits in the last character.
+        let mut characters: Vec<bech32::Fe32> =
+            xwing_key().iter().copied().bytes_to_fes().collect();
+        let last = characters.pop().unwrap();
+        characters.push(bech32::Fe32::try_from(last.to_u8() | 1).unwrap());
+        let hrp = bech32::Hrp::parse("age1pq").unwrap();
+        let recipient: String = characters
+            .into_iter()
+            .with_checksum::<AgeBech32>(&hrp)
+            .chars()
+            .collect();
+        assert_eq!(xwing_halves(DeviceKind::Age, &recipient), None);
     }
 
     #[test]

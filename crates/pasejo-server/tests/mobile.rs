@@ -15,6 +15,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use base64::Engine as _;
 use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{
     Laptop, Phone, REDIRECT, approve, classic_phone, laptop, phone, sign_in, split_identity,
@@ -29,9 +30,11 @@ use pasejo_mobile::{
     PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal, PolicyDenial,
     PolicyEntry, PolicyReason, PolicySource, PolicyValue, RoleChoice, SaveOutcome, SettingsChange,
     SettingsNotice, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
-    TransferRequest, WriteRefusal, autofill_secret,
+    TransferRequest, WriteRefusal, autofill_secret, generate_mlkem_seed, generate_secret,
+    software_agreement, xwing_attestation_challenge,
 };
 use pasejo_protocol::Id;
+use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::policy::Policy;
@@ -1190,23 +1193,61 @@ async fn the_phone_declares_its_tier_when_it_enrolls() {
     assert_eq!(restored.fingerprint(), hardware.device.fingerprint());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
-    use base64::Engine as _;
-    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+/// A phone's key store under a test authority the harness trusts.
+struct KeyStore {
+    authority: Authority,
+    now: u64,
+}
 
+impl KeyStore {
+    /// The chain, leaf first and DER, of `key` generated with `challenge`.
+    fn chain(&self, key: LeafKey, challenge: &[u8]) -> Vec<Vec<u8>> {
+        let description = Description {
+            challenge: challenge.to_vec(),
+            ..Description::verified()
+        };
+        self.authority
+            .chain(key, &description, self.now - 60, self.now + 86_400)
+            .iter()
+            .map(|text| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    /// The chain of the X25519 key `agreement`.
+    fn agreement(&self, agreement: &dyn KeyAgreement, challenge: &[u8]) -> Vec<Vec<u8>> {
+        let key = agreement.public_key().try_into().unwrap();
+        self.chain(LeafKey::X25519(key), challenge)
+    }
+
+    /// Attaches the chains of the phone's keys, its X25519 key generated
+    /// with `challenge`.
+    fn attest(&self, phone: &Phone, challenge: &[u8]) {
+        // The key store attests the P-384 half, the last 97 bytes of the
+        // composite key.
+        let signing = phone.signer.public_key()[2592..].try_into().unwrap();
+        phone.device.attest(
+            self.chain(LeafKey::P384(signing), b"pasejo"),
+            self.agreement(&*phone.agreement, challenge),
+        );
+    }
+}
+
+/// [`world`] on a server trusting the returned key store, with
+/// `attestation_required` set to `hardware` once its devices are in.
+async fn attesting_world() -> (World, KeyStore) {
     let authority = Authority::new();
-    let harness = Harness::start_with(common::Options {
+    let mut w = world_with(common::Options {
         attestation: Some(authority.anchors()),
         ..common::Options::default()
     })
     .await;
-    let alice = laptop(&harness, "alice").await;
-    let org = Id::random();
-    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
     sync(|| {
-        alice.client.append_fresh(
-            &mut log,
+        w.alice.client.append_fresh(
+            &mut w.log,
             Body::OrgPolicy {
                 set: std::collections::BTreeMap::from([(
                     "attestation_required".to_owned(),
@@ -1220,46 +1261,43 @@ async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
         )
     })
     .unwrap();
-    let genesis = log.genesis_hash().to_string();
+    let now = w.harness.now() / 1000;
+    (w, KeyStore { authority, now })
+}
 
-    let attested = classic_phone(&harness);
-    sync(|| attested.device.connect(None)).unwrap();
-    sign_in(&harness, &attested, "alice").await;
-    let refused = denied(sync(|| {
-        attested.device.join(org.to_string(), genesis.clone())
-    }));
+/// Asks the organization of `w` to admit `phone`.
+fn join(w: &World, phone: &Phone) -> Result<pasejo_mobile::Enrollment, MobileError> {
+    let genesis = w.log.genesis_hash().to_string();
+    sync(|| phone.device.join(w.org.to_string(), genesis))
+}
+
+/// The record of `phone` in the membership log as the server holds it.
+fn recorded(w: &World, phone: &Phone) -> pasejo_protocol::device::DeviceRecord {
+    let id: Id = phone.device.device_id().parse().unwrap();
+    let log = sync(|| w.alice.client.fetch_log(w.org, None, None)).unwrap();
+    log.state().devices[&id].record.clone()
+}
+
+fn needs_attestation(result: Result<impl std::fmt::Debug, MobileError>) {
+    let denial = denied(result);
     assert_eq!(
-        (refused.key.as_str(), refused.reason),
+        (denial.key.as_str(), denial.reason),
         ("attestation_required", PolicyReason::Server)
     );
+}
 
-    let now = harness.now() / 1000;
-    let der = |key| {
-        authority
-            .chain(key, &Description::verified(), now - 60, now + 86_400)
-            .iter()
-            .map(|text| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(text)
-                    .unwrap()
-            })
-            .collect::<Vec<_>>()
-    };
-    // The key store attests the P-384 half, the last 97 bytes of the
-    // composite key.
-    let signing: [u8; 97] = attested.signer.public_key()[2592..].try_into().unwrap();
-    let agreement: [u8; 32] = attested.agreement.public_key().try_into().unwrap();
-    attested
-        .device
-        .attest(der(LeafKey::P384(signing)), der(LeafKey::X25519(agreement)));
-    sync(|| attested.device.join(org.to_string(), genesis)).unwrap();
-    approve(&alice, &mut log, &attested);
-    assert!(
-        log.state().devices[&attested.device.device_id().parse::<Id>().unwrap()]
-            .record
-            .attestation
-            .is_some()
-    );
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
+    let (mut w, key_store) = attesting_world().await;
+    let attested = classic_phone(&w.harness);
+    sync(|| attested.device.connect(None)).unwrap();
+    sign_in(&w.harness, &attested, "alice").await;
+    needs_attestation(join(&w, &attested));
+
+    key_store.attest(&attested, b"pasejo");
+    join(&w, &attested).unwrap();
+    approve(&w.alice, &mut w.log, &attested);
+    assert!(recorded(&w, &attested).attestation.is_some());
     let restored = Device::restore(
         attested.device.state(),
         Arc::clone(&attested.signer),
@@ -1267,6 +1305,135 @@ async fn a_phone_attests_its_keys_to_an_organization_that_requires_it() {
     )
     .unwrap();
     assert_eq!(restored.state(), attested.device.state());
+}
+
+/// A split X-Wing phone joins an organization that requires both an
+/// attestation and post-quantum wrappings once its X25519 key was generated
+/// with the challenge binding the ML-KEM half, and opens a store there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_x_wing_phone_attests_the_binding_of_its_ml_kem_half() {
+    let (mut w, key_store) = attesting_world().await;
+    sync(|| {
+        w.alice.client.append_fresh(
+            &mut w.log,
+            Body::OrgSettings {
+                settings: Settings {
+                    pq_wrappings: true,
+                    ..Settings::default()
+                },
+            },
+        )
+    })
+    .unwrap();
+    let second = phone(&w.harness);
+    sync(|| second.device.connect(None)).unwrap();
+    sign_in(&w.harness, &second, "alice").await;
+
+    key_store.attest(&second, b"pasejo device keys");
+    needs_attestation(join(&w, &second));
+    let foreign = xwing_attestation_challenge(generate_mlkem_seed()).unwrap();
+    key_store.attest(&second, &foreign);
+    needs_attestation(join(&w, &second));
+
+    let challenge = xwing_attestation_challenge(second.mlkem_seed.clone()).unwrap();
+    key_store.attest(&second, &challenge);
+    join(&w, &second).unwrap();
+    let id: Id = second.device.device_id().parse().unwrap();
+    sync(|| {
+        let enrollment = w
+            .alice
+            .client
+            .enrollments(w.org)
+            .unwrap()
+            .into_iter()
+            .find(|enrollment| enrollment.device.id == id)
+            .unwrap();
+        w.alice.client.append_fresh(
+            &mut w.log,
+            Body::DeviceAdd {
+                device: enrollment.device,
+            },
+        )
+    })
+    .unwrap();
+    // The laptop's key is classic, so the first phone hands on the keys.
+    let first = &w.phone.device;
+    sync(|| first.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    sync(|| first.run_store_actions(None, None)).unwrap();
+    let stores = sync(|| second.device.unlock(Arc::clone(&second.identity))).unwrap();
+    assert_eq!(stores.len(), 1);
+    assert!(
+        sync(|| second.device.reveal(w.store.to_string(), "example".into()))
+            .unwrap()
+            .starts_with(b"hunter2\n")
+    );
+}
+
+/// `device.keys` is held to the attestation `device.add` needs: an attested
+/// phone cannot swap in unattested keys, and moves to an X-Wing identity by
+/// attesting it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attested_phone_changes_its_keys_only_with_an_attestation() {
+    let (mut w, key_store) = attesting_world().await;
+    let attested = classic_phone(&w.harness);
+    sync(|| attested.device.connect(None)).unwrap();
+    sign_in(&w.harness, &attested, "alice").await;
+    key_store.attest(&attested, b"pasejo");
+    join(&w, &attested).unwrap();
+    approve(&w.alice, &mut w.log, &attested);
+    let before = recorded(&w, &attested);
+
+    needs_attestation(sync(|| attested.device.change_keys(stranger())));
+    assert_eq!(recorded(&w, &attested), before);
+
+    let seed = generate_mlkem_seed();
+    let agreement = software_agreement(generate_secret()).unwrap();
+    let moved = split_identity(Arc::clone(&agreement), seed.clone());
+    let unbound = key_store.agreement(&*agreement, b"pasejo");
+    needs_attestation(sync(|| {
+        attested
+            .device
+            .change_keys_attested(Arc::clone(&moved), unbound)
+    }));
+    assert_eq!(recorded(&w, &attested), before);
+
+    let challenge = xwing_attestation_challenge(seed).unwrap();
+    let bound = key_store.agreement(&*agreement, &challenge);
+    sync(|| {
+        attested
+            .device
+            .change_keys_attested(Arc::clone(&moved), bound.clone())
+    })
+    .unwrap();
+    let after = recorded(&w, &attested);
+    assert_eq!(after.recipient, moved.recipient());
+    let (old, new) = (before.attestation.unwrap(), after.attestation.unwrap());
+    assert_eq!(new.signing, old.signing);
+    assert_ne!(new.agreement, old.agreement);
+
+    // A phone that never attested its signing key has nothing to pair the
+    // new chain with.
+    assert!(matches!(
+        sync(|| w.phone.device.change_keys_attested(moved, bound)),
+        Err(MobileError::Key { .. })
+    ));
+}
+
+/// Without `attestation_required` a phone may drop its attestation with its
+/// old keys, and its state then carries none either.
+#[tokio::test(flavor = "multi_thread")]
+async fn unattested_keys_replace_the_attestation_in_the_state() {
+    let w = world().await;
+    let key_store = KeyStore {
+        authority: Authority::new(),
+        now: w.harness.now() / 1000,
+    };
+    key_store.attest(&w.phone, b"pasejo");
+    assert!(w.phone.device.state().contains("\"attestation\""));
+    sync(|| w.phone.device.change_keys(stranger())).unwrap();
+    assert_eq!(recorded(&w, &w.phone).attestation, None);
+    let state: serde_json::Value = serde_json::from_str(&w.phone.device.state()).unwrap();
+    assert_eq!(state.get("attestation"), None);
 }
 
 /// The phone's keys set up as a new installation, as after forgetting the

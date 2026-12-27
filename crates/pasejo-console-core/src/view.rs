@@ -367,6 +367,7 @@ pub fn refusal(refusal: &Refusal) -> Value {
                 Shortfall::Missing => "missing",
                 Shortfall::Invalid(_) => "invalid",
                 Shortfall::ForeignKeys => "foreign",
+                Shortfall::Unbound => "unbound",
                 Shortfall::Software => "software",
                 Shortfall::Boot => "boot",
             }),

@@ -756,6 +756,7 @@ mod attestation {
             security: pasejo_protocol::attestation::SecurityLevel::Software,
             origin: 0,
             boot: None,
+            ..Description::verified()
         };
         bob.record.attestation = Some(attest(&authority, &harness, &bob, &software));
         refused_by(&bob.enroll(org).await, "attestation_required");
@@ -795,6 +796,46 @@ mod attestation {
                 .attestation
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn changed_keys_need_the_required_attestation() {
+        let authority = Authority::new();
+        for required in [true, false] {
+            let harness = Harness::start_with(Options {
+                attestation: Some(authority.anchors()),
+                ..if required {
+                    operator("attestation_required = \"hardware\"\n")
+                } else {
+                    Options::default()
+                }
+            })
+            .await;
+            let mut alice = harness.member("alice").await;
+            let org = harness.org(&alice, Settings::default()).await;
+            alice.record.recipient = harness.member("bob").await.record.recipient;
+            let keys = |attestation| Body::DeviceKeys {
+                device: alice.record.id,
+                recipient: alice.record.recipient.clone(),
+                attestation,
+            };
+            let bare = alice.append(org, keys(None)).await;
+            if !required {
+                bare.ok::<Appended>();
+                continue;
+            }
+            refused_by(&bare, "attestation_required");
+            let attestation = attest(&authority, &harness, &alice, &Description::verified());
+            alice
+                .append(org, keys(Some(attestation.clone())))
+                .await
+                .ok::<Appended>();
+            let record = alice.log(org).await.state().devices[&alice.record.id]
+                .record
+                .clone();
+            assert_eq!(record.recipient, alice.record.recipient);
+            assert_eq!(record.attestation, Some(attestation));
+        }
     }
 
     #[tokio::test]

@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "Dieses Gerät legt keine Attestierung seiner Schlüssel vor, die die Organisation verlangt. Gib es nicht frei.",
   "approve-attestation-invalid": "Die Attestierung dieses Geräts lässt sich nicht verifizieren. Gib es nicht frei.",
   "approve-attestation-foreign": "Die Attestierung dieses Geräts nennt andere Schlüssel als seine eigenen. Gib es nicht frei.",
+  "approve-attestation-unbound": "Die Attestierung dieses Geräts bindet die ML-KEM-Hälfte seines X-Wing-Schlüssels nicht. Gib es nicht frei.",
   "approve-attestation-software": "Laut Attestierung liegen die Schlüssel dieses Geräts nicht in sicherer Hardware, die die Organisation verlangt. Gib es nicht frei.",
   "approve-attestation-boot": "Dieses Gerät hat kein Betriebssystem gestartet, das die Organisation akzeptiert. Gib es nicht frei.",
   "refusal-unchanged": "Es ändert sich nichts: Die Organisation hat diese Werte bereits.",

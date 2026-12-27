@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "이 기기에는 조직이 요구하는 키 증명이 없습니다. 승인하지 마세요.",
   "approve-attestation-invalid": "이 기기의 증명을 검증할 수 없습니다. 승인하지 마세요.",
   "approve-attestation-foreign": "이 기기의 증명이 자신의 키가 아닌 다른 키를 가리킵니다. 승인하지 마세요.",
+  "approve-attestation-unbound": "이 기기의 증명이 X-Wing 키의 ML-KEM 절반을 결속하지 않습니다. 승인하지 마세요.",
   "approve-attestation-software": "이 기기의 증명상 키가 조직이 요구하는 보안 하드웨어에 있지 않습니다. 승인하지 마세요.",
   "approve-attestation-boot": "이 기기는 조직이 허용하는 운영 체제로 부팅하지 않았습니다. 승인하지 마세요.",
   "refusal-unchanged": "변경 사항이 없습니다. 조직에 이미 이 값이 설정되어 있습니다.",

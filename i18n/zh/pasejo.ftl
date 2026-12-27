@@ -341,6 +341,7 @@ error-remote-device-attestation = { $device } 不满足组织要求的认证:{ $
         [missing] 它没有提供密钥的认证。
         [invalid] 它的认证无法验证。
         [foreign] 它的认证指向的不是它自己的密钥。
+        [unbound] 它的认证没有绑定其 X-Wing 密钥的 ML-KEM 部分。
         [software] 它的认证表明密钥不在安全硬件中。
        *[boot] 它启动的操作系统不被组织接受。
     }

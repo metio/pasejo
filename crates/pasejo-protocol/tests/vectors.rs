@@ -2877,11 +2877,14 @@ const ATTESTATION_NOW: u64 = 1_795_910_400;
 
 /// Devices against attestation requirements, with the shortfall each
 /// meets: Android chains of the right and of other keys, software keys,
-/// boots, YubiKey PIV chains, a machine and an expired chain.
+/// boots, X-Wing keys with and without their binding, YubiKey PIV chains, a
+/// machine and an expired chain.
 fn attestation_vectors() -> Value {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use pasejo_protocol::attestation::requirement::xwing_challenge;
     use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
     use pasejo_protocol::attestation::{BootState, DeviceAttestation, SecurityLevel, hex};
+    use pasejo_protocol::device::{agreement_key, xwing_halves};
 
     const DAY: u64 = 86_400;
     let now = ATTESTATION_NOW;
@@ -2907,8 +2910,9 @@ fn attestation_vectors() -> Value {
         }
     };
     let android = |record: &DeviceRecord, description: &Description, from: u64, until: u64| {
-        let agreement =
-            pasejo_protocol::device::agreement_key(record.kind, &record.recipient).unwrap();
+        let agreement = agreement_key(record.kind, &record.recipient)
+            .or_else(|| xwing_halves(record.kind, &record.recipient).map(|(_, pk_x)| pk_x))
+            .unwrap();
         DeviceAttestation {
             platform: "android".into(),
             signing: authority.chain(
@@ -2929,6 +2933,7 @@ fn attestation_vectors() -> Value {
         security: SecurityLevel::Software,
         origin: 0,
         boot: None,
+        ..Description::verified()
     };
     let mut cases = Vec::new();
     let mut case =
@@ -3051,6 +3056,57 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("invalid"),
+    );
+
+    let bound = |record: &DeviceRecord| Description {
+        challenge: xwing_challenge(&xwing_halves(record.kind, &record.recipient).unwrap().0)
+            .to_vec(),
+        ..Description::verified()
+    };
+    let mut xwing = person(Some(Protection::Hardware));
+    xwing.recipient = age::pq::Identity::generate().to_public().to_string();
+    let mut other = xwing.clone();
+    other.recipient = age::pq::Identity::generate().to_public().to_string();
+    let challenge = bound(&xwing);
+    xwing.attestation = Some(android(&xwing, &challenge, now - DAY, now + DAY));
+    case(
+        "an X-Wing phone with a bound challenge",
+        &xwing,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+    xwing.attestation = Some(android(
+        &xwing,
+        &Description::verified(),
+        now - DAY,
+        now + DAY,
+    ));
+    case(
+        "an X-Wing phone with an unbound challenge",
+        &xwing,
+        "hardware",
+        Value::Null,
+        json!("unbound"),
+    );
+    xwing.attestation = Some(android(&other, &challenge, now - DAY, now + DAY));
+    case(
+        "an X-Wing phone attesting another X25519 key",
+        &xwing,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+    let mut hpke = person(Some(Protection::Hardware));
+    hpke.kind = DeviceKind::Hpke;
+    hpke.recipient = b64(&[[11; 1184].as_slice(), &[12; 32]].concat());
+    hpke.attestation = Some(android(&hpke, &bound(&hpke), now - DAY, now + DAY));
+    case(
+        "an X-Wing HPKE device with a bound challenge",
+        &hpke,
+        "hardware",
+        Value::Null,
+        Value::Null,
     );
 
     let yubikey_key = |seed: u8| {
@@ -3457,6 +3513,7 @@ fn verify_attestation(vectors: &Value) {
                 Shortfall::Missing => "missing",
                 Shortfall::Invalid(_) => "invalid",
                 Shortfall::ForeignKeys => "foreign",
+                Shortfall::Unbound => "unbound",
                 Shortfall::Software => "software",
                 Shortfall::Boot => "boot",
             });

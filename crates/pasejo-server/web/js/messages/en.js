@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "This device carries no attestation of its keys, which the organization requires. Do not approve it.",
   "approve-attestation-invalid": "This device's attestation does not verify. Do not approve it.",
   "approve-attestation-foreign": "This device's attestation names keys other than its own. Do not approve it.",
+  "approve-attestation-unbound": "This device's attestation does not bind the ML-KEM half of its X-Wing key. Do not approve it.",
   "approve-attestation-software": "This device's attestation does not place its keys in secure hardware, which the organization requires. Do not approve it.",
   "approve-attestation-boot": "This device did not boot an operating system the organization accepts. Do not approve it.",
   "refusal-unchanged": "Nothing changes: the organization already has these values.",

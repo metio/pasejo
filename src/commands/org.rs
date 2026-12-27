@@ -618,6 +618,7 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
                     Shortfall::Missing => "missing",
                     Shortfall::Invalid(_) => "invalid",
                     Shortfall::ForeignKeys => "foreign",
+                    Shortfall::Unbound => "unbound",
                     Shortfall::Software => "software",
                     Shortfall::Boot => "boot",
                 };

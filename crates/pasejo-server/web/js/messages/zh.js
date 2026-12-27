@@ -153,6 +153,7 @@ export default {
   "approve-attestation-missing": "此设备没有提供组织要求的密钥认证。请不要批准它。",
   "approve-attestation-invalid": "此设备的认证无法验证。请不要批准它。",
   "approve-attestation-foreign": "此设备的认证指向的不是它自己的密钥。请不要批准它。",
+  "approve-attestation-unbound": "此设备的认证没有绑定其 X-Wing 密钥的 ML-KEM 部分。请不要批准它。",
   "approve-attestation-software": "此设备的认证表明其密钥不在组织要求的安全硬件中。请不要批准它。",
   "approve-attestation-boot": "此设备启动的操作系统不被组织接受。请不要批准它。",
   "refusal-unchanged": "没有变化：组织已经是这些值。",
