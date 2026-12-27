@@ -7,7 +7,7 @@
 
 import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, auditRows, describeAction, describeEntry, deviceRows, directory, memberRows, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, isAdmin, memberRows, planRows, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -225,13 +225,16 @@ export function refused(t, org, onAskAgain, onBack) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "policies", "actions", "reviews", "integrations", "audit"];
+export const TABS = ["members", "teams", "devices", "stores", "policies", "plan", "actions", "reviews", "integrations", "audit"];
 
-function tabs(t, current, onSelect) {
+/** The tabs only admins get, because the server answers nobody else. */
+const ADMIN_TABS = new Set(["plan"]);
+
+function tabs(t, current, admin, onSelect) {
   return h(
     "nav",
     { class: "tabs", "aria-label": t("title") },
-    TABS.map((tab) =>
+    TABS.filter((tab) => admin || !ADMIN_TABS.has(tab)).map((tab) =>
       button(t(`tab-${tab}`), () => onSelect(tab), {
         class: tab === current ? "tab current" : "tab",
         "aria-current": tab === current ? "page" : false,
@@ -519,6 +522,40 @@ function policiesTab(t, model, handlers) {
             ),
           ),
         ),
+  );
+}
+
+function planRow(t, row) {
+  const amount = row.bytes ? t.bytes : t.number;
+  return h(
+    "tr",
+    {},
+    h("td", {}, t(`plan-row-${row.key}`)),
+    h("td", {}, amount(row.used)),
+    h("td", {}, row.limit === null ? t("plan-unlimited") : amount(row.limit)),
+    h("td", {}, row.state ? t(`plan-state-${row.state}`) : ""),
+  );
+}
+
+function planTab(t, model) {
+  if (model.planError) {
+    return sectionError(t, model.planError);
+  }
+  const { plan } = model;
+  if (plan === null) {
+    return h("p", { class: "muted" }, t("loading"));
+  }
+  const full = atDeviceLimit(plan, model.users);
+  return h(
+    "div",
+    {},
+    plan.plan === null
+      ? h("p", {}, t("plan-none"))
+      : h("p", {}, t("plan-name", { plan: plan.plan }), plan.phase === "active" ? ` ${t("plan-phase-active")}` : null),
+    plan.unknown_plan ? h("p", { class: "error", role: "alert" }, t("plan-unknown")) : null,
+    table([t("col-what"), t("col-used"), t("col-limit"), t("col-state")], planRows(plan).map((row) => planRow(t, row))),
+    full.length > 0 ? h("p", {}, t("plan-at-device-limit", { users: full.join(", ") })) : null,
+    h("p", { class: "muted" }, t("plan-counting")),
   );
 }
 
@@ -838,6 +875,7 @@ const TAB_VIEWS = {
   devices: devicesTab,
   stores: storesTab,
   policies: policiesTab,
+  plan: planTab,
   actions: actionsTab,
   reviews: reviewsTab,
   integrations: integrationsTab,
@@ -849,10 +887,31 @@ const TAB_VIEWS = {
  * organization on a server that opens one.
  */
 function billing(t, model, handlers) {
-  if (!model.billingPortal || model.log.state.members.get(model.user) !== "admin") {
+  if (!model.billingPortal || !isAdmin(model.log.state, model.user)) {
     return null;
   }
   return h("p", { class: "actions" }, button(t("billing-open"), handlers.openBilling), " ", h("span", { class: "muted" }, t("billing-hint")));
+}
+
+/** What an overdue payment or a lapsed subscription means, and from when. */
+function planNotice(t, plan) {
+  const dates = () => ({ lapsed: t.date(plan.lapsed_at), disabled: t.date(plan.disabled_from), deletable: t.date(plan.deletable_from) });
+  switch (plan?.phase) {
+    case "past_due":
+      return h("p", { class: "notice" }, t("plan-phase-past-due"));
+    case "lapsed":
+      return h("p", { class: "notice error" }, t("plan-phase-lapsed", dates()));
+    case "disabled":
+      return h("p", { class: "notice error" }, t("plan-phase-disabled", dates()));
+    default:
+      return null;
+  }
+}
+
+/** Why the directory is missing, unless the plan notice says so already. */
+function usersError(t, model) {
+  const said = model.plan?.phase === "disabled" && model.usersError?.code === "plan_disabled";
+  return said ? null : sectionError(t, model.usersError);
 }
 
 /**
@@ -892,11 +951,12 @@ export function organization(t, model, handlers) {
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
     billing(t, model, handlers),
+    planNotice(t, model.plan),
     model.log.state.settings.device_approval === "automatic" ? h("p", { class: "notice error" }, t("org-automatic-approval")) : null,
     model.log.state.settings.offline_reads ? h("p", { class: "notice error" }, t("org-offline-reads")) : null,
-    sectionError(t, model.usersError),
+    usersError(t, model),
     ownPendingBanner(t, model, handlers),
-    tabs(t, model.tab, handlers.selectTab),
+    tabs(t, model.tab, isAdmin(model.log.state, model.user), handlers.selectTab),
     notice(model),
     h("section", { class: "panel" }, TAB_VIEWS[model.tab](t, model, handlers)),
   );

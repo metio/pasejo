@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, test } from "node:test";
 import { MESSAGES, chooseLanguage, translator } from "../js/i18n.js";
+import { TABS } from "../js/views.js";
 
 const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 const english = MESSAGES.en;
@@ -49,11 +50,17 @@ describe("messages", () => {
     for (const kind of ["age", "hpke"]) {
       assert.ok(english[`kind-${kind}`]);
     }
-    for (const tab of ["members", "teams", "devices", "stores", "actions", "reviews", "audit"]) {
-      assert.ok(english[`tab-${tab}`]);
+    for (const tab of TABS) {
+      assert.ok(english[`tab-${tab}`], tab);
     }
     for (const decision of ["keep", "revoke", "pending"]) {
       assert.ok(english[`decision-${decision}`]);
+    }
+  });
+
+  test("every plan phase, row and state has a message", () => {
+    for (const key of ["phase-active", "phase-past-due", "phase-lapsed", "phase-disabled", "row-seats", "row-devices", "row-stores", "row-storage", "state-reached", "state-over"]) {
+      assert.ok(english[`plan-${key}`], key);
     }
   });
 });
@@ -99,5 +106,24 @@ describe("translating", () => {
     const day = t.day(Date.UTC(2026, 10, 16, 12));
     assert.match(day, /2026/);
     assert.equal(t.language, "de");
+  });
+
+  test("formats numbers and binary byte sizes in the chosen language", () => {
+    const en = translator("en");
+    const sizes = [
+      [0, "0 B"],
+      [1023, "1,023 B"],
+      [1024, "1 KiB"],
+      [1536, "1.5 KiB"],
+      [2 ** 20 - 1, "1,023.9 KiB"],
+      [2 ** 30, "1 GiB"],
+      [2 ** 50, "1,024 TiB"],
+    ];
+    for (const [count, expected] of sizes) {
+      assert.equal(en.bytes(count), expected.replace(" ", "\u00a0"));
+    }
+    assert.equal(translator("de").bytes(1536), "1,5\u00a0KiB");
+    assert.equal(en.number(12_345), "12,345");
+    assert.equal(translator("de").number(12_345), "12.345");
   });
 });

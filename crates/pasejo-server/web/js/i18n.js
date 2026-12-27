@@ -26,6 +26,22 @@ export function chooseLanguage(preferences) {
   return "en";
 }
 
+const BYTE_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
+
+/**
+ * `count` bytes in the largest binary unit that fits; Intl knows decimal
+ * byte units only. The decimal is cut off, so usage below a limit never
+ * reads as the limit.
+ */
+function formatBytes(language, count) {
+  let unit = 0;
+  while (unit < BYTE_UNITS.length - 1 && count >= 1024 ** (unit + 1)) {
+    unit += 1;
+  }
+  const value = Math.floor((count * 10) / 1024 ** unit) / 10;
+  return `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(value)}\u00a0${BYTE_UNITS[unit]}`;
+}
+
 /** A translator for `language`: `t(key, {name: value})`. */
 export function translator(language) {
   const messages = MESSAGES[language] ?? en;
@@ -37,5 +53,7 @@ export function translator(language) {
   t.date = (millis) =>
     new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(millis));
   t.day = (millis) => new Intl.DateTimeFormat(language, { dateStyle: "medium" }).format(new Date(millis));
+  t.number = (value) => new Intl.NumberFormat(language).format(value);
+  t.bytes = (count) => formatBytes(language, count);
   return t;
 }

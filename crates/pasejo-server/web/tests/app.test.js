@@ -13,7 +13,7 @@ import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
 import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -954,6 +954,164 @@ describe("policies", () => {
     const timers = [];
     await opened({}, { schedule: (step, ms) => timers.push({ step, ms }) });
     assert.deepEqual(timers, []);
+  });
+});
+
+describe("the plan", () => {
+  const DAY = 86_400_000;
+  const PLAN = {
+    ...NO_PLAN,
+    plan: "team",
+    status: "active",
+    updated: NOW - 90 * DAY,
+    limits: { seats: 3, devices_per_person: 5, stores: 10, storage_bytes: 1024 ** 3 },
+  };
+  const lapsed = (days, phase) => {
+    const lapsed_at = NOW - days * DAY;
+    return { ...PLAN, status: "lapsed", phase, lapsed_at, disabled_from: lapsed_at + 7 * DAY, deletable_from: lapsed_at + 37 * DAY };
+  };
+  const PLAN_PATH = `GET /v1/orgs/${ORG}/plan`;
+  const tabNames = (tree) => findAll(tree, (node) => String(node.attributes.class ?? "").split(" ").includes("tab")).map(text);
+  const cells = (tree) => findAll(tree, (node) => node.tag === "tr").slice(1).map((row) => row.children.map(text));
+
+  test("an admin reads the plan's limits and what is used of them", async () => {
+    const { view } = await opened({ plan: PLAN });
+    assert.doesNotMatch(text(view()), /overdue|lapsed/);
+    await click(view(), "Plan");
+    assert.match(text(view()), /Plan: team The plan is active\./);
+    assert.deepEqual(cells(view()), [
+      ["Seats", "3", "3", "limit reached"],
+      ["Most devices of one person", "2", "5", ""],
+      ["Stores", "1", "10", ""],
+      ["Storage", "1.5\u00a0KiB", "1\u00a0GiB", ""],
+    ]);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("an organization without a plan record reads as unlimited", async () => {
+    const { view } = await opened();
+    await click(view(), "Plan");
+    assert.match(text(view()), /No plan: this server sets the organization no limits/);
+    assert.deepEqual(cells(view()).map((row) => row[2]), Array(4).fill("unlimited"));
+  });
+
+  test("a plan the catalog lacks explains its zero limits", async () => {
+    const { view } = await opened({ plan: { ...PLAN, unknown_plan: true, limits: { seats: 0, devices_per_person: 0, stores: 0, storage_bytes: 0 } } });
+    await click(view(), "Plan");
+    assert.match(alerts(view()).join(), /catalog does not contain this plan/);
+    assert.deepEqual(cells(view()).map((row) => row[3]), Array(4).fill(""));
+  });
+
+  test("users at the device limit are named", async () => {
+    const usage = { ...PLAN.usage, devices_per_person: { most: 5, at_limit: [WRITER] } };
+    const { view } = await opened({ plan: { ...PLAN, usage } });
+    await click(view(), "Plan");
+    assert.match(text(view()), /At the device limit: Grace/);
+  });
+
+  test("an overdue payment and a lapsed subscription are announced outside the tab", async () => {
+    const due = await opened({ plan: { ...PLAN, status: "past_due", phase: "past_due" } });
+    assert.equal(due.app.model.tab, "members");
+    assert.match(text(due.view()), /A payment for this organization is overdue\. Nothing is restricted yet\./);
+
+    const plan = lapsed(2, "lapsed");
+    const { view } = await opened({ plan });
+    await click(view(), "Devices");
+    assert.ok(text(view()).includes(t("plan-phase-lapsed", { lapsed: t.date(plan.lapsed_at), disabled: t.date(plan.disabled_from), deletable: t.date(plan.deletable_from) })));
+  });
+
+  test("an admin opens a disabled organization, reads its plan and reaches the billing portal", async () => {
+    const plan = lapsed(8, "disabled");
+    const kv = memoryStore();
+    const first = await opened({ plan, billingPortal: true }, { kv });
+    const again = await setup({ plan, billingPortal: true, cookie: false }, { kv });
+    again.server.state.token = first.server.state.token;
+    again.server.state.sessionKey = first.server.state.sessionKey;
+    await again.app.start();
+    await click(again.view(), "Open");
+    for (const { app, server, view } of [first, again]) {
+      assert.equal(app.model.screen, "org", alerts(view()).join());
+      assert.ok(text(view()).includes(t("plan-phase-disabled", { lapsed: t.date(plan.lapsed_at), disabled: t.date(plan.disabled_from), deletable: t.date(plan.deletable_from) })));
+      assert.deepEqual(alerts(view()), []);
+      assert.ok(buttons(view()).some((node) => text(node) === "Manage billing"));
+      await click(view(), "Plan");
+      assert.equal(cells(view())[0][2], "3");
+      const refused = server.paths().filter((path) => path.includes(ORG) && !path.endsWith("/log") && path !== PLAN_PATH);
+      assert.deepEqual(refused, [`GET /v1/orgs/${ORG}/enrollments/${app.device.id}`]);
+    }
+  });
+
+  test("a browser that asked to join before still opens a disabled organization", async () => {
+    const context = await opened();
+    assert.equal(await context.kv.get(`enrolled:${ORG}`), context.device.id);
+    context.server.state.plan = lapsed(8, "disabled");
+    await context.app.organizations();
+    await click(context.view(), "Open");
+    assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
+    assert.match(text(context.view()), /The organization is disabled since/);
+  });
+
+  test("a disabled organization names its state to a device it does not know and enrolls nothing", async () => {
+    const { device } = await strangerDevice();
+    const { app, server, view } = await setup({ plan: lapsed(8, "disabled") }, { device });
+    await app.start();
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "failure");
+    assert.deepEqual(alerts(view()), [t("plan-disabled")]);
+    assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/enrollments`));
+  });
+
+  test("anyone but an admin gets no tab and no notice, and asks for no plan", async () => {
+    const { server, view } = await opened({ user: READER, plan: { ...PLAN, status: "past_due", phase: "past_due" } });
+    assert.ok(!tabNames(view()).includes("Plan"));
+    assert.ok(tabNames(view()).includes("Policies"));
+    assert.doesNotMatch(text(view()), /overdue/);
+    assert.ok(!server.paths().includes(PLAN_PATH));
+  });
+
+  test("a member of a disabled organization still learns why nothing loads", async () => {
+    const { view } = await opened({ user: READER, plan: lapsed(8, "disabled") });
+    assert.deepEqual(alerts(view()), [t("plan-disabled")]);
+  });
+
+  test("a failing plan request leaves the organization open and shows in its tab", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([PLAN_PATH]) });
+    assert.deepEqual(alerts(view()), []);
+    await click(view(), "Plan");
+    assert.equal(app.model.screen, "org");
+    assert.deepEqual(alerts(view()), ["You may not see this."]);
+    server.state.forbid.clear();
+    await click(view(), "Plan");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(cells(view()).length, 4);
+  });
+
+  test("the tab shows the figures after a device approval", async () => {
+    const { record } = await strangerDevice(44, WRITER);
+    const enrollment = { device: record, fingerprint: "", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+    const { server, view } = await opened({ plan: PLAN, actions: [{ action: "approve-device", enrollment }] });
+    await click(view(), "Pending actions");
+    server.state.actions = [];
+    await submit(view(), { fingerprint: await recordFingerprint(parseRecord(record)) });
+    assert.equal(server.state.log.state.devices.get(record.id)?.active, true, alerts(view()).join());
+    server.state.plan = { ...PLAN, usage: { ...PLAN.usage, devices_per_person: { most: 4, at_limit: [] } } };
+    await click(view(), "Plan");
+    assert.equal(cells(view())[1][1], "4");
+  });
+
+  test("an answer that arrives after the organization was left changes nothing", async () => {
+    const { app, server, view } = await opened({ plan: PLAN });
+    let answer;
+    server.on(PLAN_PATH, () => new Promise((resolve) => (answer = resolve)));
+    const reading = click(view(), "Plan");
+    while (!answer) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await app.organizations();
+    answer(PLAN);
+    await reading;
+    assert.equal(app.model.screen, "orgs");
+    assert.equal(app.model.plan, undefined);
   });
 });
 

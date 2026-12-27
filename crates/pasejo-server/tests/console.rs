@@ -25,6 +25,8 @@ use pasejo_protocol::log::{Body, Role, RoleChange, Settings};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
+use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::plans::PlanStorage;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -352,11 +354,17 @@ fn browser_keys() -> (CompositeKey, Value, [u8; 32], [u8; 32]) {
 }
 
 #[tokio::test]
-async fn the_console_founds_an_organization_and_approves_the_founders_cli_device() {
+async fn the_console_founds_an_organization_approves_a_device_and_reads_its_plan_once_disabled() {
     let Some(node) = node() else {
         return;
     };
-    let harness = Harness::start().await;
+    let harness = Harness::start_with(Options {
+        extra:
+            "[plans.catalog.team]\nseats = 5\ndevices_per_person = 3\nstorage_bytes = 1073741824\n"
+                .into(),
+        ..Options::default()
+    })
+    .await;
     let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
     let browser = Id::random();
     let device = json!({
@@ -398,7 +406,7 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
 
     let cookie = console_cookie(&harness, "carol").await;
     let stdout = run_console(
-        node,
+        node.clone(),
         "e2e-found.js",
         &json!({
             "phase": "approve",
@@ -424,4 +432,26 @@ async fn the_console_founds_an_organization_and_approves_the_founders_cli_device
     );
     let store = cli.create_store(org).await;
     assert!(cli.log(org).await.state().stores.contains_key(&store));
+
+    // Eight days after the lapse the organization is disabled.
+    let lapsed = harness.now() - 8 * 24 * 60 * 60 * 1000;
+    let record = PlanRecord::active("team", lapsed).with_status(Status::Lapsed, lapsed);
+    harness.state.db.put_plan(org, &record).await.unwrap();
+    let cookie = console_cookie(&harness, "carol").await;
+    let stdout = run_console(
+        node,
+        "e2e-found.js",
+        &json!({
+            "phase": "plan",
+            "url": harness.url,
+            "cookie": cookie,
+            "limits": ["5", "3", "unlimited", "1\u{a0}GiB"],
+            "device": device,
+        }),
+    )
+    .await;
+    assert!(
+        stdout.contains("read the disabled organization's plan"),
+        "{stdout}"
+    );
 }
