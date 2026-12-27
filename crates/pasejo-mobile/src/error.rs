@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: 0BSD
 
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::audit::FailureKind;
 
 /// Why a call failed. `Verification` means something the server returned
 /// did not verify and must never be retried silently or shown as an outage.
@@ -75,6 +76,17 @@ pub enum MobileError {
     /// reason.
     #[error("the export failed: {refusal:?}")]
     Export { refusal: ExportRefusal },
+    /// The server serves this person no audit trail; the app words the
+    /// reason.
+    #[error("the audit trail was refused: {refusal:?}")]
+    Audit { refusal: AuditRefusal },
+    /// An audit trail failed verification, which must be shown and never
+    /// be taken for an outage. `reason` is an English diagnostic.
+    #[error("the audit trail failed verification: {reason}")]
+    AuditFailed {
+        failure: AuditFailure,
+        reason: String,
+    },
 }
 
 /// Why the organization's archive was not exported. `reason` is an English
@@ -91,6 +103,42 @@ pub enum ExportRefusal {
     Download { reason: String },
     /// The sink failed; it may hold a part of the archive.
     Write { reason: String },
+}
+
+/// Why the server serves no audit trail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AuditRefusal {
+    /// The person is neither an admin nor an auditor of the organization.
+    NotPermitted,
+    /// The server offers no audit trails.
+    NotOffered,
+}
+
+/// Which check an audit trail failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AuditFailure {
+    /// A checkpoint is not the server's, is about something else, or
+    /// contradicts the events.
+    Checkpoint,
+    /// A co-signature of a checkpoint is not by a device of the
+    /// organization.
+    Cosignature,
+    /// Events are missing, altered or out of order.
+    Chain,
+    /// The server's audit tree contradicts the trail or what this device
+    /// saw of it before.
+    Tree,
+}
+
+impl From<FailureKind> for AuditFailure {
+    fn from(kind: FailureKind) -> Self {
+        match kind {
+            FailureKind::Checkpoint => Self::Checkpoint,
+            FailureKind::Cosignature => Self::Cosignature,
+            FailureKind::Chain => Self::Chain,
+            FailureKind::Tree => Self::Tree,
+        }
+    }
 }
 
 /// Why the account passkey could not be created or used.
@@ -430,6 +478,10 @@ impl From<pasejo_client::Error> for MobileError {
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
             Error::Verification(_) | Error::Protocol(_) => Self::verification(error.to_string()),
+            Error::Audit(failure) => Self::AuditFailed {
+                failure: failure.kind.into(),
+                reason: failure.message,
+            },
             Error::Unavailable(missing) => missing.into(),
             Error::Outdated(_) => Self::Outdated,
         }
