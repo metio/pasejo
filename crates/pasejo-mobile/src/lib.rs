@@ -51,8 +51,9 @@ pub use device::{
     PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
 };
 pub use error::{
-    AuditFailure, AuditRefusal, ExportRefusal, FileRefusal, ImportRefusal, InvalidReason,
-    MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, TransferRefusal, WriteRefusal,
+    AuditFailure, AuditRefusal, EmergencyRefusal, ExportRefusal, FileRefusal, ImportRefusal,
+    InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, TransferRefusal,
+    WriteRefusal,
 };
 pub use files::{
     FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,

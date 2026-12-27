@@ -25,13 +25,13 @@ use common::{Harness, NewStore};
 use pasejo_client::store::{Changes, Kind};
 use pasejo_mobile::{
     AdminRefusal, AppRequest, AuditFailure, AuditRefusal, ChangeOutcome, Device, DeviceSigner,
-    DeviceTier, DomainVerifier, FileStores, FillRequest, Founding, FoundingRefusal,
-    FoundingRequestState, InvalidReason, KeyAgreement, MobileError, OrgChange, OrgRole,
-    PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal, PolicyDenial,
-    PolicyEntry, PolicyReason, PolicySource, PolicyValue, RoleChoice, SaveOutcome, SettingsChange,
-    SettingsNotice, StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal,
-    TransferRequest, WriteRefusal, autofill_secret, generate_mlkem_seed, generate_secret,
-    software_agreement, xwing_attestation_challenge,
+    DeviceTier, DomainVerifier, EmergencyRefusal, FileStores, FillRequest, Founding,
+    FoundingRefusal, FoundingRequestState, InvalidReason, KeyAgreement, MobileError, OrgChange,
+    OrgRole, PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal,
+    PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, RoleChoice, SaveOutcome,
+    SettingsChange, SettingsNotice, StoreRef, TransferEntry, TransferMode, TransferOutcome,
+    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret, generate_mlkem_seed,
+    generate_secret, software_agreement, xwing_attestation_challenge,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
@@ -39,8 +39,10 @@ use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::{ObjectPlain, OtpParams};
+use pasejo_server_core::auth::SessionKind;
 use pasejo_server_core::plans::{PlanRecord, READ_ONLY_FOR, Status};
 use pasejo_server_core::storage::plans::PlanStorage;
+use pasejo_server_core::storage::{AccountStorage, Directory};
 
 const CERT: &str = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5";
 
@@ -753,6 +755,142 @@ async fn organizations_that_allow_offline_reads_say_so() {
     })
     .unwrap();
     assert!(sync(|| w.phone.device.refresh()).unwrap().offline_reads);
+}
+
+/// Opens the emergency window for ten minutes and returns its end.
+async fn open_window(harness: &Harness) -> u64 {
+    let until = harness.now() + 600_000;
+    harness.state.db.set_emergency_until(until).await.unwrap();
+    until
+}
+
+/// Closes the emergency window as the break-glass account does.
+async fn close_window(harness: &Harness) {
+    let db = &harness.state.db;
+    db.set_emergency_until(0).await.unwrap();
+    db.revoke_sessions_of_kind(SessionKind::Emergency)
+        .await
+        .unwrap();
+}
+
+const fn emergency(refusal: EmergencyRefusal) -> MobileError {
+    MobileError::Emergency { refusal }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_signs_in_through_the_emergency_window_without_the_identity_provider() {
+    let w = world().await;
+    let phone = &w.phone.device;
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
+
+    // A refusal keeps the session the phone has.
+    assert_eq!(
+        sync(|| phone.emergency_sign_in(true)),
+        Err(emergency(EmergencyRefusal::WindowClosed))
+    );
+    assert!(phone.signed_in() && phone.unlocked());
+
+    sync(|| phone.sign_out()).unwrap();
+    assert_eq!(sync(|| phone.connect(None)).unwrap().emergency_until, None);
+    assert_eq!(
+        sync(|| phone.emergency_sign_in(true)),
+        Err(emergency(EmergencyRefusal::WindowClosed))
+    );
+    assert!(!phone.signed_in());
+
+    let until = open_window(&w.harness).await;
+    assert_eq!(
+        sync(|| phone.connect(None)).unwrap().emergency_until,
+        Some(until)
+    );
+    // An unverified person is refused before the phone reaches for the
+    // server, which this copy could not reach.
+    let offline = without_network(phone, &w.phone.signer);
+    assert_eq!(
+        sync(|| offline.emergency_sign_in(false)),
+        Err(emergency(EmergencyRefusal::VerificationRequired))
+    );
+    assert!(matches!(
+        sync(|| offline.emergency_sign_in(true)),
+        Err(MobileError::Network { .. })
+    ));
+
+    let expires = sync(|| phone.emergency_sign_in(true)).unwrap();
+    assert!(expires > w.harness.now() && expires <= until, "{expires}");
+    assert!(phone.signed_in());
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    assert_eq!(
+        sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap(),
+        b"hunter2\nurl: https://example.com\nuser: alice"
+    );
+
+    close_window(&w.harness).await;
+    assert_eq!(
+        sync(|| phone.refresh()).err(),
+        Some(MobileError::NotSignedIn)
+    );
+    assert!(!phone.signed_in());
+    assert!(!phone.unlocked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_emergency_window_admits_only_active_devices() {
+    let mut w = world().await;
+    open_window(&w.harness).await;
+    let refused = Err(emergency(EmergencyRefusal::NotAdmitted));
+
+    let pending = phone(&w.harness);
+    sync(|| pending.device.connect(None)).unwrap();
+    sign_in(&w.harness, &pending, "alice").await;
+    assert_eq!(
+        sync(|| pending.device.emergency_sign_in(true)),
+        Err(MobileError::Invalid {
+            reason: InvalidReason::NotJoined
+        })
+    );
+    assert!(join(&w, &pending).unwrap().pending);
+    assert_eq!(sync(|| pending.device.emergency_sign_in(true)), refused);
+    assert!(pending.device.signed_in(), "a refusal keeps the session");
+
+    let revoked = &w.phone.device;
+    sync(|| revoked.emergency_sign_in(true)).unwrap();
+    let id: Id = revoked.device_id().parse().unwrap();
+    sync(|| {
+        w.alice
+            .client
+            .append_fresh(&mut w.log, Body::DeviceRevoke { device: id })
+    })
+    .unwrap();
+    assert_eq!(sync(|| revoked.emergency_sign_in(true)), refused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_emergency_sign_in_checks_the_pinned_checkpoint_key() {
+    let w = world().await;
+    open_window(&w.harness).await;
+
+    let unpinned = phone(&w.harness);
+    sign_in(&w.harness, &unpinned, "alice").await;
+    join(&w, &unpinned).unwrap();
+    let error = sync(|| unpinned.device.emergency_sign_in(true)).unwrap_err();
+    assert!(matches!(error, MobileError::Verification { .. }), "{error}");
+
+    let other = Harness::start_with(common::Options {
+        master_key: Some([9; 32]),
+        ..common::Options::default()
+    })
+    .await;
+    open_window(&other).await;
+    let moved = with_server(&w.phone.device, &w.phone.signer, &other.url);
+    let error = sync(|| moved.emergency_sign_in(true)).unwrap_err();
+    assert!(matches!(error, MobileError::Verification { .. }), "{error}");
+    let events = common::events_outside_orgs(&other).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| { event.action != "auth.emergency" && event.action != "request.refused" }),
+        "the claim reached the other server"
+    );
 }
 
 fn set_offline_reads(w: &mut World, offline_reads: bool) {
