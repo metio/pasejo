@@ -5,9 +5,10 @@
 //! idle lock, locking on screen lock and sleep, and forgetting the sessions
 //! and prompts of clients that left the bus.
 //!
-//! Object methods run as tasks on zbus's executor; every call into a
-//! [`Collection`] may block on a decrypt or an encrypt, so it runs on
-//! `blocking`'s thread pool.
+//! The tasks run on an executor that the thread calling [`serve`] drives;
+//! every call into a [`Collection`] may block on a decrypt or an encrypt,
+//! so it runs on `blocking`'s thread pool. A task must never call
+//! `zbus::block_on`, which panics inside a running executor.
 
 // The object methods are async throughout, property setters take
 // `&mut self` as the `#[interface]` macro expects, and arguments the
@@ -24,14 +25,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use async_executor::Executor;
 use futures_lite::StreamExt;
 use rand_core::{OsRng, RngCore};
 use zbus::fdo::{DBusProxy, RequestNameFlags, RequestNameReply};
 use zbus::message::{Header, Message, Type as MessageType};
 use zbus::names::{BusName, ErrorName, UniqueName};
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, MatchRule, MessageStream, interface};
+use zbus::{
+    Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, Str, Variant,
+    interface,
+};
 
 use crate::backend::{
     Access, AccessKind, Caller, Collection, DEFAULT_CONTENT_TYPE, Error as CollectionError, Events,
@@ -119,10 +123,11 @@ impl StopHandle {
 ///
 /// See [`ServeError`].
 pub fn serve(options: ServeOptions) -> Result<(), ServeError> {
-    async_io::block_on(run(options))
+    let executor = Arc::new(Executor::new());
+    zbus::block_on(executor.run(run(options, Arc::clone(&executor))))
 }
 
-async fn run(options: ServeOptions) -> Result<(), ServeError> {
+async fn run(options: ServeOptions, executor: Arc<Executor<'static>>) -> Result<(), ServeError> {
     let ServeOptions {
         collections,
         default,
@@ -131,8 +136,8 @@ async fn run(options: ServeOptions) -> Result<(), ServeError> {
         replace,
         stop,
     } = options;
-    let state = Arc::new(State::new(collections, default, prompter, events));
-    let connection = zbus::connection::Builder::session()?.build().await?;
+    let state = Arc::new(State::new(collections, default, prompter, events, executor));
+    let connection = zbus::connection::Builder::session().build().await?;
     let _ = state.connection.set(connection.clone());
     export_objects(&state, &connection).await?;
 
@@ -140,9 +145,9 @@ async fn run(options: ServeOptions) -> Result<(), ServeError> {
     let mut name_lost = dbus.receive_name_lost().await?;
     // Allowing replacement lets a later `--replace` take the name over, the
     // way this service takes it from an owner that allows it.
-    let mut flags = RequestNameFlags::DoNotQueue | RequestNameFlags::AllowReplacement;
+    let mut flags = RequestNameFlags::DO_NOT_QUEUE | RequestNameFlags::ALLOW_REPLACEMENT;
     if replace {
-        flags |= RequestNameFlags::ReplaceExisting;
+        flags |= RequestNameFlags::REPLACE_EXISTING;
     }
     match connection.request_name_with_flags(BUS_NAME, flags).await {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
@@ -154,31 +159,21 @@ async fn run(options: ServeOptions) -> Result<(), ServeError> {
     }
     state.events.serving();
 
-    let executor = connection.executor();
+    let executor = &state.executor;
+    executor.spawn(idle_lock(Arc::clone(&state))).detach();
     executor
-        .spawn(idle_lock(Arc::clone(&state)), "idle-lock")
+        .spawn(forget_departed_clients(Arc::clone(&state)))
         .detach();
-    executor
-        .spawn(
-            forget_departed_clients(Arc::clone(&state)),
-            "departed-clients",
-        )
-        .detach();
-    executor
-        .spawn(lock_on_logind(Arc::clone(&state)), "logind")
-        .detach();
+    executor.spawn(lock_on_logind(Arc::clone(&state))).detach();
     for index in 0..state.entries.len() {
         if state.entries[index].collection.settings().unlock_at_start
             && !state.entries[index].collection.is_unlocked()
         {
             let state = Arc::clone(&state);
             executor
-                .spawn(
-                    async move {
-                        let _ = unlock_entry(&state, index).await;
-                    },
-                    "unlock-at-start",
-                )
+                .spawn(async move {
+                    let _ = unlock_entry(&state, index).await;
+                })
                 .detach();
         }
     }
@@ -264,6 +259,9 @@ struct State {
     callers: Mutex<HashMap<String, Caller>>,
     next_id: AtomicU64,
     connection: OnceLock<Connection>,
+    /// Runs the tasks of the service. The tasks hold the state, so the ones
+    /// that never end live until the process exits.
+    executor: Arc<Executor<'static>>,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -290,6 +288,7 @@ impl State {
         default: usize,
         prompter: Arc<dyn Prompter>,
         events: Arc<dyn Events>,
+        executor: Arc<Executor<'static>>,
     ) -> Self {
         let mut taken = vec![String::from(SESSION_ELEMENT)];
         let mut entries = vec![];
@@ -314,6 +313,7 @@ impl State {
             callers: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             connection: OnceLock::new(),
+            executor,
         }
     }
 
@@ -431,7 +431,7 @@ impl ServiceError {
 
 impl zbus::DBusError for ServiceError {
     fn create_reply(&self, call: &Header<'_>) -> zbus::Result<Message> {
-        Message::error(call, self.name())?.build(&(self.description().unwrap_or_default(),))
+        Message::error(call, self.name()).build(&(self.description().unwrap_or_default(),))
     }
 
     fn name(&self) -> ErrorName<'_> {
@@ -755,11 +755,10 @@ async fn session_of_this_user(system: &Connection, header: &Header<'_>) -> bool 
     };
     let Ok(properties) = zbus::fdo::PropertiesProxy::builder(system)
         .destination(sender.to_owned())
-        .and_then(|builder| builder.path(object.to_owned()))
+        .path(object.to_owned())
+        .build()
+        .await
     else {
-        return false;
-    };
-    let Ok(properties) = properties.build().await else {
         return false;
     };
     let Ok(interface) = zbus::names::InterfaceName::try_from("org.freedesktop.login1.Session")
@@ -782,9 +781,9 @@ async fn signal_stream(
     let rule = MatchRule::builder()
         .msg_type(MessageType::Signal)
         .interface(interface)
-        .and_then(|builder| builder.member(member))
-        .ok()?
-        .build();
+        .member(member)
+        .build()
+        .ok()?;
     match MessageStream::for_match_rule(rule, system, None).await {
         Ok(stream) => Some(stream),
         Err(error) => {
@@ -916,7 +915,7 @@ fn received_secret(
 type ItemProperties = (Option<String>, Option<BTreeMap<String, String>>);
 
 fn item_properties(
-    properties: &HashMap<String, OwnedValue>,
+    properties: &HashMap<String, OwnedVariant>,
 ) -> Result<ItemProperties, ServiceError> {
     let label = properties
         .get(LABEL_PROPERTY)
@@ -944,8 +943,8 @@ fn item_properties(
     Ok((label, attributes))
 }
 
-fn paths_value(paths: Vec<OwnedObjectPath>) -> OwnedValue {
-    OwnedValue::try_from(Value::from(paths)).unwrap_or_else(|_| OwnedValue::from(0_u8))
+fn paths_value(paths: Vec<OwnedObjectPath>) -> OwnedVariant {
+    OwnedVariant::try_from(Variant::from(paths)).unwrap_or_else(|_| OwnedVariant::from(0_u8))
 }
 
 struct ServiceObject {
@@ -958,9 +957,9 @@ impl ServiceObject {
     async fn open_session(
         &self,
         algorithm: String,
-        input: OwnedValue,
+        input: OwnedVariant,
         #[zbus(header)] header: Header<'_>,
-    ) -> Result<(OwnedValue, OwnedObjectPath), ServiceError> {
+    ) -> Result<(OwnedVariant, OwnedObjectPath), ServiceError> {
         let bytes = if algorithm == session::DH {
             Vec::<u8>::try_from(input).map_err(|e| ServiceError::InvalidArgs(e.to_string()))?
         } else {
@@ -968,10 +967,10 @@ impl ServiceObject {
         };
         let negotiated = session::negotiate(&algorithm, &bytes)?;
         let output = if algorithm == session::DH {
-            OwnedValue::try_from(Value::from(negotiated.output))
+            OwnedVariant::try_from(Variant::from(negotiated.output))
                 .map_err(|e| ServiceError::Failed(e.to_string()))?
         } else {
-            OwnedValue::from(zbus::zvariant::Str::from(""))
+            OwnedVariant::from(Str::from(""))
         };
         let object = format!("{ROOT}/session/s{}", self.state.next_id());
         guard(&self.state.sessions).insert(
@@ -999,7 +998,7 @@ impl ServiceObject {
     #[zbus(out_args("collection", "prompt"))]
     async fn create_collection(
         &self,
-        _properties: HashMap<String, OwnedValue>,
+        _properties: HashMap<String, OwnedVariant>,
         alias: String,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath), ServiceError> {
         match alias.as_str() {
@@ -1212,7 +1211,7 @@ impl CollectionObject {
     #[zbus(out_args("item", "prompt"))]
     async fn create_item(
         &self,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         secret: SecretStruct,
         replace: bool,
         #[zbus(header)] header: Header<'_>,
@@ -1591,7 +1590,7 @@ async fn complete_prompt(
     };
     if let Ok(emitter) = SignalEmitter::new(connection, object) {
         let _ =
-            PromptObject::completed(&emitter, dismissed, Value::from(paths_value(result))).await;
+            PromptObject::completed(&emitter, dismissed, Variant::from(paths_value(result))).await;
     }
     let _ = connection
         .object_server()
@@ -1619,26 +1618,20 @@ impl PromptObject {
             }
         };
         let state = Arc::clone(&self.state);
-        let Some(connection) = state.connection().cloned() else {
-            return Err(ServiceError::Failed(String::from("no connection")));
-        };
-        connection
-            .executor()
-            .spawn(
-                async move {
-                    let mut unlocked = vec![];
-                    for index in targets {
-                        if unlock_entry(&state, index).await.is_ok() {
-                            unlocked.push(state.entries[index].path.clone());
-                        }
+        self.state
+            .executor
+            .spawn(async move {
+                let mut unlocked = vec![];
+                for index in targets {
+                    if unlock_entry(&state, index).await.is_ok() {
+                        unlocked.push(state.entries[index].path.clone());
                     }
-                    if guard(&state.prompts).contains_key(&object) {
-                        let dismissed = unlocked.is_empty();
-                        complete_prompt(&state, &object, dismissed, unlocked).await;
-                    }
-                },
-                "prompt",
-            )
+                }
+                if guard(&state.prompts).contains_key(&object) {
+                    let dismissed = unlocked.is_empty();
+                    complete_prompt(&state, &object, dismissed, unlocked).await;
+                }
+            })
             .detach();
         Ok(())
     }
@@ -1658,6 +1651,6 @@ impl PromptObject {
     async fn completed(
         emitter: &SignalEmitter<'_>,
         dismissed: bool,
-        result: Value<'_>,
+        result: Variant<'_>,
     ) -> zbus::Result<()>;
 }
