@@ -2117,14 +2117,14 @@ fl_log!(
     "remote-own-devices-unchecked",
     error
 );
-fl_log!(
-    info,
-    remote_device_fingerprint,
-    "remote-device-fingerprint",
-    fingerprint
-);
 fl_log!(info, remote_logged_in, "remote-logged-in", url, email);
 fl_log!(info, remote_logged_out, "remote-logged-out", url);
+fl_log!(
+    info,
+    remote_login_key_fingerprint,
+    "remote-login-key-fingerprint",
+    fingerprint
+);
 fl_log!(info, remote_login_visit, "remote-login-visit", url, code);
 fl_log!(info, remote_no_actions, "remote-no-actions");
 fl_log!(info, remote_no_proposals, "remote-no-proposals");

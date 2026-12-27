@@ -263,7 +263,7 @@ fn device_login(remote: &mut Remote) -> Result<()> {
         &authorization.verification_uri_complete,
         &authorization.user_code,
     );
-    i18n::remote_device_fingerprint(&remote.client.device.fingerprint());
+    i18n::remote_login_key_fingerprint(&remote.client.device.key_fingerprint());
     let mut interval = authorization.interval.max(1);
     let deadline = remote.client.now() + authorization.expires_in * 1000;
     loop {
