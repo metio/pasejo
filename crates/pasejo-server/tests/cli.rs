@@ -882,8 +882,8 @@ async fn a_second_device_of_the_same_person_is_announced_and_approved_by_its_cod
     assert_eq!(shown.stdout, "s3cret\n\n");
     for part in [
         "Your device 'bob' waits for approval in acme".to_owned(),
-        format!("pasejo org approve --fingerprint {code}"),
-        format!("pasejo org refuse {device}"),
+        format!("'pasejo org approve --org {org} --fingerprint {code}'"),
+        format!("'pasejo org refuse --org {org} {device}'"),
     ] {
         assert!(shown.stderr.contains(&part), "{part}: {}", shown.stderr);
     }
@@ -901,7 +901,10 @@ async fn a_second_device_of_the_same_person_is_announced_and_approved_by_its_cod
         )
     });
     assert!(
-        german.stderr.contains("Ihr Gerät 'bob' wartet seit"),
+        german.stderr.contains("Ihr Gerät 'bob' wartet seit")
+            && german.stderr.contains(&format!(
+                "'pasejo org approve --org {org} --fingerprint {code}'"
+            )),
         "{}",
         german.stderr
     );
@@ -964,10 +967,61 @@ async fn a_refused_device_is_not_announced_again() {
         "{automatic}"
     );
     assert!(
-        automatic.contains(&format!("pasejo org refuse {device}")),
+        automatic.contains(&format!("'pasejo org refuse --org {org} {device}'")),
         "{automatic}"
     );
     assert!(!automatic.contains("pasejo org approve"), "{automatic}");
+}
+
+/// The commands the pending-device notices in `text` quote, without the
+/// program's name.
+fn quoted_commands(text: &str) -> Vec<Vec<&str>> {
+    text.split('\'')
+        .filter_map(|part| part.strip_prefix("pasejo "))
+        .map(|command| command.split(' ').collect())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_notice_names_commands_that_work_with_several_organizations() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    // A second organization of the same name leaves only the identifier to
+    // tell them apart.
+    alice.create_org("acme");
+    let required = alice.fails(&["org", "devices"]);
+    assert!(required.contains("--org"), "{required}");
+
+    let mut waiting = Vec::new();
+    for _ in 0..4 {
+        let device = Installation::new(&harness);
+        device.login(&harness, "alice").await;
+        waiting.push(device.join(&org, &fingerprint).0);
+    }
+    forget_notice_checks(&alice);
+    let noticed = alice.ok(&["secret", "list"]).stderr;
+    let commands = quoted_commands(&noticed);
+    let of = |verb: &str| -> Vec<&Vec<&str>> {
+        commands
+            .iter()
+            .filter(|command| command[1] == verb)
+            .collect()
+    };
+    let (approve, refuse, devices) = (of("approve"), of("refuse"), of("devices"));
+    assert_eq!(
+        (approve.len(), refuse.len(), devices.len()),
+        (3, 3, 1),
+        "{noticed}"
+    );
+
+    let listed = alice.ok(devices[0]).stdout;
+    for device in &waiting {
+        assert!(listed.contains(device), "{device}: {listed}");
+    }
+    let approved = alice.ok(approve[0]).all();
+    assert!(approved.contains("Recorded device.add"), "{approved}");
+    let refused = alice.ok(refuse[1]).all();
+    assert!(refused.contains("Refused the pending device"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

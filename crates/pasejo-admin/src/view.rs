@@ -58,7 +58,9 @@ pub fn members(state: &OrgState) -> Vec<MemberView> {
 /// `device` itself: what that person's active devices announce.
 ///
 /// Empty while `device` is not active, since only an active device may
-/// approve or refuse another one.
+/// approve or refuse another one. Malformed records are left out: the log
+/// would refuse them, and their labels could carry control characters to a
+/// screen.
 #[must_use]
 pub fn own_pending(state: &OrgState, device: Id, enrollments: &[Enrollment]) -> Vec<Enrollment> {
     let Some(current) = state.active_device(device) else {
@@ -67,7 +69,9 @@ pub fn own_pending(state: &OrgState, device: Id, enrollments: &[Enrollment]) -> 
     enrollments
         .iter()
         .filter(|enrollment| {
-            enrollment.device.user == current.user && enrollment.device.id != device
+            enrollment.device.user == current.user
+                && enrollment.device.id != device
+                && enrollment.device.validate().is_ok()
         })
         .cloned()
         .collect()

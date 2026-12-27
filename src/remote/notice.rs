@@ -62,11 +62,11 @@ fn own_pending(remote: &Remote, log: &OrgLog) -> Result<Vec<Enrollment>> {
         return Ok(Vec::new());
     }
     let enrollments = remote.client.enrollments(org).localized()?;
-    let mut own = pasejo_admin::view::own_pending(log.state(), device, &enrollments);
-    // The log would refuse a malformed record, whose label could also
-    // carry control characters to the terminal.
-    own.retain(|enrollment| enrollment.device.validate().is_ok());
-    Ok(own)
+    Ok(pasejo_admin::view::own_pending(
+        log.state(),
+        device,
+        &enrollments,
+    ))
 }
 
 /// Whether a check of `org` is due at `now`, which this records before the
@@ -93,6 +93,9 @@ fn due(checks: &BTreeMap<Id, Millis>, org: Id, now: Millis) -> bool {
 
 fn print(log: &OrgLog, pending: &[Enrollment]) {
     let state = log.state();
+    // The commands name the organization by its identifier: a person may have
+    // registered several, even under one name.
+    let org = state.org.to_string();
     let automatic = state.settings.device_approval == Approval::Automatic;
     for enrollment in pending.iter().take(NAMED_DEVICES) {
         let device = &enrollment.device;
@@ -105,6 +108,7 @@ fn print(log: &OrgLog, pending: &[Enrollment]) {
         notice(
             &device.label,
             &state.name,
+            &org,
             &requested,
             &device.approval_code(),
             &device.id.to_string(),
@@ -112,7 +116,7 @@ fn print(log: &OrgLog, pending: &[Enrollment]) {
     }
     let more = pending.len().saturating_sub(NAMED_DEVICES);
     if more > 0 {
-        i18n::remote_own_devices_more(&more.to_string(), &state.name);
+        i18n::remote_own_devices_more(&more.to_string(), &state.name, &org);
     }
 }
 

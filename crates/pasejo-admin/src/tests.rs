@@ -129,7 +129,10 @@ fn own_pending_devices_are_the_same_persons_others() {
     };
     let phone = Device::new(Org::user(&org.c));
     let stranger = Device::new(Id::random());
-    let enrollments = [&org.c, &phone, &stranger, &org.a].map(|device| enrollment(&device.record));
+    let mut malformed = Device::new(Org::user(&org.c));
+    malformed.record.label = "phone\u{1b}[2J".into();
+    let enrollments =
+        [&org.c, &phone, &stranger, &org.a, &malformed].map(|device| enrollment(&device.record));
     let own = |org: &Org, device: &Device| {
         crate::view::own_pending(org.log.state(), device.id(), &enrollments)
     };

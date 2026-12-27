@@ -2020,6 +2020,7 @@ fl_log!(
     "remote-own-device-pending",
     label,
     org,
+    id,
     requested,
     code,
     device
@@ -2030,6 +2031,7 @@ fl_log!(
     "remote-own-device-pending-automatic",
     label,
     org,
+    id,
     requested,
     code,
     device
@@ -2039,7 +2041,8 @@ fl_log!(
     remote_own_devices_more,
     "remote-own-devices-more",
     count,
-    org
+    org,
+    id
 );
 fl_log!(
     debug,
