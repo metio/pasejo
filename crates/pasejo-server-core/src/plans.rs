@@ -1141,11 +1141,20 @@ mod tests {
 
     #[test]
     fn usage_counts_what_the_limits_count() {
-        use pasejo_protocol::log::{DeviceState, Role};
+        use pasejo_protocol::log::{DeviceState, Role, StoreState};
 
         let (mut state, founder) = state();
         let machine = Id::random();
         state.members.insert(machine, Role::Member);
+        for deleted in [false, true] {
+            state.stores.insert(
+                Id::random(),
+                StoreState {
+                    deleted,
+                    ..StoreState::default()
+                },
+            );
+        }
         let mut hold = |user: Id, active: bool| {
             let record = record(user);
             state.devices.insert(
@@ -1174,7 +1183,10 @@ mod tests {
             )
         };
         let unlimited = of(None);
-        assert_eq!((unlimited.seats, unlimited.storage_bytes), (1, 9));
+        assert_eq!(
+            (unlimited.seats, unlimited.stores, unlimited.storage_bytes),
+            (1, 1, 9)
+        );
         assert_eq!(
             unlimited.devices_per_person,
             DeviceUsage {

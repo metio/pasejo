@@ -850,7 +850,8 @@ pub struct PlanLimits {
     pub devices_per_person: Option<u64>,
     /// Stores that are not deleted.
     pub stores: Option<u64>,
-    /// Bytes of stored objects, every kept version included.
+    /// Bytes of stored objects, every kept version included. The objects of a
+    /// deleted store stay stored and count, so deleting a store frees none.
     pub storage_bytes: Option<u64>,
 }
 
