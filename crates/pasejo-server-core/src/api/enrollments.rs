@@ -215,6 +215,59 @@ pub async fn enrollments<B: Backend>(
     Ok(Enrollments { enrollments })
 }
 
+/// `DELETE /v1/orgs/{org}/enrollments/{device}`: takes a pending enrollment
+/// back.
+///
+/// The enrolling device withdraws its own. An active device of the same
+/// user, or of an admin or approver, refuses it, which raises an alert:
+/// somebody holding a person's sign-in tried to add a device.
+///
+/// # Errors
+///
+/// Fails with `not_found` for a device that waits for no approval and with
+/// `forbidden` for anybody else.
+pub async fn refuse_enrollment<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    org: Id,
+    device: Id,
+) -> ApiResult<()> {
+    let user = authed.user()?;
+    let access = OrgAccess::load(backend, authed, org).await?;
+    let record = pending_enrollments(backend, org)
+        .await?
+        .into_iter()
+        .map(|enrollment| enrollment.device)
+        .find(|record| record.id == device)
+        .ok_or_else(|| ApiError::not_found("no such enrollment"))?;
+    let own = record.user == user;
+    let action = if own && record.signing_key == authed.session.signing_key {
+        "device.enrollment.withdraw"
+    } else if (own && access.device.is_some()) || access.has_role(&[Role::Admin, Role::Approver]) {
+        "device.enrollment.refuse"
+    } else {
+        return Err(ApiError::forbidden(
+            "only the device's owner, an admin or an approver refuses it",
+        ));
+    };
+    let storage = backend.storage();
+    storage.delete_enrollment(org, device).await?;
+    let change = membership_of(storage, &access.log, org, record.user).await?;
+    if !change.present {
+        storage.delete_join_request(org, record.user).await?;
+    }
+    backend
+        .record(
+            &authed.ctx,
+            Event::ok(action).org(org).detail(device.to_string()),
+        )
+        .await?;
+    if !change.member {
+        backend.carry_out(Effect::Membership(change)).await?;
+    }
+    Ok(())
+}
+
 /// `GET /v1/orgs/{org}/users`: the members, the people enrolling or asking
 /// to join, and the people SCIM provisioned, for active devices.
 ///

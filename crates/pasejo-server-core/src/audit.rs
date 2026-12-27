@@ -328,12 +328,18 @@ pub fn add_cosignature(
     Ok(())
 }
 
-/// Whether an event raises an alert at the sinks: a successful sign-in that
-/// needs neither the identity provider nor a passkey (break-glass or a paper
-/// device).
+/// Whether an event raises an alert at the sinks.
+///
+/// These are a successful sign-in that needs neither the identity provider nor
+/// a passkey (break-glass or a paper device), and a refused enrollment, which
+/// means that somebody else may hold a person's sign-in.
 #[must_use]
 pub fn is_alert(event: &AuditEvent) -> bool {
-    event.outcome == "ok" && matches!(event.action.as_str(), "break-glass.login" | "auth.paper")
+    event.outcome == "ok"
+        && matches!(
+            event.action.as_str(),
+            "break-glass.login" | "auth.paper" | "device.enrollment.refuse"
+        )
 }
 
 /// Checkpoints `chain` when events follow its last checkpoint, reading the
@@ -639,6 +645,8 @@ mod tests {
         };
         assert!(is_alert(&event(Event::ok("break-glass.login"))));
         assert!(!is_alert(&event(Event::denied("break-glass.login"))));
+        assert!(is_alert(&event(Event::ok("device.enrollment.refuse"))));
+        assert!(!is_alert(&event(Event::ok("device.enrollment.withdraw"))));
         assert!(!is_alert(&event(Event::ok("log.append"))));
     }
 }
