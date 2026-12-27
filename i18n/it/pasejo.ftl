@@ -368,6 +368,23 @@ error-remote-plan-limit = Il piano dell'organizzazione non consente di più. Un 
 error-remote-plan-lapsed = L'abbonamento dell'organizzazione è scaduto. È in sola lettura, tranne che per revocare e rimuovere accessi e modificare voci esistenti una alla volta, finché non viene pagato di nuovo.
 error-remote-plan-lapsed-limit = L'abbonamento dell'organizzazione è scaduto e le modifiche di voci esistenti di oggi sono esaurite. Altre saranno possibili domani, o appena verrà pagato di nuovo.
 error-remote-plan-disabled = L'organizzazione è disattivata perché il suo abbonamento è scaduto. Resta solo l'esportazione dei dati.
+error-remote-plan-not-reported = Il server su { $url } non comunica i piani delle organizzazioni.
+remote-plan-name = Piano: { $plan }
+remote-plan-none = Nessun piano: il server non impone limiti a questa organizzazione.
+remote-plan-unknown = Il catalogo del server non contiene questo piano, quindi non si può aggiungere nulla finché il gestore del server non lo corregge.
+remote-plan-phase = Stato: { $phase ->
+    [active] attivo
+    [past_due] pagamento in ritardo. Un pagamento di rinnovo non è riuscito; non c'è ancora alcuna restrizione.
+    [lapsed] scaduto da { $lapsed }. L'organizzazione è in sola lettura, tranne che per revocare e rimuovere accessi e modificare voci esistenti una alla volta. Se non viene pagata, sarà disattivata a partire da { $disabled } e i suoi dati potranno essere eliminati a partire da { $deletable }.
+   *[disabled] disattivato da { $disabled }, perché l'abbonamento è scaduto in data { $lapsed }. Restano possibili solo l'esportazione dei dati e il pagamento. I dati possono essere eliminati a partire da { $deletable }.
+}
+remote-plan-usage = { $what }: { $used } di { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, senza limite
+remote-plan-seats = Posti
+remote-plan-devices = Massimo di dispositivi di una persona
+remote-plan-stores = Archivi
+remote-plan-storage = Spazio di archiviazione
+remote-plan-at-device-limit = Al limite di dispositivi: { $users }
 error-remote-invitation-other-org = L'invito è per l'organizzazione { $invited }, non per { $org }.
 error-remote-not-logged-in = Questo dispositivo non ha effettuato l'accesso a { $url }. Esegui 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Più organizzazioni corrispondono a '{ $org }'. Passa l'identificatore dell'organizzazione.

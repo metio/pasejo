@@ -40,6 +40,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
         OrgCommands::Export(args) => crate::commands::org_export::export(configuration, args),
         OrgCommands::Join(args) => join(configuration, args),
         OrgCommands::Members(args) => members(configuration, args.org.as_deref()),
+        OrgCommands::Plan(args) => {
+            crate::commands::org_plan::show(configuration, args.org.as_deref())
+        }
         OrgCommands::Policy { command } => {
             crate::commands::policies::dispatch(command, configuration)
         }

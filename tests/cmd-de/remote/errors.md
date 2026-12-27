@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: Keine registrierte Organisation passt zu 'nope'.
 
+$ pasejo org plan --org nope
+? 1
+Error: Keine registrierte Organisation passt zu 'nope'.
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: Unter https://other.example ist kein Server registriert. Führen Sie 'pasejo server login https://other.example' aus.

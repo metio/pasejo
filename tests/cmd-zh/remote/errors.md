@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: 没有已注册的组织与 'nope' 匹配。
 
+$ pasejo org plan --org nope
+? 1
+Error: 没有已注册的组织与 'nope' 匹配。
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example 处没有已注册的服务器。请运行 'pasejo server login https://other.example'。

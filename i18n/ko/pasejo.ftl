@@ -368,6 +368,23 @@ error-remote-plan-limit = 조직의 요금제로는 더 이상 추가할 수 없
 error-remote-plan-lapsed = 조직의 구독이 만료되었습니다. 다시 결제될 때까지 접근 권한 취소와 제거, 기존 항목을 하나씩 수정하는 것을 제외하고 읽기 전용입니다.
 error-remote-plan-lapsed-limit = 조직의 구독이 만료되었고 오늘 기존 항목을 수정할 수 있는 횟수를 모두 사용했습니다. 내일 또는 다시 결제되는 즉시 다시 수정할 수 있습니다.
 error-remote-plan-disabled = 구독이 만료되어 조직이 비활성화되었습니다. 데이터 내보내기만 가능합니다.
+error-remote-plan-not-reported = { $url }의 서버는 조직의 요금제를 알려 주지 않습니다.
+remote-plan-name = 요금제: { $plan }
+remote-plan-none = 요금제 없음: 서버가 이 조직에 제한을 두지 않습니다.
+remote-plan-unknown = 서버의 카탈로그에 이 요금제가 없으므로 서버 운영자가 수정할 때까지 아무것도 추가할 수 없습니다.
+remote-plan-phase = 상태: { $phase ->
+    [active] 활성
+    [past_due] 결제 연체. 갱신 결제에 실패했습니다. 아직 제한된 것은 없습니다.
+    [lapsed] { $lapsed }에 만료됨. 접근 권한 취소와 제거, 기존 항목을 하나씩 수정하는 것을 제외하고 조직은 읽기 전용입니다. 결제하지 않으면 { $disabled }부터 비활성화되고 { $deletable }부터 데이터가 삭제될 수 있습니다.
+   *[disabled] { $disabled }부터 비활성화됨. 구독이 { $lapsed }에 만료되었기 때문입니다. 데이터 내보내기와 결제만 가능합니다. { $deletable }부터 데이터가 삭제될 수 있습니다.
+}
+remote-plan-usage = { $what }: { $used } / { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, 무제한
+remote-plan-seats = 사용자 수
+remote-plan-devices = 한 사람이 가진 최대 장치 수
+remote-plan-stores = 저장소
+remote-plan-storage = 저장 용량
+remote-plan-at-device-limit = 장치 한도에 도달한 사용자: { $users }
 error-remote-invitation-other-org = 이 초대는 { $org }가 아니라 조직 { $invited }에 대한 것입니다.
 error-remote-not-logged-in = 이 기기는 { $url }에 로그인되어 있지 않습니다. 'pasejo server login { $url }'을 실행하세요.
 error-remote-org-ambiguous = '{ $org }'과(와) 일치하는 조직이 여러 개입니다. 조직 식별자를 전달하세요.

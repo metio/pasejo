@@ -368,6 +368,23 @@ error-remote-plan-limit = Le forfait de l'organisation n'en permet pas davantage
 error-remote-plan-lapsed = L'abonnement de l'organisation a expiré. Elle est en lecture seule, sauf pour retirer et révoquer des accès et modifier des entrées existantes une à une, jusqu'à un nouveau paiement.
 error-remote-plan-lapsed-limit = L'abonnement de l'organisation a expiré et les modifications d'entrées existantes du jour sont épuisées. D'autres seront possibles demain, ou dès un nouveau paiement.
 error-remote-plan-disabled = L'organisation est désactivée car son abonnement a expiré. Seule l'exportation de ses données reste possible.
+error-remote-plan-not-reported = Le serveur à { $url } n'indique pas les forfaits des organisations.
+remote-plan-name = Forfait : { $plan }
+remote-plan-none = Aucun forfait : le serveur n'impose aucune limite à cette organisation.
+remote-plan-unknown = Le catalogue du serveur ne contient pas ce forfait ; rien ne peut être ajouté tant que l'opérateur du serveur ne l'a pas corrigé.
+remote-plan-phase = État : { $phase ->
+    [active] actif
+    [past_due] paiement en retard. Un paiement de renouvellement a échoué ; rien n'est encore restreint.
+    [lapsed] expiré depuis { $lapsed }. L'organisation est en lecture seule, sauf pour retirer et révoquer des accès et modifier des entrées existantes une à une. Sans paiement, elle sera désactivée à partir de { $disabled } et ses données pourront être supprimées à partir de { $deletable }.
+   *[disabled] désactivé depuis { $disabled }, car l'abonnement a expiré à la date { $lapsed }. Seuls l'exportation des données et le paiement restent possibles. Les données peuvent être supprimées à partir de { $deletable }.
+}
+remote-plan-usage = { $what } : { $used } sur { $limit }
+remote-plan-usage-unlimited = { $what } : { $used }, illimité
+remote-plan-seats = Places
+remote-plan-devices = Maximum d'appareils d'une même personne
+remote-plan-stores = Coffres
+remote-plan-storage = Espace de stockage
+remote-plan-at-device-limit = À la limite d'appareils : { $users }
 error-remote-invitation-other-org = L'invitation concerne l'organisation { $invited }, pas { $org }.
 error-remote-not-logged-in = Cet appareil n'est pas connecté à { $url }. Lancez 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Plusieurs organisations correspondent à '{ $org }'. Passez l'identifiant de l'organisation.

@@ -368,6 +368,23 @@ error-remote-plan-limit = 組織のプランではこれ以上追加できませ
 error-remote-plan-lapsed = 組織のサブスクリプションが失効しました。再度支払われるまで、アクセスの取り消しと削除、および既存エントリの1件ずつの更新を除いて読み取り専用です。
 error-remote-plan-lapsed-limit = 組織のサブスクリプションが失効しており、本日の既存エントリの更新回数を使い切りました。明日、または再度支払われるとすぐに更新できます。
 error-remote-plan-disabled = サブスクリプションが失効したため、組織は無効になっています。データのエクスポートのみ可能です。
+error-remote-plan-not-reported = { $url } のサーバーは組織のプランを報告しません。
+remote-plan-name = プラン: { $plan }
+remote-plan-none = プランなし: サーバーはこの組織に制限を設けていません。
+remote-plan-unknown = サーバーのカタログにこのプランがないため、サーバーの運営者が修正するまで何も追加できません。
+remote-plan-phase = 状態: { $phase ->
+    [active] 有効
+    [past_due] 支払い遅延。更新の支払いに失敗しました。まだ制限はありません。
+    [lapsed] { $lapsed } に失効。アクセスの取り消しと削除、および既存エントリの1件ずつの更新を除いて、組織は読み取り専用です。支払われない場合、{ $disabled } から無効になり、{ $deletable } 以降はデータが削除される可能性があります。
+   *[disabled] { $disabled } から無効。サブスクリプションが { $lapsed } に失効したためです。データのエクスポートと支払いのみ可能です。{ $deletable } 以降はデータが削除される可能性があります。
+}
+remote-plan-usage = { $what }: { $used } / { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }、無制限
+remote-plan-seats = シート
+remote-plan-devices = 1人が持つデバイスの最大数
+remote-plan-stores = ストア
+remote-plan-storage = ストレージ容量
+remote-plan-at-device-limit = デバイス数が上限に達したユーザー: { $users }
 error-remote-invitation-other-org = この招待は組織 { $invited } 宛てで、{ $org } 宛てではありません。
 error-remote-not-logged-in = このデバイスは { $url } にサインインしていません。'pasejo server login { $url }' を実行してください。
 error-remote-org-ambiguous = '{ $org }' に一致する組織が複数あります。組織の識別子を指定してください。
