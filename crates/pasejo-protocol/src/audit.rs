@@ -29,6 +29,9 @@ pub enum Chain {
     /// The chain of a user's account, for what it did outside
     /// organizations.
     Account(Id),
+    /// The operator's chain, for what belongs to no organization and no
+    /// account. No device co-signs its checkpoints.
+    Server,
 }
 
 impl Chain {
@@ -38,6 +41,7 @@ impl Chain {
         match self {
             Self::Org(org) => org.to_string(),
             Self::Account(user) => format!("account:{user}"),
+            Self::Server => "server".into(),
         }
     }
 
@@ -58,6 +62,9 @@ impl Chain {
             Self::Org(org) => payload.org == Some(*org),
             Self::Account(_) => {
                 payload.org.is_none() && payload.chain.as_deref() == Some(self.name().as_str())
+            }
+            Self::Server => {
+                payload.org.is_none() && payload.chain.is_none() && payload.log_head.is_none()
             }
         };
         if !same_chain || payload.seq != seq {
@@ -279,6 +286,9 @@ impl ChainVerifier {
                 if let (Chain::Org(_), Some(log)) = (this.chain, log) {
                     this.cosignatures += check_cosignatures(entry, log)?;
                 }
+                if this.chain == Chain::Server && !entry.checkpoint.cosignatures.is_empty() {
+                    return Err(unknown_cosigner(entry.seq));
+                }
                 this.checkpoints.insert(entry.seq, payload);
             }
             this.step = Step::Anchor;
@@ -468,6 +478,13 @@ impl ChainVerifier {
     }
 }
 
+fn unknown_cosigner(seq: u64) -> Failure {
+    Failure::new(
+        FailureKind::Cosignature,
+        format!("checkpoint {seq} carries a co-signature by an unknown device"),
+    )
+}
+
 /// Checks every co-signature of `entry` against the signing key the log
 /// records for its device, revoked devices included: a device co-signs
 /// while it is active, and its later revocation does not undo that.
@@ -477,15 +494,7 @@ fn check_cosignatures(entry: &CheckpointEntry, log: &OrgLog) -> Result<usize, Fa
             .state()
             .devices
             .get(&cosignature.device)
-            .ok_or_else(|| {
-                Failure::new(
-                    FailureKind::Cosignature,
-                    format!(
-                        "checkpoint {} carries a co-signature by an unknown device",
-                        entry.seq
-                    ),
-                )
-            })?;
+            .ok_or_else(|| unknown_cosigner(entry.seq))?;
         entry
             .checkpoint
             .verify_cosignature(cosignature.device, &device.record.signing_key)
@@ -581,6 +590,7 @@ mod tests {
             let (org, chain, log_head) = match self.chain {
                 Chain::Org(org) => (Some(org), None, Some(self.org.log.genesis_hash())),
                 Chain::Account(_) => (None, Some(self.chain.name()), None),
+                Chain::Server => (None, None, None),
             };
             CheckpointPayload {
                 chain,
@@ -934,6 +944,43 @@ mod tests {
             world.push_checkpoint(7, &payload);
             refused(world.verify(), FailureKind::Checkpoint, another);
         }
+    }
+
+    #[test]
+    fn the_operator_chain_verifies_and_refuses_other_chains_checkpoints_and_cosignatures() {
+        let mut world = World::of(Org::new(), Chain::Server);
+        world.checkpoint(5);
+        world.tree(10);
+        let verified = world.verify().unwrap();
+        assert_eq!((verified.events, verified.checkpoints), (10, 1));
+        assert_eq!(verified.leaf.unwrap().chain, "server");
+
+        let edits: [fn(&mut CheckpointPayload); 4] = [
+            |payload| payload.org = Some(Id::random()),
+            |payload| payload.chain = Some("server".into()),
+            |payload| payload.log_head = Some(Hash::default()),
+            |payload| payload.seq += 1,
+        ];
+        for edit in edits {
+            let mut payload = world.payload(7);
+            edit(&mut payload);
+            world.checkpoints.truncate(1);
+            world.push_checkpoint(7, &payload);
+            refused(
+                world.verify(),
+                FailureKind::Checkpoint,
+                "checkpoint 7 names another chain or position",
+            );
+        }
+
+        world.checkpoints.truncate(1);
+        let device = world.org.device;
+        world.cosign(0, device, &CompositeKey::generate());
+        refused(
+            world.verify(),
+            FailureKind::Cosignature,
+            "checkpoint 5 carries a co-signature by an unknown device",
+        );
     }
 
     #[test]

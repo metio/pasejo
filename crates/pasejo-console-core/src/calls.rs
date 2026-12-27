@@ -12,16 +12,20 @@
 use std::collections::BTreeMap;
 
 use pasejo_admin::{Actor, Draft, Operation, Refusal, Route, Signed};
-use pasejo_protocol::api::{self, ClientKind};
+use pasejo_protocol::api::{self, AuditAnchor, CheckpointEntry, ClientKind};
+use pasejo_protocol::audit::{self as chains, Chain, ChainVerifier};
+use pasejo_protocol::checkpoint::AuditEvent;
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
-use pasejo_protocol::envelope::{Context, Envelope};
+use pasejo_protocol::envelope::{Context, Envelope, PublicKey};
 use pasejo_protocol::log::{Body, Entry, OrgLog, PolicySetting, Settings, open_entry};
 use pasejo_protocol::policy::{Action, CalVer, ClientFacts, Policy, Protection};
+use pasejo_protocol::tree::{TreeHead, TreePin};
 use pasejo_protocol::{Error, Millis, Rejection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::audit::{ChainName, HeadsView, Verification, VerifiedView};
 use crate::view::{self, DraftView, EpochView, LogView, PolicyChangeView, StateView};
 
 /// The server operator's policy layer, as `GET /v1/server` publishes it.
@@ -96,6 +100,40 @@ enum Request {
     },
     #[serde(rename = "actions.plan")]
     Plan { log: u32, action: Value },
+    #[serde(rename = "audit.start")]
+    AuditStart {
+        chain: ChainName,
+        server_key: PublicKey,
+        #[serde(default)]
+        trusted: Option<(u64, Hash)>,
+        #[serde(default)]
+        pin: Option<TreePin>,
+        #[serde(default)]
+        log: Option<u32>,
+    },
+    #[serde(rename = "audit.checkpoints")]
+    AuditCheckpoints {
+        audit: u32,
+        checkpoints: Vec<CheckpointEntry>,
+    },
+    #[serde(rename = "audit.anchor")]
+    AuditAnchor { audit: u32, anchor: AuditAnchor },
+    #[serde(rename = "audit.heads")]
+    AuditHeads { audit: u32, heads: Vec<TreeHead> },
+    #[serde(rename = "audit.tree_done")]
+    AuditTreeDone { audit: u32 },
+    #[serde(rename = "audit.events")]
+    AuditEvents { audit: u32, events: Vec<AuditEvent> },
+    #[serde(rename = "audit.finish")]
+    AuditFinish { audit: u32 },
+    #[serde(rename = "audit.free")]
+    AuditFree { audit: u32 },
+    #[serde(rename = "audit.cosignable")]
+    AuditCosignable {
+        log: u32,
+        server_key: PublicKey,
+        entry: CheckpointEntry,
+    },
 }
 
 /// What a policy decides about, in the form of the console's vectors.
@@ -227,21 +265,37 @@ impl From<Error> for Failure {
     }
 }
 
+impl From<chains::Failure> for Failure {
+    fn from(failure: chains::Failure) -> Self {
+        Self(json!({"kind": "protocol", "message": failure.message}))
+    }
+}
+
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
         Self(view::refusal(&refusal))
     }
 }
 
+fn unknown_log() -> Failure {
+    Failure::request("unknown log handle")
+}
+
+fn unknown_audit() -> Failure {
+    Failure::request("unknown audit handle")
+}
+
 fn json<T: Serialize>(value: T) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(Failure::request)
 }
 
-/// The logs script holds handles to. A handle is never given out twice, so
-/// a freed one is refused instead of naming a later log.
+/// The logs and audit verifications script holds handles to. A handle is
+/// never given out twice, so a freed one is refused instead of naming
+/// something later.
 #[derive(Default)]
 pub struct Core {
     logs: BTreeMap<u32, OrgLog>,
+    audits: BTreeMap<u32, Verification>,
     last: u32,
 }
 
@@ -260,18 +314,28 @@ impl Core {
     }
 
     fn log(&self, handle: u32) -> Result<&OrgLog, Failure> {
-        self.logs
-            .get(&handle)
-            .ok_or_else(|| Failure::request("unknown log handle"))
+        self.logs.get(&handle).ok_or_else(unknown_log)
     }
 
-    fn keep(&mut self, log: OrgLog) -> Result<Value, Failure> {
+    fn next_handle(&mut self) -> Result<u32, Failure> {
         self.last = self
             .last
             .checked_add(1)
-            .ok_or_else(|| Failure::request("no log handle is left"))?;
-        self.logs.insert(self.last, log);
-        Ok(json!(self.last))
+            .ok_or_else(|| Failure::request("no handle is left"))?;
+        Ok(self.last)
+    }
+
+    fn keep(&mut self, log: OrgLog) -> Result<Value, Failure> {
+        let handle = self.next_handle()?;
+        self.logs.insert(handle, log);
+        Ok(json!(handle))
+    }
+
+    fn verifier(&mut self, handle: u32) -> Result<&mut ChainVerifier, Failure> {
+        self.audits
+            .get_mut(&handle)
+            .map(|audit| &mut audit.verifier)
+            .ok_or_else(unknown_audit)
     }
 
     fn policy(&self, log: u32, operator: &Operator) -> Result<Policy, Failure> {
@@ -291,10 +355,7 @@ impl Core {
             }
             Request::Clone { log } => self.keep(self.log(log)?.clone()),
             Request::Append { log, envelope } => {
-                let log = self
-                    .logs
-                    .get_mut(&log)
-                    .ok_or_else(|| Failure::request("unknown log handle"))?;
+                let log = self.logs.get_mut(&log).ok_or_else(unknown_log)?;
                 json(log.append(envelope)?)
             }
             Request::Free { log } => {
@@ -369,7 +430,88 @@ impl Core {
                 signature,
             } => self.finish(log, draft, signature),
             Request::Plan { log, action } => self.plan(log, action),
+            Request::AuditStart {
+                chain,
+                server_key,
+                trusted,
+                pin,
+                log,
+            } => self.start_audit(chain.into(), server_key, trusted, pin, log),
+            Request::AuditCheckpoints { audit, checkpoints } => {
+                let audit = self.audits.get_mut(&audit).ok_or_else(unknown_audit)?;
+                let log = match audit.log {
+                    Some(log) => Some(self.logs.get(&log).ok_or_else(unknown_log)?),
+                    None => None,
+                };
+                json(audit.verifier.checkpoints(&checkpoints, log)?)
+            }
+            Request::AuditAnchor { audit, anchor } => {
+                json(HeadsView::of(self.verifier(audit)?.anchor(anchor)?))
+            }
+            Request::AuditHeads { audit, heads } => json(self.verifier(audit)?.heads(&heads)?),
+            Request::AuditTreeDone { audit } => json(self.verifier(audit)?.tree_done()?),
+            Request::AuditEvents { audit, events } => json(self.verifier(audit)?.events(&events)?),
+            Request::AuditFinish { audit } => {
+                let audit = self.audits.remove(&audit).ok_or_else(unknown_audit)?;
+                json(VerifiedView::from(audit.verifier.finish()?))
+            }
+            Request::AuditFree { audit } => {
+                self.audits.remove(&audit).ok_or_else(unknown_audit)?;
+                Ok(Value::Null)
+            }
+            Request::AuditCosignable {
+                log,
+                server_key,
+                entry,
+            } => self.cosignable(log, &server_key, &entry),
         }
+    }
+
+    /// Begins verifying `chain`. An organization's chain needs its log, which
+    /// its checkpoints and their co-signatures are checked against.
+    fn start_audit(
+        &mut self,
+        chain: Chain,
+        server_key: PublicKey,
+        trusted: Option<(u64, Hash)>,
+        pin: Option<TreePin>,
+        log: Option<u32>,
+    ) -> Result<Value, Failure> {
+        if let Chain::Org(org) = chain {
+            let log =
+                log.ok_or_else(|| Failure::request("an organization's chain needs its log"))?;
+            if self.log(log)?.state().org != org {
+                return Err(Failure::request("the log is another organization's"));
+            }
+        }
+        let handle = self.next_handle()?;
+        self.audits.insert(
+            handle,
+            Verification {
+                verifier: ChainVerifier::new(chain, server_key, trusted, pin),
+                log,
+            },
+        );
+        Ok(json!(handle))
+    }
+
+    /// Passes a checkpoint a device of the log may co-sign: signed by the
+    /// server, about this organization's chain at its position, and naming a
+    /// log head the log holds.
+    fn cosignable(
+        &self,
+        log: u32,
+        server_key: &PublicKey,
+        entry: &CheckpointEntry,
+    ) -> Result<Value, Failure> {
+        let log = self.log(log)?;
+        let payload = entry.checkpoint.verify_server(server_key).map_err(|_| {
+            Failure(json!({
+                "kind": "protocol",
+                "message": format!("checkpoint {} is not signed by the server", entry.seq),
+            }))
+        })?;
+        json(Chain::Org(log.state().org).check_payload(entry.seq, &payload, Some(log))?)
     }
 
     /// The signed envelope of a draft, with a handle to the log it extends

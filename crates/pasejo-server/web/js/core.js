@@ -3,9 +3,10 @@
 
 // The rules every pasejo client shares, compiled from
 // crates/pasejo-console-core to core.wasm: the membership log's replay,
-// policies and the checks of management operations. Requests and answers
-// are JSON; replayed logs stay in the module behind handles. The module
-// holds no key and imports nothing.
+// policies, the checks of management operations and the verification of
+// audit chains. Requests and answers are JSON; replayed logs and running
+// verifications stay in the module behind handles. The module holds no key
+// and imports nothing.
 
 import { fromUtf8, utf8 } from "./encoding.js";
 
@@ -46,17 +47,18 @@ let compiled = null;
 /** The running instance's exports, or null before `load` and after a trap. */
 let running = null;
 
-/** A log inside one instance of the module. */
+/** A log or audit verification inside one instance of the module. */
 class Handle {
-  constructor(id, owner) {
+  constructor(kind, id, owner) {
+    this.kind = kind;
     this.id = id;
     this.owner = owner;
   }
 }
 
-const collected = new FinalizationRegistry(({ id, owner }) => {
+const collected = new FinalizationRegistry(({ kind, id, owner }) => {
   if (owner === running) {
-    exchange(owner, { call: "log.free", log: id });
+    exchange(owner, { call: `${kind}.free`, [kind]: id });
   }
 });
 
@@ -124,8 +126,8 @@ function failure(error) {
 }
 
 /**
- * Runs the call `name` with `args`, whose handles name their logs. Throws a
- * `Rejection`, `Refused` or `ProtocolError`. A trap ends the instance: its
+ * Runs the call `name` with `args`, whose handles name what the module
+ * holds. Throws a `Rejection`, `Refused` or `ProtocolError`. A trap ends the instance: its
  * handles are refused from then on, and `load` starts a new one.
  */
 export function call(name, args = {}) {
@@ -136,7 +138,7 @@ export function call(name, args = {}) {
   const request = { call: name };
   for (const [key, value] of Object.entries(args)) {
     if (value instanceof Handle && value.owner !== wasm) {
-      throw new ProtocolError("the log belongs to an ended instance of core.wasm");
+      throw new ProtocolError("the handle belongs to an ended instance of core.wasm");
     }
     request[key] = value instanceof Handle ? value.id : value;
   }
@@ -161,9 +163,12 @@ export function callForLog(name, args) {
   return hold(call(name, args));
 }
 
-/** The handle of log `id`, which the last call answered. */
-export function hold(id) {
-  const handle = new Handle(id, running);
-  collected.register(handle, { id, owner: running });
+/**
+ * The handle of `id`, which the last call answered: a "log", or an "audit"
+ * verification. It is freed once it is collected.
+ */
+export function hold(id, kind = "log") {
+  const handle = new Handle(kind, id, running);
+  collected.register(handle, { kind, id, owner: running });
   return handle;
 }

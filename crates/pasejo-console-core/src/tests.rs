@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 
+use pasejo_protocol::checkpoint::{Checkpoint, CheckpointPayload};
 use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::encoding::{Bytes, Id};
+use pasejo_protocol::encoding::{Bytes, Hash, Id};
 use pasejo_protocol::envelope::{Context, Envelope, Signer as _, sign};
 use pasejo_protocol::policy::{Action, CalVer, ClientFacts, Policy, Scope, Source};
 use serde_json::{Value, json};
@@ -327,6 +328,10 @@ fn record(user: Id, key: &CompositeKey) -> Value {
 
 impl Org {
     fn new(approval: &str) -> Self {
+        Self::founded(&json!(Id::random()), approval)
+    }
+
+    fn founded(org: &Value, approval: &str) -> Self {
         let key = CompositeKey::generate();
         let device = record(Id::random(), &key);
         let mut core = Core::default();
@@ -335,7 +340,7 @@ impl Org {
                 &mut core,
                 "entry.genesis",
                 json!({
-                    "org": Id::random(),
+                    "org": org,
                     "name": "Acme",
                     "device": device,
                     "settings": {"device_approval": approval, "two_admin": false, "auto_join": false},
@@ -616,5 +621,212 @@ fn malformed_requests_are_answered() {
     assert_eq!(
         (&entry["code"], &entry["detail"]),
         (&json!("UnknownKind"), &json!("org.future"))
+    );
+}
+
+/// A verification fed `checkpoints` and `anchor`, up to its events.
+fn anchored(core: &mut Core, start: Value, steps: &Value) -> Result<Value, Value> {
+    let audit = call(core, "audit.start", start)?;
+    call(
+        core,
+        "audit.checkpoints",
+        json!({"audit": audit, "checkpoints": steps["checkpoints"]}),
+    )?;
+    let wanted = call(
+        core,
+        "audit.anchor",
+        json!({"audit": audit, "anchor": steps["anchor"]}),
+    )?;
+    if !wanted.is_null() {
+        call(
+            core,
+            "audit.heads",
+            json!({"audit": audit, "heads": steps["heads"]}),
+        )?;
+    }
+    call(core, "audit.tree_done", json!({"audit": audit}))?;
+    Ok(audit)
+}
+
+#[test]
+fn tree_anchors_are_judged_as_the_vectors_say() {
+    let vectors = vectors();
+    let tree = &vectors["tree"];
+    let mut org = Org::founded(&tree["chain"], "manual");
+    for vector in tree["anchors"].as_array().unwrap() {
+        // The vectors hold no events for these heads, so the leaf's own
+        // event is trusted and the tree's checks alone decide.
+        let leaf = &vector["proof"]["leaf"];
+        let trusted = if leaf.is_null() {
+            Value::Null
+        } else {
+            json!([leaf["seq"], leaf["hash"]])
+        };
+        let start = json!({
+            "chain": {"org": tree["chain"]},
+            "log": org.log,
+            "server_key": tree["server_key"],
+            "trusted": trusted,
+            "pin": vector["pin"],
+        });
+        let steps = json!({
+            "checkpoints": [],
+            "anchor": {"head": vector["heads"].as_array().unwrap().last(), "proof": vector["proof"]},
+            "heads": vector["heads"],
+        });
+        let verdict = match anchored(&mut org.core, start, &steps)
+            .and_then(|audit| call(&mut org.core, "audit.finish", json!({"audit": audit})))
+        {
+            Ok(verified) => json!({"ok": verified["pin"]}),
+            Err(error) => json!({"error": error["message"]}),
+        };
+        assert_eq!(verdict, vector["verdict"], "{}", vector["name"]);
+    }
+}
+
+#[test]
+fn an_operator_chain_is_verified_page_by_page() {
+    let vectors = vectors();
+    let audit = &vectors["audit"];
+    let events = audit["events"].as_array().unwrap();
+    let start = json!({"chain": "server", "server_key": audit["server_key"]});
+    let steps = json!({"checkpoints": [], "anchor": {"head": null, "proof": null}});
+    let mut core = Core::default();
+
+    let handle = anchored(&mut core, start.clone(), &steps).unwrap();
+    for page in events.chunks(4) {
+        call(
+            &mut core,
+            "audit.events",
+            json!({"audit": handle, "events": page}),
+        )
+        .unwrap();
+    }
+    let verified = call(&mut core, "audit.finish", json!({"audit": handle})).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(
+        verified,
+        json!({
+            "events": events.len(),
+            "checkpoints": 0,
+            "cosignatures": 0,
+            "last": [last["seq"], last["hash"]],
+            "tree": null,
+            "leaf": null,
+            "pin": null,
+        })
+    );
+
+    let mut altered = events.clone();
+    altered[1]["outcome"] = json!("denied");
+    let handle = anchored(&mut core, start.clone(), &steps).unwrap();
+    let error = call(
+        &mut core,
+        "audit.events",
+        json!({"audit": handle, "events": altered}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        json!({"kind": "protocol", "message": "audit event was altered"})
+    );
+    call(&mut core, "audit.finish", json!({"audit": handle})).unwrap_err();
+
+    // The vectors' checkpoint is about an organization's chain.
+    let foreign = json!({
+        "checkpoints": [{"seq": 6, "checkpoint": audit["checkpoint"]}],
+        "anchor": {"head": null, "proof": null},
+    });
+    let error = anchored(&mut core, start, &foreign).unwrap_err();
+    assert_eq!(
+        error["message"],
+        "checkpoint 6 names another chain or position"
+    );
+}
+
+#[test]
+fn an_organizations_chain_needs_its_own_log_and_ended_handles_are_refused() {
+    let vectors = vectors();
+    let key = &vectors["audit"]["server_key"];
+    let mut org = Org::new("manual");
+    let id =
+        call(&mut org.core, "log.view", json!({"log": org.log})).unwrap()["state"]["org"].take();
+    for (chain, log) in [(&id, Value::Null), (&json!(Id::random()), org.log.clone())] {
+        let error = call(
+            &mut org.core,
+            "audit.start",
+            json!({"chain": {"org": chain}, "server_key": key, "log": log}),
+        )
+        .unwrap_err();
+        assert_eq!(error["kind"], "request");
+    }
+    let start = json!({"chain": {"org": id}, "server_key": key, "log": org.log});
+    for end in ["audit.finish", "audit.free"] {
+        let audit = call(&mut org.core, "audit.start", start.clone()).unwrap();
+        let _ = call(&mut org.core, end, json!({"audit": audit}));
+        for name in ["audit.tree_done", "audit.finish", "audit.free"] {
+            let error = call(&mut org.core, name, json!({"audit": audit})).unwrap_err();
+            assert_eq!(error["message"], "unknown audit handle", "{end}, {name}");
+        }
+    }
+    // A log freed under a running verification stops it.
+    let audit = call(&mut org.core, "audit.start", start).unwrap();
+    call(&mut org.core, "log.free", json!({"log": org.log})).unwrap();
+    let error = call(
+        &mut org.core,
+        "audit.checkpoints",
+        json!({"audit": audit, "checkpoints": []}),
+    )
+    .unwrap_err();
+    assert_eq!(error["message"], "unknown log handle");
+}
+
+#[test]
+fn a_checkpoint_is_cosignable_when_it_is_the_servers_and_names_a_known_log_head() {
+    let mut org = Org::new("manual");
+    let server = CompositeKey::generate();
+    let view = call(&mut org.core, "log.view", json!({"log": org.log})).unwrap();
+    let payload = CheckpointPayload {
+        chain: None,
+        org: serde_json::from_value(view["state"]["org"].clone()).unwrap(),
+        seq: 3,
+        hash: Hash::default(),
+        log_head: serde_json::from_value(view["state"]["head"].clone()).unwrap(),
+        time: TIME,
+    };
+    let mut judge = |payload: &CheckpointPayload, key: &CompositeKey| {
+        let checkpoint = Checkpoint::sign(payload, key).unwrap();
+        call(
+            &mut org.core,
+            "audit.cosignable",
+            json!({
+                "log": org.log,
+                "server_key": server.public_key(),
+                "entry": {"seq": 3, "checkpoint": checkpoint},
+            }),
+        )
+    };
+    assert_eq!(judge(&payload, &server), Ok(Value::Null));
+
+    let message = |result: Result<Value, Value>| result.unwrap_err()["message"].take();
+    assert_eq!(
+        message(judge(&payload, &CompositeKey::generate())),
+        "checkpoint 3 is not signed by the server"
+    );
+    let elsewhere = CheckpointPayload {
+        seq: 4,
+        ..payload.clone()
+    };
+    assert_eq!(
+        message(judge(&elsewhere, &server)),
+        "checkpoint 3 names another chain or position"
+    );
+    let unknown = CheckpointPayload {
+        log_head: Some(Hash::default()),
+        ..payload
+    };
+    assert_eq!(
+        message(judge(&unknown, &server)),
+        "checkpoint 3 names a membership log head this client never saw"
     );
 }

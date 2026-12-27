@@ -3,7 +3,7 @@
 
 [package]
 name = "pasejo-console-core"
-description = "The membership log's replay, policies and management operations for the browser console, compiled to WebAssembly"
+description = "The membership log's replay, policies, management operations and audit verification for the browser console, compiled to WebAssembly"
 # A fixed version: the committed module must not change when a release sets
 # the workspace version.
 version = "0.0.0"

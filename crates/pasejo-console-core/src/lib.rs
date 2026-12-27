@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: 0BSD
 
 //! The rules the browser console shares with every other client, compiled to
-//! WebAssembly: the membership log's replay, policies and the management
-//! operations of `pasejo-admin`.
+//! WebAssembly: the membership log's replay, policies, the
+//! management operations of `pasejo-admin` and the verification of audit
+//! chains.
 //!
 //! Script sends one JSON request per call and reads one JSON answer (see
-//! [`abi`]). Replayed logs stay in the module, addressed by handles, so an
-//! entry is verified once. The module holds no key: it returns the bytes to
-//! sign, and script signs them with `WebCrypto` and `xwing.wasm`.
+//! [`abi`]). Replayed logs and running audit verifications stay in the
+//! module, addressed by handles, so an entry is verified once. The module holds
+//! no key: it returns the bytes to sign, and script signs them with `WebCrypto`
+//! and `xwing.wasm`.
 
 pub mod abi;
+pub mod audit;
 pub mod calls;
 pub mod view;
 

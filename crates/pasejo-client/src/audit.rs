@@ -36,6 +36,7 @@ impl ChainRoutes {
         let base = match chain {
             Chain::Org(org) => format!("/v1/orgs/{org}/audit"),
             Chain::Account(_) => "/v1/me/audit".into(),
+            Chain::Server => "/v1/audit".into(),
         };
         Self {
             checkpoints: format!("{base}/checkpoints"),
