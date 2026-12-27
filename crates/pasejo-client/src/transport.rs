@@ -73,6 +73,13 @@ impl DeviceIdentity {
         pasejo_protocol::device::fingerprint(self.kind, &self.recipient, &self.signer.public_key())
     }
 
+    /// The fingerprint a device grant's approval page shows for this
+    /// device's signing key.
+    #[must_use]
+    pub fn key_fingerprint(&self) -> String {
+        pasejo_protocol::device::key_fingerprint(&self.signer.public_key())
+    }
+
     /// The approval code a person types instead of the fingerprint.
     #[must_use]
     pub fn approval_code(&self) -> String {
