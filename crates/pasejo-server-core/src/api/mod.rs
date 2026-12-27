@@ -18,6 +18,7 @@ mod log;
 pub mod logins;
 pub mod orgs;
 pub mod passkeys;
+mod plan;
 mod refusal;
 mod reply;
 mod server;
@@ -35,6 +36,7 @@ pub use self::access::OrgAccess;
 pub use self::effects::{Effect, MembershipChange};
 pub use self::enrollments::{enroll, enrollments, membership_of, users};
 pub use self::log::{append, cosign, proposals, propose};
+pub use self::plan::plan;
 pub use self::refusal::{audited_path, org_in_path, refusal};
 pub use self::reply::Reply;
 pub use self::server::{ServerFacts, server_info};
@@ -42,6 +44,7 @@ use crate::audit::Event;
 use crate::auth::{Session, SessionKind};
 use crate::context::RequestCtx;
 use crate::error::{ApiError, ApiResult};
+use crate::plans::{Limits, PlanRecord};
 use crate::policy::OperatorTable;
 use crate::storage::{LogStorage, MemberStorage, NewOrg, ScimStorage};
 
@@ -86,6 +89,22 @@ pub trait Backend {
     /// Fails with `plan_lapsed`, `plan_disabled` or `plan_limit`, or when
     /// storage fails.
     async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()>;
+
+    /// The plan record of `org` with the catalog's limits of the plan it
+    /// names, which are `None` for a plan the catalog lacks. Answers `None`
+    /// for an organization without a record.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage does.
+    async fn plan(&self, org: Id) -> ApiResult<Option<(PlanRecord, Option<Limits>)>>;
+
+    /// The bytes of every stored object version of `org`'s stores.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage does.
+    async fn storage_bytes(&self, org: Id) -> ApiResult<u64>;
 
     fn now(&self) -> Millis;
 
@@ -225,6 +244,8 @@ pub enum OrgRoute {
     EnrollmentStatus { device: Id },
     /// `GET /v1/orgs/{org}/users`
     Users,
+    /// `GET /v1/orgs/{org}/plan`
+    Plan,
 }
 
 impl OrgRoute {
@@ -242,6 +263,7 @@ impl OrgRoute {
             Self::Enrollments => ("GET", "/v1/orgs/{org}/enrollments"),
             Self::EnrollmentStatus { .. } => ("GET", "/v1/orgs/{org}/enrollments/{device}"),
             Self::Users => ("GET", "/v1/orgs/{org}/users"),
+            Self::Plan => ("GET", "/v1/orgs/{org}/plan"),
         }
     }
 }
@@ -267,6 +289,7 @@ pub fn route_org(method: &str, path: &str) -> Option<(Id, OrgRoute)> {
             device: crate::parse_id(device).ok()?,
         },
         ("GET", ["users"]) => OrgRoute::Users,
+        ("GET", ["plan"]) => OrgRoute::Plan,
         _ => return None,
     };
     Some((org, route))
@@ -318,6 +341,7 @@ pub async fn serve_org<B: Backend>(
             Reply::from_result(orgs::enrollment_status(backend, authed, org, device).await)
         }
         OrgRoute::Users => Reply::from_result(users(backend, authed, org).await),
+        OrgRoute::Plan => Reply::from_result(plan(backend, authed, org).await),
     }
 }
 
@@ -350,6 +374,7 @@ mod tests {
             ("POST", "enrollments".to_owned(), OrgRoute::Enroll),
             ("GET", "enrollments".to_owned(), OrgRoute::Enrollments),
             ("GET", "users".to_owned(), OrgRoute::Users),
+            ("GET", "plan".to_owned(), OrgRoute::Plan),
         ] {
             assert_eq!(
                 route_org(method, &format!("/v1/orgs/{org}/{path}")),
@@ -382,6 +407,8 @@ mod tests {
             ("GET", format!("/v1/orgs/{org}/log/x")),
             ("POST", format!("/v1/orgs/{org}/log/proposals/nope/cosign")),
             ("POST", format!("/v1/orgs/{org}/users")),
+            ("PUT", format!("/v1/orgs/{org}/plan")),
+            ("GET", format!("/v1/orgs/{org}/plan/x")),
             ("GET", format!("/v1/orgs/{org}/enrollments/nope")),
             ("GET", "/v1/orgs/nope/log".to_owned()),
             ("GET", format!("/v1/orgs/{org}")),

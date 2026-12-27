@@ -18,6 +18,8 @@ pub use pasejo_server_core::context::{Actor, RequestCtx};
 pub use pasejo_server_core::keys::ServerKeys;
 use pasejo_server_core::log;
 pub use pasejo_server_core::parse_id;
+use pasejo_server_core::plans::{Limits, PlanRecord};
+use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, LogStorage, NewOrg};
 use tokio::sync::{Notify, RwLock};
 use zeroize::Zeroizing;
@@ -309,6 +311,18 @@ impl pasejo_server_core::api::Backend for AppState {
 
     async fn admit_entry(&self, log: &OrgLog, body: &Body) -> ApiResult<()> {
         crate::plans::admit_entry(self, log, body).await
+    }
+
+    async fn plan(&self, org: Id) -> ApiResult<Option<(PlanRecord, Option<Limits>)>> {
+        let record = PlanStorage::plan(&self.db, org).await?;
+        Ok(record.map(|record| {
+            let limits = self.config.plans.catalog.get(&record.plan).copied();
+            (record, limits)
+        }))
+    }
+
+    async fn storage_bytes(&self, org: Id) -> ApiResult<u64> {
+        Ok(PlanStorage::storage_bytes(&self.db, org).await?)
     }
 
     fn now(&self) -> Millis {

@@ -16,15 +16,18 @@
 //! Every rule takes the time as an input, so the rules run anywhere,
 //! `wasm32-unknown-unknown` included, and tests drive them with any clock.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::api::{
+    DeviceUsage, ErrorCode, PlanLimits, PlanPhase, PlanStatus, PlanUsage, PlanView,
+};
 use pasejo_protocol::log::{Body, OrgState, StoreRoleChange};
 use pasejo_protocol::store::IndexPayload;
 use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
+use crate::storage::{MemberStorage, StorageResult};
 
 /// One day in milliseconds.
 pub const DAY: Millis = 86_400_000;
@@ -74,6 +77,16 @@ impl Status {
             "past_due" | "past-due" => Some(Self::PastDue),
             "lapsed" => Some(Self::Lapsed),
             _ => None,
+        }
+    }
+}
+
+impl From<Status> for PlanStatus {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Active => Self::Active,
+            Status::PastDue => Self::PastDue,
+            Status::Lapsed => Self::Lapsed,
         }
     }
 }
@@ -190,7 +203,7 @@ pub enum Phase {
     PastDue,
     /// Read-only, except for protective writes.
     Lapsed,
-    /// Every request is refused except the data export.
+    /// Every request is refused except those passing [`Gate::Export`].
     Disabled,
 }
 
@@ -217,13 +230,25 @@ impl Phase {
     }
 }
 
+impl From<Phase> for PlanPhase {
+    fn from(phase: Phase) -> Self {
+        match phase {
+            Phase::Active => Self::Active,
+            Phase::PastDue => Self::PastDue,
+            Phase::Lapsed => Self::Lapsed,
+            Phase::Disabled => Self::Disabled,
+        }
+    }
+}
+
 /// What a request does to an organization, as far as plans care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     /// Reads what the organization holds.
     Read,
-    /// Exports the organization's data, or opens the payment provider's
-    /// customer portal, where a lapsed or disabled organization pays again.
+    /// Exports the organization's data, reports its plan, or opens the
+    /// payment provider's customer portal, where a lapsed or disabled
+    /// organization pays again.
     Export,
     /// Protects what the organization holds: revocations, removals, key
     /// rotation and the uploads that complete them.
@@ -247,7 +272,7 @@ pub enum Gate {
 pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         return match rest {
-            ["log" | "recovery" | "export"] => Gate::Export,
+            ["log" | "recovery" | "export" | "plan"] => Gate::Export,
             _ => Gate::Read,
         };
     }
@@ -383,6 +408,23 @@ impl Limits {
     }
 }
 
+impl From<Limits> for PlanLimits {
+    fn from(limits: Limits) -> Self {
+        let Limits {
+            seats,
+            devices_per_person,
+            stores,
+            storage_bytes,
+        } = limits;
+        Self {
+            seats,
+            devices_per_person,
+            stores,
+            storage_bytes,
+        }
+    }
+}
+
 fn count(items: usize) -> u64 {
     u64::try_from(items).unwrap_or(u64::MAX)
 }
@@ -404,6 +446,88 @@ pub fn seats(state: &OrgState, machines: &BTreeSet<Id>) -> u64 {
 #[must_use]
 pub fn stores(state: &OrgState) -> u64 {
     count(state.stores.values().filter(|store| !store.deleted).count())
+}
+
+/// The machine users among `users`. A user the backend does not know counts
+/// as a person.
+///
+/// # Errors
+///
+/// Fails when storage does.
+pub async fn machines<S: MemberStorage>(
+    storage: &S,
+    users: impl IntoIterator<Item = Id>,
+) -> StorageResult<BTreeSet<Id>> {
+    let mut machines = BTreeSet::new();
+    for user in users {
+        if let Some(summary) = storage.member_summary(user).await?
+            && summary.machine
+        {
+            machines.insert(user);
+        }
+    }
+    Ok(machines)
+}
+
+/// What an organization in `state`, whose machine users are `machines` and
+/// whose stored objects take `storage_bytes`, uses of `limits`, counted as
+/// [`require_entry_within`] and [`require_storage`] count.
+#[must_use]
+pub fn usage(
+    state: &OrgState,
+    machines: &BTreeSet<Id>,
+    storage_bytes: u64,
+    limits: &Limits,
+) -> PlanUsage {
+    let mut devices: BTreeMap<Id, u64> = BTreeMap::new();
+    for device in state.devices.values().filter(|device| device.active) {
+        *devices.entry(device.record.user).or_default() += 1;
+    }
+    let at_limit = limits.devices_per_person.map_or_else(Vec::new, |limit| {
+        devices
+            .iter()
+            .filter(|(_, held)| **held >= limit)
+            .map(|(user, _)| *user)
+            .collect()
+    });
+    PlanUsage {
+        seats: seats(state, machines),
+        stores: stores(state),
+        storage_bytes,
+        devices_per_person: DeviceUsage {
+            most: devices.values().copied().max().unwrap_or(0),
+            at_limit,
+        },
+    }
+}
+
+/// Where an organization in `state` stands at `now` under `record`, where
+/// `catalog` holds the catalog's limits of the plan the record names.
+/// Without a record it is active and unlimited.
+#[must_use]
+pub fn view(
+    record: Option<&PlanRecord>,
+    catalog: Option<Limits>,
+    state: &OrgState,
+    machines: &BTreeSet<Id>,
+    storage_bytes: u64,
+    now: Millis,
+) -> PlanView {
+    let limits = record.map_or_else(Limits::default, |record| record.limits(catalog));
+    PlanView {
+        plan: record.map(|record| record.plan.clone()),
+        status: record.map(|record| record.status.into()),
+        unknown_plan: record.is_some() && catalog.is_none(),
+        updated: record.map(|record| record.updated),
+        phase: record
+            .map_or(Phase::Active, |record| record.phase(now))
+            .into(),
+        lapsed_at: record.and_then(PlanRecord::lapsed_since),
+        disabled_from: record.and_then(PlanRecord::disabled_from),
+        deletable_from: record.and_then(PlanRecord::deletable_from),
+        limits: limits.into(),
+        usage: usage(state, machines, storage_bytes, &limits),
+    }
 }
 
 /// Refuses taking another seat when `used` seats fill the plan.
@@ -694,6 +818,9 @@ mod tests {
         assert_eq!(route_gate("GET", &["log"]), Gate::Export);
         assert_eq!(route_gate("GET", &["recovery"]), Gate::Export);
         assert_eq!(route_gate("GET", &["export"]), Gate::Export);
+        assert_eq!(route_gate("GET", &["plan"]), Gate::Export);
+        assert_eq!(route_gate("HEAD", &["plan"]), Gate::Export);
+        assert_eq!(route_gate("PUT", &["plan"]), Gate::Change);
         assert_eq!(route_gate("POST", &["billing", "portal"]), Gate::Export);
         assert_eq!(route_gate("GET", &["audit"]), Gate::Read);
         assert_eq!(route_gate("GET", &["stores", "s", "keys"]), Gate::Read);
@@ -892,6 +1019,186 @@ mod tests {
         assert_eq!(seats(&state, &BTreeSet::new()), 2);
         assert_eq!(seats(&state, &BTreeSet::from([machine])), 1);
         assert!(state.members.contains_key(&founder));
+    }
+
+    #[test]
+    fn plan_views_name_statuses_and_phases_as_the_records_do() {
+        fn same<A: Serialize, B: Serialize + From<A> + Copy>(core: A) -> bool
+        where
+            A: Copy,
+        {
+            serde_json::to_value(core).unwrap() == serde_json::to_value(B::from(core)).unwrap()
+        }
+        for status in [Status::Active, Status::PastDue, Status::Lapsed] {
+            assert!(same::<_, PlanStatus>(status), "{status:?}");
+        }
+        for phase in [
+            Phase::Active,
+            Phase::PastDue,
+            Phase::Lapsed,
+            Phase::Disabled,
+        ] {
+            assert!(same::<_, PlanPhase>(phase), "{phase:?}");
+        }
+        let limits = Limits {
+            seats: Some(1),
+            devices_per_person: Some(2),
+            stores: Some(3),
+            storage_bytes: Some(4),
+        };
+        assert!(same::<_, PlanLimits>(limits));
+    }
+
+    #[test]
+    fn an_organization_without_a_record_is_viewed_as_active_and_unlimited() {
+        let (state, _) = state();
+        let view = view(None, None, &state, &BTreeSet::new(), 7, NOW);
+        assert_eq!(
+            view,
+            PlanView {
+                plan: None,
+                status: None,
+                unknown_plan: false,
+                updated: None,
+                phase: PlanPhase::Active,
+                lapsed_at: None,
+                disabled_from: None,
+                deletable_from: None,
+                limits: PlanLimits::default(),
+                usage: PlanUsage {
+                    seats: 1,
+                    stores: 0,
+                    storage_bytes: 7,
+                    devices_per_person: DeviceUsage {
+                        most: 1,
+                        at_limit: Vec::new(),
+                    },
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn a_view_shows_the_limits_in_force() {
+        let (state, founder) = state();
+        let none = BTreeSet::new();
+        let catalog = Limits {
+            seats: Some(5),
+            stores: Some(3),
+            ..Limits::default()
+        };
+        let mut record = PlanRecord::active("team", NOW - 1);
+        let active = view(Some(&record), Some(catalog), &state, &none, 0, NOW);
+        assert_eq!(active.plan.as_deref(), Some("team"));
+        assert_eq!(active.status, Some(PlanStatus::Active));
+        assert_eq!(active.updated, Some(NOW - 1));
+        assert_eq!(active.limits, catalog.into());
+        assert!(!active.unknown_plan);
+
+        record.seats = Some(12);
+        let bought = view(Some(&record), Some(catalog), &state, &none, 0, NOW);
+        assert_eq!(bought.limits.seats, Some(12));
+        assert_eq!(bought.limits.stores, Some(3));
+
+        let unknown = view(Some(&record), None, &state, &none, 0, NOW);
+        assert!(unknown.unknown_plan);
+        assert_eq!(unknown.limits, Limits::none().into());
+        assert_eq!(unknown.usage.devices_per_person.at_limit, vec![founder]);
+    }
+
+    #[test]
+    fn a_view_dates_the_phases_of_a_lapsed_organization_only() {
+        let (state, _) = state();
+        let none = BTreeSet::new();
+        let at = |record: &PlanRecord, now| {
+            view(Some(record), Some(Limits::default()), &state, &none, 0, now)
+        };
+        let record = lapsed(NOW);
+        for (now, phase) in [
+            (NOW, PlanPhase::Lapsed),
+            (NOW + 7 * DAY - 1, PlanPhase::Lapsed),
+            (NOW + 7 * DAY, PlanPhase::Disabled),
+        ] {
+            let view = at(&record, now);
+            assert_eq!(view.phase, phase);
+            assert_eq!(view.status, Some(PlanStatus::Lapsed));
+            assert_eq!(view.lapsed_at, Some(NOW));
+            assert_eq!(view.disabled_from, Some(NOW + 7 * DAY));
+            assert_eq!(view.deletable_from, Some(NOW + 30 * DAY));
+        }
+        let past_due = at(&record.with_status(Status::PastDue, NOW + 1), NOW + 1);
+        assert_eq!(past_due.phase, PlanPhase::PastDue);
+        assert_eq!(past_due.status, Some(PlanStatus::PastDue));
+        assert_eq!(
+            (
+                past_due.lapsed_at,
+                past_due.disabled_from,
+                past_due.deletable_from
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn usage_counts_what_the_limits_count() {
+        use pasejo_protocol::log::{DeviceState, Role, StoreState};
+
+        let (mut state, founder) = state();
+        let machine = Id::random();
+        state.members.insert(machine, Role::Member);
+        for deleted in [false, true] {
+            state.stores.insert(
+                Id::random(),
+                StoreState {
+                    deleted,
+                    ..StoreState::default()
+                },
+            );
+        }
+        let mut hold = |user: Id, active: bool| {
+            let record = record(user);
+            state.devices.insert(
+                record.id,
+                DeviceState {
+                    record,
+                    active,
+                    added: NOW,
+                    keys_seq: None,
+                },
+            );
+        };
+        hold(founder, true);
+        hold(founder, false);
+        hold(machine, true);
+        let machines = BTreeSet::from([machine]);
+        let of = |limit| {
+            usage(
+                &state,
+                &machines,
+                9,
+                &Limits {
+                    devices_per_person: limit,
+                    ..Limits::default()
+                },
+            )
+        };
+        let unlimited = of(None);
+        assert_eq!(
+            (unlimited.seats, unlimited.stores, unlimited.storage_bytes),
+            (1, 1, 9)
+        );
+        assert_eq!(
+            unlimited.devices_per_person,
+            DeviceUsage {
+                most: 2,
+                at_limit: Vec::new(),
+            }
+        );
+        assert_eq!(of(Some(2)).devices_per_person.at_limit, vec![founder]);
+        assert!(of(Some(3)).devices_per_person.at_limit.is_empty());
+        let mut both = vec![founder, machine];
+        both.sort();
+        assert_eq!(of(Some(1)).devices_per_person.at_limit, both);
     }
 
     #[test]

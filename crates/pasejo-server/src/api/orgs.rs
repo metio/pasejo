@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Appended, CreateOrg, Enrollment, EnrollmentStatus, Enrollments, LogPage, Me, OrgCreation,
-    OrgSummary, Proposal, Proposals, ScimTokenCreated, ScimTokens, ServerInfo, Users,
+    OrgSummary, PlanView, Proposal, Proposals, ScimTokenCreated, ScimTokens, ServerInfo, Users,
 };
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::Signer as _;
@@ -248,6 +248,16 @@ pub async fn org_users(
 ) -> ApiResult<Json<Users>> {
     let org = parse_id(&org)?;
     Ok(Json(core::users(&state, &authed, org).await?))
+}
+
+/// `GET /v1/orgs/{org}/plan`
+pub async fn org_plan(
+    State(state): State<AppState>,
+    Path(org): Path<String>,
+    authed: Authed,
+) -> ApiResult<Json<PlanView>> {
+    let org = parse_id(&org)?;
+    Ok(Json(core::plan(&state, &authed, org).await?))
 }
 
 /// `POST /v1/orgs/{org}/scim-tokens`

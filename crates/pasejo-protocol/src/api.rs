@@ -782,6 +782,99 @@ pub struct SubscriptionLinks {
     pub cancel: String,
 }
 
+/// `GET /v1/orgs/{org}/plan`: where an organization stands under its plan.
+///
+/// An organization without a plan record is active and unlimited; its
+/// `plan`, `status` and `updated` are `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanView {
+    /// The name of the plan in the operator's catalog.
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub status: Option<PlanStatus>,
+    /// Whether the operator's catalog lacks the plan, which allows nothing
+    /// to grow: every limit is then zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown_plan: bool,
+    /// When the plan record last changed.
+    #[serde(default)]
+    pub updated: Option<Millis>,
+    pub phase: PlanPhase,
+    /// When the subscription lapsed; `None` unless `status` is `lapsed`,
+    /// like the two times below.
+    #[serde(default)]
+    pub lapsed_at: Option<Millis>,
+    /// When the lapsed organization becomes, or became, disabled.
+    #[serde(default)]
+    pub disabled_from: Option<Millis>,
+    /// From when the lapsed organization's data may be deleted. Whether the
+    /// server deletes it is the operator's choice.
+    #[serde(default)]
+    pub deletable_from: Option<Millis>,
+    pub limits: PlanLimits,
+    pub usage: PlanUsage,
+}
+
+/// The status of the subscription behind a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Active,
+    /// A renewal payment failed and the payment provider is still retrying.
+    PastDue,
+    Lapsed,
+}
+
+/// What an organization's plan lets it do now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanPhase {
+    Active,
+    PastDue,
+    /// Read-only, except for writes that protect what the organization
+    /// holds.
+    Lapsed,
+    /// Every request is refused except the data export and the ones that
+    /// lead back to a paid plan.
+    Disabled,
+}
+
+/// The limits a plan sets; `None` is unlimited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanLimits {
+    /// Members with a role who are not machine users.
+    pub seats: Option<u64>,
+    /// Active devices of one user.
+    pub devices_per_person: Option<u64>,
+    /// Stores that are not deleted.
+    pub stores: Option<u64>,
+    /// Bytes of stored objects, every kept version included. The objects of a
+    /// deleted store stay stored and count, so deleting a store frees none.
+    pub storage_bytes: Option<u64>,
+}
+
+/// What an organization uses of each of its [`PlanLimits`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanUsage {
+    pub seats: u64,
+    pub stores: u64,
+    pub storage_bytes: u64,
+    pub devices_per_person: DeviceUsage,
+}
+
+/// How close users come to the limit of devices per person. Machine users
+/// count too, since the limit holds for them as well.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceUsage {
+    /// The most active devices one user holds.
+    pub most: u64,
+    /// The users with active devices who cannot add another, in ascending
+    /// order; empty without a limit.
+    pub at_limit: Vec<Id>,
+}
+
 /// An organization's webhook, without its secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookInfo {
@@ -884,6 +977,60 @@ mod tests {
             assert_eq!(code.status(), 402);
             assert_eq!(serde_json::to_value(code).unwrap(), text);
         }
+    }
+
+    fn plan_view() -> PlanView {
+        PlanView {
+            plan: Some("team".into()),
+            status: Some(PlanStatus::PastDue),
+            unknown_plan: false,
+            updated: Some(5),
+            phase: PlanPhase::PastDue,
+            lapsed_at: None,
+            disabled_from: None,
+            deletable_from: None,
+            limits: PlanLimits {
+                seats: Some(3),
+                ..PlanLimits::default()
+            },
+            usage: PlanUsage {
+                seats: 2,
+                stores: 1,
+                storage_bytes: 90,
+                devices_per_person: DeviceUsage {
+                    most: 2,
+                    at_limit: vec![Id([1; 16])],
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn plan_views_round_trip_and_name_an_unknown_plan_only_when_it_is_one() {
+        let view = plan_view();
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["status"], "past_due");
+        assert_eq!(json["phase"], "past_due");
+        assert!(json.get("unknown_plan").is_none());
+        assert_eq!(serde_json::from_value::<PlanView>(json).unwrap(), view);
+        let unknown = PlanView {
+            unknown_plan: true,
+            ..view
+        };
+        let json = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(json["unknown_plan"], true);
+        assert_eq!(serde_json::from_value::<PlanView>(json).unwrap(), unknown);
+    }
+
+    #[test]
+    fn plan_views_read_past_limits_they_do_not_know() {
+        let mut json = serde_json::to_value(plan_view()).unwrap();
+        json["limits"]["teams"] = 4.into();
+        json["usage"]["teams"] = 1.into();
+        assert_eq!(
+            serde_json::from_value::<PlanView>(json).unwrap(),
+            plan_view()
+        );
     }
 
     #[test]

@@ -8,8 +8,8 @@
 use std::cell::{Cell, RefCell};
 
 use pasejo_protocol::api::{
-    Append, Appended, Cosign, Enrollment, EnrollmentRequest, Enrollments, Proposal, Proposals,
-    Users,
+    Append, Appended, Cosign, Enrollment, EnrollmentRequest, Enrollments, PlanLimits, PlanPhase,
+    PlanStatus, PlanView, Proposal, Proposals, Users,
 };
 use pasejo_protocol::envelope::{Context, Envelope, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, next_entry, seal_entry};
@@ -958,4 +958,64 @@ fn a_plan_the_catalog_does_not_name_lets_nothing_grow() {
         Some(ErrorCode::PlanLimit)
     );
     assert_eq!(founded.store(&founder).code, Some(ErrorCode::PlanLimit));
+}
+
+#[test]
+fn an_admin_reads_the_plan_and_what_the_organization_uses() {
+    let founder = Person::new();
+    let joiner = Person::new();
+    let mut founded = Founded::new(&founder);
+    let view: PlanView = json(&founded.get(&founder, "plan"));
+    assert_eq!((view.plan, view.status), (None, None));
+    assert_eq!(view.phase, PlanPhase::Active);
+    assert_eq!(view.limits, PlanLimits::default());
+    assert_eq!((view.usage.seats, view.usage.stores), (1, 0));
+
+    founded.object.catalog = Catalog::parse(Some(
+        r#"{"team": {"seats": 5, "devices_per_person": 1, "stores": 2}}"#,
+    ))
+    .unwrap();
+    let mut bought = PlanRecord::active("team", NOW - DAY);
+    bought.seats = Some(3);
+    founded.plan(&bought);
+    founded.admit(&founder, &joiner, Id::random(), RoleChange::Member);
+    assert_eq!(founded.store(&founder).status, 200);
+    let view: PlanView = json(&founded.get(&founder, "plan"));
+    assert_eq!(view.plan.as_deref(), Some("team"));
+    assert_eq!(view.status, Some(PlanStatus::Active));
+    assert_eq!(view.limits.seats, Some(3));
+    assert_eq!(view.limits.stores, Some(2));
+    assert_eq!(
+        (
+            view.usage.seats,
+            view.usage.stores,
+            view.usage.storage_bytes
+        ),
+        (2, 1, 0)
+    );
+    let mut people = vec![founder.user, joiner.user];
+    people.sort();
+    assert_eq!(view.usage.devices_per_person.at_limit, people);
+
+    let refused = founded.get(&joiner, "plan");
+    assert_eq!(
+        (refused.status, refused.code),
+        (403, Some(ErrorCode::Forbidden))
+    );
+}
+
+#[test]
+fn an_admin_of_a_disabled_organization_still_reads_its_plan() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    founded.plan(&lapsed("gone", 7));
+    assert_eq!(
+        founded.get(&founder, "users").code,
+        Some(ErrorCode::PlanDisabled)
+    );
+    let view: PlanView = json(&founded.get(&founder, "plan"));
+    assert_eq!(view.phase, PlanPhase::Disabled);
+    assert_eq!(view.disabled_from, Some(NOW));
+    assert!(view.unknown_plan);
+    assert_eq!(view.limits.seats, Some(0));
 }

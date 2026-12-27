@@ -7,9 +7,9 @@
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     Action, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
-    Enrollments, InvitationCreated, InvitationInfo, Invitations, LogPage, OrgSummary, Proposal,
-    Proposals, RedeemInvitation, Redeemed, ScimTokenCreated, ScimTokenInfo, ScimTokens,
-    UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
+    Enrollments, ErrorCode, InvitationCreated, InvitationInfo, Invitations, LogPage, OrgSummary,
+    PlanView, Proposal, Proposals, RedeemInvitation, Redeemed, ScimTokenCreated, ScimTokenInfo,
+    ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
 };
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::envelope::{Context, Signature};
@@ -128,7 +128,7 @@ impl Client {
     /// Fails like [`Client::append`].
     pub fn append_fresh(&self, log: &mut OrgLog, body: Body) -> Result<Appended> {
         match self.append(log, body.clone()) {
-            Err(error) if error.is(pasejo_protocol::api::ErrorCode::Conflict) => {
+            Err(error) if error.is(ErrorCode::Conflict) => {
                 let org = log.state().org;
                 *log = self.fetch_log(org, Some(log.clone()), None)?;
                 self.append(log, body)
@@ -318,6 +318,28 @@ impl Client {
         )
     }
 
+    /// The organization's plan: its phase, the limits in force and what the
+    /// organization uses of them.
+    ///
+    /// Answers `None` when the server has no such route: it then answers
+    /// `404` without an error code, or with `not_found`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins, and with `unknown_org` for an organization the
+    /// server does not hold.
+    pub fn plan(&self, org: Id) -> Result<Option<PlanView>> {
+        match self.get::<PlanView>(&format!("/v1/orgs/{org}/plan")) {
+            Ok(plan) => Ok(Some(plan)),
+            Err(Error::Api {
+                status: 404,
+                code: None | Some(ErrorCode::NotFound),
+                ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The organization's webhook, or `None` when it has none.
     ///
     /// # Errors
@@ -326,7 +348,7 @@ impl Client {
     pub fn org_webhook(&self, org: Id) -> Result<Option<WebhookInfo>> {
         match self.get::<WebhookInfo>(&format!("/v1/orgs/{org}/webhook")) {
             Ok(webhook) => Ok(Some(webhook)),
-            Err(error) if error.is(pasejo_protocol::api::ErrorCode::NotFound) => Ok(None),
+            Err(error) if error.is(ErrorCode::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
     }

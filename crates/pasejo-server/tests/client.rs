@@ -2070,3 +2070,58 @@ async fn a_purge_is_refused_while_classic_keys_are_entitled() {
         }]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_reads_the_organizations_plan() {
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"team\"\n[plans.catalog.team]\nseats = 3\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = signed_in(&harness, "alice").await;
+    let bob = signed_in(&harness, "bob").await;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    sync(|| join(&alice, &mut log, &bob, RoleChange::Member));
+    let view = sync(|| alice.client.plan(org)).unwrap().unwrap();
+    assert_eq!(view.plan.as_deref(), Some("team"));
+    assert_eq!(view.limits.seats, Some(3));
+    assert_eq!(view.usage.seats, 2);
+    let error = sync(|| bob.client.plan(org)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Forbidden), "{error}");
+    let error = sync(|| alice.client.plan(Id::random())).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::UnknownOrg), "{error}");
+}
+
+/// A server released before the plan route answers its path like any path
+/// it does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_the_plan_route_has_no_plan_to_show() {
+    let harness = Harness::start_with(Options {
+        wrap: Some(Arc::new(|router: axum::Router| {
+            axum::Router::new()
+                .route(
+                    "/v1/orgs/{org}/plan",
+                    axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+                )
+                .fallback_service(router)
+        })),
+        ..Options::default()
+    })
+    .await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let unknown = harness
+        .raw(
+            reqwest::Method::GET,
+            &format!("/v1/orgs/{org}/nothing"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (unknown.status, unknown.text().as_str()),
+        (StatusCode::NOT_FOUND, "")
+    );
+    assert_eq!(sync(|| alice.client.plan(org)).unwrap(), None);
+}

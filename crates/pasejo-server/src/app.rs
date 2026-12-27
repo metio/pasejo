@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
             get(orgs::enrollment_status),
         )
         .route("/orgs/{org}/users", get(orgs::org_users))
+        .route("/orgs/{org}/plan", get(orgs::org_plan))
         .route(
             "/orgs/{org}/invitations",
             get(invitations::list).post(invitations::create),

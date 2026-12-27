@@ -42,6 +42,20 @@ impl<C: Connection> OrganizationDatabase<C> {
         )?;
         Ok(self.plan_record(org)?.as_ref() == Some(record))
     }
+
+    /// The bytes of every stored object version of `org`'s stores.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database does.
+    pub fn storage_bytes(&self, org: Id) -> anyhow::Result<u64> {
+        self.db
+            .one(
+                "SELECT COALESCE(SUM(LENGTH(o.ciphertext)), 0) AS bytes FROM objects o JOIN stores s ON s.id = o.store WHERE s.org = $1",
+                params![org],
+            )?
+            .uint("bytes")
+    }
 }
 
 #[cfg(test)]
@@ -50,6 +64,33 @@ mod tests {
 
     use super::*;
     use crate::memory::Memory;
+
+    #[test]
+    fn storage_counts_every_kept_version_of_the_organizations_stores() {
+        let db = OrganizationDatabase::open(Memory::new()).unwrap();
+        let (org, other) = (Id::random(), Id::random());
+        assert_eq!(db.storage_bytes(org).unwrap(), 0);
+        let object = Id::random();
+        for (owner, sizes) in [(org, &[3_usize, 5][..]), (other, &[100])] {
+            let store = Id::random();
+            db.db
+                .run(
+                    "INSERT INTO stores (id, org, version, created) VALUES ($1, $2, 0, 1)",
+                    params![store, owner],
+                )
+                .unwrap();
+            for (version, size) in (1_u64..).zip(sizes) {
+                db.db
+                    .run(
+                        "INSERT INTO objects (store, id, version, epoch, ciphertext, created) VALUES ($1, $2, $3, 0, $4, 1)",
+                        params![store, object, version, vec![0_u8; *size]],
+                    )
+                    .unwrap();
+            }
+        }
+        assert_eq!(db.storage_bytes(org).unwrap(), 8);
+        assert_eq!(db.storage_bytes(other).unwrap(), 100);
+    }
 
     #[test]
     fn a_late_push_does_not_undo_a_newer_record() {
