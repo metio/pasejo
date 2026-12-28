@@ -17,6 +17,7 @@ import {
   planRows,
   principalName,
   readableStores,
+  removalOf,
   storeName,
   storeRows,
   teamRows,
@@ -68,6 +69,15 @@ describe("rows", () => {
   test("members missing from the directory show their identifier", () => {
     const rows = memberRows(state, []);
     assert.ok(rows.some((row) => row.name === WRITER && row.email === ""));
+  });
+
+  test("a removal takes the active devices, the teams and the direct grants", () => {
+    assert.deepEqual(removalOf(state, ADMIN), { devices: 2, teams: [], stores: [STORE] });
+    const ops = { name: "ops", members: new Set([WRITER]) };
+    const joined = { ...state, teams: new Map([["7".repeat(32), ops], ["8".repeat(32), { ...ops, name: "dev" }]]) };
+    assert.deepEqual(removalOf(joined, WRITER), { devices: 1, teams: ["dev", "ops"], stores: [STORE] });
+    assert.deepEqual(removalOf(joined, READER).teams, []);
+    assert.deepEqual(removalOf(state, "f".repeat(32)), { devices: 0, teams: [], stores: [] });
   });
 
   test("devices list active ones first and mark this browser", () => {

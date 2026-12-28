@@ -75,6 +75,35 @@ export function memberRows(state, users) {
     .sort(byText((row) => row.name));
 }
 
+/** What removing `user` takes from them, besides the membership. */
+export function removalOf(state, user) {
+  return {
+    devices: [...state.devices.values()].filter((device) => device.active && device.record.user === user).length,
+    teams: [...state.teams.values()]
+      .filter((team) => team.members.has(user))
+      .map((team) => team.name)
+      .sort(byText((name) => name)),
+    stores: [...state.stores].filter(([, store]) => !store.deleted && store.grants.has(`user:${user}`)).map(([id]) => id),
+  };
+}
+
+/** What `operation` changes, as `state` holds it: a member's role, or null. */
+export function heldBefore(state, operation) {
+  return state.members.get(operation.user) ?? null;
+}
+
+/** What `operation` leaves in place of `heldBefore`. */
+export function heldAfter(operation) {
+  return operation.role === "none" ? null : operation.role;
+}
+
+/** The consequences of a draft a person confirms before the change is made. */
+const WARNINGS = new Set(["store_without_admin", "store_admins_expire", "team_access"]);
+
+export function warningsOf(consequences) {
+  return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
+}
+
 export function deviceRows(state, users, fingerprints, me) {
   const names = directory(users);
   return [...state.devices.values()]

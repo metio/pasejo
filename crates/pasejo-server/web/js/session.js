@@ -10,7 +10,7 @@ import { ApiError } from "./api.js";
 import { b64, randomId, sha256, unb64 } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, publicKeyJson, sign } from "./envelope.js";
 import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
-import { OrgLog, ProtocolError, foundingSettings, genesisPayload, parseEntry } from "./log.js";
+import { OrgLog, ProtocolError, Refused, Rejection, foundingSettings, genesisPayload, parseEntry } from "./log.js";
 import { call, hold, load } from "./core.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
@@ -131,16 +131,49 @@ export function consoleFacts(version) {
   return { version, protection: "browser", machine: false };
 }
 
-async function changeOnce(api, log, device, facts, operation, operator) {
-  const draft = log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator);
+/**
+ * Runs a step of a change of this browser's own. The log's rules refusing
+ * it means the change is not allowed, not that something the server sent
+ * fails verification, so their `Rejection` becomes a `Refused`.
+ */
+function ownChange(step) {
+  try {
+    return step();
+  } catch (error) {
+    if (error instanceof Rejection) {
+      throw new Refused("log", { code: error.code, detail: error.detail }, error.message);
+    }
+    throw error;
+  }
+}
+
+/** Checks and drafts `operation` as `device` without signing or sending anything. */
+export function draftChange(api, log, device, facts, operation, operator = {}) {
+  return ownChange(() => log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator));
+}
+
+/** Sends a signed change; a refusal that names no policy says the person may not make it. */
+async function send(api, path, envelope) {
+  try {
+    return await api.post(path, { entry: envelopeJson(envelope) });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403 && error.code !== "policy") {
+      throw new Refused("denied", null, error.message);
+    }
+    throw error;
+  }
+}
+
+async function changeOnce(api, log, device, facts, operation, operator, expect) {
+  const draft = draftChange(api, log, device, facts, operation, operator);
+  expect(log, draft);
   const signature = await sign(Context.LogEntry, unb64(draft.payload), signerOf(device));
-  const { envelope, log: extended } = log.finish(draft, signature);
+  const { envelope, log: extended } = ownChange(() => log.finish(draft, signature));
   const org = log.state.org;
   if (extended === null) {
-    const proposal = await api.post(`/v1/orgs/${org}/log/proposals`, { entry: envelopeJson(envelope) });
-    return { log, proposal };
+    return { log, proposal: await send(api, `/v1/orgs/${org}/log/proposals`, envelope) };
   }
-  await api.post(`/v1/orgs/${org}/log`, { entry: envelopeJson(envelope) });
+  await send(api, `/v1/orgs/${org}/log`, envelope);
   return { log: extended, proposal: null };
 }
 
@@ -149,15 +182,17 @@ async function changeOnce(api, log, device, facts, operation, operator) {
  * the server's `operator` layer and the log's rules, signed and appended,
  * or proposed when it needs a second admin. When another entry took the
  * slot, the log is refetched and the operation checked and drafted again,
- * once.
+ * once. `expect(log, draft)` runs on every draft before it is signed, the
+ * second one included, and throws to stop the change: a role or grant that
+ * somebody else changed meanwhile is not the one the person decided about.
  */
-export async function change(api, log, device, facts, operation, operator = {}) {
+export async function change(api, log, device, facts, operation, operator = {}, expect = () => {}) {
   try {
-    return await changeOnce(api, log, device, facts, operation, operator);
+    return await changeOnce(api, log, device, facts, operation, operator, expect);
   } catch (error) {
     if (error instanceof ApiError && error.code === "conflict") {
       const fresh = await fetchLog(api, log.state.org, log);
-      return changeOnce(api, fresh, device, facts, operation, operator);
+      return changeOnce(api, fresh, device, facts, operation, operator, expect);
     }
     throw error;
   }

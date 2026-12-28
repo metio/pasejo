@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
-import { change, consoleFacts } from "../js/session.js";
+import { change, consoleFacts, cosignProposal, proposals } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
@@ -13,8 +13,8 @@ import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
 import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
-import { alerts, buttons, click, submit, text } from "./tree.js";
+import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { alerts, buttons, click, dialog, rowOf, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
 
@@ -634,6 +634,153 @@ describe("pending actions", () => {
     const { view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
     await click(view(), "Pending actions");
     assert.match(alerts(view()).join(), /may not see this/);
+  });
+});
+
+const setRole = (user, role) => ({ operation: "set_role", user, role });
+
+/** The entries this browser tried to append, with those answered by a conflict. */
+const appends = (server) => server.requests.filter((request) => request.method === "POST" && request.path === `/v1/orgs/${ORG}/log`);
+
+/**
+ * Opens the organization with `operations` recorded beforehand, the ones
+ * needing a second admin co-signed by the device of `WRITER`.
+ */
+async function openedAfter(operations, options, extra) {
+  const context = await setup(options, extra);
+  const writer = await keyedDevice("02".repeat(16), 2);
+  for (const operation of operations) {
+    await context.server.record(operation, operation.operation === "change_settings" ? writer : null);
+  }
+  await context.app.start();
+  await click(context.view(), "Open");
+  await click(context.view(), "The fingerprints match");
+  assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
+  return { ...context, writer };
+}
+
+describe("organization roles", () => {
+  test("an admin changes a member's role", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
+    click(rowOf(view(), "Grace"), "Change role");
+    assert.match(text(view()), /Change the role of Grace/);
+    assert.equal(saveDisabled(view(), { role: "member" }), true);
+    assert.equal(saveDisabled(view(), { role: "approver" }), false);
+    await submit(view(), { role: "approver" });
+    assert.deepEqual(postedEntry(appends(server)[0]).body, { user: WRITER, role: "approver" });
+    assert.equal(app.model.log.state.members.get(WRITER), "approver");
+    assert.equal(app.model.editing, null);
+    assert.equal(app.model.busy, false);
+    assert.match(text(view()), /Done\./);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("an unchanged role is not recorded", async () => {
+    const { server, view } = await opened();
+    click(rowOf(view(), "Grace"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(alerts(view()).join(), /Nothing changes/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a member sees roles without controls", async () => {
+    const { view } = await opened({ user: WRITER });
+    assert.match(text(view()), /linus@example\.com/);
+    assert.ok(!buttons(view()).some((node) => ["Change role", "Remove"].includes(text(node))));
+  });
+
+  test("a removal is confirmed with what it takes, and Cancel sends nothing", async () => {
+    const { app, server, view } = await opened();
+    await click(rowOf(view(), "linus"), "Remove");
+    const asked = text(dialog(view()));
+    assert.match(asked, /Remove linus@example\.com from the organization\?/);
+    assert.match(asked, /lose access: 1/);
+    assert.ok(asked.includes(`own grant ends: ${LABEL}`));
+    assert.match(asked, /identity provider/);
+    assert.match(asked, /already fetched/);
+    click(dialog(view()), "Cancel");
+    assert.equal(dialog(view()), undefined);
+    assert.equal(appends(server).length, 0);
+
+    await click(rowOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.log.state.members.has(READER), false);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("two clicks make one change", async () => {
+    const { server, view } = await opened();
+    await click(rowOf(view(), "linus"), "Remove");
+    const card = dialog(view());
+    await Promise.all([click(card, "Remove"), click(card, "Remove")]);
+    assert.equal(appends(server).length, 1);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("a person removed meanwhile is not added back", async () => {
+    const { app, server, view } = await opened({ compete: setRole(READER, "none") });
+    click(rowOf(view(), "linus"), "Change role");
+    await submit(view(), { role: "auditor" });
+    assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+    assert.equal(appends(server).length, 1);
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.log.state.members.has(READER), false);
+    assert.equal(app.model.editing, null);
+  });
+
+  test("making an admin waits for a second admin where two are required", async () => {
+    const { api, app, server, view, writer } = await openedAfter([
+      setRole(WRITER, "admin"),
+      { operation: "change_settings", settings: { two_admin: true } },
+    ]);
+    click(rowOf(view(), "linus"), "Change role");
+    await submit(view(), { role: "admin" });
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+    assert.equal(app.model.log.state.members.get(READER), "member");
+    assert.equal(appends(server).length, 0);
+    const [proposal] = await proposals(api, ORG);
+    await cosignProposal(api, app.model.log, writer, proposal);
+    assert.equal(server.state.log.state.members.get(READER), "admin");
+  });
+
+  test("the only admin cannot step down", async () => {
+    const { server, view } = await opened();
+    click(rowOf(view(), "Ada"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(alerts(view()).join(), /this is its only one/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("an admin who steps down loses the admin's controls at once", async () => {
+    const { app, view } = await openedAfter([setRole(WRITER, "admin")]);
+    await click(view(), "Plan");
+    assert.notEqual(app.model.plan, null);
+    await click(view(), "Members");
+    click(rowOf(view(), "Ada"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(text(dialog(view())), /Change your own role to Member\?.*your own membership/);
+    await click(dialog(view()), "Confirm");
+    assert.equal(app.model.log.state.members.get(ADMIN), "member");
+    assert.equal(app.model.plan, null);
+    const labels = buttons(view()).map(text);
+    for (const label of ["Plan", "Change role", "Remove"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+    assert.match(text(view()), /Done\./);
+  });
+
+  test("an admin who leaves is signed out without another request", async () => {
+    const { app, api, kv, server, view } = await openedAfter([setRole(WRITER, "admin")]);
+    await click(rowOf(view(), "Ada"), "Remove");
+    assert.match(text(dialog(view())), new RegExp(`Nobody administers ${LABEL} afterwards`));
+    await click(dialog(view()), "Remove");
+    assert.equal(server.state.log.state.members.has(ADMIN), false);
+    assert.equal(app.model.screen, "sign-in");
+    assert.match(text(view()), /no longer a member of Example/);
+    assert.equal(server.requests.at(-1), appends(server)[0]);
+    assert.equal(api.session, null);
+    assert.equal(await kv.get("session"), undefined);
   });
 });
 

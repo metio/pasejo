@@ -40,6 +40,27 @@ export function submit(tree, values, index = 0) {
 
 export const text = textOf;
 
+/** The table row whose text contains `content`; fails unless there is exactly one. */
+export function rowOf(tree, content) {
+  const found = findAll(tree, (node) => node.tag === "tr" && textOf(node).includes(content));
+  if (found.length !== 1) {
+    throw new Error(`expected one row with "${content}", found ${found.length}`);
+  }
+  return found[0];
+}
+
+/** The open confirmation, or undefined. */
+export const dialog = (tree) => findAll(tree, (node) => node.attributes.role === "alertdialog")[0];
+
+/** Whether the `save` button is disabled once the first form's controls hold `values`. */
+export function saveDisabled(tree, values) {
+  const [form] = findAll(tree, (node) => node.tag === "form");
+  const save = { disabled: null };
+  const elements = { save, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value }])) };
+  form.attributes.on.input({ currentTarget: { elements } });
+  return save.disabled;
+}
+
 export const rows = (tree) => findAll(tree, (node) => node.tag === "tr").slice(0);
 
 export const alerts = (tree) => findAll(tree, (node) => node.attributes.role === "alert").map(textOf);

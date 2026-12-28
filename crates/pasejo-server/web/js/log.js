@@ -219,7 +219,9 @@ export class OrgLog {
   /**
    * Checks `operation` against this log, the policy in force and the log's
    * rules. `actor` is `{device, now, client}`. Answers the draft whose
-   * `payload` the device signs, or throws a `Refused` or `Rejection`.
+   * `payload` the device signs and whose `consequences` say what the change
+   * brings about for the access to stores, or throws a `Refused` or
+   * `Rejection`.
    */
   draft(actor, operation, operator = {}) {
     return this.ask("admin.draft", { actor, operation, operator: operator ?? {} });
