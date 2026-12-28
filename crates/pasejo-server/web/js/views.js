@@ -7,7 +7,7 @@
 
 import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, principalName, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -309,6 +309,13 @@ export function errorText(t, error) {
   return t("error", { message: error.message });
 }
 
+/** The refusals of a policy's key or value by its own check. */
+const VALUE_REFUSALS = new Map([
+  ["invalid_policy_value", "change-invalid-value"],
+  ["unknown_policy_key", "change-unknown-key"],
+  ["invalid_policy_key", "change-invalid-key"],
+]);
+
 /** Settings the server's operator may hold stricter than the organization. */
 const OPERATOR_SETTINGS = new Set(["offline_reads", "device_approval"]);
 
@@ -322,10 +329,29 @@ export function changeErrorText(t, error, operation) {
   if (error.name === "Refused" && error.refusal === "log" && error.data.code === "ClassicRecipient") {
     return t("change-classic-recovery");
   }
-  if (error.name === "ApiError" && error.code === "policy" && operation.operation === "change_settings" && OPERATOR_SETTINGS.has(error.policy)) {
+  if (error.name === "Refused" && VALUE_REFUSALS.has(error.refusal)) {
+    return t(VALUE_REFUSALS.get(error.refusal), { key: error.data });
+  }
+  if (error.name !== "ApiError") {
+    return errorText(t, error);
+  }
+  const set = operation.set ?? {};
+  const forServer = Object.keys(set).filter((key) => set[key].scope === "server");
+  if (error.code === "rejected" && forServer.length > 0) {
+    return t("change-server-value", { keys: forServer.join(", ") });
+  }
+  if (error.code !== "policy") {
+    return errorText(t, error);
+  }
+  if (error.policy === "allowed_networks" && Object.hasOwn(set, "allowed_networks")) {
+    return t("change-own-address");
+  }
+  if (operation.operation === "change_settings" && OPERATOR_SETTINGS.has(error.policy)) {
     return t("change-operator-stricter", { key: settingName(t, error.policy) });
   }
-  return errorText(t, error);
+  // The operator's side of `approval_compare` is its `device_approval`.
+  const key = error.policy === "device_approval" ? "approval_compare" : error.policy;
+  return Object.hasOwn(set, key) ? t("change-operator-stricter", { key }) : errorText(t, error);
 }
 
 function sectionError(t, error) {
@@ -816,9 +842,83 @@ function policySource(t, source, names) {
   return t(source === "operator" ? "policy-source-operator" : "policy-source-device");
 }
 
+/** The control that writes a policy, with a hint on what it takes. */
+function policyControl(t, { key, field, text }, typed, serverVersion) {
+  const value = typed ?? text;
+  const hint = (message) => h("p", { class: "muted" }, message);
+  switch (field.input) {
+    case "choice": {
+      const options = field.options.map((option) => [option, CHOICES[option] ? t(CHOICES[option]) : option]);
+      return choice(key, key, text === "" ? [["", t("policy-none")], ...options] : options, value);
+    }
+    case "integer":
+      return [
+        h("input", { name: key, type: "number", "aria-label": key, min: field.min, max: field.max, step: 1, value }),
+        hint(t("policy-range", { min: field.min, max: field.max })),
+      ];
+    case "list":
+      return [h("textarea", { name: key, "aria-label": key, rows: 3, spellcheck: "false", autocomplete: "off", value }), hint(t("policy-lines"))];
+    default:
+      return [
+        h("input", { name: key, "aria-label": key, spellcheck: "false", autocomplete: "off", value }),
+        hint(t("policy-version-hint", { version: serverVersion })),
+      ];
+  }
+}
+
+/**
+ * The organization's own policies: one form for every key the console
+ * knows, and a way to remove each key the organization holds, also one that
+ * stops clients because they do not know it.
+ */
+function ownPolicies(t, model, unsupported, handlers) {
+  const rows = policyRows(model.log.state, model.operator);
+  const fields = rows.filter((row) => row.field !== null);
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("policy-own-title")),
+    h("p", { class: "muted" }, t("policy-own-intro")),
+    model.log.state.settings.two_admin ? h("p", { class: "notice" }, t("settings-two-admin-on")) : null,
+    reviewForm(
+      t,
+      model,
+      fields.map((row) => row.key),
+      handlers.reviewPolicies,
+      table(
+        [t("col-policy"), t("col-value"), t("col-operator"), ""],
+        rows.map((row) =>
+          h(
+            "tr",
+            {},
+            h(
+              "td",
+              {},
+              code(row.key),
+              row.field ? h("p", { class: "muted" }, t(`policy-about-${dashed(row.key)}`)) : null,
+              row.held && unsupported.has(row.key) ? h("p", { class: "error" }, t("policy-remove-lifts")) : null,
+            ),
+            h("td", {}, row.field ? policyControl(t, row, model.typed?.get(row.key), model.serverVersion) : policyValue(t, row.held.value)),
+            h("td", {}, policyValue(t, row.operator)),
+            h(
+              "td",
+              {},
+              row.held ? button(t("policy-remove"), () => handlers.removePolicy(row.key), { class: "danger", disabled: model.busy, "aria-label": `${t("policy-remove")}: ${row.key}` }) : null,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 function policiesTab(t, model, handlers) {
+  if (model.review?.tab === "policies") {
+    return reviewPanel(t, model.review, handlers);
+  }
   const policy = effective(model.log, model.operator);
   const names = directory(model.users);
+  const compare = model.log.state.policy.get("approval_compare");
   const history = model.log.parsed.filter((entry) => entry.kind === "org.policy").reverse();
   return h(
     "div",
@@ -833,11 +933,19 @@ function policiesTab(t, model, handlers) {
         ...POLICY_KEYS.map((key) =>
           h("tr", {}, h("td", {}, code(key)), h("td", {}, policyValue(t, key === "min_client_version" && policy[key] !== null ? versionText(policy[key]) : policy[key])), h("td", {}, policySource(t, policy.sources.get(key), names))),
         ),
+        h(
+          "tr",
+          {},
+          h("td", {}, code("approval_compare")),
+          h("td", {}, policyValue(t, compare?.value)),
+          h("td", {}, policySource(t, compare ? { organization: compare } : null, names)),
+        ),
         ...[...policy.server_only].map(([key, value]) =>
           h("tr", {}, h("td", {}, code(key)), h("td", {}, policyValue(t, value)), h("td", {}, t("policy-server-only"))),
         ),
       ],
     ),
+    isAdmin(model.log.state, model.user) ? ownPolicies(t, model, policy.unsupported, handlers) : null,
     h("h3", {}, t("policy-history")),
     history.length === 0
       ? h("p", { class: "muted" }, t("policy-history-empty"))

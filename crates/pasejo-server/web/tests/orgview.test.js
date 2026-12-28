@@ -22,7 +22,11 @@ import {
   isAdmin,
   lastDay,
   memberRows,
+  newerThanServer,
   planRows,
+  policiesChange,
+  policyProblem,
+  policyRows,
   principalName,
   readableStores,
   removalOf,
@@ -31,6 +35,7 @@ import {
   storeName,
   storeRows,
   teamRows,
+  typedPolicies,
   userDisplay,
 } from "../js/orgview.js";
 import { vectors } from "./helpers.js";
@@ -290,6 +295,78 @@ describe("settings", () => {
       operation: "change_settings",
       settings: { device_approval: "automatic", auto_join: true },
     });
+  });
+});
+
+describe("policies", () => {
+  const row = (rows, key) => rows.find((candidate) => candidate.key === key);
+  const formOf = (own, changes = {}) => new Map([...policyRows(own, {}).map(({ key, text }) => [key, text]), ...Object.entries(changes)]);
+
+  test("rows show the organization's own values beside the operator's, and every held key", () => {
+    const own = holding({ unlock_max_seconds: 600, allowed_networks: ["10.0.0.0/8", "::1/128"], org_future: 7, clipboard_allowed: "maybe" });
+    const rows = policyRows(own, { unlock_max_seconds: { scope: "client", value: 60 }, clipboard_allowed: { scope: "client", value: false } });
+    assert.equal(rows.length, 14);
+    const unlock = row(rows, "unlock_max_seconds");
+    assert.deepEqual([unlock.held.value, unlock.text, unlock.operator], [600, "600", 60]);
+    assert.equal(row(rows, "allowed_networks").text, "10.0.0.0/8\n::1/128");
+    assert.deepEqual([row(rows, "org_future").field, row(rows, "org_future").held.value], [null, 7]);
+    const clipboard = row(rows, "clipboard_allowed");
+    assert.deepEqual([clipboard.text, clipboard.operator], ["", false], "a value no choice names shows as none chosen");
+    assert.deepEqual([row(rows, "export_allowed").held, row(rows, "export_allowed").operator], [null, null]);
+  });
+
+  test("a change sets only what differs, each key in its scope and type", () => {
+    const own = holding({ unlock_max_seconds: 600, export_allowed: false, allowed_networks: ["10.0.0.0/8"], org_future: 7, clipboard_allowed: "maybe" });
+    assert.equal(policiesChange(own, formOf(own)), null);
+    assert.equal(policiesChange(own, formOf(own, { unlock_max_seconds: " 0600 ", allowed_networks: "\n 10.0.0.0/8 \r\n\n" })), null);
+    const form = formOf(own, {
+      unlock_max_seconds: "60",
+      export_allowed: "yes",
+      key_protection: "any",
+      min_client_version: " 2026.12.7 ",
+      clipboard_clear_seconds: "soon",
+      attestation_required: "none",
+      attestation_boot_keys: "aa\n\n  bb\n",
+      attestation_max_age_seconds: "86400",
+    });
+    assert.deepEqual(policiesChange(own, form), {
+      operation: "set_policy",
+      set: {
+        unlock_max_seconds: { scope: "client", value: 60 },
+        key_protection: { scope: "client", value: "any" },
+        clipboard_clear_seconds: { scope: "client", value: "soon" },
+        export_allowed: { scope: "client", value: true },
+        min_client_version: { scope: "client", value: "2026.12.7" },
+        attestation_required: { scope: "server", value: "none" },
+        attestation_boot_keys: { scope: "server", value: ["aa", "bb"] },
+        attestation_max_age_seconds: { scope: "server", value: 86_400 },
+      },
+    });
+    assert.equal(typedPolicies(own, form).size, 8);
+  });
+
+  test("a cleared held key and a release newer than the server's are problems", () => {
+    const own = holding({ unlock_max_seconds: 600, min_client_version: "2099.1.1" });
+    const problem = (changes) => policyProblem(own, formOf(own, changes), "2026.12.20");
+    assert.equal(problem({}), null, "a value the form leaves alone is no problem");
+    assert.deepEqual(problem({ unlock_max_seconds: " " }), { key: "policy-clear-remove", args: { key: "unlock_max_seconds" } });
+    assert.deepEqual(problem({ min_client_version: "2026.12.21" }), { key: "policy-version-newer", args: { version: "2026.12.20" } });
+    assert.equal(problem({ min_client_version: "2026.12.20" }), null);
+  });
+
+  test("releases compare number by number with the server's", () => {
+    for (const [version, server, newer] of [
+      ["2026.12.19", "2026.12.20", false],
+      ["2026.12.20", "2026.12.20", false],
+      ["2026.12.21", "2026.12.20", true],
+      ["2027.1.1", "2026.12.20", true],
+      ["2026.9.30", "2026.12.20", false],
+      ["2026.12.7", "1.0.0", true],
+      ["2026.12.7", "", true],
+      ["latest", "2026.12.20", false],
+    ]) {
+      assert.equal(newerThanServer(version, server), newer, `${version} on ${server}`);
+    }
   });
 });
 

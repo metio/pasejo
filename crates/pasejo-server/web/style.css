@@ -144,6 +144,12 @@ textarea {
   color: var(--fg);
 }
 
+textarea {
+  box-sizing: border-box;
+  font-family: ui-monospace, monospace;
+  width: min(100%, 26rem);
+}
+
 input[name="fingerprint"] {
   font-family: ui-monospace, monospace;
   min-width: min(100%, 26rem);

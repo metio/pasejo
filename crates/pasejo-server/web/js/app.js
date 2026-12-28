@@ -11,7 +11,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, readableStores, settingsChange, storeName, userDisplay, warningsOf } from "./orgview.js";
+import { entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -118,6 +118,8 @@ export class Console {
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
       reviewSettings: (form) => this.reviewSettings(form),
+      reviewPolicies: (form) => this.reviewPolicies(form),
+      removePolicy: (key) => this.reviewChange("policies", { operation: "unset_policy", keys: [key] }),
       confirmReview: () => this.confirmReview(),
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
@@ -466,7 +468,7 @@ export class Console {
       disabled ? [] : this.pendingDevices(org.id, log),
       this.loadPlan(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, billingPortal: this.billingPortal, namesLocked: false };
+    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, namesLocked: false };
     if (!disabled) {
       this.armLock();
     }
@@ -734,6 +736,23 @@ export class Console {
     return this.reviewChange("settings", operation);
   }
 
+  /** Reviews what `form`, a map from policy key to control text, sets; see `reviewSettings`. */
+  reviewPolicies(form) {
+    const { state } = this.model.log;
+    this.model.typed = typedPolicies(state, form);
+    const problem = policyProblem(state, form, this.facts.version);
+    if (problem !== null) {
+      this.set({ notice: { text: this.t(problem.key, problem.args), error: true } });
+      return Promise.resolve();
+    }
+    const operation = policiesChange(state, form);
+    if (operation === null) {
+      this.set({ notice: { text: this.t("refusal-unchanged"), error: false } });
+      return Promise.resolve();
+    }
+    return this.reviewChange("policies", operation);
+  }
+
   /**
    * Signs and sends the reviewed change. The review leaves the model before
    * the first request, so a second click sends nothing. Every draft, the
@@ -762,10 +781,10 @@ export class Console {
             }
           });
           await this.applied(model, log);
-          this.armLock();
           if (this.model !== model) {
             return null;
           }
+          this.armLock();
           if (model.tab === "actions") {
             await this.loadActions();
           }

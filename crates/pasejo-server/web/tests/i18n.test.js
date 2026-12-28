@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, test } from "node:test";
 import { MESSAGES, chooseLanguage, translator } from "../js/i18n.js";
-import { SETTINGS } from "../js/orgview.js";
+import { POLICY_FIELDS, SETTINGS } from "../js/orgview.js";
 import { TABS, changeWarning } from "../js/views.js";
 
 const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
@@ -72,6 +72,12 @@ describe("messages", () => {
     for (const warning of ["automatic_approval", "offline_reads", "classic_devices", "short_devices", "no_second_admin"]) {
       const text = changeWarning(t, { warning, count: 2 });
       assert.ok(Object.values(english).some((message) => message.replace("{count}", "2") === text), warning);
+    }
+  });
+
+  test("every policy has a description", () => {
+    for (const { key } of POLICY_FIELDS) {
+      assert.ok(english[`policy-about-${key.replaceAll("_", "-")}`], key);
     }
   });
 
