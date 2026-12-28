@@ -319,6 +319,18 @@ pub fn fingerprint(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -
     groups(&record_digest(kind, recipient, signing_key))
 }
 
+/// The fingerprint a device grant's approval page shows for the signing key:
+/// the first 20 bytes of the SHA-256 of the composite public key, grouped
+/// like a device fingerprint.
+///
+/// A pending grant holds no recipient, so this differs from
+/// [`DeviceRecord::fingerprint`], which approvers compare when they admit a
+/// device to an organization.
+#[must_use]
+pub fn key_fingerprint(key: &PublicKey) -> String {
+    groups(&Sha256::digest(key.bytes()))
+}
+
 /// The first 10 bytes of the fingerprint in Crockford's base32, as four
 /// groups of four characters.
 ///
@@ -534,6 +546,17 @@ mod tests {
         digest.update(b"\0mldsa87-p384\0");
         digest.update(device.signing_key.bytes());
         assert_eq!(print, groups(&digest.finalize()));
+    }
+
+    #[test]
+    fn key_fingerprints_have_five_groups_and_cover_the_key_alone() {
+        let device = record();
+        let key = &device.signing_key;
+        let print = key_fingerprint(key);
+        assert_eq!(print.split(' ').count(), 5);
+        assert!(print.split(' ').all(|group| group.len() == 8));
+        assert_eq!(print, groups(&Sha256::digest(key.bytes())));
+        assert_ne!(print, fingerprint(device.kind, &device.recipient, key));
     }
 
     #[test]

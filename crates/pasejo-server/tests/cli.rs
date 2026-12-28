@@ -449,6 +449,81 @@ async fn server_login_signs_up_and_in_with_a_passkey() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_login_prints_the_fingerprint_the_approval_page_shows() {
+    let harness = Harness::start().await;
+    harness.idp.set_user("alice", "alice@example.com", "Alice");
+    for (language, before, after, wording) in [
+        (
+            "en",
+            "Open ",
+            " in a browser",
+            "the approval page shows the sign-in key fingerprint",
+        ),
+        (
+            "de",
+            "Öffnen Sie ",
+            " in einem Browser",
+            "Fingerabdruck des Anmeldeschlüssels",
+        ),
+    ] {
+        let alice = Installation::new(&harness);
+        let mut child = alice
+            .command(&[
+                "server",
+                "login",
+                &harness.url,
+                "--label",
+                "laptop",
+                "--allow-classic",
+            ])
+            .env("LANG", language)
+            .env("LC_ALL", language)
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let (url, printed) = sync(|| {
+            let mut url = None;
+            let mut printed = None;
+            let mut transcript = String::new();
+            loop {
+                let start = transcript.len();
+                assert!(
+                    stderr.read_line(&mut transcript).unwrap() > 0,
+                    "no link and fingerprint:\n{transcript}"
+                );
+                let line = &transcript[start..];
+                url = url.or_else(|| between(line, before, after));
+                if line.contains(wording) {
+                    printed = Some(line.to_owned());
+                }
+                if let (Some(url), Some(printed)) = (&url, &printed) {
+                    return (url.clone(), printed.clone());
+                }
+            }
+        });
+        let page = harness.follow_to_callback(&url).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+        let shown = between(&page.text(), "<dd><code>", "</code></dd>").unwrap();
+        assert_eq!(shown.len(), 44, "{shown}");
+        assert!(
+            printed.contains(&shown),
+            "the page shows {shown}, the CLI printed {printed}"
+        );
+        let approval = between(&page.text(), "name=\"approval\" value=\"", "\"").unwrap();
+        assert_eq!(
+            harness.approve(&approval, "approve").await.status,
+            StatusCode::OK
+        );
+        let signed_in = sync(|| wait(&mut child, Duration::from_secs(60)));
+        let mut rest = String::new();
+        stderr.read_to_string(&mut rest).unwrap();
+        assert!(signed_in, "sign-in failed:\n{rest}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_denied_sign_in_fails_without_a_session() {
     let harness = Harness::start().await;
     let alice = Installation::new(&harness);

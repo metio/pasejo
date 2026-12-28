@@ -5,9 +5,8 @@
 //! device authorization grant, its polling, and the PKCE checks of app
 //! sign-ins.
 
-use std::fmt::Write as _;
-
 use pasejo_protocol::api::ErrorCode;
+pub use pasejo_protocol::device::key_fingerprint;
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
@@ -54,22 +53,6 @@ pub fn normalize_user_code(text: &str) -> String {
     } else {
         letters
     }
-}
-
-/// The fingerprint shown for a signing key during a device grant: the
-/// first 20 bytes of the SHA-256 of the composite public key in five
-/// groups of eight hex digits.
-#[must_use]
-pub fn key_fingerprint(key: &PublicKey) -> String {
-    let digest = sha256(key.bytes());
-    let mut text = String::new();
-    for (index, byte) in digest[..20].iter().enumerate() {
-        if index > 0 && index % 4 == 0 {
-            text.push(' ');
-        }
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 /// Whether `value` is 1 to `max` characters of the URL-safe set RFC 3986
@@ -242,13 +225,6 @@ mod tests {
         assert_eq!(normalize_user_code("bcdf ghjk"), "BCDF-GHJK");
         assert_eq!(normalize_user_code("BCDF-GHJK"), "BCDF-GHJK");
         assert_eq!(normalize_user_code("bcd"), "BCD");
-    }
-
-    #[test]
-    fn key_fingerprints_have_five_groups() {
-        let fingerprint = key_fingerprint(&KEY);
-        assert_eq!(fingerprint.split(' ').count(), 5);
-        assert!(fingerprint.split(' ').all(|group| group.len() == 8));
     }
 
     #[test]
