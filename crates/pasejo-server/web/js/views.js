@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, revocationWarnings, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -602,23 +602,23 @@ function revocation(t, model, row, handlers) {
     { class: "card" },
     h("h3", {}, t("revoke-title", { label: row.label, user: row.user })),
     h("p", {}, code(row.fingerprint)),
-    revocationWarnings(model.log.state, row.id, model.device).map((warning) =>
+    model.revoking.warnings.map((warning) =>
       h("p", { class: "notice error" }, t(`revoke-${warning}`, { user: row.user })),
     ),
     h("p", {}, t("revoke-fetched")),
     h(
       "p",
       { class: "actions" },
-      button(t("revoke-button"), () => handlers.revokeDevice(row.id), { class: "danger" }),
+      button(t("revoke-button"), handlers.revokeDevice, { class: "danger", disabled: model.busy }),
       " ",
-      button(t("cancel"), handlers.cancelRevoke),
+      button(t("cancel"), handlers.cancelRevoke, { disabled: model.busy }),
     ),
   );
 }
 
 function devicesTab(t, model, handlers) {
   const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device, model.user);
-  const revoking = rows.find((row) => row.id === model.revoking && row.revocable);
+  const revoking = rows.find((row) => row.id === model.revoking?.device && row.revocable);
   const devices = table(
     [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint"), ""],
     rows.map((row) =>
@@ -630,7 +630,7 @@ function devicesTab(t, model, handlers) {
         h("td", {}, t(`kind-${row.kind}`), row.mark ? ` (${t(`device-${row.mark}`)})` : ""),
         h("td", {}, t(row.active ? "device-active" : "device-revoked")),
         h("td", {}, code(row.fingerprint)),
-        h("td", {}, row.revocable ? button(t("revoke-open"), () => handlers.askRevoke(row.id), { class: "danger" }) : null),
+        h("td", {}, row.revocable ? button(t("revoke-open"), () => handlers.askRevoke(row.id), { class: "danger", disabled: model.busy }) : null),
       ),
     ),
   );

@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -145,9 +145,9 @@ export class Console {
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
-      askRevoke: (device) => this.set({ revoking: device, notice: null }),
+      askRevoke: (device) => this.askRevoke(device),
       cancelRevoke: () => this.set({ revoking: null }),
-      revokeDevice: (device) => this.revokeDevice(device),
+      revokeDevice: () => this.revokeDevice(),
       editRole: (user) => this.editRole(user),
       saveRole: (role) => this.saveRole(role),
       removeMember: (user) => this.removeMember(user),
@@ -532,6 +532,7 @@ export class Console {
       typed: null,
       plan: null,
       planError: null,
+      // The device whose revocation waits for a confirmation, with the costs shown.
       revoking: null,
       // The open form, with the role or grant it was opened on.
       editing: null,
@@ -677,23 +678,71 @@ export class Console {
     });
   }
 
+  /** Asks to confirm revoking `device`, remembering the costs it shows. */
+  askRevoke(device) {
+    const { busy, log } = this.model;
+    if (busy) {
+      return;
+    }
+    this.set({ revoking: { device, warnings: revocationWarnings(log.state, device, this.device.id) }, notice: null });
+  }
+
   /**
-   * Revokes `device` for good. Revoking this browser ends its session with
-   * the entry, so nothing is asked of the server afterwards.
+   * Revokes the device the person confirmed, for good. The log has no rule
+   * that keeps a last admin device, so every draft, the one after a conflict
+   * included, has to cost what the person saw; otherwise nothing is signed
+   * and the confirmation shows the costs as they are now. Revoking this
+   * browser ends its session with the entry, so nothing is asked of the
+   * server afterwards.
    */
-  revokeDevice(device) {
+  revokeDevice() {
+    const { model } = this;
+    const { revoking, busy } = model;
+    if (busy || !revoking) {
+      return Promise.resolve();
+    }
+    const { device, warnings } = revoking;
+    const costs = (log) => revocationWarnings(log.state, device, this.device.id);
+    this.set({ busy: true, notice: null });
     return this.attempt(async () => {
-      const current = await this.refreshLog();
-      this.set({ fingerprints: await this.fingerprints(current) });
-      const { log } = await change(this.api, current, this.device, this.facts, { operation: "revoke_device", device }, this.operator);
-      if (device === this.device.id) {
-        await this.dropSession();
-        this.showRevoked(this.model.org);
-        return null;
+      try {
+        const current = await fetchLog(this.api, model.org.id, model.log);
+        Object.assign(model, { log: current, fingerprints: await this.fingerprints(current) });
+        const { log } = await change(this.api, current, this.device, this.facts, { operation: "revoke_device", device }, this.operator, (on) => {
+          if (!same(costs(on), warnings)) {
+            model.log = on;
+            throw new Refused("meanwhile", null, "somebody changed this meanwhile");
+          }
+        });
+        if (device === this.device.id) {
+          await this.dropSession();
+          this.showRevoked(model.org);
+          return null;
+        }
+        await this.applied(model, log);
+        if (this.model === model) {
+          await this.loadActions();
+        }
+        return this.model === model ? this.t("revoke-done", { label: log.state.devices.get(device).record.label }) : null;
+      } catch (error) {
+        if (this.model !== model && !unauthorized(error)) {
+          return null;
+        }
+        if (error instanceof Refused) {
+          await this.showCurrentLog(model);
+          if (this.model !== model) {
+            return null;
+          }
+          const again = error.refusal === "meanwhile" && model.tab === "devices";
+          model.revoking = again ? { device, warnings: costs(model.log) } : null;
+        }
+        throw error;
+      } finally {
+        model.busy = false;
+        if (this.model === model) {
+          this.set({});
+        }
       }
-      this.set({ log, fingerprints: await this.fingerprints(log), revoking: null });
-      await this.loadActions();
-      return this.t("revoke-done", { label: log.state.devices.get(device).record.label });
     });
   }
 
@@ -998,6 +1047,7 @@ export class Console {
       editing: null,
       confirming: null,
       review: null,
+      revoking: null,
       typed: null,
       actions: null,
       actionsError: null,

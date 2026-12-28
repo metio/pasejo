@@ -1178,6 +1178,73 @@ describe("revoking devices", () => {
     assert.equal(server.paths().at(-1), `POST /v1/orgs/${ORG}/log`);
     assert.equal(app.model.labels, undefined);
   });
+
+  /** The revocation of Ada's only other device, after which this browser's locks everybody out. */
+  const OTHER_ADMIN_DEVICE = { operation: "revoke_device", device: "01".repeat(16) };
+  const LOCKED_OUT = /no active device of an admin or approver remains/;
+
+  for (const [path, meanwhile] of [
+    ["before the click", (server) => server.record(OTHER_ADMIN_DEVICE)],
+    ["as a conflict", (server) => { server.state.compete = OTHER_ADMIN_DEVICE; }],
+  ]) {
+    test(`a lockout that arises ${path} is shown before anything is signed`, async () => {
+      const { app, device, server, view } = await opened();
+      const active = () => server.state.log.state.devices.get(device.id).active;
+      await click(view(), "Devices");
+      ask(view, await deviceFingerprint(device));
+      assert.doesNotMatch(text(view()), LOCKED_OUT);
+      await meanwhile(server);
+      const sent = posts(server).length;
+      await click(view(), "Revoke this device");
+      assert.equal(active(), true);
+      assert.equal(posts(server).length - sent, path === "as a conflict" ? 1 : 0);
+      assert.equal(app.model.screen, "org");
+      assert.equal(app.model.busy, false);
+      assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+      assert.match(text(view()), LOCKED_OUT);
+
+      await click(view(), "Revoke this device");
+      assert.equal(active(), false);
+      assert.equal(app.model.screen, "revoked");
+    });
+  }
+
+  test("a second click while the revocation is on its way sends nothing", async () => {
+    const { app, device, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    const tree = view();
+    await Promise.all([click(tree, "Revoke this device"), click(tree, "Revoke this device")]);
+    assert.equal(posts(server).length, 1);
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(app.model.notice, undefined);
+  });
+
+  test("leaving the organization while a revocation is on its way reports no failure", async () => {
+    const { app, server, view } = await opened();
+    const record = laptopOf(server);
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(record));
+    const made = click(view(), "Revoke this device");
+    await app.organizations();
+    await made;
+    assert.equal(server.state.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.screen, "orgs");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(app.model.notice, null);
+  });
+
+  test("leaving the organization while this browser is revoked still ends in the revoked screen", async () => {
+    const { app, device, kv, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    const made = click(view(), "Revoke this device");
+    await app.organizations();
+    await made;
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(app.model.org.id, ORG);
+    assert.equal(await kv.get("session"), undefined);
+  });
 });
 
 describe("a revoked browser", () => {
@@ -1208,11 +1275,14 @@ describe("a revoked browser", () => {
     });
   }
 
-  test("says so when the server refuses the log, as it does to a removed member", async () => {
+  test("says so without reading the log, which the server refuses to a removed member", async () => {
     const { app, server, view } = await revokedElsewhere();
-    server.state.forbid.add(`GET /v1/orgs/${ORG}/log`);
+    const before = server.paths().length;
     await click(view(), "Open");
     assert.equal(app.model.screen, "revoked");
+    const asked = server.paths().slice(before);
+    assert.ok(asked.includes(`POST /v1/orgs/${ORG}/enrollments`), asked.join());
+    assert.ok(!asked.some((path) => path.startsWith(`GET /v1/orgs/${ORG}/log`)), asked.join());
   });
 
   test("a verified log holding the device as revoked decides, whatever the server says of the enrollment", async () => {
