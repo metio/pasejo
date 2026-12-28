@@ -20,7 +20,7 @@ import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text
 
 const t = translator("en");
 
-async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running } = {}) {
+async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW } = {}) {
   const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
@@ -31,7 +31,7 @@ async function setup(options = {}, { kv = memoryStore(), device, schedule, serve
     api,
     kv,
     device: own,
-    now: () => NOW,
+    now,
     ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
@@ -1350,6 +1350,26 @@ describe("settings", () => {
     assert.equal(posted(context).length, 0);
   });
 
+  test("a change nobody could co-sign is made again once another admin can sign", async () => {
+    const first = await opened();
+    const { server, view } = first;
+    const propose = async () => {
+      await click(view(), "Settings");
+      await fill(view(), { two_admin: "yes" });
+      const warned = text(view()).includes(t("warning-no-second-admin"));
+      await click(view(), "Confirm");
+      assert.match(text(view()), /Proposed; another admin co-signs it/);
+      return warned;
+    };
+    assert.equal(await propose(), true);
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await first.app.refreshLog();
+    assert.equal(await propose(), false);
+    const [stale, again] = posted(first).map(postedEntry).filter(({ kind }) => kind === "org.settings");
+    assert.equal(stale.seq, server.state.log.state.nextSeq - 1, "the appointment took the first proposal's place");
+    assert.equal(again.seq, server.state.log.state.nextSeq);
+  });
+
   test("a second admin reads the old and new values on the proposal and co-signs it", async () => {
     const first = await opened();
     await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
@@ -1578,6 +1598,76 @@ describe("changing policies", () => {
     assert.equal(posted(context).length, 1);
     await click(view(), "Confirm");
     assert.deepEqual(policiesOf(server), { export_allowed: ["client", false], unlock_max_seconds: ["client", 60] });
+  });
+
+  test("a change keeps the deadline of the store names, and a shorter period moves it", async () => {
+    let at = NOW;
+    const timers = [];
+    const context = await opened(
+      { operatorPolicy: { unlock_max_seconds: { scope: "client", value: 60 } } },
+      { schedule: (step, ms) => timers.push(ms), now: () => at },
+    );
+    const { app, view } = context;
+    await click(view(), "Policies");
+    at += 20_000;
+    await fill(view(), { export_allowed: "no" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000]);
+    await fill(view(), { unlock_max_seconds: "30" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000, 10_000]);
+    assert.equal(app.model.namesLocked, false);
+
+    at += 5_000;
+    await fill(view(), { unlock_max_seconds: "10" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(app.model.namesLocked, true);
+    assert.equal(app.model.labels.size, 0);
+    assert.equal(timers.length, 3);
+
+    // Changes made while the names are locked arm nothing; opening them starts a new period.
+    await fill(view(), { export_allowed: "yes" });
+    await click(view(), "Confirm");
+    assert.equal(timers.length, 3);
+    await click(view(), "Stores");
+    await click(view(), "Show store names");
+    assert.deepEqual(timers.slice(3), [10_000]);
+  });
+
+  test("a co-signature keeps the deadline of the store names", async () => {
+    let at = NOW;
+    const timers = [];
+    const first = await opened();
+    const { server } = first;
+    await elsewhere(first, setPolicy({ unlock_max_seconds: client(60) }));
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await elsewhere(first, { operation: "change_settings", settings: { two_admin: true } });
+    const id = "02".repeat(16);
+    const keys = { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) };
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const { view } = await opened({}, { server, device: keys, schedule: (step, ms) => timers.push(ms), now: () => at });
+    await click(view(), "Pending actions");
+    at += 50_000;
+    await click(view(), "Co-sign");
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual(timers, [60_000, 10_000]);
+  });
+
+  test("leaving the tab during a confirmation that moved leaves no button disabled and says where to go", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "60" });
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600) }));
+    const confirming = click(view(), "Confirm");
+    await click(view(), "Members");
+    await confirming;
+    assert.deepEqual(alerts(view()), [t("change-moved-away", { tab: "Policies" })]);
+    assert.equal(app.model.review, null);
+    assert.ok(buttons(view()).some((node) => text(node) === "Change role"));
+    assert.deepEqual(buttons(view()).filter((node) => node.attributes.disabled).map(text), []);
+    assert.equal(posted(context).length, 1);
   });
 
   test("a new unlock period holds at once, set or co-signed", async () => {

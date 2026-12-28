@@ -468,42 +468,49 @@ export class Console {
       disabled ? [] : this.pendingDevices(org.id, log),
       this.loadPlan(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, namesLocked: false };
-    if (!disabled) {
-      this.armLock();
-    }
+    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, namesLocked: false, namesOpened: disabled ? null : this.now() };
+    this.armLock();
     this.set({});
   }
 
   /**
    * Drops the store names once they have been shown for longer than the
-   * policy's `unlock_max_seconds`; opening them again unwraps the names
-   * keys with the browser key anew.
+   * policy's `unlock_max_seconds`, counted from when they were unwrapped,
+   * so arming the lock again for a new policy never extends their time.
+   * Opening them again unwraps the names keys with the browser key anew.
    */
   armLock() {
     if (this.lockTimer !== null) {
       this.cancel(this.lockTimer);
       this.lockTimer = null;
     }
-    const seconds = effective(this.model.log, this.operator).unlock_max_seconds;
-    if (seconds === null) {
+    const { model } = this;
+    const seconds = effective(model.log, this.operator).unlock_max_seconds;
+    if (seconds === null || model.namesOpened === null) {
       return;
     }
-    const model = this.model;
+    const left = model.namesOpened + seconds * 1000 - this.now();
+    if (left <= 0) {
+      this.lockNames();
+      return;
+    }
     this.lockTimer = this.schedule(() => {
       this.lockTimer = null;
-      if (this.model !== model) {
-        return;
+      if (this.model === model) {
+        this.lockNames();
       }
-      this.set({ labels: new Map(), indexes: new Map(), objects: new Map(), namesLocked: true, rotation: null });
-    }, seconds * 1000);
+    }, left);
+  }
+
+  lockNames() {
+    this.set({ labels: new Map(), indexes: new Map(), objects: new Map(), namesLocked: true, namesOpened: null, rotation: null });
   }
 
   unlockNames() {
     const { org, log } = this.model;
     return this.guard(async () => {
       const stores = await this.stores(org.id, log);
-      Object.assign(this.model, stores, { namesLocked: false });
+      Object.assign(this.model, stores, { namesLocked: false, namesOpened: this.now() });
       this.armLock();
       this.set({});
     });
@@ -796,8 +803,9 @@ export class Console {
           if (!(error instanceof Moved)) {
             throw error;
           }
-          Object.assign(model, { log: error.log, review: model.tab === review.tab ? error.review : null });
-          this.set({ notice: { text: this.t("change-moved"), error: true } });
+          const open = model.tab === review.tab;
+          const text = open ? this.t("change-moved") : this.t("change-moved-away", { tab: this.t(`tab-${review.tab}`) });
+          this.set({ log: error.log, review: open ? error.review : null, notice: { text, error: true }, busy: false });
           return null;
         } finally {
           model.busy = false;
