@@ -830,3 +830,30 @@ fn a_checkpoint_is_cosignable_when_it_is_the_servers_and_names_a_known_log_head(
         "checkpoint 3 names a membership log head this client never saw"
     );
 }
+
+#[test]
+fn a_draft_carries_what_it_brings_about() {
+    let mut org = Org::new("manual");
+    let (user, store) = (Id::random(), Id::random());
+    org.change(&json!({"operation": "create_store", "store": store}));
+    let own = org.device["user"].clone();
+    let grant = |role: &str, expires: Value| {
+        json!({
+            "operation": "grant_store",
+            "store": store,
+            "principal": {"user": own},
+            "role": role,
+            "expires": expires,
+        })
+    };
+    let expiring = org
+        .draft(&json!({}), &grant("admin", json!(TIME + 60_000)))
+        .unwrap();
+    assert_eq!(
+        expiring["consequences"],
+        json!([{"consequence": "store_admins_expire", "store": store}])
+    );
+    let member = json!({"operation": "set_role", "user": user, "role": "member"});
+    let draft = org.draft(&json!({}), &member).unwrap();
+    assert_eq!(draft["consequences"], json!([]));
+}
