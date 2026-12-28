@@ -729,6 +729,66 @@ describe("organization roles", () => {
     assert.equal(app.model.editing, null);
   });
 
+  test("actions opened while a change is on its way load again once it is made", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Pending actions");
+    await click(view(), "Members");
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    server.state.actions = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: [app.device.id] }];
+    await made;
+    assert.equal(app.model.tab, "actions");
+    assert.deepEqual(app.model.actions.map(({ action }) => action), server.state.actions);
+    assert.doesNotMatch(text(view()), /Nothing to do\./);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("a change proposed while the actions are open is listed there", async () => {
+    const { app, view } = await openedAfter([
+      setRole(WRITER, "admin"),
+      { operation: "change_settings", settings: { two_admin: true } },
+    ]);
+    click(rowOf(view(), "linus"), "Change role");
+    const proposed = submit(view(), { role: "admin" });
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    await proposed;
+    assert.equal(app.model.proposals.length, 1);
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+  });
+
+  test("a server that lists no actions leaves a change made while they are open", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    await made;
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.screen, "org");
+    assert.equal(app.model.notice.error, false);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("a list of actions requested before a change does not replace the one after it", async () => {
+    const { app, server, view } = await opened();
+    const stale = Promise.withResolvers();
+    const late = [{ action: "remove-member", user: READER }];
+    const current = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: [app.device.id] }];
+    let requests = 0;
+    server.on(`GET /v1/orgs/${ORG}/actions`, () => (requests++ === 0 ? stale.promise : { actions: current }));
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    const first = click(view(), "Pending actions");
+    await made;
+    stale.resolve({ actions: late });
+    await first;
+    assert.equal(requests, 2);
+    assert.deepEqual(app.model.actions.map(({ action }) => action), current);
+  });
+
   test("making an admin waits for a second admin where two are required", async () => {
     const { api, app, server, view, writer } = await openedAfter([
       setRole(WRITER, "admin"),
@@ -890,6 +950,19 @@ describe("store grants", () => {
     await submit(view(), { role: "admin", day: "2028-01-01" });
     await click(dialog(view()), "Confirm");
     assert.deepEqual(granted(server, `user:${ADMIN}`), { role: "admin", expires: Date.UTC(2028, 0, 2) });
+  });
+
+  test("a change of somebody else's grant asks first when it leaves only a lapsing admin", async () => {
+    const { server, view } = await openedStores([
+      grantStore({ user: WRITER }, "admin"),
+      grantStore({ user: ADMIN }, "admin", NOW + 10 * DAY),
+    ]);
+    click(grantOf(view(), "Grace"), "Change");
+    await submit(view(), { role: "writer", day: "" });
+    assert.match(text(dialog(view())), /Once they lapse, nobody administers the store/);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Confirm");
+    assert.deepEqual(granted(server, `user:${WRITER}`), { role: "writer", expires: null });
   });
 
   test("the last admin grant cannot be taken away", async () => {

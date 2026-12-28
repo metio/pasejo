@@ -80,6 +80,8 @@ export class Console {
     this.checkout = false;
     this.billingPortal = false;
     this.lockTimer = null;
+    // The latest call to `loadActions`, whose answer counts.
+    this.actionsLoad = null;
     this.operator = {};
     this.facts = consoleFacts("");
     this.model = { screen: "loading" };
@@ -624,8 +626,12 @@ export class Console {
     return Promise.resolve();
   }
 
+  /** Lists what waits for somebody; the answer to an earlier call never replaces a later one's. */
   loadActions() {
-    const org = this.model.org.id;
+    const model = this.model;
+    const org = model.org.id;
+    const load = Symbol("actions");
+    this.actionsLoad = load;
     return this.guard(async () => {
       const [listed, pendingProposals] = await Promise.allSettled([
         this.api.get(`/v1/orgs/${org}/actions`),
@@ -635,6 +641,9 @@ export class Console {
         if (result.status === "rejected" && unauthorized(result.reason)) {
           throw result.reason;
         }
+      }
+      if (this.model !== model || this.actionsLoad !== load) {
+        return;
       }
       this.set({
         actions:
@@ -706,7 +715,7 @@ export class Console {
       }
       // The console holds names keys only, so a device it approves gets its
       // store keys from a device that holds them.
-      const waiting = planned.type === "approve" && this.model.actions.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
+      const waiting = planned.type === "approve" && this.model.actions?.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
       return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
     });
   }
@@ -876,8 +885,6 @@ export class Console {
       this.set({});
       return null;
     }
-    // The pending actions load anew when their tab opens, so the change
-    // does not depend on a server listing them.
     const notice = proposal === null ? this.changeNotice(operation, consequences, model.labels) : this.t("action-proposed");
     const fingerprints = await this.fingerprints(log);
     Object.assign(model, {
@@ -891,14 +898,22 @@ export class Console {
       actionsError: null,
       proposals: [],
     });
+    // A list still on its way may be older than the change.
+    this.actionsLoad = null;
     if (this.model !== model) {
       return null;
     }
     if (own) {
       // What was loaded with the former role must not stay on screen.
       await this.enterOrg(model.org, log);
+      return notice;
     }
-    return notice;
+    // Every other tab loads the actions when they are opened. A server that
+    // does not list them shows its refusal there, and the change stands.
+    if (model.tab === "actions") {
+      await this.loadActions();
+    }
+    return this.model === model ? notice : null;
   }
 
   /** Says that a change was made, and who has to act for its keys. */
