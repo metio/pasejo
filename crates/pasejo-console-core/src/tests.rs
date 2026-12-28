@@ -454,6 +454,39 @@ fn a_change_needing_a_second_admin_is_proposed() {
 }
 
 #[test]
+fn a_draft_carries_the_warnings_of_the_policy_in_force() {
+    let mut org = Org::new("manual");
+    let settings = json!({
+        "operation": "change_settings",
+        "settings": {"device_approval": "automatic", "pq_wrappings": true, "two_admin": true},
+    });
+    assert_eq!(
+        org.draft(&json!({}), &settings).unwrap()["warnings"],
+        json!([
+            {"warning": "automatic_approval"},
+            {"warning": "classic_devices", "count": 1},
+            {"warning": "no_second_admin"},
+        ])
+    );
+    let role = json!({"operation": "set_role", "user": Id::random(), "role": "member"});
+    assert_eq!(org.draft(&json!({}), &role).unwrap()["warnings"], json!([]));
+
+    let verified = json!({
+        "operation": "set_policy",
+        "set": {"key_protection": {"scope": "client", "value": "verified"}},
+    });
+    assert_eq!(
+        org.draft(&json!({}), &verified).unwrap()["warnings"],
+        json!([{"warning": "short_devices", "count": 1}])
+    );
+    let operator = json!({"key_protection": {"scope": "client", "value": "verified"}});
+    assert_eq!(
+        org.draft(&operator, &verified).unwrap()["warnings"],
+        json!([])
+    );
+}
+
+#[test]
 fn refusals_name_the_check_and_what_it_is_about() {
     let mut org = Org::new("manual");
     let member = json!({"operation": "set_role", "user": Id::random(), "role": "member"});

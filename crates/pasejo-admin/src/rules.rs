@@ -4,14 +4,14 @@
 //! The checks each operation runs before the log's own rules, and the
 //! entry body it becomes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
 use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
-use pasejo_protocol::policy::{self, KEYS, Scope, valid_key};
+use pasejo_protocol::policy::{self, KEYS, Known, Policy, Scope, valid_key};
 use serde::{Deserialize, Serialize};
 
 use crate::change::Refusal;
@@ -92,6 +92,105 @@ pub fn settings_warnings(state: &OrgState, settings: &Settings) -> Vec<SettingsW
         }
     }
     warnings
+}
+
+/// What an admin should know before a settings or policy change is signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "warning", rename_all = "snake_case")]
+pub enum ChangeWarning {
+    /// See [`SettingsWarning::AutomaticApproval`].
+    AutomaticApproval,
+    /// See [`SettingsWarning::OfflineReads`].
+    OfflineReads,
+    /// See [`SettingsWarning::ClassicDevices`].
+    ClassicDevices { count: usize },
+    /// This many active devices fall short of the `key_protection` the
+    /// change sets, so they get no keys of new epochs.
+    ShortDevices { count: usize },
+    /// The change needs a second admin's signature, and fewer than two
+    /// admins hold a device that can give one.
+    NoSecondAdmin,
+}
+
+impl From<SettingsWarning> for ChangeWarning {
+    fn from(warning: SettingsWarning) -> Self {
+        match warning {
+            SettingsWarning::AutomaticApproval => Self::AutomaticApproval,
+            SettingsWarning::OfflineReads => Self::OfflineReads,
+            SettingsWarning::ClassicDevices { count } => Self::ClassicDevices { count },
+        }
+    }
+}
+
+/// The warnings for making `operation` in an organization held to
+/// `policy`, its own merged with the operator's, in the order a client
+/// shows them. Only settings and policy changes have any.
+#[must_use]
+pub fn change_warnings(
+    state: &OrgState,
+    policy: &Policy,
+    operation: &Operation,
+) -> Vec<ChangeWarning> {
+    let mut warnings = Vec::new();
+    let mut two_admin = state.settings.two_admin;
+    match operation {
+        Operation::ChangeSettings { settings } => {
+            let settings = settings.apply(state.settings);
+            two_admin |= settings.two_admin;
+            warnings.extend(
+                settings_warnings(state, &settings)
+                    .into_iter()
+                    .map(ChangeWarning::from),
+            );
+        }
+        Operation::SetPolicy { set } => {
+            let count = newly_short(state, policy, set);
+            if count > 0 {
+                warnings.push(ChangeWarning::ShortDevices { count });
+            }
+        }
+        Operation::UnsetPolicy { .. } => {}
+        _ => return warnings,
+    }
+    if two_admin && signing_admins(state) < 2 {
+        warnings.push(ChangeWarning::NoSecondAdmin);
+    }
+    warnings
+}
+
+/// How many active devices meet the `key_protection` of `policy` and fall
+/// short of the one `set` brings.
+fn newly_short(state: &OrgState, policy: &Policy, set: &BTreeMap<String, PolicySetting>) -> usize {
+    let required = set
+        .get("key_protection")
+        .and_then(|setting| policy::parse("key_protection", setting.scope, &setting.value));
+    let Some(Known::KeyProtection(required)) = required else {
+        return 0;
+    };
+    state
+        .devices
+        .values()
+        .filter(|device| {
+            device.active
+                && policy.admits(&device.record)
+                && !device.record.protection().meets(required)
+        })
+        .count()
+}
+
+/// How many admins hold an active device that may sign a settings or policy
+/// change. The log takes no such signature from a paper device.
+fn signing_admins(state: &OrgState) -> usize {
+    state
+        .members
+        .iter()
+        .filter(|(user, role)| {
+            **role == Role::Admin
+                && state.devices.values().any(|device| {
+                    device.active && device.record.user == **user && !device.record.is_paper()
+                })
+        })
+        .count()
 }
 
 /// How far an organization still relies on classic keys, for the warning

@@ -38,6 +38,26 @@ export function submit(tree, values, index = 0) {
   return result;
 }
 
+/** What a browser submits for a control the person left alone. */
+function initialValue(control) {
+  if (control.tag !== "select") {
+    return String(control.attributes.value ?? "");
+  }
+  const options = findAll(control, (node) => node.tag === "option");
+  return (options.find((option) => option.attributes.selected) ?? options[0]).attributes.value;
+}
+
+/** Submits the only form of the tree with `values` typed or chosen in it, and every other control as shown. */
+export function fill(tree, values = {}) {
+  const controls = findAll(tree, (node) => ["input", "select", "textarea"].includes(node.tag));
+  const shown = Object.fromEntries(controls.map((control) => [control.attributes.name, initialValue(control)]));
+  const unknown = Object.keys(values).filter((name) => !Object.hasOwn(shown, name));
+  if (unknown.length > 0) {
+    throw new Error(`no control ${unknown.join(", ")} among ${Object.keys(shown).join(", ")}`);
+  }
+  return submit(tree, { ...shown, ...values });
+}
+
 export const text = textOf;
 
 /** The table row whose text contains `content`; fails unless there is exactly one. */

@@ -424,7 +424,8 @@ impl Core {
                 let log = self.log(log)?;
                 let draft = pasejo_admin::draft(log, &policy, &actor, &operation)?;
                 let consequences = pasejo_admin::consequences(log, &draft, actor.now);
-                json(DraftView::new(draft, consequences))
+                let warnings = pasejo_admin::change_warnings(log.state(), &policy, &operation);
+                json(DraftView::new(draft, consequences, warnings))
             }
             Request::Finish {
                 log,

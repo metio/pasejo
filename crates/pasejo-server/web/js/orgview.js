@@ -225,6 +225,88 @@ export function readableStores(state, device) {
     .map(([id]) => id);
 }
 
+const YES_NO = ["yes", "no"];
+
+/** The organization's settings and the choices each offers, in the order they are shown. */
+export const SETTINGS = [
+  { key: "device_approval", options: ["manual", "automatic"] },
+  { key: "two_admin", options: YES_NO },
+  { key: "auto_join", options: YES_NO },
+  { key: "offline_reads", options: YES_NO },
+  { key: "pq_wrappings", options: YES_NO },
+];
+
+/** What the server's operator may require of a setting, loosest first. */
+const STRICTNESS = {
+  device_approval: ["automatic", "manual", "compared"],
+  offline_reads: [true, false],
+};
+
+/** How a form control writes a value: `yes` and `no`, one list item per line, anything else as text. */
+function controlText(value) {
+  if (typeof value === "boolean") {
+    return value ? "yes" : "no";
+  }
+  return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+}
+
+/** The value a choice of a yes or no control stands for; any other text is itself. */
+const chosen = (text) => (YES_NO.includes(text) ? text === "yes" : text);
+
+/**
+ * The settings with the organization's own value, as `text` in its form
+ * control too, and in `operator` the value the server's operator requires
+ * instead when it is stricter, else `null`.
+ */
+export function settingRows(state, operator) {
+  return SETTINGS.map(({ key, options }) => {
+    const value = state.settings[key];
+    const order = STRICTNESS[key] ?? [];
+    const required = key === "device_approval" && operator.approval_compare?.value === true ? "compared" : operator[key]?.value;
+    return { key, options, value, text: controlText(value), operator: order.indexOf(required) > order.indexOf(value) ? required : null };
+  });
+}
+
+/**
+ * The operation that changes the settings whose choice in `form`, a map
+ * from key to control text, differs from the organization's own value, or
+ * `null` when none does. Settings the form leaves alone stay out of the
+ * operation, so it keeps what another admin changed meanwhile.
+ */
+export function settingsChange(state, form) {
+  const changed = settingRows(state, {}).filter((row) => form.has(row.key) && form.get(row.key) !== row.text);
+  return changed.length === 0
+    ? null
+    : { operation: "change_settings", settings: Object.fromEntries(changed.map(({ key }) => [key, chosen(form.get(key))])) };
+}
+
+/**
+ * What a settings or policy entry changes in `state`, as
+ * `{key, from, to}` with `null` for a policy that is not set. Every policy
+ * key the entry names is listed, also one that keeps its value. Entries of
+ * other kinds have no list.
+ */
+export function entryChanges(entry, state) {
+  const { body } = entry;
+  switch (entry.kind) {
+    case "org.settings":
+      return SETTINGS.filter(({ key }) => state.settings[key] !== body.settings[key]).map(({ key }) => ({
+        key,
+        from: state.settings[key],
+        to: body.settings[key],
+      }));
+    case "org.policy": {
+      const held = (key) => state.policy.get(key)?.value ?? null;
+      return [
+        ...[...body.set].map(([key, setting]) => ({ key, from: held(key), to: setting.value })),
+        ...body.unset.map((key) => ({ key, from: held(key), to: null })),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
 /** A message key and arguments describing a log entry. */
 export function describeEntry(entry, state, names, labels) {
   const body = entry.body;
@@ -234,7 +316,7 @@ export function describeEntry(entry, state, names, labels) {
     case "org.settings":
       return { key: "entry-org-settings", args: {} };
     case "org.policy":
-      return { key: "entry-org-policy", args: { keys: [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].join(", ") } };
+      return { key: "entry-org-policy", args: { keys: [...body.set.keys(), ...body.unset].join(", ") } };
     case "member.role":
       return body.role === "none"
         ? { key: "entry-member-remove", args: { user: user(body.user) } }

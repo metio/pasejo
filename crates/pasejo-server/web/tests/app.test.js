@@ -12,14 +12,14 @@ import { parsePublicKey, publicKeyJson } from "../js/envelope.js";
 import { b64, fromUtf8, unb64 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { findAll } from "../js/view.js";
-import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
-import { alerts, buttons, click, dialog, rowOf, saveDisabled, submit, text } from "./tree.js";
+import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
 
-async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}) {
-  const server = await fakeServer(options);
+async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running } = {}) {
+  const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
   let tree = null;
@@ -1277,6 +1277,158 @@ describe("rendering", () => {
     await click(view(), "Pending actions");
     assert.ok(text(view()).includes("<img src=x onerror=alert(1)>"));
     assert.equal(findAll(view(), (node) => node.tag === "img").length, 0);
+  });
+});
+
+const LOG = `POST /v1/orgs/${ORG}/log`;
+const PROPOSALS = `${LOG}/proposals`;
+
+/** Makes `operation` as this browser's device behind the open console's back. */
+const elsewhere = ({ server, api, device }, operation) => change(api, server.state.log.clone(), device, FACTS, operation);
+
+const posted = ({ server }) => server.requests.filter((request) => [LOG, PROPOSALS].includes(`${request.method} ${request.path}`));
+
+/** The items of the lists of changes shown. */
+const changesShown = (tree) => findAll(tree, (node) => node.attributes.class === "changes").flatMap((list) => findAll(list, (node) => node.tag === "li").map(text));
+
+const NOTHING_CHANGES = t("refusal-unchanged");
+
+describe("settings", () => {
+  test("an admin changes one setting after reviewing it, and only that one", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    assert.deepEqual(changesShown(view()), ["Auto-join: no → yes"]);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    const { confirmReview } = context.app.handlers;
+    await Promise.all([confirmReview(), confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.match(text(view()), /Done\./);
+    assert.equal(posted(context).length, 1);
+    const { kind, body } = postedEntry(posted(context)[0]);
+    assert.equal(kind, "org.settings");
+    assert.deepEqual(body.settings, { device_approval: "manual", two_admin: false, auto_join: true });
+    assert.equal(server.state.log.state.settings.auto_join, true);
+
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES), "the form shows the new value");
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("cancelling sends nothing and keeps the choice, which another tab drops", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Cancel");
+    assert.deepEqual(changesShown(view()), []);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"]);
+    await click(view(), "Members");
+    await app.handlers.confirmReview();
+    await click(view(), "Settings");
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES));
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("every warning is shown before anything is sent", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { device_approval: "automatic", two_admin: "yes", offline_reads: "yes", pq_wrappings: "yes" });
+    const shown = text(view());
+    for (const warning of [t("org-automatic-approval"), t("org-offline-reads"), t("warning-classic-devices", { count: 4 }), t("warning-no-second-admin"), t("change-second-admin")]) {
+      assert.ok(shown.includes(warning), warning);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a second admin reads the old and new values on the proposal and co-signs it", async () => {
+    const first = await opened();
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await click(first.view(), "Settings");
+    await fill(first.view(), { two_admin: "yes" });
+    // The first admin's log was one entry short, and nobody could co-sign.
+    assert.ok(text(first.view()).includes(t("warning-no-second-admin")));
+    await click(first.view(), "Confirm");
+    assert.deepEqual(alerts(first.view()), [t("change-moved")]);
+    assert.ok(!text(first.view()).includes(t("warning-no-second-admin")));
+    assert.equal(posted(first).length, 1, "only the role change");
+    await click(first.view(), "Confirm");
+    assert.match(text(first.view()), /Proposed; another admin co-signs it/);
+    assert.equal(first.server.state.log.state.settings.two_admin, false);
+
+    const { server } = first;
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const id = "02".repeat(16);
+    const second = await opened({}, { server, device: { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) } });
+    await click(second.view(), "Pending actions");
+    assert.deepEqual(changesShown(second.view()), ["Second admin: no → yes"]);
+    await click(second.view(), "Co-sign");
+    assert.deepEqual(alerts(second.view()), []);
+    assert.equal(server.state.log.state.settings.two_admin, true);
+    await click(second.view(), "Settings");
+    assert.ok(text(second.view()).includes(t("settings-two-admin-on")));
+  });
+
+  test("a conflict keeps another admin's change to a different setting", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    server.state.compete = { operation: "change_settings", settings: { offline_reads: true } };
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    const { settings } = server.state.log.state;
+    assert.deepEqual([settings.auto_join, settings.offline_reads], [true, true]);
+  });
+
+  test("a change somebody else made meanwhile is not made again", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await elsewhere(context, { operation: "change_settings", settings: { auto_join: true } });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [NOTHING_CHANGES]);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("the operator's stricter value is named, and its refusal says which setting", async () => {
+    const context = await opened({ operatorPolicy: { offline_reads: { scope: "client", value: false }, device_approval: { scope: "client", value: "compared" } } });
+    const { server, view } = context;
+    await click(view(), "Settings");
+    assert.ok(text(view()).includes(t("setting-operator", { value: t("approval-compared") })));
+    server.state.refuseOnce = { status: 403, code: "policy", message: "the server's operator requires a stricter value", policy: "offline_reads" };
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-operator-stricter", { key: "Offline reads" })]);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"], "the refused choice stays in the form");
+  });
+
+  test("a classic recovery recipient is named as what stands in the way", async () => {
+    const context = await opened();
+    await elsewhere(context, { operation: "set_recovery", recipient: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p" });
+    const { app, view } = context;
+    await app.refreshLog();
+    await click(view(), "Settings");
+    await fill(view(), { pq_wrappings: "yes" });
+    assert.deepEqual(alerts(view()), [t("change-classic-recovery")]);
+    assert.equal(app.model.review, null);
+  });
+
+  test("anybody else reads the values without a form", async () => {
+    const { view } = await opened({ user: READER });
+    await click(view(), "Settings");
+    assert.match(text(view()), /Auto-join/);
+    assert.match(text(view()), /manual/);
+    assert.equal(findAll(view(), (node) => ["form", "select"].includes(node.tag)).length, 0);
   });
 });
 

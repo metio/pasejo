@@ -10,8 +10,8 @@ import { ApiError } from "./api.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
-import { Refused, activeDevice, effective, mayGrant, parsePrincipalKey } from "./log.js";
-import { expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, readableStores, storeName, userDisplay, warningsOf } from "./orgview.js";
+import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
+import { entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, readableStores, settingsChange, storeName, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -43,6 +43,17 @@ const unauthorized = (error) => error instanceof ApiError && error.status === 40
 
 /** Whether two JSON values are the same, their keys in the same order. */
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+/** Whether two reviews show the same changes and warnings and take the same route. */
+const sameReview = (left, right) => same([left.changes, left.warnings, left.route], [right.changes, right.warnings, right.route]);
+
+/** Stops a reviewed change on a `log` for which it reads as `review` instead. */
+class Moved extends Error {
+  constructor(log, review) {
+    super("the organization changed since the review");
+    Object.assign(this, { log, review });
+  }
+}
 
 const planDisabled = (error) => error instanceof ApiError && error.code === "plan_disabled";
 
@@ -106,6 +117,9 @@ export class Console {
       copySecret: () => this.copySecret(),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
+      reviewSettings: (form) => this.reviewSettings(form),
+      confirmReview: () => this.confirmReview(),
+      cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
       editRole: (user) => this.editRole(user),
@@ -430,6 +444,10 @@ export class Console {
       audit: { state: "idle" },
       integrations: null,
       refusing: null,
+      // A settings or policy change under review.
+      review: null,
+      // The control texts of that form the person changed.
+      typed: null,
       plan: null,
       planError: null,
       // The open form, with the role or grant it was opened on.
@@ -609,7 +627,7 @@ export class Console {
 
   selectTab(tab) {
     const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
-    this.set({ tab, notice: null, editing: null, confirming: null, grantStores });
+    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();
@@ -656,8 +674,11 @@ export class Console {
     });
   }
 
-  /** Runs `step` and reports its outcome as the notice; a lost session still signs out. */
-  async attempt(step) {
+  /**
+   * Runs `step` and reports its outcome as the notice, a failure in the
+   * words of `explain`; a lost session still signs out.
+   */
+  async attempt(step, explain = views.errorText) {
     try {
       const text = await step();
       if (text) {
@@ -669,8 +690,125 @@ export class Console {
         this.set({ screen: "sign-in" });
         return;
       }
-      this.set({ notice: { text: views.errorText(this.t, error), error: true } });
+      this.set({ notice: { text: explain(this.t, error), error: true } });
     }
+  }
+
+  /**
+   * What an admin confirms before `operation`, a settings or policy change
+   * drafted on `log`, is signed: the changes, the warnings and whether it
+   * takes a second admin.
+   */
+  reviewOf(tab, operation, log, draft) {
+    const entry = parseEntry(unb64(draft.payload));
+    return { tab, operation, kind: entry.kind, changes: entryChanges(entry, log.state), warnings: draft.warnings, route: draft.route };
+  }
+
+  /** Shows the review of `operation`, which nothing sends before it is confirmed. */
+  reviewChange(tab, operation) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    return this.attempt(
+      async () => {
+        const { log } = this.model;
+        const draft = draftChange(this.api, log, this.device, this.facts, operation, this.operator);
+        this.set({ review: this.reviewOf(tab, operation, log, draft), notice: null });
+        return null;
+      },
+      (t, error) => views.changeErrorText(t, error, operation),
+    );
+  }
+
+  /**
+   * Reviews what `form`, a map from setting to control text, changes. The
+   * choices stay in the form while the change is reviewed or refused.
+   */
+  reviewSettings(form) {
+    const operation = settingsChange(this.model.log.state, form);
+    if (operation === null) {
+      this.set({ typed: null, notice: { text: this.t("refusal-unchanged"), error: false } });
+      return Promise.resolve();
+    }
+    this.model.typed = new Map(Object.keys(operation.settings).map((key) => [key, form.get(key)]));
+    return this.reviewChange("settings", operation);
+  }
+
+  /**
+   * Signs and sends the reviewed change. The review leaves the model before
+   * the first request, so a second click sends nothing. Every draft, the
+   * one after a conflict included, has to read as the person reviewed it;
+   * one that does not is shown instead of signed.
+   */
+  confirmReview() {
+    const { model } = this;
+    const { review, busy } = model;
+    if (busy || !review) {
+      return Promise.resolve();
+    }
+    this.set({ review: null, notice: null, busy: true });
+    return this.attempt(
+      async () => {
+        try {
+          const current = await fetchLog(this.api, model.org.id, model.log);
+          model.log = current;
+          const { log, proposal } = await change(this.api, current, this.device, this.facts, review.operation, this.operator, (on, draft) => {
+            const fresh = this.reviewOf(review.tab, review.operation, on, draft);
+            if (fresh.changes.every(({ from, to }) => same(from, to))) {
+              throw new Refused("unchanged", null, "the change changes nothing");
+            }
+            if (!sameReview(review, fresh)) {
+              throw new Moved(on, fresh);
+            }
+          });
+          await this.applied(model, log);
+          this.armLock();
+          if (this.model !== model) {
+            return null;
+          }
+          if (model.tab === "actions") {
+            await this.loadActions();
+          }
+          return this.t(proposal === null ? "action-done" : "action-proposed");
+        } catch (error) {
+          if (this.model !== model && !unauthorized(error)) {
+            return null;
+          }
+          if (!(error instanceof Moved)) {
+            throw error;
+          }
+          Object.assign(model, { log: error.log, review: model.tab === review.tab ? error.review : null });
+          this.set({ notice: { text: this.t("change-moved"), error: true } });
+          return null;
+        } finally {
+          model.busy = false;
+        }
+      },
+      (t, error) => views.changeErrorText(t, error, review.operation),
+    );
+  }
+
+  /**
+   * Continues `model` on `log` after a change of this person's own. Every
+   * form is done, and the pending actions are read again, since a list still
+   * on its way may be older than the change.
+   */
+  async applied(model, log) {
+    const fingerprints = await this.fingerprints(log);
+    Object.assign(model, {
+      log,
+      fingerprints,
+      now: this.now(),
+      grantStores: this.grantStores(log),
+      editing: null,
+      confirming: null,
+      review: null,
+      typed: null,
+      actions: null,
+      actionsError: null,
+      proposals: [],
+    });
+    this.actionsLoad = null;
   }
 
   async refreshLog() {
@@ -886,20 +1024,7 @@ export class Console {
       return null;
     }
     const notice = proposal === null ? this.changeNotice(operation, consequences, model.labels) : this.t("action-proposed");
-    const fingerprints = await this.fingerprints(log);
-    Object.assign(model, {
-      log,
-      fingerprints,
-      now: this.now(),
-      grantStores: this.grantStores(log),
-      editing: null,
-      confirming: null,
-      actions: null,
-      actionsError: null,
-      proposals: [],
-    });
-    // A list still on its way may be older than the change.
-    this.actionsLoad = null;
+    await this.applied(model, log);
     if (this.model !== model) {
       return null;
     }
@@ -944,6 +1069,7 @@ export class Console {
       const current = await this.refreshLog();
       const log = await cosignProposal(this.api, current, this.device, proposal);
       this.set({ log });
+      this.armLock();
       await this.loadActions();
       return this.t("action-done");
     });

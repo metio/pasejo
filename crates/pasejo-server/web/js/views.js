@@ -7,7 +7,7 @@
 
 import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, grantable, isAdmin, lastDay, memberRows, planRows, principalName, removalOf, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, principalName, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -227,7 +227,7 @@ export function refused(t, org, onAskAgain, onBack) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "policies", "plan", "actions", "reviews", "integrations", "audit"];
+export const TABS = ["members", "teams", "devices", "stores", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
 
 /** The tabs only admins get, because the server answers nobody else. */
 const ADMIN_TABS = new Set(["plan"]);
@@ -307,6 +307,25 @@ export function errorText(t, error) {
     return t("verification-failed", { message: error.message });
   }
   return t("error", { message: error.message });
+}
+
+/** Settings the server's operator may hold stricter than the organization. */
+const OPERATOR_SETTINGS = new Set(["offline_reads", "device_approval"]);
+
+/**
+ * The message for an error that refused `operation`, a settings or policy
+ * change. The code and the policy's key decide; the server's own sentence
+ * is English only.
+ */
+export function changeErrorText(t, error, operation) {
+  // Approving a device meets the same rule of the log for another reason.
+  if (error.name === "Refused" && error.refusal === "log" && error.data.code === "ClassicRecipient") {
+    return t("change-classic-recovery");
+  }
+  if (error.name === "ApiError" && error.code === "policy" && operation.operation === "change_settings" && OPERATOR_SETTINGS.has(error.policy)) {
+    return t("change-operator-stricter", { key: settingName(t, error.policy) });
+  }
+  return errorText(t, error);
 }
 
 function sectionError(t, error) {
@@ -656,6 +675,110 @@ function storesTab(t, model, handlers) {
   );
 }
 
+const dashed = (key) => key.replaceAll("_", "-");
+
+const settingName = (t, key) => t(`setting-${dashed(key)}`);
+
+const APPROVALS = new Set(["automatic", "manual", "compared"]);
+
+function settingValue(t, value) {
+  return APPROVALS.has(value) ? t(`approval-${value}`) : policyValue(t, value);
+}
+
+/** The old and new value of everything a settings or policy entry changes. */
+function changeList(t, kind, changes) {
+  const settings = kind === "org.settings";
+  const show = settings ? settingValue : policyValue;
+  return h(
+    "ul",
+    { class: "changes" },
+    changes.map(({ key, from, to }) =>
+      h("li", {}, t("change-line", { name: settings ? settingName(t, key) : key, from: show(t, from), to: show(t, to) })),
+    ),
+  );
+}
+
+/** The warnings that say what an organization notice says as well. */
+const NOTICE_WARNINGS = { automatic_approval: "org-automatic-approval", offline_reads: "org-offline-reads" };
+
+export function changeWarning(t, { warning, count }) {
+  return t(NOTICE_WARNINGS[warning] ?? `warning-${dashed(warning)}`, { count });
+}
+
+/** A drafted change before it is signed: what it does, what to know about it, and who else has to sign. */
+function reviewPanel(t, review, handlers) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("change-title")),
+    changeList(t, review.kind, review.changes),
+    review.warnings.length > 0 ? h("p", {}, t("change-warnings")) : null,
+    review.warnings.map((warning) => h("p", { class: "notice error" }, changeWarning(t, warning))),
+    review.route === "propose" ? h("p", { class: "notice" }, t("change-second-admin")) : null,
+    h("p", { class: "actions" }, button(t("change-confirm"), handlers.confirmReview, { class: "primary" }), " ", button(t("cancel"), handlers.cancelReview)),
+  );
+}
+
+/** A form whose submission hands `onSubmit` the text of every control in `keys`. */
+function reviewForm(t, model, keys, onSubmit, ...children) {
+  return h(
+    "form",
+    {
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          return onSubmit(new Map(keys.map((key) => [key, fieldValue(event, key)])));
+        },
+      },
+    },
+    children,
+    h("p", { class: "actions" }, h("button", { type: "submit", class: "primary", disabled: model.busy }, t("change-review"))),
+  );
+}
+
+function choice(name, label, options, current) {
+  return h(
+    "select",
+    { name, "aria-label": label },
+    options.map(([value, text]) => h("option", { value, selected: value === current }, text)),
+  );
+}
+
+const CHOICES = { yes: "policy-yes", no: "policy-no", manual: "approval-manual", automatic: "approval-automatic" };
+
+function settingsTab(t, model, handlers) {
+  if (model.review?.tab === "settings") {
+    return reviewPanel(t, model.review, handlers);
+  }
+  const { state } = model.log;
+  const admin = isAdmin(state, model.user);
+  const rows = settingRows(state, model.operator);
+  const listed = table(
+    [t("col-setting"), t("col-value")],
+    rows.map((row) =>
+      h(
+        "tr",
+        {},
+        h("td", {}, settingName(t, row.key), h("p", { class: "muted" }, t(`setting-${dashed(row.key)}-effect`))),
+        h(
+          "td",
+          {},
+          admin
+            ? choice(row.key, settingName(t, row.key), row.options.map((option) => [option, t(CHOICES[option])]), model.typed?.get(row.key) ?? row.text)
+            : settingValue(t, row.value),
+          row.operator === null ? null : h("p", { class: "muted" }, t("setting-operator", { value: settingValue(t, row.operator) })),
+        ),
+      ),
+    ),
+  );
+  return h(
+    "div",
+    {},
+    state.settings.two_admin ? h("p", { class: "notice" }, t("settings-two-admin-on")) : null,
+    admin ? reviewForm(t, model, rows.map((row) => row.key), handlers.reviewSettings, listed) : listed,
+  );
+}
+
 /** The policy keys the console shows, in the order the CLI prints them. */
 const POLICY_KEYS = [
   "unlock_max_seconds",
@@ -782,6 +905,9 @@ function entryText(t, description) {
   return t(description.key, args);
 }
 
+/** The entries whose proposal lists each old and new value. */
+const CHANGED_KINDS = new Set(["org.settings", "org.policy"]);
+
 function actionsTab(t, model, handlers) {
   const names = directory(model.users);
   const state = model.log.state;
@@ -836,6 +962,7 @@ function actionsTab(t, model, handlers) {
                 "li",
                 {},
                 h("p", {}, entryText(t, describeEntry(proposal.entry, state, names, model.labels))),
+                CHANGED_KINDS.has(proposal.entry.kind) ? changeList(t, proposal.entry.kind, entryChanges(proposal.entry, state)) : null,
                 button(t("proposal-cosign"), () => handlers.cosign(proposal.id)),
               ),
             ),
@@ -1089,6 +1216,7 @@ const TAB_VIEWS = {
   teams: teamsTab,
   devices: devicesTab,
   stores: storesTab,
+  settings: settingsTab,
   policies: policiesTab,
   plan: planTab,
   actions: actionsTab,

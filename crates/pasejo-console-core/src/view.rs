@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use pasejo_admin::{Consequence, Draft, Refusal, Route};
+use pasejo_admin::{ChangeWarning, Consequence, Draft, Refusal, Route};
 use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::device::{DeviceRecord, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
@@ -249,7 +249,8 @@ impl From<PolicyChange> for PolicyChangeView {
     }
 }
 
-/// What a client signs for a change, and where the signed change goes.
+/// What a client signs for a change, where the signed change goes, and what
+/// its author should know before signing it.
 #[derive(Serialize)]
 pub struct DraftView {
     entry: Entry,
@@ -257,11 +258,12 @@ pub struct DraftView {
     message: Bytes,
     route: &'static str,
     consequences: Vec<Consequence>,
+    warnings: Vec<ChangeWarning>,
 }
 
 impl DraftView {
     #[must_use]
-    pub fn new(draft: Draft, consequences: Vec<Consequence>) -> Self {
+    pub fn new(draft: Draft, consequences: Vec<Consequence>, warnings: Vec<ChangeWarning>) -> Self {
         Self {
             entry: draft.entry,
             payload: Bytes(draft.payload),
@@ -271,6 +273,7 @@ impl DraftView {
                 Route::Propose => "propose",
             },
             consequences,
+            warnings,
         }
     }
 }

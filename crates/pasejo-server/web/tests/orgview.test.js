@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
+import { utf8 } from "../js/encoding.js";
 import { parseEnvelope } from "../js/envelope.js";
-import { OrgLog } from "../js/log.js";
+import { OrgLog, parseEntry } from "../js/log.js";
 import {
   atDeviceLimit,
   auditRows,
@@ -13,6 +14,7 @@ import {
   deviceRows,
   directory,
   dueDay,
+  entryChanges,
   expiryOf,
   grantable,
   heldAfter,
@@ -24,6 +26,8 @@ import {
   principalName,
   readableStores,
   removalOf,
+  settingRows,
+  settingsChange,
   storeName,
   storeRows,
   teamRows,
@@ -248,6 +252,79 @@ describe("the plan", () => {
   });
 });
 
+/** An entry of `kind` as the console holds it, parsed from its wire form. */
+const entryOf = (kind, body) =>
+  parseEntry(utf8(JSON.stringify({ org: state.org, seq: 11, prev: state.head, time: 1200, author: vectors.store.browser.id, kind, body })));
+
+/** The state with `policy`, a map of key to value, in its log. */
+const holding = (policy) => ({
+  ...state,
+  policy: new Map(Object.entries(policy).map(([key, value]) => [key, { scope: "client", value, seq: 11, time: 1, author: ADMIN }])),
+});
+
+describe("settings", () => {
+  test("rows show the organization's own values and name the operator's only where it is stricter", () => {
+    const own = { ...state, settings: { ...state.settings, offline_reads: true } };
+    const operator = { offline_reads: { scope: "client", value: false }, device_approval: { scope: "client", value: "manual" } };
+    const rows = new Map(settingRows(own, operator).map((row) => [row.key, row]));
+    assert.deepEqual([...rows.keys()], ["device_approval", "two_admin", "auto_join", "offline_reads", "pq_wrappings"]);
+    assert.deepEqual([rows.get("offline_reads").value, rows.get("offline_reads").operator], [true, false]);
+    assert.deepEqual([rows.get("device_approval").value, rows.get("device_approval").operator], ["manual", null]);
+    assert.ok(settingRows(own, {}).every((row) => row.operator === null));
+    const looser = { offline_reads: { scope: "client", value: true }, device_approval: { scope: "client", value: "automatic" } };
+    assert.ok(settingRows(state, looser).every((row) => row.operator === null));
+  });
+
+  test("an operator that has fingerprints compared is stricter than manual approval", () => {
+    for (const operator of [{ device_approval: { scope: "client", value: "compared" } }, { approval_compare: { scope: "client", value: true } }]) {
+      assert.equal(settingRows(state, operator)[0].operator, "compared");
+    }
+  });
+
+  test("a change carries only what differs", () => {
+    const form = new Map(settingRows(state, {}).map((row) => [row.key, row.text]));
+    assert.equal(settingsChange(state, form), null);
+    assert.equal(settingsChange(state, new Map()), null);
+    form.set("auto_join", "yes").set("device_approval", "automatic");
+    assert.deepEqual(settingsChange(state, form), {
+      operation: "change_settings",
+      settings: { device_approval: "automatic", auto_join: true },
+    });
+  });
+});
+
+describe("what an entry changes", () => {
+  test("a settings entry lists the settings that differ, though it carries all of them", () => {
+    const entry = entryOf("org.settings", { settings: { device_approval: "manual", two_admin: true, auto_join: false, offline_reads: true } });
+    assert.deepEqual(entryChanges(entry, state), [
+      { key: "two_admin", from: false, to: true },
+      { key: "offline_reads", from: false, to: true },
+    ]);
+  });
+
+  test("a policy entry lists set, removed and unknown keys with their old value", () => {
+    const entry = entryOf("org.policy", {
+      set: { export_allowed: { scope: "client", value: false }, org_future: { scope: "client", value: 7 } },
+      unset: ["unlock_max_seconds", "clipboard_allowed"],
+    });
+    const held = holding({ export_allowed: true, unlock_max_seconds: 60 });
+    assert.deepEqual(entryChanges(entry, held), [
+      { key: "export_allowed", from: true, to: false },
+      { key: "org_future", from: null, to: 7 },
+      { key: "unlock_max_seconds", from: 60, to: null },
+      { key: "clipboard_allowed", from: null, to: null },
+    ]);
+    assert.deepEqual(describeEntry(entry, held, new Map(), new Map()), {
+      key: "entry-org-policy",
+      args: { keys: "export_allowed, org_future, unlock_max_seconds, clipboard_allowed" },
+    });
+  });
+
+  test("an entry of another kind lists nothing", () => {
+    assert.deepEqual(entryChanges({ kind: "member.role", body: { user: WRITER, role: "none" } }, state), []);
+  });
+});
+
 describe("descriptions", () => {
   const names = directory(USERS);
   const labels = new Map([[STORE, "prod"]]);
@@ -258,7 +335,7 @@ describe("descriptions", () => {
         if (step.result !== "ok") {
           continue;
         }
-        const entry = JSON.parse(Buffer.from(step.envelope.payload, "base64url").toString());
+        const entry = parseEntry(parseEnvelope(step.envelope).payload);
         const description = describeEntry(entry, state, names, labels);
         assert.notEqual(description.key, "entry-unknown", entry.kind);
       }

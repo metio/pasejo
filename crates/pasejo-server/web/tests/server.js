@@ -113,7 +113,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
  * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
- * device records before the next append, which then answers conflict) and
+ * device records before the next append, which then answers conflict),
+ * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
  * it sorts by chain name.
@@ -138,6 +139,7 @@ export async function fakeServer(options = {}) {
     forbid: new Set(),
     conflictOnce: false,
     compete: null,
+    refuseOnce: null,
     enrolled: [],
     pendingDevices: [],
     decisions: [],
@@ -342,6 +344,11 @@ export async function fakeServer(options = {}) {
     const from = since === null ? 0 : Number(since) + 1;
     return { entries: state.envelopes.slice(from) };
   });
+  const refusedOnce = () => {
+    const { status, ...body } = state.refuseOnce;
+    state.refuseOnce = null;
+    return json(status, body);
+  };
   route(`POST /v1/orgs/${ORG}/log`, async (request, body) => {
     if (state.compete) {
       const operation = state.compete;
@@ -352,6 +359,9 @@ export async function fakeServer(options = {}) {
     if (state.conflictOnce) {
       state.conflictOnce = false;
       return errorResponse(409, "conflict", "another entry took the slot");
+    }
+    if (state.refuseOnce) {
+      return refusedOnce();
     }
     try {
       await state.log.append(parseEnvelope(body.entry));
@@ -369,6 +379,9 @@ export async function fakeServer(options = {}) {
   );
   route(`GET /v1/orgs/${ORG}/log/proposals`, () => ({ proposals: state.proposals }));
   route(`POST /v1/orgs/${ORG}/log/proposals`, (request, body) => {
+    if (state.refuseOnce) {
+      return refusedOnce();
+    }
     const proposal = { id: "9".repeat(32), entry: body.entry, created: NOW };
     state.proposals.push(proposal);
     return { id: proposal.id };

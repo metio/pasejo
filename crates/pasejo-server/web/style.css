@@ -134,7 +134,8 @@ button:disabled {
 }
 
 input,
-select {
+select,
+textarea {
   font: inherit;
   padding: 0.4rem 0.5rem;
   border: 1px solid var(--border);
@@ -233,6 +234,10 @@ td {
 
 .grants {
   padding-inline-start: 1.25rem;
+}
+
+.changes {
+  overflow-wrap: anywhere;
 }
 
 .error {

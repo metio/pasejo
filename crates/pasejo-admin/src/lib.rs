@@ -46,6 +46,6 @@ pub use change::{Actor, Draft, Refusal, Route, Signed, draft, finish, sign, sign
 pub use consequences::{Consequence, consequences};
 pub use operation::{Operation, SettingsPatch};
 pub use rules::{
-    ClassicExposure, SettingsWarning, check_policy_setting, check_unset_key, classic_exposure,
-    settings_warnings,
+    ChangeWarning, ClassicExposure, SettingsWarning, change_warnings, check_policy_setting,
+    check_unset_key, classic_exposure, settings_warnings,
 };
