@@ -135,6 +135,7 @@ class Paths(unittest.TestCase):
             running("crates/pasejo-console-wasm/src/lib.rs"), {"check", "wasm"}
         )
         self.assertEqual(running("dev/build-console-wasm.sh"), {"wasm"})
+        self.assertEqual(running("dev/build-console-wasm-test.sh"), {"wasm"})
         self.assertEqual(
             running("crates/pasejo-server/web/js/xwing.wasm"),
             {"check", "server", "wasm", "model", "container"},

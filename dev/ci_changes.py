@@ -113,6 +113,7 @@ JOB_PATHS = (
     # Rebuilds the console's WebAssembly modules and compares them with the
     # committed ones.
     ("dev/build-console-wasm.sh", {"wasm"}),
+    ("dev/build-console-wasm-test.sh", {"wasm"}),
     # Snapshot tests of the CLI, run by the check job only.
     ("tests/*", {"check"}),
     ("docs/commands/*", {"check"}),

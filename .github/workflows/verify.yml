@@ -205,10 +205,16 @@ jobs:
       # Alone, so its own manifest has to provide everything wasm32 needs.
       - name: Build the console core
         run: cargo build --package pasejo-console-core --target wasm32-unknown-unknown
+      - name: Test the build script of the console's modules
+        run: dev/build-console-wasm-test.sh
       # The console's xwing.wasm and core.wasm are committed; a rebuild with
       # the pinned toolchain and Cargo.lock must give the same bytes.
+      # Through a symbolic link to the cargo home, which must not change the
+      # bytes either.
       - name: Check the console's WebAssembly modules
-        run: dev/build-console-wasm.sh --check
+        run: |
+          ln -s "${CARGO_HOME:-${HOME}/.cargo}" "${RUNNER_TEMP}/cargo-home"
+          CARGO_HOME="${RUNNER_TEMP}/cargo-home" dev/build-console-wasm.sh --check
   # The Quint models of the mobile core (crates/pasejo-mobile/model): its
   # file stores and one phone's Device. No fixed seed: every run explores new
   # paths, and a violation or a failed replay prints the seed that
