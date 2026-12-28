@@ -225,6 +225,216 @@ export function readableStores(state, device) {
     .map(([id]) => id);
 }
 
+const YES_NO = ["yes", "no"];
+
+/** The organization's settings and the choices each offers, in the order they are shown. */
+export const SETTINGS = [
+  { key: "device_approval", options: ["manual", "automatic"] },
+  { key: "two_admin", options: YES_NO },
+  { key: "auto_join", options: YES_NO },
+  { key: "offline_reads", options: YES_NO },
+  { key: "pq_wrappings", options: YES_NO },
+];
+
+/** What the server's operator may require of a setting, loosest first. */
+const STRICTNESS = {
+  device_approval: ["automatic", "manual", "compared"],
+  offline_reads: [true, false],
+};
+
+/** How a form control writes a value: `yes` and `no`, one list item per line, anything else as text. */
+function controlText(value) {
+  if (typeof value === "boolean") {
+    return value ? "yes" : "no";
+  }
+  return Array.isArray(value) ? value.join("\n") : String(value ?? "");
+}
+
+/** The value a choice of a yes or no control stands for; any other text is itself. */
+const chosen = (text) => (YES_NO.includes(text) ? text === "yes" : text);
+
+/**
+ * The settings with the organization's own value, as `text` in its form
+ * control too, and in `operator` the value the server's operator requires
+ * instead when it is stricter, else `null`.
+ */
+export function settingRows(state, operator) {
+  return SETTINGS.map(({ key, options }) => {
+    const value = state.settings[key];
+    const order = STRICTNESS[key] ?? [];
+    const required = key === "device_approval" && operator.approval_compare?.value === true ? "compared" : operator[key]?.value;
+    return { key, options, value, text: controlText(value), operator: order.indexOf(required) > order.indexOf(value) ? required : null };
+  });
+}
+
+/**
+ * The operation that changes the settings whose choice in `form`, a map
+ * from key to control text, differs from the organization's own value, or
+ * `null` when none does. Settings the form leaves alone stay out of the
+ * operation, so it keeps what another admin changed meanwhile.
+ */
+export function settingsChange(state, form) {
+  const changed = settingRows(state, {}).filter((row) => form.has(row.key) && form.get(row.key) !== row.text);
+  return changed.length === 0
+    ? null
+    : { operation: "change_settings", settings: Object.fromEntries(changed.map(({ key }) => [key, chosen(form.get(key))])) };
+}
+
+/**
+ * The policies the console sets: the scope each takes and the control that
+ * writes it. core.wasm checks the values of client policies and the server
+ * those of its own, so the ranges here are hints for the person.
+ */
+export const POLICY_FIELDS = [
+  { key: "unlock_max_seconds", scope: "client", input: "integer", min: 10, max: 86_400 },
+  { key: "key_protection", scope: "client", input: "choice", options: ["any", "verified", "hardware"] },
+  { key: "clipboard_allowed", scope: "client", input: "choice", options: YES_NO },
+  { key: "clipboard_clear_seconds", scope: "client", input: "integer", min: 5, max: 3600 },
+  { key: "export_allowed", scope: "client", input: "choice", options: YES_NO },
+  { key: "file_stores_allowed", scope: "client", input: "choice", options: YES_NO },
+  { key: "stdout_reveal_allowed", scope: "client", input: "choice", options: YES_NO },
+  { key: "approval_compare", scope: "client", input: "choice", options: YES_NO },
+  { key: "min_client_version", scope: "client", input: "version" },
+  { key: "allowed_networks", scope: "server", input: "list" },
+  { key: "attestation_required", scope: "server", input: "choice", options: ["none", "hardware", "verified_boot"] },
+  { key: "attestation_boot_keys", scope: "server", input: "list" },
+  { key: "attestation_max_age_seconds", scope: "server", input: "integer", min: 3600, max: 31_536_000 },
+];
+
+const WHOLE_NUMBER = /^\d+$/;
+
+/** The text of a policy's control without the differences that change no value. */
+function writtenText({ input }, text) {
+  const trimmed = text.trim();
+  if (input === "list") {
+    return trimmed.split(/\s*\n\s*/).join("\n");
+  }
+  return input === "integer" && WHOLE_NUMBER.test(trimmed) ? String(Number(trimmed)) : trimmed;
+}
+
+/** The value a policy control's text stands for; a text that is no number stays one for the check to refuse. */
+function writtenValue({ input }, text) {
+  switch (input) {
+    case "list":
+      return text.split("\n");
+    case "integer":
+      return WHOLE_NUMBER.test(text) ? Number(text) : text;
+    case "choice":
+      return chosen(text);
+    default:
+      return text;
+  }
+}
+
+/**
+ * The policies the console sets and any other the organization holds, each
+ * with the organization's own `held` record or `null`, that value as the
+ * `text` of its control, and the `operator`'s value or `null`. `field` is
+ * `null` for a policy the console does not know.
+ */
+export function policyRows(state, operator) {
+  const known = new Set(POLICY_FIELDS.map(({ key }) => key));
+  const row = (key, field) => {
+    const held = state.policy.get(key) ?? null;
+    const text = held === null ? "" : controlText(held.value);
+    const fits = field?.input !== "choice" || field.options.includes(text);
+    return { key, field, held, text: fits ? text : "", operator: operator[key]?.value ?? null };
+  };
+  return [
+    ...POLICY_FIELDS.map((field) => row(field.key, field)),
+    ...[...state.policy.keys()].filter((key) => !known.has(key)).sort().map((key) => row(key, null)),
+  ];
+}
+
+/** The rows whose text in `form`, a map from key to control text, differs from the own value, with it as `typed`. */
+function typedRows(state, form) {
+  return policyRows(state, {})
+    .filter(({ key, field }) => field !== null && form.has(key))
+    .map((row) => ({ ...row, typed: writtenText(row.field, form.get(row.key)) }))
+    .filter((row) => row.typed !== row.text);
+}
+
+/** The control texts of `form` that differ from the organization's own values. */
+export function typedPolicies(state, form) {
+  return new Map(typedRows(state, form).map(({ key, typed }) => [key, typed]));
+}
+
+/**
+ * The operation that sets the policies whose text in `form` differs from
+ * the organization's own value, or `null` when none does. A cleared control
+ * is no value; `policyProblem` tells the person about it.
+ */
+export function policiesChange(state, form) {
+  const set = typedRows(state, form)
+    .filter(({ typed }) => typed !== "")
+    .map(({ key, field, typed }) => [key, { scope: field.scope, value: writtenValue(field, typed) }]);
+  return set.length === 0 ? null : { operation: "set_policy", set: Object.fromEntries(set) };
+}
+
+const RELEASE = /^\d+\.\d+\.\d+$/;
+
+/**
+ * Whether the release `version` is newer than the server's. A server whose
+ * version is no release accepts none; a `version` that is none is left to
+ * the check of its value.
+ */
+export function newerThanServer(version, serverVersion) {
+  if (!RELEASE.test(version)) {
+    return false;
+  }
+  if (!RELEASE.test(serverVersion)) {
+    return true;
+  }
+  const server = serverVersion.split(".").map(Number);
+  const differing = version.split(".").map((part, index) => Number(part) - server[index]).find((difference) => difference !== 0);
+  return (differing ?? 0) > 0;
+}
+
+/**
+ * Why the console does not draft what `form` asks for, as a message key and
+ * arguments, or `null`. A `min_client_version` newer than the server's, which
+ * is the version this console declares, would refuse every client that could
+ * take it back.
+ */
+export function policyProblem(state, form, serverVersion) {
+  for (const { key, typed } of typedRows(state, form)) {
+    if (typed === "") {
+      return { key: "policy-clear-remove", args: { key } };
+    }
+    if (key === "min_client_version" && newerThanServer(typed, serverVersion)) {
+      return { key: "policy-version-newer", args: { version: serverVersion } };
+    }
+  }
+  return null;
+}
+
+/**
+ * What a settings or policy entry changes in `state`, as
+ * `{key, from, to}` with `null` for a policy that is not set. Every policy
+ * key the entry names is listed, also one that keeps its value. Entries of
+ * other kinds have no list.
+ */
+export function entryChanges(entry, state) {
+  const { body } = entry;
+  switch (entry.kind) {
+    case "org.settings":
+      return SETTINGS.filter(({ key }) => state.settings[key] !== body.settings[key]).map(({ key }) => ({
+        key,
+        from: state.settings[key],
+        to: body.settings[key],
+      }));
+    case "org.policy": {
+      const held = (key) => state.policy.get(key)?.value ?? null;
+      return [
+        ...[...body.set].map(([key, setting]) => ({ key, from: held(key), to: setting.value })),
+        ...body.unset.map((key) => ({ key, from: held(key), to: null })),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
 /** A message key and arguments describing a log entry. */
 export function describeEntry(entry, state, names, labels) {
   const body = entry.body;
@@ -234,7 +444,7 @@ export function describeEntry(entry, state, names, labels) {
     case "org.settings":
       return { key: "entry-org-settings", args: {} };
     case "org.policy":
-      return { key: "entry-org-policy", args: { keys: [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].join(", ") } };
+      return { key: "entry-org-policy", args: { keys: [...body.set.keys(), ...body.unset].join(", ") } };
     case "member.role":
       return body.role === "none"
         ? { key: "entry-member-remove", args: { user: user(body.user) } }

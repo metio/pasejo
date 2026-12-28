@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { describe, test } from "node:test";
 import { MESSAGES, chooseLanguage, translator } from "../js/i18n.js";
-import { TABS } from "../js/views.js";
+import { POLICY_FIELDS, SETTINGS } from "../js/orgview.js";
+import { TABS, changeWarning } from "../js/views.js";
 
 const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 const english = MESSAGES.en;
@@ -55,6 +56,28 @@ describe("messages", () => {
     }
     for (const decision of ["keep", "revoke", "pending"]) {
       assert.ok(english[`decision-${decision}`]);
+    }
+  });
+
+  test("every setting, its choices and every warning have a message", () => {
+    for (const { key, options } of SETTINGS) {
+      const name = `setting-${key.replaceAll("_", "-")}`;
+      assert.ok(english[name], name);
+      assert.ok(english[`${name}-effect`], name);
+      for (const option of options) {
+        assert.ok(english[`approval-${option}`] ?? english[`policy-${option}`], option);
+      }
+    }
+    const t = translator("en");
+    for (const warning of ["automatic_approval", "offline_reads", "classic_devices", "short_devices", "no_second_admin"]) {
+      const text = changeWarning(t, { warning, count: 2 });
+      assert.ok(Object.values(english).some((message) => message.replace("{count}", "2") === text), warning);
+    }
+  });
+
+  test("every policy has a description", () => {
+    for (const { key } of POLICY_FIELDS) {
+      assert.ok(english[`policy-about-${key.replaceAll("_", "-")}`], key);
     }
   });
 

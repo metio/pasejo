@@ -8,18 +8,20 @@ import { change, consoleFacts, cosignProposal, proposals } from "../js/session.j
 import { Console } from "../js/app.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
-import { parsePublicKey, publicKeyJson } from "../js/envelope.js";
-import { b64, fromUtf8, unb64 } from "../js/encoding.js";
+import { Context, envelopeJson, parsePublicKey, publicKeyJson, sign } from "../js/envelope.js";
+import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
+import { Refused } from "../js/log.js";
+import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
-import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
-import { alerts, buttons, click, dialog, rowOf, saveDisabled, submit, text } from "./tree.js";
+import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
 
-async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}) {
-  const server = await fakeServer(options);
+async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW } = {}) {
+  const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
   let tree = null;
@@ -29,7 +31,7 @@ async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}
     api,
     kv,
     device: own,
-    now: () => NOW,
+    now,
     ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
@@ -1280,6 +1282,178 @@ describe("rendering", () => {
   });
 });
 
+const LOG = `POST /v1/orgs/${ORG}/log`;
+const PROPOSALS = `${LOG}/proposals`;
+
+/** Makes `operation` as this browser's device behind the open console's back. */
+const elsewhere = ({ server, api, device }, operation) => change(api, server.state.log.clone(), device, FACTS, operation);
+
+const posted = ({ server }) => server.requests.filter((request) => [LOG, PROPOSALS].includes(`${request.method} ${request.path}`));
+
+/** The items of the lists of changes shown. */
+const changesShown = (tree) => findAll(tree, (node) => node.attributes.class === "changes").flatMap((list) => findAll(list, (node) => node.tag === "li").map(text));
+
+const NOTHING_CHANGES = t("refusal-unchanged");
+
+describe("settings", () => {
+  test("an admin changes one setting after reviewing it, and only that one", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    assert.deepEqual(changesShown(view()), ["Auto-join: no → yes"]);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    const { confirmReview } = context.app.handlers;
+    await Promise.all([confirmReview(), confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.match(text(view()), /Done\./);
+    assert.equal(posted(context).length, 1);
+    const { kind, body } = postedEntry(posted(context)[0]);
+    assert.equal(kind, "org.settings");
+    assert.deepEqual(body.settings, { device_approval: "manual", two_admin: false, auto_join: true });
+    assert.equal(server.state.log.state.settings.auto_join, true);
+
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES), "the form shows the new value");
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("cancelling sends nothing and keeps the choice, which another tab drops", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Cancel");
+    assert.deepEqual(changesShown(view()), []);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"]);
+    await click(view(), "Members");
+    await app.handlers.confirmReview();
+    await click(view(), "Settings");
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES));
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("every warning is shown before anything is sent", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { device_approval: "automatic", two_admin: "yes", offline_reads: "yes", pq_wrappings: "yes" });
+    const shown = text(view());
+    for (const warning of [t("org-automatic-approval"), t("org-offline-reads"), t("warning-classic-devices", { count: 4 }), t("warning-no-second-admin"), t("change-second-admin")]) {
+      assert.ok(shown.includes(warning), warning);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a change nobody could co-sign is made again once another admin can sign", async () => {
+    const first = await opened();
+    const { server, view } = first;
+    const propose = async () => {
+      await click(view(), "Settings");
+      await fill(view(), { two_admin: "yes" });
+      const warned = text(view()).includes(t("warning-no-second-admin"));
+      await click(view(), "Confirm");
+      assert.match(text(view()), /Proposed; another admin co-signs it/);
+      return warned;
+    };
+    assert.equal(await propose(), true);
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await first.app.refreshLog();
+    assert.equal(await propose(), false);
+    const [stale, again] = posted(first).map(postedEntry).filter(({ kind }) => kind === "org.settings");
+    assert.equal(stale.seq, server.state.log.state.nextSeq - 1, "the appointment took the first proposal's place");
+    assert.equal(again.seq, server.state.log.state.nextSeq);
+  });
+
+  test("a second admin reads the old and new values on the proposal and co-signs it", async () => {
+    const first = await opened();
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await click(first.view(), "Settings");
+    await fill(first.view(), { two_admin: "yes" });
+    // The first admin's log was one entry short, and nobody could co-sign.
+    assert.ok(text(first.view()).includes(t("warning-no-second-admin")));
+    await click(first.view(), "Confirm");
+    assert.deepEqual(alerts(first.view()), [t("change-moved")]);
+    assert.ok(!text(first.view()).includes(t("warning-no-second-admin")));
+    assert.equal(posted(first).length, 1, "only the role change");
+    await click(first.view(), "Confirm");
+    assert.match(text(first.view()), /Proposed; another admin co-signs it/);
+    assert.equal(first.server.state.log.state.settings.two_admin, false);
+
+    const { server } = first;
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const id = "02".repeat(16);
+    const second = await opened({}, { server, device: { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) } });
+    await click(second.view(), "Pending actions");
+    assert.deepEqual(changesShown(second.view()), ["Second admin: no → yes"]);
+    await click(second.view(), "Co-sign");
+    assert.deepEqual(alerts(second.view()), []);
+    assert.equal(server.state.log.state.settings.two_admin, true);
+    await click(second.view(), "Settings");
+    assert.ok(text(second.view()).includes(t("settings-two-admin-on")));
+  });
+
+  test("a conflict keeps another admin's change to a different setting", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    server.state.compete = { operation: "change_settings", settings: { offline_reads: true } };
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    const { settings } = server.state.log.state;
+    assert.deepEqual([settings.auto_join, settings.offline_reads], [true, true]);
+  });
+
+  test("a change somebody else made meanwhile is not made again", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await elsewhere(context, { operation: "change_settings", settings: { auto_join: true } });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [NOTHING_CHANGES]);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("the operator's stricter value is named, and its refusal says which setting", async () => {
+    const context = await opened({ operatorPolicy: { offline_reads: { scope: "client", value: false }, device_approval: { scope: "client", value: "compared" } } });
+    const { server, view } = context;
+    await click(view(), "Settings");
+    assert.ok(text(view()).includes(t("setting-operator", { value: t("approval-compared") })));
+    server.state.refuseOnce = { status: 403, code: "policy", message: "the server's operator requires a stricter value", policy: "offline_reads" };
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-operator-stricter", { key: "Offline reads" })]);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"], "the refused choice stays in the form");
+  });
+
+  test("a classic recovery recipient is named as what stands in the way", async () => {
+    const context = await opened();
+    await elsewhere(context, { operation: "set_recovery", recipient: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p" });
+    const { app, view } = context;
+    await app.refreshLog();
+    await click(view(), "Settings");
+    await fill(view(), { pq_wrappings: "yes" });
+    assert.deepEqual(alerts(view()), [t("change-classic-recovery")]);
+    assert.equal(app.model.review, null);
+  });
+
+  test("anybody else reads the values without a form", async () => {
+    const { view } = await opened({ user: READER });
+    await click(view(), "Settings");
+    assert.match(text(view()), /Auto-join/);
+    assert.match(text(view()), /manual/);
+    assert.equal(findAll(view(), (node) => ["form", "select"].includes(node.tag)).length, 0);
+  });
+});
+
 describe("policies", () => {
   test("shows each policy in force with who set it, and the changes", async () => {
     const { app, api, device, view } = await opened({ operatorPolicy: { clipboard_clear_seconds: { scope: "client", value: 30 } } });
@@ -1321,6 +1495,254 @@ describe("policies", () => {
     const timers = [];
     await opened({}, { schedule: (step, ms) => timers.push({ step, ms }) });
     assert.deepEqual(timers, []);
+  });
+});
+
+describe("changing policies", () => {
+  const setPolicy = (set) => ({ operation: "set_policy", set });
+  const client = (value) => ({ scope: "client", value });
+  const removeButton = (tree, key) => buttons(tree).find((node) => node.attributes["aria-label"] === `Remove: ${key}`);
+  const policiesOf = (server) => Object.fromEntries([...server.state.log.state.policy].map(([key, { scope, value }]) => [key, [scope, value]]));
+
+  test("an admin sets policies of every kind in one entry and removes one", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), {
+      unlock_max_seconds: "60",
+      key_protection: "verified",
+      clipboard_allowed: "no",
+      approval_compare: "yes",
+      min_client_version: "2026.12.20",
+      allowed_networks: "10.0.0.0/8\n2001:db8::/32",
+      attestation_required: "none",
+    });
+    assert.deepEqual(changesShown(view()), [
+      'allowed_networks: not set → ["10.0.0.0/8","2001:db8::/32"]',
+      "approval_compare: not set → yes",
+      "attestation_required: not set → none",
+      "clipboard_allowed: not set → no",
+      "key_protection: not set → verified",
+      "min_client_version: not set → 2026.12.20",
+      "unlock_max_seconds: not set → 60",
+    ]);
+    assert.ok(text(view()).includes(t("warning-short-devices", { count: 3 })));
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(posted(context).length, 1);
+    assert.deepEqual(policiesOf(server), {
+      allowed_networks: ["server", ["10.0.0.0/8", "2001:db8::/32"]],
+      approval_compare: ["client", true],
+      attestation_required: ["server", "none"],
+      clipboard_allowed: ["client", false],
+      key_protection: ["client", "verified"],
+      min_client_version: ["client", "2026.12.20"],
+      unlock_max_seconds: ["client", 60],
+    });
+    assert.match(text(view()), /approval_compare\s*yes\s*entry 11 by/);
+
+    await removeButton(view(), "clipboard_allowed").attributes.on.click();
+    assert.deepEqual(changesShown(view()), ["clipboard_allowed: no → not set"]);
+    await click(view(), "Confirm");
+    assert.equal(server.state.log.state.policy.has("clipboard_allowed"), false);
+    assert.equal(removeButton(view(), "clipboard_allowed"), undefined);
+  });
+
+  test("a policy the console does not know can be removed", async () => {
+    const context = await setup();
+    const { server, app, view } = context;
+    await app.start();
+    // core.wasm drafts no unknown client key, so the log gets one signed by hand.
+    const entry = { org: ORG, seq: 11, prev: server.state.log.head, time: 1200, author: context.device.id, kind: "org.policy", body: { set: { org_future: client(7) } } };
+    const payload = utf8(JSON.stringify(entry));
+    const envelope = { payload, signatures: [{ device: context.device.id, signature: await sign(Context.LogEntry, payload, signerOf(context.device)) }] };
+    await server.state.log.append(envelope);
+    server.state.envelopes.push(envelopeJson(envelope));
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    await click(view(), "Policies");
+    assert.ok(text(view()).includes(t("policy-remove-lifts")));
+    await removeButton(view(), "org_future").attributes.on.click();
+    assert.deepEqual(changesShown(view()), ["org_future: 7 → not set"]);
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(server.state.log.state.policy.size, 0);
+    assert.ok(!text(view()).includes(t("policy-remove-lifts")));
+  });
+
+  test("the form refuses a release newer than the server's and a cleared policy, and keeps what was typed", async () => {
+    const context = await opened();
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600) }));
+    const { app, view } = context;
+    await app.refreshLog();
+    await click(view(), "Policies");
+    await fill(view(), { min_client_version: "2099.1.1", export_allowed: "no" });
+    assert.deepEqual(alerts(view()), [t("policy-version-newer", { version: "2026.12.20" })]);
+    await fill(view(), { min_client_version: "", unlock_max_seconds: "" });
+    assert.deepEqual(alerts(view()), [t("policy-clear-remove", { key: "unlock_max_seconds" })]);
+    await fill(view(), { unlock_max_seconds: "600" });
+    assert.deepEqual(changesShown(view()), ["export_allowed: not set → no"]);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("a log that moved before the confirmation is reviewed again", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "60" });
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600), export_allowed: client(false) }));
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-moved")]);
+    assert.deepEqual(changesShown(view()), ["unlock_max_seconds: 600 → 60"]);
+    assert.equal(posted(context).length, 1);
+    await click(view(), "Confirm");
+    assert.deepEqual(policiesOf(server), { export_allowed: ["client", false], unlock_max_seconds: ["client", 60] });
+  });
+
+  test("a change keeps the deadline of the store names, and a shorter period moves it", async () => {
+    let at = NOW;
+    const timers = [];
+    const context = await opened(
+      { operatorPolicy: { unlock_max_seconds: { scope: "client", value: 60 } } },
+      { schedule: (step, ms) => timers.push(ms), now: () => at },
+    );
+    const { app, view } = context;
+    await click(view(), "Policies");
+    at += 20_000;
+    await fill(view(), { export_allowed: "no" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000]);
+    await fill(view(), { unlock_max_seconds: "30" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000, 10_000]);
+    assert.equal(app.model.namesLocked, false);
+
+    at += 5_000;
+    await fill(view(), { unlock_max_seconds: "10" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(app.model.namesLocked, true);
+    assert.equal(app.model.labels.size, 0);
+    assert.equal(timers.length, 3);
+
+    // Changes made while the names are locked arm nothing; opening them starts a new period.
+    await fill(view(), { export_allowed: "yes" });
+    await click(view(), "Confirm");
+    assert.equal(timers.length, 3);
+    await click(view(), "Stores");
+    await click(view(), "Show store names");
+    assert.deepEqual(timers.slice(3), [10_000]);
+  });
+
+  test("a co-signature keeps the deadline of the store names", async () => {
+    let at = NOW;
+    const timers = [];
+    const first = await opened();
+    const { server } = first;
+    await elsewhere(first, setPolicy({ unlock_max_seconds: client(60) }));
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await elsewhere(first, { operation: "change_settings", settings: { two_admin: true } });
+    const id = "02".repeat(16);
+    const keys = { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) };
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const { view } = await opened({}, { server, device: keys, schedule: (step, ms) => timers.push(ms), now: () => at });
+    await click(view(), "Pending actions");
+    at += 50_000;
+    await click(view(), "Co-sign");
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual(timers, [60_000, 10_000]);
+  });
+
+  test("leaving the tab during a confirmation that moved leaves no button disabled and says where to go", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "60" });
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600) }));
+    const confirming = click(view(), "Confirm");
+    await click(view(), "Members");
+    await confirming;
+    assert.deepEqual(alerts(view()), [t("change-moved-away", { tab: "Policies" })]);
+    assert.equal(app.model.review, null);
+    assert.ok(buttons(view()).some((node) => text(node) === "Change role"));
+    assert.deepEqual(buttons(view()).filter((node) => node.attributes.disabled).map(text), []);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("a new unlock period holds at once, set or co-signed", async () => {
+    const timers = [];
+    const schedule = (step, ms) => timers.push(ms);
+    const first = await opened({}, { schedule });
+    await click(first.view(), "Policies");
+    await fill(first.view(), { unlock_max_seconds: "60" });
+    await click(first.view(), "Confirm");
+    assert.deepEqual(timers, [60_000]);
+
+    const { server } = first;
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await elsewhere(first, { operation: "change_settings", settings: { two_admin: true } });
+    const id = "02".repeat(16);
+    const keys = { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) };
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const second = await opened({}, { server, device: keys });
+    await click(second.view(), "Pending actions");
+    await click(second.view(), "Co-sign");
+    await change(second.api, server.state.log.clone(), keys, FACTS, setPolicy({ unlock_max_seconds: client(30) }));
+
+    Object.assign(server.state, { user: ADMIN, cookie: true });
+    const third = await opened({}, { server, schedule });
+    await click(third.view(), "Pending actions");
+    assert.deepEqual(changesShown(third.view()), ["unlock_max_seconds: 60 → 30"]);
+    timers.length = 0;
+    await click(third.view(), "Co-sign");
+    assert.deepEqual(alerts(third.view()), []);
+    assert.deepEqual(timers, [30_000]);
+  });
+
+  test("each refusal says what is wrong with the change", async () => {
+    const { server, view } = await opened();
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "5" });
+    assert.deepEqual(alerts(view()), [t("change-invalid-value", { key: "unlock_max_seconds" })]);
+    await fill(view(), { unlock_max_seconds: "" });
+
+    const policy = (key) => ({ status: 403, code: "policy", message: "refused", policy: key });
+    const looser = (key) => t("change-operator-stricter", { key });
+    let values = { unlock_max_seconds: "" };
+    for (const [change, answer, expected] of [
+      [{ attestation_required: "hardware", allowed_networks: "nowhere", export_allowed: "yes" }, { status: 400, code: "rejected", message: "refused" }, t("change-server-value", { keys: "allowed_networks, attestation_required" })],
+      [{ allowed_networks: "10.0.0.0/8" }, policy("allowed_networks"), t("change-own-address")],
+      [{ export_allowed: "yes" }, policy("export_allowed"), looser("export_allowed")],
+      [{ approval_compare: "no" }, policy("device_approval"), looser("approval_compare")],
+      [{ export_allowed: "yes" }, policy("min_client_version"), t("policy-forbidden", { policy: "min_client_version" })],
+      [{ export_allowed: "yes" }, { status: 402, code: "plan_lapsed", message: "refused" }, t("plan-lapsed")],
+    ]) {
+      values = { ...Object.fromEntries(Object.keys(values).map((key) => [key, ""])), ...change };
+      await fill(view(), values);
+      server.state.refuseOnce = answer;
+      await click(view(), "Confirm");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+    assert.equal(server.state.log.state.policy.size, 0);
+  });
+
+  test("a refusal of the key itself is worded too", () => {
+    const operation = setPolicy({ org_future: client(1) });
+    const refused = (refusal) => changeErrorText(t, new Refused(refusal, "org_future", "refused"), operation);
+    assert.equal(refused("unknown_policy_key"), t("change-unknown-key", { key: "org_future" }));
+    assert.equal(refused("invalid_policy_key"), t("change-invalid-key", { key: "org_future" }));
+  });
+
+  test("a member who is no admin sees the policies, no form and no Remove", async () => {
+    const context = await opened();
+    await elsewhere(context, setPolicy({ approval_compare: client(true) }));
+    Object.assign(context.server.state, { user: READER, cookie: true });
+    const { view } = await opened({}, { server: context.server });
+    await click(view(), "Policies");
+    assert.match(text(view()), /approval_compare\s*yes/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(removeButton(view(), "approval_compare"), undefined);
   });
 });
 

@@ -3,8 +3,9 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
+import { utf8 } from "../js/encoding.js";
 import { parseEnvelope } from "../js/envelope.js";
-import { OrgLog } from "../js/log.js";
+import { OrgLog, parseEntry } from "../js/log.js";
 import {
   atDeviceLimit,
   auditRows,
@@ -13,6 +14,7 @@ import {
   deviceRows,
   directory,
   dueDay,
+  entryChanges,
   expiryOf,
   grantable,
   heldAfter,
@@ -20,13 +22,20 @@ import {
   isAdmin,
   lastDay,
   memberRows,
+  newerThanServer,
   planRows,
+  policiesChange,
+  policyProblem,
+  policyRows,
   principalName,
   readableStores,
   removalOf,
+  settingRows,
+  settingsChange,
   storeName,
   storeRows,
   teamRows,
+  typedPolicies,
   userDisplay,
 } from "../js/orgview.js";
 import { vectors } from "./helpers.js";
@@ -248,6 +257,151 @@ describe("the plan", () => {
   });
 });
 
+/** An entry of `kind` as the console holds it, parsed from its wire form. */
+const entryOf = (kind, body) =>
+  parseEntry(utf8(JSON.stringify({ org: state.org, seq: 11, prev: state.head, time: 1200, author: vectors.store.browser.id, kind, body })));
+
+/** The state with `policy`, a map of key to value, in its log. */
+const holding = (policy) => ({
+  ...state,
+  policy: new Map(Object.entries(policy).map(([key, value]) => [key, { scope: "client", value, seq: 11, time: 1, author: ADMIN }])),
+});
+
+describe("settings", () => {
+  test("rows show the organization's own values and name the operator's only where it is stricter", () => {
+    const own = { ...state, settings: { ...state.settings, offline_reads: true } };
+    const operator = { offline_reads: { scope: "client", value: false }, device_approval: { scope: "client", value: "manual" } };
+    const rows = new Map(settingRows(own, operator).map((row) => [row.key, row]));
+    assert.deepEqual([...rows.keys()], ["device_approval", "two_admin", "auto_join", "offline_reads", "pq_wrappings"]);
+    assert.deepEqual([rows.get("offline_reads").value, rows.get("offline_reads").operator], [true, false]);
+    assert.deepEqual([rows.get("device_approval").value, rows.get("device_approval").operator], ["manual", null]);
+    assert.ok(settingRows(own, {}).every((row) => row.operator === null));
+    const looser = { offline_reads: { scope: "client", value: true }, device_approval: { scope: "client", value: "automatic" } };
+    assert.ok(settingRows(state, looser).every((row) => row.operator === null));
+  });
+
+  test("an operator that has fingerprints compared is stricter than manual approval", () => {
+    for (const operator of [{ device_approval: { scope: "client", value: "compared" } }, { approval_compare: { scope: "client", value: true } }]) {
+      assert.equal(settingRows(state, operator)[0].operator, "compared");
+    }
+  });
+
+  test("a change carries only what differs", () => {
+    const form = new Map(settingRows(state, {}).map((row) => [row.key, row.text]));
+    assert.equal(settingsChange(state, form), null);
+    assert.equal(settingsChange(state, new Map()), null);
+    form.set("auto_join", "yes").set("device_approval", "automatic");
+    assert.deepEqual(settingsChange(state, form), {
+      operation: "change_settings",
+      settings: { device_approval: "automatic", auto_join: true },
+    });
+  });
+});
+
+describe("policies", () => {
+  const row = (rows, key) => rows.find((candidate) => candidate.key === key);
+  const formOf = (own, changes = {}) => new Map([...policyRows(own, {}).map(({ key, text }) => [key, text]), ...Object.entries(changes)]);
+
+  test("rows show the organization's own values beside the operator's, and every held key", () => {
+    const own = holding({ unlock_max_seconds: 600, allowed_networks: ["10.0.0.0/8", "::1/128"], org_future: 7, clipboard_allowed: "maybe" });
+    const rows = policyRows(own, { unlock_max_seconds: { scope: "client", value: 60 }, clipboard_allowed: { scope: "client", value: false } });
+    assert.equal(rows.length, 14);
+    const unlock = row(rows, "unlock_max_seconds");
+    assert.deepEqual([unlock.held.value, unlock.text, unlock.operator], [600, "600", 60]);
+    assert.equal(row(rows, "allowed_networks").text, "10.0.0.0/8\n::1/128");
+    assert.deepEqual([row(rows, "org_future").field, row(rows, "org_future").held.value], [null, 7]);
+    const clipboard = row(rows, "clipboard_allowed");
+    assert.deepEqual([clipboard.text, clipboard.operator], ["", false], "a value no choice names shows as none chosen");
+    assert.deepEqual([row(rows, "export_allowed").held, row(rows, "export_allowed").operator], [null, null]);
+  });
+
+  test("a change sets only what differs, each key in its scope and type", () => {
+    const own = holding({ unlock_max_seconds: 600, export_allowed: false, allowed_networks: ["10.0.0.0/8"], org_future: 7, clipboard_allowed: "maybe" });
+    assert.equal(policiesChange(own, formOf(own)), null);
+    assert.equal(policiesChange(own, formOf(own, { unlock_max_seconds: " 0600 ", allowed_networks: "\n 10.0.0.0/8 \r\n\n" })), null);
+    const form = formOf(own, {
+      unlock_max_seconds: "60",
+      export_allowed: "yes",
+      key_protection: "any",
+      min_client_version: " 2026.12.7 ",
+      clipboard_clear_seconds: "soon",
+      attestation_required: "none",
+      attestation_boot_keys: "aa\n\n  bb\n",
+      attestation_max_age_seconds: "86400",
+    });
+    assert.deepEqual(policiesChange(own, form), {
+      operation: "set_policy",
+      set: {
+        unlock_max_seconds: { scope: "client", value: 60 },
+        key_protection: { scope: "client", value: "any" },
+        clipboard_clear_seconds: { scope: "client", value: "soon" },
+        export_allowed: { scope: "client", value: true },
+        min_client_version: { scope: "client", value: "2026.12.7" },
+        attestation_required: { scope: "server", value: "none" },
+        attestation_boot_keys: { scope: "server", value: ["aa", "bb"] },
+        attestation_max_age_seconds: { scope: "server", value: 86_400 },
+      },
+    });
+    assert.equal(typedPolicies(own, form).size, 8);
+  });
+
+  test("a cleared held key and a release newer than the server's are problems", () => {
+    const own = holding({ unlock_max_seconds: 600, min_client_version: "2099.1.1" });
+    const problem = (changes) => policyProblem(own, formOf(own, changes), "2026.12.20");
+    assert.equal(problem({}), null, "a value the form leaves alone is no problem");
+    assert.deepEqual(problem({ unlock_max_seconds: " " }), { key: "policy-clear-remove", args: { key: "unlock_max_seconds" } });
+    assert.deepEqual(problem({ min_client_version: "2026.12.21" }), { key: "policy-version-newer", args: { version: "2026.12.20" } });
+    assert.equal(problem({ min_client_version: "2026.12.20" }), null);
+  });
+
+  test("releases compare number by number with the server's", () => {
+    for (const [version, server, newer] of [
+      ["2026.12.19", "2026.12.20", false],
+      ["2026.12.20", "2026.12.20", false],
+      ["2026.12.21", "2026.12.20", true],
+      ["2027.1.1", "2026.12.20", true],
+      ["2026.9.30", "2026.12.20", false],
+      ["2026.12.7", "1.0.0", true],
+      ["2026.12.7", "", true],
+      ["latest", "2026.12.20", false],
+    ]) {
+      assert.equal(newerThanServer(version, server), newer, `${version} on ${server}`);
+    }
+  });
+});
+
+describe("what an entry changes", () => {
+  test("a settings entry lists the settings that differ, though it carries all of them", () => {
+    const entry = entryOf("org.settings", { settings: { device_approval: "manual", two_admin: true, auto_join: false, offline_reads: true } });
+    assert.deepEqual(entryChanges(entry, state), [
+      { key: "two_admin", from: false, to: true },
+      { key: "offline_reads", from: false, to: true },
+    ]);
+  });
+
+  test("a policy entry lists set, removed and unknown keys with their old value", () => {
+    const entry = entryOf("org.policy", {
+      set: { export_allowed: { scope: "client", value: false }, org_future: { scope: "client", value: 7 } },
+      unset: ["unlock_max_seconds", "clipboard_allowed"],
+    });
+    const held = holding({ export_allowed: true, unlock_max_seconds: 60 });
+    assert.deepEqual(entryChanges(entry, held), [
+      { key: "export_allowed", from: true, to: false },
+      { key: "org_future", from: null, to: 7 },
+      { key: "unlock_max_seconds", from: 60, to: null },
+      { key: "clipboard_allowed", from: null, to: null },
+    ]);
+    assert.deepEqual(describeEntry(entry, held, new Map(), new Map()), {
+      key: "entry-org-policy",
+      args: { keys: "export_allowed, org_future, unlock_max_seconds, clipboard_allowed" },
+    });
+  });
+
+  test("an entry of another kind lists nothing", () => {
+    assert.deepEqual(entryChanges({ kind: "member.role", body: { user: WRITER, role: "none" } }, state), []);
+  });
+});
+
 describe("descriptions", () => {
   const names = directory(USERS);
   const labels = new Map([[STORE, "prod"]]);
@@ -258,7 +412,7 @@ describe("descriptions", () => {
         if (step.result !== "ok") {
           continue;
         }
-        const entry = JSON.parse(Buffer.from(step.envelope.payload, "base64url").toString());
+        const entry = parseEntry(parseEnvelope(step.envelope).payload);
         const description = describeEntry(entry, state, names, labels);
         assert.notEqual(description.key, "entry-unknown", entry.kind);
       }

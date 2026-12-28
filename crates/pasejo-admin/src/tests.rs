@@ -12,14 +12,15 @@ use pasejo_protocol::log::{
     Approval, Body, OrgLog, PolicySetting, Principal, RoleChange, Settings, StoreRoleChange,
     genesis, next_entry, seal_entry,
 };
-use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope};
+use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope, Source};
 use pasejo_protocol::{Id, Millis, Rejection};
 use serde_json::json;
 
 use crate::actions::{Plan, SkipReason, plan};
 use crate::{
-    Actor, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning,
-    Signed, classic_exposure, draft, finish, settings_warnings, sign, signature,
+    Actor, ChangeWarning, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch,
+    SettingsWarning, Signed, change_warnings, classic_exposure, draft, finish, settings_warnings,
+    sign, signature,
 };
 
 const TIME: Millis = 1_800_000_000_000;
@@ -484,6 +485,177 @@ fn settings_warn_about_what_they_loosen() {
         ]
     );
     assert_eq!(settings_warnings(state, &state.settings), []);
+}
+
+fn warnings(org: &Org, policy: &Policy, operation: &Operation) -> Vec<ChangeWarning> {
+    change_warnings(org.log.state(), policy, operation)
+}
+
+fn change(settings: SettingsPatch) -> Operation {
+    Operation::ChangeSettings { settings }
+}
+
+fn require_protection(level: &str) -> Operation {
+    Operation::SetPolicy {
+        set: BTreeMap::from([("key_protection".to_owned(), client(json!(level)))]),
+    }
+}
+
+fn policy_of(level: &str) -> Policy {
+    Policy::from_entries(
+        &BTreeMap::from([("key_protection".to_owned(), (Scope::Client, json!(level)))]),
+        Source::Operator,
+    )
+}
+
+#[test]
+fn a_settings_change_warns_about_what_it_loosens_only_when_it_does() {
+    let mut org = Org::new();
+    let classic = DeviceRecord {
+        recipient: CLASSIC_RECIPIENT.into(),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: classic });
+    let loosened = change(SettingsPatch {
+        device_approval: Some(Approval::Automatic),
+        offline_reads: Some(true),
+        pq_wrappings: Some(true),
+        ..SettingsPatch::default()
+    });
+    let policy = Policy::default();
+    assert_eq!(
+        warnings(&org, &policy, &loosened),
+        [
+            ChangeWarning::AutomaticApproval,
+            ChangeWarning::OfflineReads,
+            ChangeWarning::ClassicDevices { count: 1 },
+        ]
+    );
+    let settings = Settings {
+        device_approval: Approval::Automatic,
+        offline_reads: true,
+        pq_wrappings: true,
+        ..org.log.state().settings
+    };
+    org.append_by_a(Body::OrgSettings { settings });
+    assert_eq!(warnings(&org, &policy, &loosened), []);
+    let joining = change(SettingsPatch {
+        auto_join: Some(true),
+        ..SettingsPatch::default()
+    });
+    assert_eq!(warnings(&org, &policy, &joining), []);
+}
+
+#[test]
+fn a_stricter_key_protection_counts_the_devices_it_leaves_short() {
+    let mut org = Org::new();
+    let phone = DeviceRecord {
+        protection: Some(Protection::Hardware),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    let browser = DeviceRecord {
+        protection: Some(Protection::Browser),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: phone });
+    org.append_by_a(Body::DeviceAdd { device: browser });
+    let hardware = require_protection("hardware");
+    assert_eq!(
+        warnings(&org, &Policy::default(), &hardware),
+        [ChangeWarning::ShortDevices { count: 3 }],
+        "browsers receive no data keys and count as meeting every value"
+    );
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert_eq!(
+        warnings(&org, &Policy::default(), &hardware),
+        [ChangeWarning::ShortDevices { count: 2 }],
+        "a revoked device is not counted"
+    );
+    assert_eq!(
+        warnings(&org, &policy_of("hardware"), &hardware),
+        [],
+        "the operator already requires it"
+    );
+    assert_eq!(
+        warnings(&org, &policy_of("hardware"), &require_protection("any")),
+        [],
+        "a looser value leaves nobody short"
+    );
+    let clipboard = Operation::SetPolicy {
+        set: BTreeMap::from([("clipboard_allowed".to_owned(), client(json!(false)))]),
+    };
+    assert_eq!(warnings(&org, &Policy::default(), &clipboard), []);
+}
+
+#[test]
+fn a_change_nobody_can_cosign_warns() {
+    let mut org = Org::new();
+    let policy = Policy::default();
+    let two_admin = |on| {
+        change(SettingsPatch {
+            two_admin: Some(on),
+            ..SettingsPatch::default()
+        })
+    };
+    assert_eq!(warnings(&org, &policy, &two_admin(true)), []);
+
+    org.append_by_a(Body::DeviceAdd {
+        device: DeviceRecord {
+            protection: Some(Protection::Paper),
+            ..Device::new(Org::user(&org.b)).record
+        },
+    });
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    let alone = [ChangeWarning::NoSecondAdmin];
+    assert_eq!(
+        warnings(&org, &policy, &two_admin(true)),
+        alone,
+        "the other admin holds a revoked and a paper device"
+    );
+    assert_eq!(warnings(&org, &policy, &two_admin(false)), []);
+    let unset = Operation::UnsetPolicy {
+        keys: vec!["export_allowed".into()],
+    };
+    assert_eq!(warnings(&org, &policy, &unset), []);
+}
+
+#[test]
+fn while_two_admins_are_required_every_settings_or_policy_change_may_warn() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let policy = Policy::default();
+    let unset = Operation::UnsetPolicy {
+        keys: vec!["export_allowed".into()],
+    };
+    assert_eq!(warnings(&org, &policy, &unset), []);
+
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    let alone = [ChangeWarning::NoSecondAdmin];
+    assert_eq!(warnings(&org, &policy, &unset), alone);
+    assert_eq!(warnings(&org, &policy, &require_protection("any")), alone);
+    let relaxed = change(SettingsPatch {
+        two_admin: Some(false),
+        ..SettingsPatch::default()
+    });
+    assert_eq!(warnings(&org, &policy, &relaxed), alone);
+    let role = Operation::SetRole {
+        user: Org::user(&org.c),
+        role: RoleChange::Approver,
+    };
+    assert_eq!(warnings(&org, &policy, &role), []);
 }
 
 fn client(value: serde_json::Value) -> PolicySetting {
