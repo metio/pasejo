@@ -530,3 +530,83 @@ async fn the_console_founds_an_organization_approves_a_device_and_reads_its_plan
         "{stdout}"
     );
 }
+
+/// Adds a browser device to `member` and returns what the scripts rebuild
+/// it from.
+async fn add_browser(member: &Member, org: Id) -> Value {
+    let (key, seed, hpke_private, hpke_public) = browser_keys();
+    let device = DeviceRecord {
+        id: Id::random(),
+        user: member.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&hpke_public),
+        signing_key: key.public_key(),
+        label: "Firefox console".into(),
+        protection: Some(Protection::Browser),
+        attestation: None,
+    };
+    let id = device.id;
+    member
+        .append(org, Body::DeviceAdd { device })
+        .await
+        .ok::<Value>();
+    json!({
+        "id": id,
+        "signing_seed": seed,
+        "hpke_private": b64(&hpke_private),
+        "hpke_public": b64(&hpke_public),
+    })
+}
+
+#[tokio::test]
+async fn two_admins_change_settings_and_policies_in_the_console() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start_with(Options {
+        extra: "[policy]\nclipboard_clear_seconds = 30\noffline_reads = false\ndevice_approval = \"manual\"\n"
+            .into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Admin).await;
+
+    let mut config = json!({"url": harness.url});
+    for (name, admin) in [("alice", &alice), ("bob", &bob)] {
+        config[name] = json!({
+            "device": add_browser(admin, org).await,
+            "cookie": console_cookie(&harness, name).await,
+        });
+    }
+    let stdout = run_console(node, "e2e-settings.js", &config).await;
+    assert!(stdout.contains("co-signed a proposal"), "{stdout}");
+
+    let log = alice.log(org).await;
+    let state = log.state();
+    assert_eq!(
+        state.settings,
+        Settings {
+            two_admin: true,
+            auto_join: true,
+            ..Settings::default()
+        }
+    );
+    let policy: Vec<(&str, &Value)> = state
+        .policy
+        .iter()
+        .map(|(key, held)| (key.as_str(), &held.value))
+        .collect();
+    assert_eq!(
+        policy,
+        [
+            ("allowed_networks", &json!(["127.0.0.0/8", "192.0.2.0/24"])),
+            ("clipboard_clear_seconds", &json!(20)),
+            ("export_allowed", &json!(false)),
+        ]
+    );
+    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    assert_eq!(page.entries.last().unwrap().signatures.len(), 2);
+}
