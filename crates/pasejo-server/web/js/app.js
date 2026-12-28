@@ -10,8 +10,8 @@ import { ApiError } from "./api.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
-import { Refused, activeDevice, effective } from "./log.js";
-import { heldAfter, heldBefore, isAdmin, ownPending, readableStores, storeName, userDisplay, warningsOf } from "./orgview.js";
+import { Refused, activeDevice, effective, mayGrant, parsePrincipalKey } from "./log.js";
+import { expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, readableStores, storeName, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -109,6 +109,9 @@ export class Console {
       editRole: (user) => this.editRole(user),
       saveRole: (role) => this.saveRole(role),
       removeMember: (user) => this.removeMember(user),
+      editGrant: (store, principal) => this.editGrant(store, principal),
+      saveGrant: (entered) => this.saveGrant(entered),
+      removeGrant: (store, principal) => this.removeGrant(store, principal),
       cancelEdit: () => this.set({ editing: null, notice: null }),
       confirmChange: () => this.confirmChange(),
       cancelChange: () => this.set({ confirming: null, notice: null }),
@@ -433,6 +436,8 @@ export class Console {
       confirming: null,
       // Whether a change is on its way.
       busy: false,
+      // The stores whose grants the person may change.
+      grantStores: new Set(),
     };
     const [directory, stores, fingerprints, pendingDevices, plan] = await Promise.all([
       disabled ? { users: [], usersError: disabled } : this.users(org.id),
@@ -601,7 +606,8 @@ export class Console {
   }
 
   selectTab(tab) {
-    this.set({ tab, notice: null, editing: null, confirming: null });
+    const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
+    this.set({ tab, notice: null, editing: null, confirming: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();
@@ -705,6 +711,54 @@ export class Console {
     });
   }
 
+  /** The stores of `log` whose grants the person may change. */
+  grantStores(log) {
+    const actor = { device: this.device.id, now: this.api.now(), client: this.facts };
+    const stores = [...log.state.stores].filter(([, store]) => !store.deleted).map(([id]) => id);
+    return new Set(stores.filter((store) => mayGrant(log, store, actor, this.operator)));
+  }
+
+  /**
+   * Opens the form for the direct grant of `principal` on `store`, or for a
+   * new one without `principal`, remembering the grant it shows.
+   */
+  editGrant(store, principal = null) {
+    if (this.model.busy) {
+      return;
+    }
+    const seen = principal && heldBefore(this.model.log.state, { operation: "grant_store", store, principal });
+    const entered = { who: "", role: seen?.role ?? "reader", day: lastDay(seen?.expires ?? null) };
+    this.set({ editing: { kind: "grant", store, principal, seen, entered }, confirming: null, notice: null });
+  }
+
+  saveGrant(entered) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "grant") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered } });
+    const { store, seen } = editing;
+    return this.attempt(() => {
+      const expires = expiryOf(entered.day, seen?.expires ?? null);
+      if (expires === undefined) {
+        throw new Refused("invalid_day", null, "the last day is no date");
+      }
+      const principal = editing.principal ?? parsePrincipalKey(entered.who);
+      const own = seen !== null && principal.user === this.model.user;
+      return this.propose({ operation: "grant_store", store, principal, role: entered.role, expires }, seen, own);
+    });
+  }
+
+  /** Asks to confirm taking the direct grant of `principal` on `store` away. */
+  removeGrant(store, principal) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    this.set({ editing: null });
+    const operation = { operation: "grant_store", store, principal, role: "none", expires: null };
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
+  }
+
   /** Opens the form for the role of `user`, remembering the role it shows. */
   editRole(user) {
     if (this.model.busy) {
@@ -721,7 +775,7 @@ export class Console {
     }
     this.set({ editing: { ...editing, entered: { role } } });
     const { user, seen } = editing;
-    return this.propose({ operation: "set_role", user, role }, seen, user === this.model.user);
+    return this.attempt(() => this.propose({ operation: "set_role", user, role }, seen, user === this.model.user));
   }
 
   /** Asks to confirm the removal of `user`, whose role is the one shown. */
@@ -731,28 +785,26 @@ export class Console {
     }
     this.set({ editing: null });
     const operation = { operation: "set_role", user, role: "none" };
-    return this.propose(operation, heldBefore(this.model.log.state, operation), true);
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
   }
 
   /**
    * Learns what `operation` brings about, then makes the change, or asks
    * first when `confirm` is set or a consequence calls for it. `seen` is
-   * the role or grant the person decided about.
+   * the role or grant the person decided about. Returns the notice, if any.
    */
   propose(operation, seen, confirm) {
-    return this.attempt(() => {
-      if (same(heldAfter(operation), seen)) {
-        throw new Refused("unchanged", null, "the change changes nothing");
-      }
-      const draft = draftChange(this.api, this.model.log, this.device, this.facts, operation, this.operator);
-      const warnings = warningsOf(draft.consequences);
-      const proposed = { operation, seen, warnings };
-      if (confirm || warnings.length > 0) {
-        this.set({ confirming: proposed, notice: null });
-        return null;
-      }
-      return this.make(proposed);
-    });
+    if (same(heldAfter(operation), seen)) {
+      throw new Refused("unchanged", null, "the change changes nothing");
+    }
+    const draft = draftChange(this.api, this.model.log, this.device, this.facts, operation, this.operator);
+    const warnings = warningsOf(draft.consequences);
+    const proposed = { operation, seen, warnings };
+    if (confirm || warnings.length > 0) {
+      this.set({ confirming: proposed, notice: null });
+      return null;
+    }
+    return this.make(proposed);
   }
 
   confirmChange() {
@@ -805,7 +857,8 @@ export class Console {
     this.set({ editing: null, confirming: null });
     try {
       const log = await fetchLog(this.api, model.org.id, model.log);
-      Object.assign(model, { log, now: this.now(), fingerprints: await this.fingerprints(log) });
+      const fingerprints = await this.fingerprints(log);
+      Object.assign(model, { log, fingerprints, now: this.now(), grantStores: this.grantStores(log) });
     } catch (error) {
       if (unauthorized(error)) {
         throw error;
@@ -825,9 +878,19 @@ export class Console {
     }
     // The pending actions load anew when their tab opens, so the change
     // does not depend on a server listing them.
-    const notice = proposal === null ? this.changeNotice(consequences, model.labels) : this.t("action-proposed");
+    const notice = proposal === null ? this.changeNotice(operation, consequences, model.labels) : this.t("action-proposed");
     const fingerprints = await this.fingerprints(log);
-    Object.assign(model, { log, fingerprints, now: this.now(), editing: null, confirming: null, actions: null, actionsError: null, proposals: [] });
+    Object.assign(model, {
+      log,
+      fingerprints,
+      now: this.now(),
+      grantStores: this.grantStores(log),
+      editing: null,
+      confirming: null,
+      actions: null,
+      actionsError: null,
+      proposals: [],
+    });
     if (this.model !== model) {
       return null;
     }
@@ -839,7 +902,7 @@ export class Console {
   }
 
   /** Says that a change was made, and who has to act for its keys. */
-  changeNotice(consequences, labels) {
+  changeNotice(operation, consequences, labels) {
     const stores = (kind) =>
       consequences
         .filter(({ consequence }) => consequence === kind)
@@ -849,6 +912,7 @@ export class Console {
     const retired = stores("keys_retired");
     return [
       this.t("action-done"),
+      operation.expires && this.t("grant-last-day", { date: this.t.utcDay(operation.expires - 1) }),
       wanted && this.t("keys-wanted", { stores: wanted }),
       retired && this.t("keys-retired", { stores: retired }),
     ]

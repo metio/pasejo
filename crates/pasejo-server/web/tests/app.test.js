@@ -784,6 +784,153 @@ describe("organization roles", () => {
   });
 });
 
+const TEAM = "7".repeat(32);
+const DAY = 86_400_000;
+const grantStore = (principal, role, expires = null) => ({ operation: "grant_store", store: STORE, principal, role, expires });
+const createTeam = { operation: "create_team", team: TEAM, name: "ops" };
+
+/** The list entry of the grant whose text contains `content`. */
+const grantOf = (tree, content) => {
+  const found = findAll(tree, (node) => node.tag === "li" && text(node).includes(content));
+  assert.equal(found.length, 1, content);
+  return found[0];
+};
+
+async function openedStores(operations = [], options = {}, extra) {
+  const context = await openedAfter(operations, options, extra);
+  await click(context.view(), "Stores");
+  return context;
+}
+
+const granted = (server, key) => server.state.log.state.stores.get(STORE).grants.get(key);
+
+describe("store grants", () => {
+  test("a store admin changes a role and keeps the exact expiry", async () => {
+    const expires = NOW + 10 * DAY + 12_345;
+    const { app, server, view } = await openedStores([grantStore({ user: READER }, "reader", expires)], {
+      forbid: new Set([`GET /v1/orgs/${ORG}/actions`]),
+    });
+    const day = new Date(expires - 1).toISOString().slice(0, 10);
+    assert.ok(text(grantOf(view(), "linus")).includes(`until ${t.utcDay(expires - 1)}`));
+    click(grantOf(view(), "linus"), "Change");
+    const [field] = findAll(view(), (node) => node.tag === "input" && node.attributes.name === "day");
+    assert.equal(field.attributes.value, day);
+    assert.equal(saveDisabled(view(), { role: "reader", day }), true);
+    assert.equal(saveDisabled(view(), { role: "writer", day }), false);
+    assert.equal(saveDisabled(view(), { role: "reader", day: "" }), false);
+    await submit(view(), { role: "writer", day });
+    assert.deepEqual(granted(server, `user:${READER}`), { role: "writer", expires });
+    assert.equal(app.model.editing, null);
+    assert.ok(text(view()).includes(`Done. Last day: ${t.utcDay(expires - 1)} (UTC).`));
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("a last day is set, moved and cleared", async () => {
+    const { server, view } = await openedStores();
+    const day = new Date(NOW + 5 * DAY).toISOString().slice(0, 10);
+    const key = `user:${READER}`;
+    for (const [entered, expires] of [
+      [day, Date.parse(day) + DAY],
+      ["2028-02-29", Date.UTC(2028, 2, 1)],
+      ["", null],
+    ]) {
+      click(grantOf(view(), "linus"), "Change");
+      await submit(view(), { role: "reader", day: entered });
+      assert.deepEqual(granted(server, key), { role: "reader", expires });
+    }
+  });
+
+  test("a past day and no day at all are refused in the form", async () => {
+    const { app, server, view } = await openedStores();
+    click(grantOf(view(), "linus"), "Change");
+    await submit(view(), { role: "reader", day: "2020-01-01" });
+    assert.match(alerts(view()).join(), /last day has passed/);
+    await submit(view(), { role: "reader", day: "tomorrow" });
+    assert.match(alerts(view()).join(), /This is no date/);
+    await submit(view(), { role: "reader", day: "" });
+    assert.match(alerts(view()).join(), /Nothing changes/);
+    assert.equal(app.model.editing.kind, "grant");
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a team gets a grant, and its member keeps access without a direct one", async () => {
+    const { server, view } = await openedStores([createTeam, { operation: "set_team_member", team: TEAM, user: READER, member: true }]);
+    click(view(), "Grant access");
+    const options = findAll(view(), (node) => node.tag === "option").map((node) => node.attributes.value);
+    assert.deepEqual(options.slice(0, 1), [`team:${TEAM}`]);
+    await submit(view(), { who: `team:${TEAM}`, role: "writer", day: "" });
+    assert.deepEqual(granted(server, `team:${TEAM}`), { role: "writer", expires: null });
+
+    await click(grantOf(view(), "linus"), "Remove");
+    assert.match(text(dialog(view())), /linus@example\.com keeps the role Writer through a team/);
+    await click(dialog(view()), "Remove");
+    assert.equal(granted(server, `user:${READER}`), undefined);
+    assert.ok(!text(view()).includes("need new keys"));
+  });
+
+  test("ending access names the store whose keys have to change, and granting it who hands them out", async () => {
+    const { server, view } = await openedStores();
+    await click(grantOf(view(), "linus"), "Remove");
+    assert.match(text(dialog(view())), /already fetched/);
+    await click(dialog(view()), "Remove");
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+    click(view(), "Grant access");
+    await submit(view(), { who: `user:${READER}`, role: "reader", day: "" });
+    assert.ok(text(view()).includes(`can open ${LABEL} once a device with full keys`));
+    assert.equal(appends(server).length, 2);
+  });
+
+  test("the only admin's grant may expire after a warning", async () => {
+    const { server, view } = await openedStores();
+    click(grantOf(view(), "Ada"), "Change");
+    await submit(view(), { role: "admin", day: "2028-01-01" });
+    assert.match(text(dialog(view())), /your own access.*Once they lapse, nobody administers the store/);
+    click(dialog(view()), "Cancel");
+    assert.equal(appends(server).length, 0);
+    await submit(view(), { role: "admin", day: "2028-01-01" });
+    await click(dialog(view()), "Confirm");
+    assert.deepEqual(granted(server, `user:${ADMIN}`), { role: "admin", expires: Date.UTC(2028, 0, 2) });
+  });
+
+  test("the last admin grant cannot be taken away", async () => {
+    const { server, view } = await openedStores();
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.match(alerts(view()).join(), /only admin grant/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("an admin leaving a store to an empty team is warned, and may still rescue it", async () => {
+    const { server, view } = await openedStores([createTeam, grantStore({ team: TEAM }, "admin")]);
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.ok(text(dialog(view())).includes(`Nobody administers ${LABEL} afterwards`));
+    await click(dialog(view()), "Remove");
+    assert.equal(granted(server, `user:${ADMIN}`), undefined);
+    click(view(), "Grant access");
+    await submit(view(), { who: `user:${ADMIN}`, role: "admin", day: "" });
+    assert.deepEqual(granted(server, `user:${ADMIN}`), { role: "admin", expires: null });
+  });
+
+  test("an organization admin without the store's admin role reads who may change its grants", async () => {
+    const { view } = await openedStores([grantStore({ user: WRITER }, "admin"), grantStore({ user: ADMIN }, "none")]);
+    assert.match(text(view()), /Only admins of this store change its grants/);
+    const labels = buttons(view()).map(text);
+    for (const label of ["Grant access", "Change", "Remove"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+  });
+
+  test("a grant somebody else changed meanwhile is not overwritten", async () => {
+    const { app, server, view } = await openedStores([], { compete: grantStore({ user: READER }, "writer") });
+    click(grantOf(view(), "linus"), "Change");
+    await submit(view(), { role: "admin", day: "" });
+    assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+    assert.equal(appends(server).length, 1);
+    assert.deepEqual(granted(server, `user:${READER}`), { role: "writer", expires: null });
+    assert.match(text(grantOf(view(), "linus")), /Writer/);
+    assert.equal(app.model.editing, null);
+  });
+});
+
 describe("pending devices of the same person", () => {
   const enrollment = (record) => ({ device: record, fingerprint: "", requested: NOW, user_name: "Ada", user_email: "ada@example.com" });
 

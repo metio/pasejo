@@ -6,9 +6,9 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, test } from "node:test";
 import { ProtocolError, Refused, Rejection, call, callForLog, load, provide } from "../js/core.js";
 import { parseEnvelope } from "../js/envelope.js";
-import { OrgLog } from "../js/log.js";
+import { OrgLog, mayGrant } from "../js/log.js";
 import "./helpers.js";
-import { ADMIN, NOW, browserDevice, logEnvelopes } from "./server.js";
+import { ADMIN, NOW, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, logEnvelopes } from "./server.js";
 
 const BYTES = readFileSync(new URL("../js/core.wasm", import.meta.url));
 
@@ -34,6 +34,51 @@ const IMPORTING = Uint8Array.from([
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
   0x02, 0x07, 0x01, 0x01, 0x61, 0x01, 0x62, 0x00, 0x00,
 ]);
+
+describe("mayGrant", () => {
+  const TEAM = "7".repeat(32);
+  const client = { version: "2026.12.20", protection: "browser", machine: false };
+  const grant = (principal, role, expires = null) => ({ operation: "grant_store", store: STORE, principal, role, expires });
+  const createTeam = { operation: "create_team", team: TEAM, name: "ops" };
+  const admin = async (now = NOW) => ({ device: (await browserDevice()).id, now, client });
+  const other = async (byte) => ({ device: (await keyedDevice(`0${byte}`.repeat(16), byte)).id, now: NOW, client });
+
+  async function after(...operations) {
+    const { state, record } = await fakeServer();
+    for (const operation of operations) {
+      await record(operation);
+    }
+    return state.log;
+  }
+
+  test("a store's admins may, its writers and readers may not", async () => {
+    const log = await after();
+    assert.equal(mayGrant(log, STORE, await admin()), true);
+    assert.equal(mayGrant(log, STORE, await other(2)), false);
+    assert.equal(mayGrant(log, STORE, await other(3)), false);
+    assert.equal(mayGrant(log, STORE, { ...(await admin()), device: "f".repeat(32) }), false);
+  });
+
+  test("an admin through a team may", async () => {
+    const log = await after(createTeam, { operation: "set_team_member", team: TEAM, user: READER, member: true }, grant({ team: TEAM }, "admin"));
+    assert.equal(mayGrant(log, STORE, await other(3)), true);
+  });
+
+  test("an expired admin grant counts for nothing, and an organization admin may once nobody administers the store", async () => {
+    const log = await after(grant({ user: WRITER }, "admin"), grant({ user: ADMIN }, "admin", NOW + 1000));
+    assert.equal(mayGrant(log, STORE, await admin()), true);
+    assert.equal(mayGrant(log, STORE, await admin(NOW + 1000)), false);
+    const orphaned = await after(grant({ user: ADMIN }, "admin", NOW + 1000));
+    assert.equal(mayGrant(orphaned, STORE, await admin(NOW + 1000)), true);
+    assert.equal(mayGrant(orphaned, STORE, { ...(await other(2)), now: NOW + 1000 }), false);
+  });
+
+  test("a policy that forbids changes forbids grants", async () => {
+    const log = await after();
+    const operator = { min_client_version: { scope: "client", value: "2099.1.1" } };
+    assert.equal(mayGrant(log, STORE, await admin(), operator), false);
+  });
+});
 
 describe("core.wasm", () => {
   afterEach(async () => {

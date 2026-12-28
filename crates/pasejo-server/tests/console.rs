@@ -21,7 +21,9 @@ use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::envelope::Signer;
-use pasejo_protocol::log::{Body, Role, RoleChange, Settings};
+use pasejo_protocol::log::{
+    Body, Principal, Role, RoleChange, Settings, StoreRoleChange, open_entry,
+};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
@@ -84,49 +86,13 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
         .await
         .ok::<Value>();
 
-    let store = alice.create_store(org).await;
-    let keys = EpochKeys::generate();
-    let uploaded = alice
-        .start_epoch(
-            org,
-            store,
-            0,
-            &keys,
-            None,
-            &[Target::Age(&alice), Target::Hpke(browser.id, &hpke_public)],
-        )
-        .await;
-    assert_eq!(
-        uploaded.status,
-        StatusCode::NO_CONTENT,
-        "{}",
-        uploaded.text()
-    );
-    let base = IndexPlain {
-        label: "Production — prod".into(),
-        ..IndexPlain::default()
-    };
-    let version = draft(
+    let store = named_store(
         &alice,
         org,
-        store,
-        0,
-        &keys,
-        1,
-        None,
-        &base,
-        &[Write {
-            name: "db/password",
-            id: Id::random(),
-            version: 1,
-            value: "hunter2",
-        }],
-        &[],
+        &[Target::Age(&alice), Target::Hpke(browser.id, &hpke_public)],
+        "Production — prod",
     )
     .await;
-    commit(&alice, org, store, &version.sign(&alice))
-        .await
-        .ok::<Committed>();
 
     let phone = Member::new(harness.sign_in("bob").await);
     phone.enroll(org).await.ok::<Value>();
@@ -229,49 +195,13 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
         .ok::<Value>();
 
     // Alice's CLI device is classic, so only the browser is entitled.
-    let store = alice.create_store(org).await;
-    let keys = EpochKeys::generate();
-    let uploaded = alice
-        .start_epoch(
-            org,
-            store,
-            0,
-            &keys,
-            None,
-            &[Target::Hpke(browser.id, &public)],
-        )
-        .await;
-    assert_eq!(
-        uploaded.status,
-        StatusCode::NO_CONTENT,
-        "{}",
-        uploaded.text()
-    );
-    let base = IndexPlain {
-        label: "Quantum — prod".into(),
-        ..IndexPlain::default()
-    };
-    let version = draft(
+    let store = named_store(
         &alice,
         org,
-        store,
-        0,
-        &keys,
-        1,
-        None,
-        &base,
-        &[Write {
-            name: "db/password",
-            id: Id::random(),
-            version: 1,
-            value: "hunter2",
-        }],
-        &[],
+        &[Target::Hpke(browser.id, &public)],
+        "Quantum — prod",
     )
     .await;
-    commit(&alice, org, store, &version.sign(&alice))
-        .await
-        .ok::<Committed>();
 
     let cookie = console_cookie(&harness, "alice").await;
     let stdout = run_console(
@@ -293,6 +223,151 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
     )
     .await;
     assert!(stdout.contains("read the store's names"), "{stdout}");
+}
+
+#[tokio::test]
+async fn the_console_changes_roles_and_grants() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+    let (browser_key, seed, hpke_private, hpke_public) = browser_keys();
+    let browser = DeviceRecord {
+        id: Id::random(),
+        user: alice.user(),
+        kind: DeviceKind::Hpke,
+        recipient: b64(&hpke_public),
+        signing_key: browser_key.public_key(),
+        label: "Firefox console".into(),
+        protection: Some(Protection::Browser),
+        attestation: None,
+    };
+    alice
+        .append(
+            org,
+            Body::DeviceAdd {
+                device: browser.clone(),
+            },
+        )
+        .await
+        .ok::<Value>();
+    let store = named_store(
+        &alice,
+        org,
+        &[Target::Age(&alice), Target::Hpke(browser.id, &hpke_public)],
+        "Production — prod",
+    )
+    .await;
+    assert_eq!(bob.client.get("/v1/me").await.status, StatusCode::OK);
+    let before = alice.log(org).await.state().next_seq;
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(
+        node,
+        "e2e-roles.js",
+        &json!({
+            "url": harness.url,
+            "cookie": cookie,
+            "store": store,
+            "label": "Production — prod",
+            "bob": bob.user(),
+            "day": "2099-12-31",
+            "device": {
+                "id": browser.id,
+                "signing_seed": seed,
+                "hpke_private": b64(&hpke_private),
+                "hpke_public": b64(&hpke_public),
+            },
+        }),
+    )
+    .await;
+    assert!(stdout.contains("removed the member"), "{stdout}");
+
+    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    let recorded: Vec<Body> = page
+        .entries
+        .iter()
+        .skip(usize::try_from(before).unwrap())
+        .map(|envelope| {
+            assert_eq!(envelope.signatures[0].device, browser.id);
+            open_entry(envelope).unwrap().body
+        })
+        .collect();
+    let role = |role| Body::MemberRole {
+        user: bob.user(),
+        role,
+    };
+    let grant = |role, expires| Body::StoreGrant {
+        store,
+        principal: Principal::User(bob.user()),
+        role,
+        expires,
+    };
+    // The end of 2099-12-31 in UTC.
+    let expires = Some(4_102_444_800_000);
+    assert_eq!(
+        recorded,
+        [
+            role(RoleChange::Auditor),
+            grant(StoreRoleChange::Reader, expires),
+            grant(StoreRoleChange::Writer, expires),
+            grant(StoreRoleChange::None, None),
+            role(RoleChange::None),
+        ]
+    );
+    let refused = bob.client.get("/v1/me").await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        refused.text()
+    );
+}
+
+/// A store of `member` named `label`, holding one secret, whose first epoch
+/// goes to `targets`.
+async fn named_store(member: &Member, org: Id, targets: &[Target<'_>], label: &str) -> Id {
+    let store = member.create_store(org).await;
+    let keys = EpochKeys::generate();
+    let uploaded = member
+        .start_epoch(org, store, 0, &keys, None, targets)
+        .await;
+    assert_eq!(
+        uploaded.status,
+        StatusCode::NO_CONTENT,
+        "{}",
+        uploaded.text()
+    );
+    let base = IndexPlain {
+        label: label.into(),
+        ..IndexPlain::default()
+    };
+    let version = draft(
+        member,
+        org,
+        store,
+        0,
+        &keys,
+        1,
+        None,
+        &base,
+        &[Write {
+            name: "db/password",
+            id: Id::random(),
+            version: 1,
+            value: "hunter2",
+        }],
+        &[],
+    )
+    .await;
+    commit(member, org, store, &version.sign(member))
+        .await
+        .ok::<Committed>();
+    store
 }
 
 /// The single-use console sign-in cookie of `subject`, from the identity

@@ -12,7 +12,13 @@ import {
   describeEntry,
   deviceRows,
   directory,
+  dueDay,
+  expiryOf,
+  grantable,
+  heldAfter,
+  heldBefore,
   isAdmin,
+  lastDay,
   memberRows,
   planRows,
   principalName,
@@ -55,6 +61,57 @@ describe("names", () => {
     assert.equal(principalName({ team }, teams, new Map()), teams.teams.get(team).name);
     assert.equal(principalName({ team: "f".repeat(32) }, teams, new Map()), "f".repeat(32));
     assert.equal(principalName({ user: ADMIN }, state, directory(USERS)), "Ada");
+  });
+});
+
+describe("a grant's last day", () => {
+  test("ends with the UTC day it names, and only days that exist count", () => {
+    for (const [text, expected] of [
+      ["1970-01-01", 86400000],
+      ["2000-02-29", 951868800000],
+      ["2026-11-16", 1794873600000],
+    ]) {
+      assert.equal(dueDay(text), expected);
+      assert.equal(lastDay(expected), text);
+    }
+    for (const text of ["2026-02-29", "2026-13-01", "2026-1", "x-1-1", "1969-12-31", "2026-01-01-01", ""]) {
+      assert.equal(dueDay(text), null, text);
+    }
+  });
+
+  test("keeps the exact moment while the day is the same", () => {
+    const noon = Date.UTC(2026, 10, 16, 12);
+    assert.equal(expiryOf("2026-11-16", noon), noon);
+    assert.equal(expiryOf("2026-11-17", noon), Date.UTC(2026, 10, 18));
+    assert.equal(expiryOf("", noon), null);
+    assert.equal(expiryOf("", null), null);
+    assert.equal(expiryOf("soon", noon), undefined);
+    assert.equal(lastDay(null), "");
+    assert.equal(expiryOf(lastDay(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  });
+});
+
+describe("changes", () => {
+  test("compare a role or a direct grant before and after", () => {
+    const role = { operation: "set_role", user: WRITER, role: "none" };
+    assert.equal(heldBefore(state, role), "member");
+    assert.equal(heldAfter(role), null);
+    assert.equal(heldBefore(state, { ...role, user: "f".repeat(32) }), null);
+    const grant = { operation: "grant_store", store: STORE, principal: { user: WRITER }, role: "writer", expires: null };
+    assert.deepEqual(heldBefore(state, grant), heldAfter(grant));
+    assert.equal(heldBefore(state, { ...grant, principal: { team: WRITER } }), null);
+    assert.equal(heldAfter({ ...grant, role: "none" }), null);
+  });
+
+  test("offer members and teams without a direct grant", () => {
+    assert.deepEqual(grantable(state, USERS, STORE), []);
+    const grants = new Map(state.stores.get(STORE).grants);
+    grants.delete(`user:${WRITER}`);
+    const open = { ...state, teams: teams.teams, stores: new Map([[STORE, { ...state.stores.get(STORE), grants }]]) };
+    const [person, ...others] = grantable(open, USERS, STORE);
+    assert.deepEqual(person, { key: `user:${WRITER}`, team: false, name: "Grace" });
+    assert.equal(others.length, teams.teams.size);
+    assert.ok(others.every((row) => row.team));
   });
 });
 

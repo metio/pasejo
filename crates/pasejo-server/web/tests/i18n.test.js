@@ -108,6 +108,12 @@ describe("translating", () => {
     assert.equal(t.language, "de");
   });
 
+  test("formats a UTC day the same in every time zone", () => {
+    const en = translator("en");
+    assert.equal(en.utcDay(Date.UTC(2026, 10, 16)), "Nov 16, 2026");
+    assert.equal(en.utcDay(Date.UTC(2026, 10, 17) - 1), "Nov 16, 2026");
+  });
+
   test("formats numbers and binary byte sizes in the chosen language", () => {
     const en = translator("en");
     const sizes = [
