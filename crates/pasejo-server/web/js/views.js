@@ -7,7 +7,7 @@
 
 import { effective } from "./log.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, isAdmin, memberRows, planRows, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, grantable, isAdmin, lastDay, memberRows, planRows, principalName, removalOf, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -63,11 +63,13 @@ export function storageUnavailable(t) {
   return h("main", {}, h("h1", {}, t("title")), h("p", { class: "error", role: "alert" }, t("storage-unavailable")));
 }
 
-export function signIn(t) {
+/** `reason` says why the person is here, when the console signed them out. */
+export function signIn(t, reason = null) {
   return h(
     "main",
     {},
     h("h1", {}, t("title")),
+    reason ? h("p", { class: "notice", role: "status" }, reason) : null,
     h("h2", {}, t("sign-in-title")),
     h("p", {}, t("sign-in-intro")),
     h("p", {}, h("a", { class: "button", href: "/auth/web/start" }, t("sign-in"))),
@@ -250,7 +252,25 @@ const VERIFICATION_ERRORS = new Set(["ProtocolError", "Rejection", "EncodingErro
 /** The checks of a change whose refusals have their own wording. */
 const REFUSALS = new Set(["unchanged", "unknown_device", "not_member", "unknown_team", "unknown_store", "team_exists", "bad_signature"]);
 
+/** The rules of the log whose refusals of a change have their own wording. */
+export const LOG_REFUSALS = new Map([
+  ["LastAdmin", "change-refused-last-admin"],
+  ["LastStoreAdmin", "change-refused-last-store-admin"],
+  ["Unauthorized", "change-refused-unauthorized"],
+  ["ExpiryInPast", "change-refused-expiry-in-past"],
+  ["UnknownUser", "change-refused-unknown-user"],
+  ["UnknownTeam", "change-refused-unknown-team"],
+  ["UnknownStore", "change-refused-unknown-store"],
+  ["UnknownGrant", "change-refused-unknown-grant"],
+]);
+
 function refusalText(t, { refusal, data, message }) {
+  if (refusal === "log") {
+    return t(LOG_REFUSALS.get(data.code) ?? "change-refused-other", { code: data.code });
+  }
+  if (refusal === "meanwhile" || refusal === "denied" || refusal === "invalid_day") {
+    return t(`change-refused-${refusal.replaceAll("_", "-")}`);
+  }
   if (refusal === "policy") {
     return t("policy-forbidden", { policy: data.key });
   }
@@ -300,11 +320,140 @@ function notice(model) {
   return h("p", { class: model.notice.error ? "notice error" : "notice ok", role: model.notice.error ? "alert" : "status" }, model.notice.text);
 }
 
-function membersTab(t, model) {
+/** A consequence of a change the person reads before confirming it. */
+function warningText(t, model, { consequence, store, user, role }) {
+  return t(`warn-${consequence.replaceAll("_", "-")}`, {
+    store: storeName(store, model.labels),
+    name: directory(model.users).get(user) ?? user,
+    role: t(`store-role-${role}`),
+  });
+}
+
+/**
+ * The card asking to confirm a change: `lines` say what it does, followed
+ * by its warnings.
+ */
+function confirmCard(t, model, handlers, { title, lines, confirm }) {
+  return h(
+    "section",
+    { class: "card", role: "alertdialog", "aria-label": title },
+    h("h3", {}, title),
+    lines.filter(Boolean).map((line) => h("p", {}, line)),
+    model.confirming.warnings.map((warning) => h("p", { class: "notice error" }, warningText(t, model, warning))),
+    h(
+      "p",
+      { class: "actions" },
+      button(confirm, handlers.confirmChange, { class: "danger", disabled: model.busy }),
+      " ",
+      button(t("cancel"), handlers.cancelChange, { disabled: model.busy }),
+    ),
+  );
+}
+
+/**
+ * A form changing something. `changed(read)` tells whether the values
+ * `read(name)` answers differ from what is in place; the submit button
+ * follows it while the person edits, without rendering the form again.
+ */
+function changeForm(t, model, handlers, { title, fields, changed, entered, onSave }) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, title),
+    h(
+      "form",
+      {
+        on: {
+          input: (event) => {
+            const { elements } = event.currentTarget;
+            elements.save.disabled = !changed((name) => elements[name]?.value ?? "");
+          },
+          submit: (event) => {
+            event.preventDefault();
+            return onSave((name) => fieldValue(event, name));
+          },
+        },
+      },
+      fields,
+      h(
+        "p",
+        { class: "actions" },
+        h("button", { type: "submit", name: "save", class: "primary", disabled: model.busy || !changed((name) => entered[name] ?? "") }, t("change-save")),
+        " ",
+        button(t("cancel"), handlers.cancelEdit, { disabled: model.busy }),
+      ),
+    ),
+  );
+}
+
+function select(name, label, options, chosen) {
+  return h(
+    "p",
+    {},
+    h("label", {}, label, " ", h("select", { name, required: true }, options.map(([value, text]) => h("option", { value, selected: value === chosen }, text)))),
+  );
+}
+
+const ROLES = ["admin", "approver", "auditor", "member"];
+
+/** What removing `user` takes from them, and what it does not. */
+function removalLines(t, model, user) {
+  const { devices, teams, stores } = removalOf(model.log.state, user);
+  return [
+    t("member-remove-devices", { count: devices }),
+    teams.length > 0 && t("member-remove-teams", { teams: teams.join(", ") }),
+    stores.length > 0 && t("member-remove-grants", { stores: stores.map((store) => storeName(store, model.labels)).join(", ") }),
+    t("member-remove-provider"),
+    t("member-remove-known"),
+  ];
+}
+
+/** The confirmation or the form of a role, whichever is open. */
+function roleCard(t, model, handlers) {
+  const names = directory(model.users);
+  const { confirming, editing } = model;
+  if (confirming?.operation.operation === "set_role") {
+    const { user, role } = confirming.operation;
+    const removal = role === "none";
+    return confirmCard(t, model, handlers, {
+      title: removal ? t("member-remove-title", { name: names.get(user) ?? user }) : t("member-own-role-title", { role: t(`role-${role}`) }),
+      lines: [user === model.user && t("member-own-role"), ...(removal ? removalLines(t, model, user) : [])],
+      confirm: t(removal ? "change-remove" : "change-confirm"),
+    });
+  }
+  if (editing?.kind !== "role") {
+    return null;
+  }
+  return changeForm(t, model, handlers, {
+    title: t("member-role-title", { name: names.get(editing.user) ?? editing.user }),
+    fields: select("role", t("col-role"), ROLES.map((role) => [role, t(`role-${role}`)]), editing.entered.role),
+    changed: (read) => read("role") !== editing.seen,
+    entered: editing.entered,
+    onSave: (read) => handlers.saveRole(read("role")),
+  });
+}
+
+function membersTab(t, model, handlers) {
   const rows = memberRows(model.log.state, model.users);
-  return table(
-    [t("col-name"), t("col-email"), t("col-role"), t("col-devices")],
-    rows.map((row) => h("tr", {}, h("td", {}, row.name), h("td", {}, row.email), h("td", {}, t(`role-${row.role}`)), h("td", {}, row.devices))),
+  const admin = isAdmin(model.log.state, model.user);
+  const actions = (row) =>
+    h(
+      "td",
+      {},
+      button(t("member-change-role"), () => handlers.editRole(row.id), { disabled: model.busy }),
+      " ",
+      button(t("change-remove"), () => handlers.removeMember(row.id), { class: "danger", disabled: model.busy }),
+    );
+  return h(
+    "div",
+    {},
+    roleCard(t, model, handlers),
+    table(
+      [t("col-name"), t("col-email"), t("col-role"), t("col-devices"), ...(admin ? [""] : [])],
+      rows.map((row) =>
+        h("tr", {}, h("td", {}, row.name), h("td", {}, row.email), h("td", {}, t(`role-${row.role}`)), h("td", {}, row.devices), admin ? actions(row) : null),
+      ),
+    ),
   );
 }
 
@@ -393,6 +542,63 @@ function namesLocked(t, model, handlers) {
     : null;
 }
 
+const STORE_ROLES = ["reader", "writer", "admin"];
+
+/** The confirmation or the form of a grant on `store`, whichever is open. */
+function grantCard(t, model, store, handlers) {
+  const { state } = model.log;
+  const { confirming, editing } = model;
+  const nameOf = (principal) => {
+    const name = principalName(principal, state, directory(model.users));
+    return principal.team ? t("team-label", { name }) : name;
+  };
+  if (confirming?.operation.operation === "grant_store" && confirming.operation.store === store) {
+    const { principal, role, expires } = confirming.operation;
+    const removal = role === "none";
+    const args = { name: nameOf(principal), store: storeName(store, model.labels) };
+    return confirmCard(t, model, handlers, {
+      title: removal ? t("grant-remove-title", args) : t("grant-change-title", { ...args, role: t(`store-role-${role}`) }),
+      lines: [
+        principal.user === model.user && t("grant-own"),
+        removal ? t("member-remove-known") : expires === null ? t("grant-no-expiry") : t("grant-last-day", { date: t.utcDay(expires - 1) }),
+      ],
+      confirm: t(removal ? "change-remove" : "change-confirm"),
+    });
+  }
+  if (editing?.kind !== "grant" || editing.store !== store) {
+    return null;
+  }
+  const { principal, entered } = editing;
+  const candidates = principal ? [] : grantable(state, model.users, store);
+  if (!principal && candidates.length === 0) {
+    return h("section", { class: "card" }, h("p", {}, t("grant-nobody")), h("p", {}, button(t("cancel"), handlers.cancelEdit)));
+  }
+  // The values the form opened with, which the entered ones may differ from.
+  const seen = editing.seen && { role: editing.seen.role, day: lastDay(editing.seen.expires) };
+  return changeForm(t, model, handlers, {
+    title: principal ? t("grant-edit-title", { name: nameOf(principal) }) : t("grant-add"),
+    fields: [
+      principal
+        ? null
+        : select("who", t("col-principal"), candidates.map(({ key, team, name }) => [key, team ? t("team-label", { name }) : name]), entered.who),
+      select("role", t("col-role"), STORE_ROLES.map((role) => [role, t(`store-role-${role}`)]), entered.role),
+      h("p", {}, h("label", {}, t("grant-day"), " ", h("input", { name: "day", type: "date", value: entered.day }))),
+      h("p", { class: "muted" }, t("grant-day-hint")),
+    ],
+    changed: (read) => seen === null || read("role") !== seen.role || read("day") !== seen.day,
+    entered,
+    onSave: (read) => handlers.saveGrant({ who: read("who"), role: read("role"), day: read("day") }),
+  });
+}
+
+/** What a person may do about the grants of `store`, below their list. */
+function grantControls(t, model, store, handlers) {
+  if (!model.grantStores.has(store)) {
+    return isAdmin(model.log.state, model.user) ? h("p", { class: "muted" }, t("grant-store-admins-only")) : null;
+  }
+  return h("p", {}, button(t("grant-add"), () => handlers.editGrant(store, null), { disabled: model.busy }));
+}
+
 function storesTab(t, model, handlers) {
   const rows = storeRows(model.log.state, model.users, model.labels, model.now);
   if (rows.length === 0) {
@@ -430,10 +636,19 @@ function storesTab(t, model, handlers) {
               grant.team ? t("team-label", { name: grant.name }) : grant.name,
               ": ",
               t(`store-role-${grant.role}`),
-              grant.expires === null ? "" : ` (${t(grant.expired ? "grant-expired" : "grant-until", { date: t.date(grant.expires) })})`,
+              grant.expires === null ? "" : ` (${t(grant.expired ? "grant-expired" : "grant-until", { date: t.utcDay(grant.expires - 1) })})`,
+              model.grantStores.has(row.id)
+                ? [
+                    " ",
+                    button(t("grant-change"), () => handlers.editGrant(row.id, grant.principal), { class: "link", disabled: model.busy }),
+                    " ",
+                    button(t("change-remove"), () => handlers.removeGrant(row.id, grant.principal), { class: "link", disabled: model.busy }),
+                  ]
+                : null,
             ),
           ),
         ),
+        row.deleted ? null : [grantControls(t, model, row.id, handlers), grantCard(t, model, row.id, handlers)],
         row.deleted ? null : rotationPanel(t, model, row.id, handlers),
       );
     }),

@@ -6,7 +6,7 @@
 // they take data and return data.
 
 import { parseRecord, validRecord } from "./device.js";
-import { activeDevice, parsePrincipalKey, storeRoleRank } from "./log.js";
+import { activeDevice, parsePrincipalKey, principalKey, storeRoleRank } from "./log.js";
 
 /** How a user is named: `machine:NAME` for machines, else name or email. */
 export function userDisplay(user) {
@@ -73,6 +73,89 @@ export function memberRows(state, users) {
       devices: [...state.devices.values()].filter((device) => device.active && device.record.user === id).length,
     }))
     .sort(byText((row) => row.name));
+}
+
+/** What removing `user` takes from them, besides the membership. */
+export function removalOf(state, user) {
+  return {
+    devices: [...state.devices.values()].filter((device) => device.active && device.record.user === user).length,
+    teams: [...state.teams.values()]
+      .filter((team) => team.members.has(user))
+      .map((team) => team.name)
+      .sort(byText((name) => name)),
+    stores: [...state.stores].filter(([, store]) => !store.deleted && store.grants.has(`user:${user}`)).map(([id]) => id),
+  };
+}
+
+/**
+ * What `operation` changes, as `state` holds it: a member's role or the
+ * direct grant of a person or team as `{role, expires}`; null for none.
+ */
+export function heldBefore(state, operation) {
+  if (operation.operation === "grant_store") {
+    const grant = state.stores.get(operation.store)?.grants.get(principalKey(operation.principal));
+    return grant ? { role: grant.role, expires: grant.expires } : null;
+  }
+  return state.members.get(operation.user) ?? null;
+}
+
+/** What `operation` leaves in place of `heldBefore`. */
+export function heldAfter(operation) {
+  if (operation.role === "none") {
+    return null;
+  }
+  return operation.operation === "grant_store" ? { role: operation.role, expires: operation.expires } : operation.role;
+}
+
+/**
+ * When a grant whose last day is `text` (YYYY-MM-DD) expires: the end of
+ * that UTC day, in milliseconds. Null for anything but a day that exists.
+ */
+export function dueDay(text) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) {
+    return null;
+  }
+  const [year, month, day] = match.slice(1).map(Number);
+  const start = new Date(Date.UTC(year, month - 1, day));
+  const exists = year >= 1970 && start.getUTCFullYear() === year && start.getUTCMonth() === month - 1 && start.getUTCDate() === day;
+  return exists ? Date.UTC(year, month - 1, day + 1) : null;
+}
+
+/** The last UTC day before `expires` as a date field holds it, empty for no expiry. */
+export function lastDay(expires) {
+  return expires === null ? "" : new Date(Math.min(expires - 1, Date.UTC(9999, 11, 31))).toISOString().slice(0, 10);
+}
+
+/**
+ * The expiry the date field's `text` asks for, given the one `before`: the
+ * same moment while the day is the same, null for no expiry, and undefined
+ * for text that names no day.
+ */
+export function expiryOf(text, before) {
+  if (text === lastDay(before)) {
+    return before;
+  }
+  return text === "" ? null : (dueDay(text) ?? undefined);
+}
+
+/** The members and teams without a direct grant on `store`, people first. */
+export function grantable(state, users, store) {
+  const { grants } = state.stores.get(store);
+  const names = directory(users);
+  const free = (principals) =>
+    principals
+      .map((principal) => ({ key: principalKey(principal), team: Boolean(principal.team), name: principalName(principal, state, names) }))
+      .filter(({ key }) => !grants.has(key))
+      .sort(byText((row) => row.name));
+  return [...free([...state.members.keys()].map((user) => ({ user }))), ...free([...state.teams.keys()].map((team) => ({ team })))];
+}
+
+/** The consequences of a draft a person confirms before the change is made. */
+const WARNINGS = new Set(["store_without_admin", "store_admins_expire", "team_access"]);
+
+export function warningsOf(consequences) {
+  return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
 }
 
 export function deviceRows(state, users, fingerprints, me) {

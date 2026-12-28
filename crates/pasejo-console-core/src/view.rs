@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use pasejo_admin::{Draft, Refusal, Route};
+use pasejo_admin::{Consequence, Draft, Refusal, Route};
 use pasejo_protocol::attestation::requirement::Shortfall;
 use pasejo_protocol::device::{DeviceRecord, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
@@ -256,10 +256,12 @@ pub struct DraftView {
     payload: Bytes,
     message: Bytes,
     route: &'static str,
+    consequences: Vec<Consequence>,
 }
 
-impl From<Draft> for DraftView {
-    fn from(draft: Draft) -> Self {
+impl DraftView {
+    #[must_use]
+    pub fn new(draft: Draft, consequences: Vec<Consequence>) -> Self {
         Self {
             entry: draft.entry,
             payload: Bytes(draft.payload),
@@ -268,6 +270,7 @@ impl From<Draft> for DraftView {
                 Route::Append => "append",
                 Route::Propose => "propose",
             },
+            consequences,
         }
     }
 }

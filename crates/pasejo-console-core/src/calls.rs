@@ -421,8 +421,10 @@ impl Core {
                     client: actor.client.into(),
                     now: actor.now,
                 };
-                let draft = pasejo_admin::draft(self.log(log)?, &policy, &actor, &operation)?;
-                json(DraftView::from(draft))
+                let log = self.log(log)?;
+                let draft = pasejo_admin::draft(log, &policy, &actor, &operation)?;
+                let consequences = pasejo_admin::consequences(log, &draft, actor.now);
+                json(DraftView::new(draft, consequences))
             }
             Request::Finish {
                 log,

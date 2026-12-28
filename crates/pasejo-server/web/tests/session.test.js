@@ -37,6 +37,7 @@ import {
 } from "../js/session.js";
 import { errorResponse, fakeFetch, memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 import { digest } from "./merkle.js";
+import { Refused, Rejection } from "../js/log.js";
 import { ADMIN, NOW, ORG, READER, SERVER_SEED, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
@@ -256,7 +257,10 @@ describe("the membership log", () => {
     const server = await fakeServer();
     const api = await signedApi(server, await browserDevice());
     const log = await fetchLog(api, ORG);
-    await assert.rejects(change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")));
+    await assert.rejects(
+      change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")),
+      (error) => error instanceof Refused && error.refusal === "log" && error.data.code === "LastAdmin",
+    );
     assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/log`));
   });
 
@@ -269,6 +273,47 @@ describe("the membership log", () => {
     assert.equal(after.state.members.get(READER), "auditor");
     server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(409, "conflict", "taken"));
     await assert.rejects(change(api, after, device, FACTS, setRole(READER, "member")), { code: "conflict" });
+  });
+
+  test("asks the expectation about every draft, before anything is signed or sent", async () => {
+    const server = await fakeServer({ compete: setRole(READER, "none") });
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    const seen = [];
+    const expect = (current, draft) => {
+      seen.push([current.state.members.get(READER), Array.isArray(draft.consequences)]);
+      if (!current.state.members.has(READER)) {
+        throw new Refused("meanwhile", null, "changed");
+      }
+    };
+    await assert.rejects(change(api, log, device, FACTS, setRole(READER, "auditor"), {}, expect), { refusal: "meanwhile" });
+    assert.deepEqual(seen, [["member", true], [undefined, true]]);
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(server.paths().filter((path) => path === `POST /v1/orgs/${ORG}/log`).length, 1);
+  });
+
+  test("a forged entry fetched after a conflict stays a verification failure", async () => {
+    const server = await fakeServer({ conflictOnce: true });
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    server.state.envelopes.push(server.state.envelopes.at(-1));
+    await assert.rejects(change(api, log, device, FACTS, setRole(READER, "auditor")), (error) => error instanceof Rejection);
+  });
+
+  test("a server forbidding a change is told apart from a policy or a plan refusing it", async () => {
+    const server = await fakeServer();
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    const refusedWith = (status, code) => {
+      server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(status, code, "no"));
+      return change(api, log, device, FACTS, setRole(READER, "auditor"));
+    };
+    await assert.rejects(refusedWith(403, "forbidden"), (error) => error instanceof Refused && error.refusal === "denied");
+    await assert.rejects(refusedWith(403, "policy"), (error) => error instanceof ApiError && error.code === "policy");
+    await assert.rejects(refusedWith(402, "plan_limit"), (error) => error instanceof ApiError && error.code === "plan_limit");
   });
 
   test("settings entries open and close the periods of offline reads", async () => {

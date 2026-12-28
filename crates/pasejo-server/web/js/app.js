@@ -10,8 +10,8 @@ import { ApiError } from "./api.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
-import { activeDevice, effective } from "./log.js";
-import { isAdmin, ownPending, readableStores, userDisplay } from "./orgview.js";
+import { Refused, activeDevice, effective, mayGrant, parsePrincipalKey } from "./log.js";
+import { expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, readableStores, storeName, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -19,6 +19,7 @@ import {
   cosignCheckpoint,
   cosignProposal,
   createOrg,
+  draftChange,
   enroll,
   enrollmentStatus,
   fetchLog,
@@ -39,6 +40,9 @@ const MAX_ORG_NAME = 200;
 const SESSION_MARGIN = 60_000;
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
+
+/** Whether two JSON values are the same, their keys in the same order. */
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 const planDisabled = (error) => error instanceof ApiError && error.code === "plan_disabled";
 
@@ -76,6 +80,8 @@ export class Console {
     this.checkout = false;
     this.billingPortal = false;
     this.lockTimer = null;
+    // The latest call to `loadActions`, whose answer counts.
+    this.actionsLoad = null;
     this.operator = {};
     this.facts = consoleFacts("");
     this.model = { screen: "loading" };
@@ -102,6 +108,15 @@ export class Console {
       openBilling: () => this.openBilling(),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
+      editRole: (user) => this.editRole(user),
+      saveRole: (role) => this.saveRole(role),
+      removeMember: (user) => this.removeMember(user),
+      editGrant: (store, principal) => this.editGrant(store, principal),
+      saveGrant: (entered) => this.saveGrant(entered),
+      removeGrant: (store, principal) => this.removeGrant(store, principal),
+      cancelEdit: () => this.set({ editing: null, notice: null }),
+      confirmChange: () => this.confirmChange(),
+      cancelChange: () => this.set({ confirming: null, notice: null }),
     };
   }
 
@@ -118,7 +133,7 @@ export class Console {
       case "failure":
         return views.failure(t, model.message, () => this.start());
       case "sign-in":
-        return views.signIn(t);
+        return views.signIn(t, model.reason);
       case "orgs":
         return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount());
       case "start":
@@ -417,6 +432,14 @@ export class Console {
       refusing: null,
       plan: null,
       planError: null,
+      // The open form, with the role or grant it was opened on.
+      editing: null,
+      // A change waiting for the person to confirm it.
+      confirming: null,
+      // Whether a change is on its way.
+      busy: false,
+      // The stores whose grants the person may change.
+      grantStores: new Set(),
     };
     const [directory, stores, fingerprints, pendingDevices, plan] = await Promise.all([
       disabled ? { users: [], usersError: disabled } : this.users(org.id),
@@ -585,7 +608,8 @@ export class Console {
   }
 
   selectTab(tab) {
-    this.set({ tab, notice: null });
+    const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
+    this.set({ tab, notice: null, editing: null, confirming: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();
@@ -602,8 +626,12 @@ export class Console {
     return Promise.resolve();
   }
 
+  /** Lists what waits for somebody; the answer to an earlier call never replaces a later one's. */
   loadActions() {
-    const org = this.model.org.id;
+    const model = this.model;
+    const org = model.org.id;
+    const load = Symbol("actions");
+    this.actionsLoad = load;
     return this.guard(async () => {
       const [listed, pendingProposals] = await Promise.allSettled([
         this.api.get(`/v1/orgs/${org}/actions`),
@@ -613,6 +641,9 @@ export class Console {
         if (result.status === "rejected" && unauthorized(result.reason)) {
           throw result.reason;
         }
+      }
+      if (this.model !== model || this.actionsLoad !== load) {
+        return;
       }
       this.set({
         actions:
@@ -661,7 +692,7 @@ export class Console {
       if (planned.type === "approve") {
         // Every check runs before the fingerprint counts, so a device that
         // may not be approved is refused for that reason.
-        log.draft({ device: this.device.id, now: this.api.now(), client: this.facts }, operations[0], this.operator);
+        draftChange(this.api, log, this.device, this.facts, operations[0], this.operator);
         if (!(await confirmedBy(typed ?? "", planned.device))) {
           throw Object.assign(new Error(this.t("approve-mismatch")), { localized: true });
         }
@@ -684,9 +715,224 @@ export class Console {
       }
       // The console holds names keys only, so a device it approves gets its
       // store keys from a device that holds them.
-      const waiting = planned.type === "approve" && this.model.actions.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
+      const waiting = planned.type === "approve" && this.model.actions?.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
       return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
     });
+  }
+
+  /** The stores of `log` whose grants the person may change. */
+  grantStores(log) {
+    const actor = { device: this.device.id, now: this.api.now(), client: this.facts };
+    const stores = [...log.state.stores].filter(([, store]) => !store.deleted).map(([id]) => id);
+    return new Set(stores.filter((store) => mayGrant(log, store, actor, this.operator)));
+  }
+
+  /**
+   * Opens the form for the direct grant of `principal` on `store`, or for a
+   * new one without `principal`, remembering the grant it shows.
+   */
+  editGrant(store, principal = null) {
+    if (this.model.busy) {
+      return;
+    }
+    const seen = principal && heldBefore(this.model.log.state, { operation: "grant_store", store, principal });
+    const entered = { who: "", role: seen?.role ?? "reader", day: lastDay(seen?.expires ?? null) };
+    this.set({ editing: { kind: "grant", store, principal, seen, entered }, confirming: null, notice: null });
+  }
+
+  saveGrant(entered) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "grant") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered } });
+    const { store, seen } = editing;
+    return this.attempt(() => {
+      const expires = expiryOf(entered.day, seen?.expires ?? null);
+      if (expires === undefined) {
+        throw new Refused("invalid_day", null, "the last day is no date");
+      }
+      const principal = editing.principal ?? parsePrincipalKey(entered.who);
+      const own = seen !== null && principal.user === this.model.user;
+      return this.propose({ operation: "grant_store", store, principal, role: entered.role, expires }, seen, own);
+    });
+  }
+
+  /** Asks to confirm taking the direct grant of `principal` on `store` away. */
+  removeGrant(store, principal) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    this.set({ editing: null });
+    const operation = { operation: "grant_store", store, principal, role: "none", expires: null };
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
+  }
+
+  /** Opens the form for the role of `user`, remembering the role it shows. */
+  editRole(user) {
+    if (this.model.busy) {
+      return;
+    }
+    const seen = heldBefore(this.model.log.state, { operation: "set_role", user });
+    this.set({ editing: { kind: "role", user, seen, entered: { role: seen } }, confirming: null, notice: null });
+  }
+
+  saveRole(role) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "role") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered: { role } } });
+    const { user, seen } = editing;
+    return this.attempt(() => this.propose({ operation: "set_role", user, role }, seen, user === this.model.user));
+  }
+
+  /** Asks to confirm the removal of `user`, whose role is the one shown. */
+  removeMember(user) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    this.set({ editing: null });
+    const operation = { operation: "set_role", user, role: "none" };
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
+  }
+
+  /**
+   * Learns what `operation` brings about, then makes the change, or asks
+   * first when `confirm` is set or a consequence calls for it. `seen` is
+   * the role or grant the person decided about. Returns the notice, if any.
+   */
+  propose(operation, seen, confirm) {
+    if (same(heldAfter(operation), seen)) {
+      throw new Refused("unchanged", null, "the change changes nothing");
+    }
+    const draft = draftChange(this.api, this.model.log, this.device, this.facts, operation, this.operator);
+    const warnings = warningsOf(draft.consequences);
+    const proposed = { operation, seen, warnings };
+    if (confirm || warnings.length > 0) {
+      this.set({ confirming: proposed, notice: null });
+      return null;
+    }
+    return this.make(proposed);
+  }
+
+  confirmChange() {
+    const { confirming, busy } = this.model;
+    if (busy || !confirming) {
+      return Promise.resolve();
+    }
+    return this.attempt(() => this.make(confirming));
+  }
+
+  /**
+   * Makes a change the person decided about, unless somebody else changed
+   * the same role or grant, or what the change brings about, since they saw
+   * it. Returns the notice, or null once another screen is open.
+   */
+  async make({ operation, seen, warnings }) {
+    const model = this.model;
+    let consequences = [];
+    this.set({ busy: true, notice: null });
+    try {
+      const result = await change(this.api, model.log, this.device, this.facts, operation, this.operator, (log, draft) => {
+        if (!same(heldBefore(log.state, operation), seen) || !same(warningsOf(draft.consequences), warnings)) {
+          throw new Refused("meanwhile", null, "somebody changed this meanwhile");
+        }
+        consequences = draft.consequences;
+      });
+      return await this.made(model, operation, result, consequences);
+    } catch (error) {
+      if (this.model !== model && !unauthorized(error)) {
+        return null;
+      }
+      if (error instanceof Refused) {
+        await this.showCurrentLog(model);
+      }
+      throw error;
+    } finally {
+      model.busy = false;
+      if (this.model === model) {
+        this.set({});
+      }
+    }
+  }
+
+  /**
+   * Closes the form of a refused change over the log as it is now. The
+   * refusal is what the person has to read, so a log that cannot be fetched
+   * leaves the one shown.
+   */
+  async showCurrentLog(model) {
+    this.set({ editing: null, confirming: null });
+    try {
+      const log = await fetchLog(this.api, model.org.id, model.log);
+      const fingerprints = await this.fingerprints(log);
+      Object.assign(model, { log, fingerprints, now: this.now(), grantStores: this.grantStores(log) });
+    } catch (error) {
+      if (unauthorized(error)) {
+        throw error;
+      }
+    }
+  }
+
+  /** Shows the organization after `operation` was recorded or proposed. */
+  async made(model, operation, { log, proposal }, consequences) {
+    const own = proposal === null && operation.operation === "set_role" && operation.user === model.user;
+    if (own && operation.role === "none") {
+      // The server ended this session with the membership.
+      await this.dropSession();
+      this.model = { screen: "sign-in", reason: this.t("member-own-removed", { org: model.log.state.name }) };
+      this.set({});
+      return null;
+    }
+    const notice = proposal === null ? this.changeNotice(operation, consequences, model.labels) : this.t("action-proposed");
+    const fingerprints = await this.fingerprints(log);
+    Object.assign(model, {
+      log,
+      fingerprints,
+      now: this.now(),
+      grantStores: this.grantStores(log),
+      editing: null,
+      confirming: null,
+      actions: null,
+      actionsError: null,
+      proposals: [],
+    });
+    // A list still on its way may be older than the change.
+    this.actionsLoad = null;
+    if (this.model !== model) {
+      return null;
+    }
+    if (own) {
+      // What was loaded with the former role must not stay on screen.
+      await this.enterOrg(model.org, log);
+      return notice;
+    }
+    // Every other tab loads the actions when they are opened. A server that
+    // does not list them shows its refusal there, and the change stands.
+    if (model.tab === "actions") {
+      await this.loadActions();
+    }
+    return this.model === model ? notice : null;
+  }
+
+  /** Says that a change was made, and who has to act for its keys. */
+  changeNotice(operation, consequences, labels) {
+    const stores = (kind) =>
+      consequences
+        .filter(({ consequence }) => consequence === kind)
+        .map(({ store }) => storeName(store, labels))
+        .join(", ");
+    const wanted = stores("keys_wanted");
+    const retired = stores("keys_retired");
+    return [
+      this.t("action-done"),
+      operation.expires && this.t("grant-last-day", { date: this.t.utcDay(operation.expires - 1) }),
+      wanted && this.t("keys-wanted", { stores: wanted }),
+      retired && this.t("keys-retired", { stores: retired }),
+    ]
+      .filter(Boolean)
+      .join(" ");
   }
 
   cosign(id) {

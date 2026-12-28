@@ -53,6 +53,8 @@ export function translator(language) {
   t.date = (millis) =>
     new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(millis));
   t.day = (millis) => new Intl.DateTimeFormat(language, { dateStyle: "medium" }).format(new Date(millis));
+  // A day that means the same everywhere, as a grant's last day does.
+  t.utcDay = (millis) => new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(millis));
   t.number = (value) => new Intl.NumberFormat(language).format(value);
   t.bytes = (count) => formatBytes(language, count);
   return t;

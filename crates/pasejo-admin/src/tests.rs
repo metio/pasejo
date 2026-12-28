@@ -1598,3 +1598,263 @@ fn key_checkpoint_and_replacement_actions_are_no_changes_of_the_log() {
         assert_eq!(plan(org.log.state(), &action), planned);
     }
 }
+
+mod consequences {
+    use pasejo_protocol::device::DeviceKind;
+    use pasejo_protocol::encoding::Hash;
+    use pasejo_protocol::envelope::Context;
+    use pasejo_protocol::log::StoreRole;
+    use pasejo_protocol::wrapping::hpke_keypair;
+
+    use super::*;
+    use crate::Consequence::{
+        self, KeysRetired, KeysWanted, StoreAdminsExpire, StoreWithoutAdmin, TeamAccess,
+    };
+
+    const LATER: Option<Millis> = Some(TIME + 60_000);
+
+    fn user(device: &Device) -> Principal {
+        Principal::User(Org::user(device))
+    }
+
+    fn grant(
+        store: Id,
+        principal: Principal,
+        role: StoreRoleChange,
+        expires: Option<Millis>,
+    ) -> Operation {
+        Operation::GrantStore {
+            store,
+            principal,
+            role,
+            expires,
+        }
+    }
+
+    const fn set_role(user: Id, role: RoleChange) -> Operation {
+        Operation::SetRole { user, role }
+    }
+
+    fn of(org: &Org, by: &Device, operation: &Operation) -> Vec<Consequence> {
+        let draft = try_draft(org, by, operation).unwrap();
+        crate::consequences(&org.log, &draft, TIME + 1)
+    }
+
+    /// Makes `operation` by `a` part of the log.
+    fn make(org: &mut Org, operation: &Operation) {
+        org.log = appended(org, &org.a, operation);
+    }
+
+    /// Starts the next epoch of `store` for every entitled device.
+    fn epoch(org: &mut Org, store: Id) {
+        let state = org.log.state();
+        let entitled = state.entitled(store, TIME);
+        let epoch = state.stores[&store].epochs.len() as u64;
+        org.append_by_a(Body::StoreEpoch {
+            store,
+            epoch,
+            names_commit: Hash([1; 32]),
+            data_commit: Hash([2; 32]),
+            full: entitled.full.into_iter().collect(),
+            names_only: entitled.names_only.into_iter().collect(),
+        });
+    }
+
+    /// The organization of the other tests, its store with keys.
+    fn org() -> Org {
+        let mut org = Org::new();
+        let store = org.store;
+        epoch(&mut org, store);
+        org
+    }
+
+    fn two_admin(org: &mut Org) {
+        let settings = Settings {
+            two_admin: true,
+            ..org.log.state().settings
+        };
+        let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+        let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+        envelope
+            .add_signature(Context::LogEntry, org.b.id(), &org.b.key)
+            .unwrap();
+        org.log.append(envelope).unwrap();
+    }
+
+    #[test]
+    fn a_new_reader_wants_keys_and_a_removed_one_retires_them() {
+        let mut org = org();
+        let store = org.store;
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), [KeysWanted { store }]);
+        make(&mut org, &reader);
+        let removal = grant(store, user(&org.c), StoreRoleChange::None, None);
+        assert_eq!(of(&org, &org.a, &removal), [KeysRetired { store }]);
+    }
+
+    #[test]
+    fn a_store_without_an_epoch_has_no_keys_to_retire() {
+        let mut org = Org::new();
+        let store = org.store;
+        let operation = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        make(&mut org, &operation);
+        let removal = grant(store, user(&org.c), StoreRoleChange::None, None);
+        assert_eq!(of(&org, &org.a, &removal), []);
+    }
+
+    #[test]
+    fn writer_to_reader_and_a_second_permanent_admin_bring_about_nothing() {
+        let mut org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.c), StoreRoleChange::Writer, None);
+        make(&mut org, &operation);
+        for role in [StoreRoleChange::Reader, StoreRoleChange::Admin] {
+            let operation = grant(store, user(&org.c), role, None);
+            assert_eq!(of(&org, &org.a, &operation), [], "{role:?}");
+        }
+    }
+
+    #[test]
+    fn the_only_admins_expiry_is_announced() {
+        let org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.a), StoreRoleChange::Admin, LATER);
+        assert_eq!(of(&org, &org.a, &operation), [StoreAdminsExpire { store }]);
+    }
+
+    #[test]
+    fn expiring_admins_are_announced_only_for_a_change_of_the_stores_grants() {
+        let mut org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.a), StoreRoleChange::Admin, LATER);
+        make(&mut org, &operation);
+        let auditor = set_role(Org::user(&org.c), RoleChange::Approver);
+        assert_eq!(of(&org, &org.a, &auditor), []);
+        let reader = grant(store, user(&org.b), StoreRoleChange::Reader, None);
+        assert!(of(&org, &org.a, &reader).contains(&StoreAdminsExpire { store }));
+    }
+
+    #[test]
+    fn an_admin_grant_to_an_empty_team_leaves_the_store_without_an_admin() {
+        let mut org = org();
+        let (store, team) = (org.store, org.team);
+        make(
+            &mut org,
+            &grant(store, Principal::Team(team), StoreRoleChange::Admin, None),
+        );
+        let step_down = grant(store, user(&org.a), StoreRoleChange::None, None);
+        assert_eq!(
+            of(&org, &org.a, &step_down),
+            [StoreWithoutAdmin { store }, KeysRetired { store }]
+        );
+        make(&mut org, &step_down);
+        // Whatever else changes on its grants, the store still has none.
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert!(of(&org, &org.b, &reader).contains(&StoreWithoutAdmin { store }));
+        let rescue = grant(store, user(&org.b), StoreRoleChange::Admin, None);
+        assert_eq!(of(&org, &org.b, &rescue), [KeysWanted { store }]);
+    }
+
+    #[test]
+    fn a_team_keeps_the_access_a_direct_grant_loses() {
+        let mut org = org();
+        let (store, team, member) = (org.store, org.team, Org::user(&org.c));
+        make(
+            &mut org,
+            &Operation::SetTeamMember {
+                team,
+                user: member,
+                member: true,
+            },
+        );
+        make(
+            &mut org,
+            &grant(store, Principal::Team(team), StoreRoleChange::Writer, None),
+        );
+        let operation = grant(store, user(&org.c), StoreRoleChange::Admin, None);
+        make(&mut org, &operation);
+        let access = TeamAccess {
+            store,
+            user: member,
+            role: StoreRole::Writer,
+        };
+        for role in [StoreRoleChange::Reader, StoreRoleChange::None] {
+            let operation = grant(store, user(&org.c), role, None);
+            assert_eq!(of(&org, &org.a, &operation), [access.clone()], "{role:?}");
+        }
+        let writer = grant(store, user(&org.c), StoreRoleChange::Writer, None);
+        assert_eq!(of(&org, &org.a, &writer), []);
+    }
+
+    #[test]
+    fn removing_a_member_names_every_store_left_without_an_admin() {
+        let mut org = org();
+        let (first, second) = (org.store, Id::random());
+        org.append_by_a(Body::StoreCreate { store: second });
+        epoch(&mut org, second);
+        let found = of(&org, &org.b, &set_role(Org::user(&org.a), RoleChange::None));
+        for store in [first, second] {
+            assert!(found.contains(&StoreWithoutAdmin { store }));
+            assert!(found.contains(&KeysRetired { store }));
+        }
+        assert_eq!(found.len(), 4);
+    }
+
+    #[test]
+    fn a_proposal_is_judged_as_if_another_admin_had_signed_it() {
+        let mut org = org();
+        let store = org.store;
+        two_admin(&mut org);
+        let operation = set_role(Org::user(&org.c), RoleChange::Admin);
+        let draft = try_draft(&org, &org.a, &operation).unwrap();
+        assert_eq!(draft.route, Route::Propose);
+        assert_eq!(of(&org, &org.a, &operation), [KeysWanted { store }]);
+
+        let revocation = Operation::RevokeDevice { device: org.b.id() };
+        make(&mut org, &revocation);
+        assert_eq!(of(&org, &org.a, &operation), [], "nobody could co-sign");
+    }
+
+    #[test]
+    fn an_auditor_reads_the_names_of_every_store() {
+        let mut org = org();
+        let store = org.store;
+        let auditor = set_role(Org::user(&org.c), RoleChange::Auditor);
+        assert_eq!(of(&org, &org.a, &auditor), [KeysWanted { store }]);
+        make(&mut org, &auditor);
+        let member = set_role(Org::user(&org.c), RoleChange::Member);
+        assert_eq!(of(&org, &org.a, &member), [KeysRetired { store }]);
+        // Names first, then the data key as well.
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), [KeysWanted { store }]);
+    }
+
+    #[test]
+    fn a_browser_device_wants_names_keys_once() {
+        let mut org = org();
+        let store = org.store;
+        let mut browser = Device::new(Org::user(&org.c));
+        browser.record.kind = DeviceKind::Hpke;
+        browser.record.recipient = pasejo_protocol::encoding::b64(&hpke_keypair().1);
+        let revocation = Operation::RevokeDevice { device: org.c.id() };
+        make(&mut org, &revocation);
+        make(
+            &mut org,
+            &Operation::ApproveDevice {
+                device: browser.record.clone(),
+            },
+        );
+        let auditor = set_role(Org::user(&org.c), RoleChange::Auditor);
+        assert_eq!(of(&org, &org.a, &auditor), [KeysWanted { store }]);
+        make(&mut org, &auditor);
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), []);
+    }
+
+    #[test]
+    fn a_deleted_store_has_no_consequences() {
+        let org = org();
+        let operation = Operation::DeleteStore { store: org.store };
+        assert_eq!(of(&org, &org.a, &operation), []);
+    }
+}

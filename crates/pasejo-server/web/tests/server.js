@@ -7,8 +7,9 @@
 // entry with the console's own log rules, so tests see what a real server
 // would refuse.
 
+import { signerOf } from "../js/devicekeys.js";
 import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
-import { Context, envelopeJson, open, parseEnvelope, parsePublicKey, publicKeyJson, sign, verify } from "../js/envelope.js";
+import { Context, addSignature, envelopeJson, open, parseEnvelope, parsePublicKey, publicKeyJson, sign, verify } from "../js/envelope.js";
 import { importPrivate } from "../js/hpke.js";
 import { OrgLog } from "../js/log.js";
 import { proofMessage } from "../js/request.js";
@@ -111,7 +112,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * plan view; while its phase is `disabled` the server refuses what the real
  * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
  * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
- * answered with 403), `conflictOnce` (the next append answers conflict) and
+ * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
+ * device records before the next append, which then answers conflict) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
  * it sorts by chain name.
@@ -135,6 +137,7 @@ export async function fakeServer(options = {}) {
     index: vectors.store.checks[0].index,
     forbid: new Set(),
     conflictOnce: false,
+    compete: null,
     enrolled: [],
     pendingDevices: [],
     decisions: [],
@@ -187,6 +190,23 @@ export async function fakeServer(options = {}) {
   }
   state.envelopes = logEnvelopes();
   state.log = await OrgLog.replay(state.envelopes.map(parseEnvelope));
+
+  /**
+   * Records `operation` by the browser device in the log, with the
+   * signature of `cosigner` when it needs a second admin.
+   */
+  async function record(operation, cosigner = null) {
+    const device = await browserDevice();
+    const client = { version: "2026.12.20", protection: "browser", machine: false };
+    const draft = state.log.draft({ device: device.id, now: NOW, client }, operation);
+    const signature = await sign(Context.LogEntry, unb64(draft.payload), signerOf(device));
+    let { envelope } = state.log.finish(draft, signature);
+    if (cosigner) {
+      envelope = await addSignature(envelope, Context.LogEntry, cosigner.id, signerOf(cosigner));
+    }
+    await state.log.append(envelope);
+    state.envelopes.push(envelopeJson(envelope));
+  }
 
   async function authenticate(request) {
     const authorization = request.headers.authorization ?? "";
@@ -323,6 +343,12 @@ export async function fakeServer(options = {}) {
     return { entries: state.envelopes.slice(from) };
   });
   route(`POST /v1/orgs/${ORG}/log`, async (request, body) => {
+    if (state.compete) {
+      const operation = state.compete;
+      state.compete = null;
+      await record(operation);
+      return errorResponse(409, "conflict", "another entry took the slot");
+    }
     if (state.conflictOnce) {
       state.conflictOnce = false;
       return errorResponse(409, "conflict", "another entry took the slot");
@@ -474,6 +500,7 @@ export async function fakeServer(options = {}) {
     state,
     route,
     signTree,
+    record,
     /** Adds a route answered by `handler` once authenticated. */
     on: (key, handler) => route(key, handler),
     paths: () => server.requests.map((request) => `${request.method} ${request.path}`),

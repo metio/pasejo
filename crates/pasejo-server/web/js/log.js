@@ -6,7 +6,7 @@
 // and shapes what it answers for the console: Maps and Sets for the parts
 // looked up by key, camel-case names for the state's fields.
 
-import { call, callForLog, hold, load } from "./core.js";
+import { Refused, Rejection, call, callForLog, hold, load } from "./core.js";
 import { b64, unb64 } from "./encoding.js";
 import { envelopeJson, parseEnvelope } from "./envelope.js";
 import { parseRecord, postQuantum, recordJson } from "./device.js";
@@ -17,6 +17,11 @@ const STORE_ROLES = ["reader", "writer", "admin"];
 
 export function storeRoleRank(role) {
   return STORE_ROLES.indexOf(role);
+}
+
+/** The key a store's grants hold `principal` under. */
+export function principalKey(principal) {
+  return principal.team ? `team:${principal.team}` : `user:${principal.user}`;
 }
 
 export function parsePrincipalKey(key) {
@@ -219,7 +224,9 @@ export class OrgLog {
   /**
    * Checks `operation` against this log, the policy in force and the log's
    * rules. `actor` is `{device, now, client}`. Answers the draft whose
-   * `payload` the device signs, or throws a `Refused` or `Rejection`.
+   * `payload` the device signs and whose `consequences` say what the change
+   * brings about for the access to stores, or throws a `Refused` or
+   * `Rejection`.
    */
   draft(actor, operation, operator = {}) {
     return this.ask("admin.draft", { actor, operation, operator: operator ?? {} });
@@ -247,6 +254,32 @@ export class OrgLog {
   plan(action) {
     const plan = this.ask("actions.plan", { action });
     return plan.type === "approve" ? { ...plan, device: parseRecord(plan.device) } : plan;
+  }
+}
+
+/**
+ * Whether the person at `actor` may change the grants of `store`, as the
+ * log's own rules decide it: a reader grant for that person is drafted, and
+ * neither signed nor sent. Only a missing right or a policy counts; a grant
+ * refused for what it would do, such as taking the last admin away, needed
+ * the right first.
+ */
+export function mayGrant(log, store, actor, operator = {}) {
+  const viewer = activeDevice(log.state, actor.device);
+  if (!viewer) {
+    return false;
+  }
+  try {
+    log.draft(actor, { operation: "grant_store", store, principal: { user: viewer.user }, role: "reader", expires: null }, operator);
+    return true;
+  } catch (error) {
+    if (error instanceof Rejection) {
+      return error.code !== "Unauthorized";
+    }
+    if (error instanceof Refused) {
+      return false;
+    }
+    throw error;
   }
 }
 
