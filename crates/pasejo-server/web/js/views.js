@@ -6,8 +6,9 @@
 // another or into the transport.
 
 import { effective } from "./log.js";
+import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -247,7 +248,7 @@ export function refused(t, org, onAskAgain, onBack) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
+export const TABS = ["members", "teams", "devices", "stores", "recovery", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
 
 /** The tabs only admins get, because the server answers nobody else. */
 const ADMIN_TABS = new Set(["plan"]);
@@ -339,12 +340,33 @@ const VALUE_REFUSALS = new Map([
 /** Settings the server's operator may hold stricter than the organization. */
 const OPERATOR_SETTINGS = new Set(["offline_reads", "device_approval"]);
 
+/** The rules of the log a new recovery recipient breaks. */
+const RECOVERY_REFUSALS = new Map([
+  ["InvalidRecovery", "recovery-invalid"],
+  ["ClassicRecipient", "recovery-classic-refused"],
+]);
+
+/** Why a recovery recipient was refused, or `null` for any other error. */
+function recoveryRefusal(error, { recipient }) {
+  if (error.name !== "Refused") {
+    return null;
+  }
+  if (error.refusal === "unchanged" && recipient !== null) {
+    return "recovery-unchanged";
+  }
+  return error.refusal === "log" ? (RECOVERY_REFUSALS.get(error.data.code) ?? null) : null;
+}
+
 /**
- * The message for an error that refused `operation`, a settings or policy
- * change. The code and the policy's key decide; the server's own sentence
+ * The message for an error that refused `operation`, a settings, policy or
+ * recovery change. The code and the policy's key decide; the server's own sentence
  * is English only.
  */
 export function changeErrorText(t, error, operation) {
+  if (operation.operation === "set_recovery") {
+    const key = recoveryRefusal(error, operation);
+    return key === null ? errorText(t, error) : t(key);
+  }
   // Approving a device meets the same rule of the log for another reason.
   if (error.name === "Refused" && error.refusal === "log" && error.data.code === "ClassicRecipient") {
     return t("change-classic-recovery");
@@ -731,8 +753,22 @@ function settingValue(t, value) {
   return APPROVALS.has(value) ? t(`approval-${value}`) : policyValue(t, value);
 }
 
-/** The old and new value of everything a settings or policy entry changes. */
+/** The old and new recovery recipient in full, since the new one opens every store. */
+function recoveryChange(t, changes) {
+  const [{ from, to }] = changes;
+  const recipient = (value) => (value === null ? t("recovery-nobody") : code(value));
+  return [
+    h("ul", { class: "changes" }, h("li", {}, t("recovery-from"), " ", recipient(from)), h("li", {}, t("recovery-to"), " ", recipient(to))),
+    to === null ? null : h("p", {}, t("recovery-compare")),
+    bringsClassic(changes) ? h("p", { class: "notice error" }, t("recovery-classic")) : null,
+  ];
+}
+
+/** The old and new value of everything a settings, policy or recovery entry changes. */
 function changeList(t, kind, changes) {
+  if (kind === "recovery.set") {
+    return recoveryChange(t, changes);
+  }
   const settings = kind === "org.settings";
   const show = settings ? settingValue : policyValue;
   return h(
@@ -753,6 +789,7 @@ export function changeWarning(t, { warning, count }) {
 
 /** A drafted change before it is signed: what it does, what to know about it, and who else has to sign. */
 function reviewPanel(t, review, handlers) {
+  const unaccepted = bringsClassic(review.changes) && !review.classicAccepted;
   return h(
     "section",
     { class: "card" },
@@ -760,8 +797,17 @@ function reviewPanel(t, review, handlers) {
     changeList(t, review.kind, review.changes),
     review.warnings.length > 0 ? h("p", {}, t("change-warnings")) : null,
     review.warnings.map((warning) => h("p", { class: "notice error" }, changeWarning(t, warning))),
+    review.kind === "recovery.set" ? h("p", {}, t(recoveryEffect(review.changes[0]))) : null,
     review.route === "propose" ? h("p", { class: "notice" }, t("change-second-admin")) : null,
-    h("p", { class: "actions" }, button(t("change-confirm"), handlers.confirmReview, { class: "primary" }), " ", button(t("cancel"), handlers.cancelReview)),
+    h(
+      "p",
+      { class: "actions" },
+      unaccepted
+        ? button(t("recovery-classic-accept"), handlers.acceptClassic, { class: "danger" })
+        : button(t("change-confirm"), handlers.confirmReview, { class: "primary" }),
+      " ",
+      button(t("cancel"), handlers.cancelReview),
+    ),
   );
 }
 
@@ -779,6 +825,57 @@ function reviewForm(t, model, keys, onSubmit, ...children) {
     },
     children,
     h("p", { class: "actions" }, h("button", { type: "submit", class: "primary", disabled: model.busy }, t("change-review"))),
+  );
+}
+
+/** The form for a new recovery recipient, and the way to remove the current one. */
+function recoveryForm(t, model, handlers) {
+  const { state } = model.log;
+  return [
+    h("p", { class: "muted" }, t("recovery-offline")),
+    state.settings.two_admin ? h("p", { class: "notice" }, t("settings-two-admin-on")) : null,
+    state.settings.pq_wrappings ? h("p", { class: "notice" }, t("recovery-post-quantum-only")) : null,
+    reviewForm(
+      t,
+      model,
+      ["recipient"],
+      (form) => handlers.reviewRecovery(form.get("recipient")),
+      h("label", { for: "recovery-recipient" }, t("recovery-input")),
+      h(
+        "p",
+        {},
+        h("textarea", {
+          id: "recovery-recipient",
+          name: "recipient",
+          rows: 6,
+          required: true,
+          spellcheck: "false",
+          autocomplete: "off",
+          autocapitalize: "off",
+          placeholder: "age1pq1…",
+          value: model.typed?.get("recipient") ?? "",
+        }),
+      ),
+    ),
+    state.recovery ? h("p", {}, button(t("recovery-remove"), handlers.removeRecovery, { class: "danger", disabled: model.busy })) : null,
+  ];
+}
+
+function recoveryTab(t, model, handlers) {
+  if (model.review?.tab === "recovery") {
+    return reviewPanel(t, model.review, handlers);
+  }
+  const { state } = model.log;
+  const { recovery } = state;
+  return h(
+    "div",
+    {},
+    h("h3", {}, t("recovery-title")),
+    h("p", { class: "muted" }, t("recovery-intro")),
+    recovery
+      ? [h("p", {}, code(recovery)), h("p", { class: "muted" }, t(postQuantum("age", recovery) ? "recovery-kind-post-quantum" : "recovery-kind-classic"))]
+      : h("p", { class: "notice" }, t("recovery-none")),
+    isAdmin(state, model.user) ? recoveryForm(t, model, handlers) : null,
   );
 }
 
@@ -1034,7 +1131,7 @@ function entryText(t, description) {
 }
 
 /** The entries whose proposal lists each old and new value. */
-const CHANGED_KINDS = new Set(["org.settings", "org.policy"]);
+const CHANGED_KINDS = new Set(["org.settings", "org.policy", "recovery.set"]);
 
 function actionsTab(t, model, handlers) {
   const names = directory(model.users);
@@ -1344,6 +1441,7 @@ const TAB_VIEWS = {
   teams: teamsTab,
   devices: devicesTab,
   stores: storesTab,
+  recovery: recoveryTab,
   settings: settingsTab,
   policies: policiesTab,
   plan: planTab,

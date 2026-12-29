@@ -14,7 +14,7 @@ import { translator } from "../js/i18n.js";
 import { Refused } from "../js/log.js";
 import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
-import { deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { RECIPIENTS, deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
 
@@ -1465,6 +1465,166 @@ describe("settings", () => {
     assert.match(text(view()), /Auto-join/);
     assert.match(text(view()), /manual/);
     assert.equal(findAll(view(), (node) => ["form", "select"].includes(node.tag)).length, 0);
+  });
+});
+
+describe("the recovery recipient", () => {
+  const { postQuantum, classic, ssh, plugin } = RECIPIENTS;
+  const setRecovery = (recipient) => ({ operation: "set_recovery", recipient });
+  const recoveryOf = ({ server }) => server.state.log.state.recovery;
+  const typed = (tree) => findAll(tree, (node) => node.tag === "textarea")[0].attributes.value;
+
+  /** An open Recovery tab after `operations`. */
+  async function recoveryTab(...operations) {
+    const context = await opened();
+    for (const operation of operations) {
+      await elsewhere(context, operation);
+    }
+    await context.app.refreshLog();
+    context.server.requests.length = 0;
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("an admin sets it after reviewing it in full, and learns who hands out the keys", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    assert.ok(text(view()).includes(t("recovery-none")));
+    await fill(view(), { recipient: `  ${postQuantum}\n` });
+    assert.deepEqual(changesShown(view()), [`Current recipient: none`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-first")));
+    assert.ok(!text(view()).includes(t("recovery-classic")));
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    await Promise.all([app.handlers.confirmReview(), app.handlers.confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(posted(context).length, 1);
+    assert.deepEqual(postedEntry(posted(context)[0]).body, { recipient: postQuantum });
+    assert.equal(recoveryOf(context), postQuantum);
+    assert.equal(app.model.notice.text, `${t("action-done")} ${t("recovery-effect-first")}`);
+    assert.ok(text(view()).includes(t("recovery-kind-post-quantum")));
+    assert.equal(typed(view()), "");
+    assert.ok(!context.server.paths().includes(`GET /v1/orgs/${ORG}/actions`));
+  });
+
+  test("it is replaced and removed with what each means for the stores", async () => {
+    const context = await recoveryTab(setRecovery(classic));
+    const { view } = context;
+    assert.ok(text(view()).includes(classic) && text(view()).includes(t("recovery-kind-classic")));
+    await fill(view(), { recipient: postQuantum });
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-replace")));
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), postQuantum);
+
+    await click(view(), "Remove recovery recipient");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, "New recipient: none"]);
+    assert.ok(text(view()).includes(t("recovery-effect-remove")));
+    await click(view(), "Cancel");
+    assert.equal(recoveryOf(context), postQuantum);
+    await click(view(), "Remove recovery recipient");
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), null);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+
+  test("a recipient that is mistyped, unchanged or for the CLI is refused and stays in the form", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { view } = context;
+    for (const [recipient, expected] of [
+      [`${classic.slice(0, -1)}q`, "recovery-invalid"],
+      [`${classic.slice(0, 30)}\n${classic.slice(30)}`, "recovery-invalid"],
+      ["age1hello, this is not a key", "recovery-invalid"],
+      ["", "recovery-invalid"],
+      [postQuantum, "recovery-unchanged"],
+      [ssh, "recovery-cli-only"],
+      [plugin, "recovery-cli-only"],
+    ]) {
+      await fill(view(), { recipient });
+      assert.deepEqual(alerts(view()), [t(expected)], recipient);
+      assert.equal(typed(view()), recipient);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a pasted secret key is told apart, kept nowhere and sent nowhere", async () => {
+    const context = await recoveryTab();
+    const { app, view, shown, server } = context;
+    const secret = "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQY";
+    await fill(view(), { recipient: "age1typo" });
+    for (const pasted of [secret, secret.toLowerCase(), `# public key: ${classic}\n${secret}\n`]) {
+      await fill(view(), { recipient: pasted });
+      assert.deepEqual(alerts(view()), [t("recovery-secret")]);
+      assert.equal(typed(view()), "");
+    }
+    const kept = JSON.stringify([shown, app.model.typed, app.model.notice, app.model.review, server.requests]).toLowerCase();
+    assert.ok(!kept.includes(secret.toLowerCase().slice(16)));
+    assert.equal(server.requests.length, 0);
+  });
+
+  test("a classic key takes a confirmation of its own", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("recovery-classic")));
+    assert.ok(!buttons(view()).some((node) => text(node) === "Confirm"));
+    await app.handlers.confirmReview();
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Use this classic key anyway");
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a classic key is refused where only post-quantum keys are allowed", async () => {
+    const context = await recoveryTab({ operation: "change_settings", settings: { pq_wrappings: true } });
+    const { view } = context;
+    assert.ok(text(view()).includes(t("recovery-post-quantum-only")));
+    await fill(view(), { recipient: classic });
+    assert.deepEqual(alerts(view()), [t("recovery-classic-refused")]);
+  });
+
+  test("a recipient somebody else set meanwhile is reviewed again", async () => {
+    const context = await recoveryTab();
+    const { view } = context;
+    await fill(view(), { recipient: postQuantum });
+    await elsewhere(context, setRecovery(classic));
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-moved")]);
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a second admin reads both recipients in full before co-signing", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { server, view } = context;
+    const writer = (await keyedDevice("02".repeat(16), 2));
+    await server.record({ operation: "set_role", user: WRITER, role: "admin" });
+    await server.record({ operation: "change_settings", settings: { two_admin: true } }, writer);
+    await context.app.refreshLog();
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(t("settings-two-admin-on")));
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("change-second-admin")));
+    await click(view(), "Use this classic key anyway");
+    await click(view(), "Confirm");
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+    assert.ok(!text(view()).includes(t("recovery-effect-replace")));
+
+    await click(view(), "Pending actions");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, `New recipient: ${classic}`]);
+    assert.ok(text(view()).includes(t("recovery-classic")));
+  });
+
+  test("a member reads it without controls", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    Object.assign(context.server.state, { user: READER, cookie: true });
+    const { view } = await opened({}, { server: context.server });
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(postQuantum));
+    assert.equal(findAll(view(), (node) => ["form", "textarea"].includes(node.tag)).length, 0);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
   });
 });
 

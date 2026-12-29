@@ -7,7 +7,7 @@ import { afterEach, describe, test } from "node:test";
 import { ProtocolError, Refused, Rejection, call, callForLog, load, provide } from "../js/core.js";
 import { parseEnvelope } from "../js/envelope.js";
 import { OrgLog, mayGrant } from "../js/log.js";
-import "./helpers.js";
+import { RECIPIENTS } from "./helpers.js";
 import { ADMIN, NOW, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, logEnvelopes } from "./server.js";
 
 const BYTES = readFileSync(new URL("../js/core.wasm", import.meta.url));
@@ -111,6 +111,20 @@ describe("core.wasm", () => {
     assert.throws(() => log.draft(actor, unchanged), (error) => error instanceof Refused && error.refusal === "unchanged");
     const demote = { operation: "set_role", user: ADMIN, role: "member" };
     assert.throws(() => log.draft(actor, demote), Rejection);
+  });
+
+  test("a recovery recipient is drafted only when it decodes and changes something", async () => {
+    const log = await OrgLog.replay(logEnvelopes().map(parseEnvelope));
+    const actor = { device: (await browserDevice()).id, now: NOW, client: { version: "2026.12.20", protection: "browser", machine: false } };
+    const draft = (recipient) => log.draft(actor, { operation: "set_recovery", recipient });
+    for (const recipient of Object.values(RECIPIENTS)) {
+      assert.equal(draft(recipient).route, "append");
+    }
+    const { classic, postQuantum } = RECIPIENTS;
+    for (const recipient of [`${classic.slice(0, -1)}q`, postQuantum.slice(0, -7), classic + classic, ` ${classic}`, "age1hello, this is not a key", ""]) {
+      assert.throws(() => draft(recipient), (error) => error instanceof Rejection && error.code === "InvalidRecovery");
+    }
+    assert.throws(() => draft(null), (error) => error instanceof Refused && error.refusal === "unchanged");
   });
 
   test("a freed handle is refused", () => {

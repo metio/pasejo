@@ -150,6 +150,10 @@ textarea {
   width: min(100%, 26rem);
 }
 
+textarea[name="recipient"] {
+  width: 100%;
+}
+
 input[name="fingerprint"] {
   font-family: ui-monospace, monospace;
   min-width: min(100%, 26rem);

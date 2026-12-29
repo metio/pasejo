@@ -28,6 +28,7 @@ use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::log::OrgLog;
 use pasejo_server_core::export::{self, OrgArchive};
 use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::LogStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -1691,7 +1692,7 @@ async fn a_file_store_migrates_to_the_server() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_recovery_identity_decrypts_every_store() {
     let harness = Harness::start().await;
-    let (alice, _, _) = founder(&harness).await;
+    let (alice, org, _) = founder(&harness).await;
     alice.add_secret("root", "toor\n");
     let recovery = age::x25519::Identity::generate();
     let recovery_file = alice.path().join("recovery-identity");
@@ -1726,6 +1727,26 @@ async fn the_recovery_identity_decrypts_every_store() {
     assert!(
         recorded.contains("still gives store keys to 2 classic keys"),
         "{recorded}"
+    );
+    let org: Id = org.parse().unwrap();
+    let last_seq = harness.state.db.log_last_seq(org).await.unwrap();
+    let again = alice
+        .ok(&[
+            "org",
+            "recovery",
+            "set",
+            &recovery.to_public().to_string(),
+            "--allow-classic",
+        ])
+        .all();
+    assert!(
+        again.contains("already the organization's recovery recipient"),
+        "{again}"
+    );
+    assert_eq!(
+        harness.state.db.log_last_seq(org).await.unwrap(),
+        last_seq,
+        "setting the same recipient again records nothing"
     );
     alice.ok(&["org", "actions", "--run"]);
     alice.ok(&["org", "policy", "set", "export_allowed=false"]);

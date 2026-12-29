@@ -151,7 +151,7 @@ Events go out within seconds of being recorded, or within about a minute on a de
 
 ## Recovery
 
-`org recovery set RECIPIENT` sets the age recipient whose identity the organization keeps offline. A classic recipient needs `--allow-classic`, because whoever breaks its key with a quantum computer could decrypt every store of the organization. After the next `org actions --run`, every store's keys are also wrapped for it.
+`org recovery set RECIPIENT` sets the age recipient whose identity the organization keeps offline. A classic recipient needs `--allow-classic`, because whoever breaks its key with a quantum computer could decrypt every store of the organization. After the next `org actions --run`, every store's keys are also wrapped for it. A mistyped `age1` recipient is refused, and setting the current recipient again records nothing. The console's Recovery tab sets, replaces and removes the recipient as well.
 
 `org recover --identity FILE --output DIR` is for admins. It downloads every store and decrypts it with the recovery identity. It writes one file store per remote store to `DIR/<store>.age`, encrypted to the recovery recipient, so the data stays usable without the server: register a file with `pasejo store add` and the recovery identity with `pasejo identity add`.
 

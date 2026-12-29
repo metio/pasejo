@@ -60,9 +60,18 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
                     i18n::error_classic_recovery_recipient_needs_allow_classic,
                 )?;
                 let mut org = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-                org.change(&Operation::SetRecovery {
-                    recipient: Some(args.recipient.clone()),
-                })
+                org.change_with(
+                    &Operation::SetRecovery {
+                        recipient: Some(args.recipient.clone()),
+                    },
+                    |refusal| match refusal {
+                        Refusal::Unchanged => {
+                            i18n::remote_recovery_unchanged();
+                            Ok(())
+                        }
+                        refusal => Err(declined(refusal)),
+                    },
+                )
             }
         },
         OrgCommands::Review { command } => match command {

@@ -11,7 +11,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -120,6 +120,9 @@ export class Console {
       reviewSettings: (form) => this.reviewSettings(form),
       reviewPolicies: (form) => this.reviewPolicies(form),
       removePolicy: (key) => this.reviewChange("policies", { operation: "unset_policy", keys: [key] }),
+      reviewRecovery: (text) => this.reviewRecovery(text),
+      removeRecovery: () => this.reviewChange("recovery", { operation: "set_recovery", recipient: null }),
+      acceptClassic: () => this.acceptClassic(),
       confirmReview: () => this.confirmReview(),
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
@@ -452,7 +455,7 @@ export class Console {
       audit: { state: "idle" },
       integrations: null,
       refusing: null,
-      // A settings or policy change under review.
+      // A settings, policy or recovery change under review.
       review: null,
       // The control texts of that form the person changed.
       typed: null,
@@ -710,8 +713,8 @@ export class Console {
   }
 
   /**
-   * What an admin confirms before `operation`, a settings or policy change
-   * drafted on `log`, is signed: the changes, the warnings and whether it
+   * What an admin confirms before `operation`, a settings, policy or
+   * recovery change drafted on `log`, is signed: the changes, the warnings and whether it
    * takes a second admin.
    */
   reviewOf(tab, operation, log, draft) {
@@ -767,6 +770,28 @@ export class Console {
   }
 
   /**
+   * Reviews `text` as the new recovery recipient; see `reviewSettings`. A
+   * secret key goes neither into the model nor into a message, and showing
+   * the form again empties the field.
+   */
+  reviewRecovery(text) {
+    const { recipient, problem } = recoveryInput(text);
+    this.model.typed = problem === "recovery-secret" ? null : new Map([["recipient", text]]);
+    if (problem) {
+      this.set({ notice: { text: this.t(problem), error: true } });
+      return Promise.resolve();
+    }
+    return this.reviewChange("recovery", { operation: "set_recovery", recipient });
+  }
+
+  /** Accepts the classic recovery recipient under review, which only then can be confirmed. */
+  acceptClassic() {
+    if (this.model.review) {
+      this.set({ review: { ...this.model.review, classicAccepted: true } });
+    }
+  }
+
+  /**
    * Signs and sends the reviewed change. The review leaves the model before
    * the first request, so a second click sends nothing. Every draft, the
    * one after a conflict included, has to read as the person reviewed it;
@@ -775,7 +800,7 @@ export class Console {
   confirmReview() {
     const { model } = this;
     const { review, busy } = model;
-    if (busy || !review) {
+    if (busy || !review || (bringsClassic(review.changes) && !review.classicAccepted)) {
       return Promise.resolve();
     }
     this.set({ review: null, notice: null, busy: true });
@@ -801,7 +826,11 @@ export class Console {
           if (model.tab === "actions") {
             await this.loadActions();
           }
-          return this.t(proposal === null ? "action-done" : "action-proposed");
+          if (proposal !== null) {
+            return this.t("action-proposed");
+          }
+          const followUp = review.kind === "recovery.set" ? [this.t(recoveryEffect(review.changes[0]))] : [];
+          return [this.t("action-done"), ...followUp].join(" ");
         } catch (error) {
           if (this.model !== model && !unauthorized(error)) {
             return null;

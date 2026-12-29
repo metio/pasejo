@@ -488,6 +488,7 @@ remote-org-created = Creata l'organizzazione { $name } con identificatore { $org
 remote-rotation-access-continues = { $user } ha ancora accesso all'archivio.
 remote-rotation-nothing = { $user } non ha recuperato nulla che debba ancora essere ruotato.
 remote-settings-unchanged = Le impostazioni hanno già questi valori.
+remote-recovery-unchanged = Questo è già il destinatario di ripristino dell'organizzazione.
 remote-automatic-approval-warning = Con l'approvazione automatica, `pasejo org actions --run` aggiunge ogni dispositivo che un membro dell'organizzazione registra, senza che nessuno ne confronti l'impronta. Un server o un provider di identità compromesso può allora registrare un proprio dispositivo e ricevere le chiavi degli archivi. Controlla regolarmente `pasejo org devices`.
 remote-offline-reads-warning = Le letture offline consentono ai dispositivi di conservare una copia dei segreti e leggerla senza il server. Una lettura di questo tipo raggiunge il registro di audit solo quando il dispositivo la segnala dopo essersi ricollegato; un dispositivo perso o compromesso non segnala nulla, e rimuovere un membro lascia le copie sui suoi dispositivi. Consentile solo dove leggere senza rete conta più di un registro di audit completo.
 remote-audit-offline-reads-open = Le letture offline sono consentite dal { $from }. Le letture delle copie offline compaiono in questo registro solo nella misura in cui i dispositivi le hanno segnalate.

@@ -488,6 +488,7 @@ remote-org-created = 식별자 { $org }, 지문 { $fingerprint }(으)로 조직 
 remote-rotation-access-continues = { $user }은(는) 여전히 저장소에 접근할 수 있습니다.
 remote-rotation-nothing = { $user }이(가) 가져간 것 중 아직 교체가 필요한 것은 없습니다.
 remote-settings-unchanged = 설정이 이미 이 값입니다.
+remote-recovery-unchanged = 이미 조직의 복구 수신자입니다.
 remote-automatic-approval-warning = 자동 승인을 사용하면 `pasejo org actions --run`이 조직 구성원이 등록한 모든 기기를 아무도 지문을 비교하지 않은 채 추가합니다. 손상된 서버나 ID 공급자는 자신의 기기를 등록하고 저장소 키를 받을 수 있습니다. `pasejo org devices`를 정기적으로 확인하세요.
 remote-offline-reads-warning = 오프라인 읽기를 허용하면 기기가 시크릿 사본을 보관하고 서버 없이 읽을 수 있습니다. 이러한 읽기는 기기가 다시 연결된 후 보고할 때만 감사 로그에 기록됩니다. 분실되었거나 손상된 기기는 아무것도 보고하지 않으며, 구성원을 제거해도 그 기기의 사본은 남습니다. 네트워크 없이 읽는 것이 완전한 감사 로그보다 중요한 경우에만 허용하세요.
 remote-audit-offline-reads-open = 오프라인 읽기는 { $from }부터 허용되어 있습니다. 오프라인 사본에서의 읽기는 기기가 보고한 범위에서만 이 로그에 표시됩니다.
