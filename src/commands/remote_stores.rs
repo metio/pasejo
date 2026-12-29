@@ -25,7 +25,7 @@ use crate::models::cli::{
 };
 use crate::models::configuration::{Configuration, RemoteLocation, StoreRegistration};
 use crate::remote::errors::Localize;
-use crate::remote::funnel::{self, Opened, to_params};
+use crate::remote::funnel::{self, Opened};
 
 /// `pasejo org stores`: every store this device sees, with its label when
 /// the device holds its keys.
@@ -371,7 +371,7 @@ pub fn migrate(
         changes.secrets.insert(secret.clone(), Some(value.clone()));
     }
     for (otp, value) in &migrated_store.otp {
-        changes.otp.insert(otp.clone(), Some(to_params(value)));
+        changes.otp.insert(otp.clone(), Some(value.to_params()));
     }
     for (passkey, value) in &migrated_store.passkeys {
         changes

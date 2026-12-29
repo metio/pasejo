@@ -33,6 +33,7 @@ mod offline;
 mod otp;
 mod pending;
 mod policy;
+mod recovery;
 mod reviews;
 mod transfer;
 mod xwing;
@@ -52,8 +53,8 @@ pub use device::{
 };
 pub use error::{
     AuditFailure, AuditRefusal, EmergencyRefusal, ExportRefusal, FileRefusal, ImportRefusal,
-    InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, TransferRefusal,
-    WriteRefusal,
+    InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, RecoveryRefusal,
+    TransferRefusal, WriteRefusal,
 };
 pub use files::{
     FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,
@@ -79,6 +80,7 @@ pub use pending::{ApprovalLink, parse_approval_link};
 pub use policy::{
     DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
 };
+pub use recovery::RecoveredStore;
 pub use reviews::{ReviewDecision, ReviewItemView, ReviewView};
 pub use transfer::{
     PendingMove, StoreReader, StoreRef, TransferEntry, TransferMode, TransferOutcome,

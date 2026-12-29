@@ -91,6 +91,10 @@ pub enum MobileError {
     /// the reason.
     #[error("the emergency sign-in was refused: {refusal:?}")]
     Emergency { refusal: EmergencyRefusal },
+    /// Recovering the organization was refused before anything was fetched;
+    /// the app words the reason.
+    #[error("the recovery was refused: {refusal:?}")]
+    Recovery { refusal: RecoveryRefusal },
 }
 
 /// Why an emergency sign-in was refused.
@@ -108,6 +112,27 @@ pub enum EmergencyRefusal {
 impl From<EmergencyRefusal> for MobileError {
     fn from(refusal: EmergencyRefusal) -> Self {
         Self::Emergency { refusal }
+    }
+}
+
+/// Why the organization was not recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RecoveryRefusal {
+    /// The organization names no recovery recipient.
+    NoRecipient,
+    /// The person is no admin of the organization.
+    NotAdmin,
+    /// The identity is no age X25519 or post-quantum key: a plugin or SSH
+    /// key, a passphrase-protected file or something else.
+    UnsupportedIdentity,
+    /// The identity does not belong to the organization's recovery
+    /// recipient.
+    WrongIdentity,
+}
+
+impl From<RecoveryRefusal> for MobileError {
+    fn from(refusal: RecoveryRefusal) -> Self {
+        Self::Recovery { refusal }
     }
 }
 
@@ -360,6 +385,8 @@ pub enum InvalidReason {
     AppLinks,
     /// The text is not a host name.
     NotAHostName,
+    /// The recovery recipient is no public key.
+    NotARecipientKey,
     /// A request this core never makes, such as a server action for another
     /// kind of device.
     Unsupported,

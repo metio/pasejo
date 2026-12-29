@@ -4458,6 +4458,7 @@ dependencies = [
  "pasejo-mobile",
  "pasejo-protocol",
  "pasejo-server-core",
+ "pasejo-store",
  "rand_core 0.6.4",
  "rcgen",
  "reqwest",

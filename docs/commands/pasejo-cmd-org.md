@@ -103,7 +103,7 @@ Organization policies restrict what devices may do with the secrets of the organ
 |---|---|---|
 | `clipboard_allowed` | `true` or `false` | `secret show --clip` and `otp show --clip` are refused when `false`. |
 | `clipboard_clear_seconds` | 5 to 3600 | A copied value is cleared after at most this many seconds, whatever `clipboard_timeout` says. |
-| `export_allowed` | `true` or `false` | `export bitwarden` and `store decrypt` are refused when `false`. |
+| `export_allowed` | `true` or `false` | `export bitwarden`, `store decrypt` and `org recover` are refused when `false`. |
 | `file_stores_allowed` | `true` or `false` | When `false`, an installation holding one of the organization's stores refuses to add, open or write file stores, and the Android app locks and refuses its store files. The CLI judges from the organization's log as it last fetched it, so it works offline. |
 | `stdout_reveal_allowed` | `true` or `false` | When `false`, `secret show` refuses to print a value and asks for `--clip`; `exec`, `secret resolve` and machine users are not affected. |
 | `min_client_version` | a release such as `2026.12.7` | Older releases refuse every action on the organization's stores and every change to the organization, and ask for an upgrade. A build from source reports `1.0.0`. |

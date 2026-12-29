@@ -1628,6 +1628,23 @@ async fn the_recovery_identity_decrypts_every_store() {
         "{recorded}"
     );
     alice.ok(&["org", "actions", "--run"]);
+    alice.ok(&["org", "policy", "set", "export_allowed=false"]);
+    let denied = alice.fails(&[
+        "org",
+        "recover",
+        "--identity",
+        recovery_file.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+    ]);
+    assert!(
+        denied.contains("does not allow exporting or decrypting its stores"),
+        "{denied}"
+    );
+    assert!(!output.exists());
+    let log = alice.ok(&["audit", "log"]).stdout;
+    assert!(!log.contains("recovery.export"), "{log}");
+    alice.ok(&["org", "policy", "unset", "export_allowed"]);
     let recovered = alice
         .ok(&[
             "org",
