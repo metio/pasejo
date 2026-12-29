@@ -24,6 +24,8 @@ use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::log::OrgLog;
 use pasejo_server_core::export::{self, OrgArchive};
 use pasejo_server_core::plans::{PlanRecord, Status};
 use pasejo_server_core::storage::plans::PlanStorage;
@@ -1471,6 +1473,97 @@ async fn a_device_moves_to_post_quantum_keys_and_the_purge_retires_classic_wrapp
         refused.contains("requires post-quantum wrappings"),
         "{refused}"
     );
+}
+
+/// The recorded attestation of `slot` of a YubiKey 5 (firmware 5.4.3), which
+/// the bundled anchors vouch for.
+fn recorded_slot(slot: u8) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-{slot}.pem"
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_moves_to_a_post_quantum_yubikey_where_attestation_is_required() {
+    use pasejo_protocol::attestation::testing::hybrid_recipient;
+    use pasejo_protocol::device::{DeviceKind, yubikey_agreement_key};
+
+    let harness = Harness::start().await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org_with("acme", &[]);
+    alice.ok(&[
+        "org",
+        "policy",
+        "set",
+        "--server",
+        "attestation_required=\"hardware\"",
+    ]);
+    // The recipient of the identity in slot 82.
+    let key = yubikey_agreement_key(
+        DeviceKind::Age,
+        "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+    )
+    .unwrap();
+    let recipient = hybrid_recipient(&[3; 1184], &key);
+    let saved = || {
+        let path = std::fs::read_dir(alice.path().join("data/pasejo/servers"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join(format!("orgs/{org}.json"));
+        let entries: Vec<Envelope> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        OrgLog::replay(entries).unwrap()
+    };
+    let before = saved().entries().len();
+
+    let bare = alice.fails(&["server", "keys", "--recipient", &recipient]);
+    assert!(bare.contains("attestation_required"), "{bare}");
+    let foreign = recorded_slot(83);
+    let refused = alice.fails(&[
+        "server",
+        "keys",
+        "--recipient",
+        &recipient,
+        "--attestation",
+        foreign.to_str().unwrap(),
+    ]);
+    assert!(refused.contains("age1tagpq1"), "{refused}");
+    assert!(!refused.contains(&recipient), "{refused}");
+    alice.ok(&["org", "devices"]);
+    assert_eq!(saved().entries().len(), before);
+
+    let own = recorded_slot(82);
+    let changed = alice
+        .ok(&[
+            "server",
+            "keys",
+            "--recipient",
+            &recipient,
+            "--attestation",
+            own.to_str().unwrap(),
+        ])
+        .all();
+    assert!(changed.contains("now go to the new recipient"), "{changed}");
+    let log = saved();
+    assert_eq!(log.entries().len(), before + 1);
+    let device = log
+        .state()
+        .devices
+        .values()
+        .find(|device| device.record.recipient == recipient)
+        .unwrap();
+    let attestation = device.record.attestation.as_ref().unwrap();
+    assert_eq!(attestation.platform, "yubikey-piv");
+    assert_eq!(attestation.agreement.len(), 2);
+
+    // An unchanged recipient keeps the attestation the registration holds.
+    alice.ok(&["server", "keys", "--recipient", &recipient]);
+    let config = std::fs::read_to_string(alice.path().join("config.toml")).unwrap();
+    assert!(config.contains("yubikey-piv"), "{config}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

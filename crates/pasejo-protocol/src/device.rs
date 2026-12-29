@@ -101,6 +101,9 @@ pub const X25519_PUBLIC_KEY_LEN: usize = 32;
 /// Length of the ML-KEM-768 encapsulation key an X-Wing public key starts
 /// with.
 const MLKEM_PUBLIC_KEY_LEN: usize = 1184;
+/// Lengths of a P-256 key's SEC1 point.
+const P256_COMPRESSED_LEN: usize = 33;
+const P256_UNCOMPRESSED_LEN: usize = 65;
 /// Length of an X-Wing public key of an HPKE device: the ML-KEM-768
 /// encapsulation key followed by the X25519 public key
 /// (draft-connolly-cfrg-xwing-kem-11, section 5.2).
@@ -243,11 +246,23 @@ pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
-/// Bech32 without its 1023-character limit, as age encodes `age1pq1…`
-/// recipients.
+/// Bech32 without its 1023-character limit, as age encodes `age1pq1…` and
+/// `age1tagpq1…` recipients.
 // A marker without values, like the checksums of the bech32 crate.
 #[allow(clippy::empty_enums)]
-enum AgeBech32 {}
+pub(crate) enum AgeBech32 {}
+
+/// The lowercase human-readable part of an age `recipient` and the bytes it
+/// carries. SSH recipients and strings that are no Bech32 have none.
+fn age_recipient(recipient: &str) -> Option<(String, Vec<u8>)> {
+    let checked = bech32::primitives::decode::CheckedHrpstring::new::<AgeBech32>(recipient).ok()?;
+    // Leftover bits must be zero, so a key has one spelling.
+    checked.validate_segwit_padding().ok()?;
+    Some((
+        checked.hrp().as_str().to_ascii_lowercase(),
+        checked.byte_iter().collect(),
+    ))
+}
 
 impl bech32::Checksum for AgeBech32 {
     type MidstateRepr = <bech32::Bech32 as bech32::Checksum>::MidstateRepr;
@@ -268,16 +283,10 @@ impl bech32::Checksum for AgeBech32 {
 pub fn xwing_halves(kind: DeviceKind, recipient: &str) -> Option<(Vec<u8>, [u8; 32])> {
     let mut mlkem = match kind {
         DeviceKind::Hpke => unb64(recipient).ok()?,
-        DeviceKind::Age => {
-            let checked =
-                bech32::primitives::decode::CheckedHrpstring::new::<AgeBech32>(recipient).ok()?;
-            if !checked.hrp().as_str().eq_ignore_ascii_case("age1pq") {
-                return None;
-            }
-            // Leftover bits must be zero, so a key has one spelling.
-            checked.validate_segwit_padding().ok()?;
-            checked.byte_iter().collect()
-        }
+        DeviceKind::Age => match age_recipient(recipient)? {
+            (prefix, key) if prefix == "age1pq" => key,
+            _ => return None,
+        },
     };
     if mlkem.len() != XWING_PUBLIC_KEY_LEN {
         return None;
@@ -286,18 +295,25 @@ pub fn xwing_halves(kind: DeviceKind, recipient: &str) -> Option<(Vec<u8>, [u8; 
     Some((mlkem, x25519))
 }
 
+/// The P-256 key of an age-plugin-yubikey recipient.
+///
+/// `age1yubikey1…` and `age1tag1…` recipients carry its compressed point, a
+/// hybrid `age1tagpq1…` one an ML-KEM-768 encapsulation key and then the
+/// uncompressed point. The ML-KEM key is not checked here.
 #[must_use]
-/// The P-256 key of an age-plugin-yubikey recipient, which carries the
-/// compressed point under the human-readable part `age1yubikey`.
 pub fn yubikey_agreement_key(kind: DeviceKind, recipient: &str) -> Option<p256::PublicKey> {
     if kind != DeviceKind::Age {
         return None;
     }
-    let (hrp, data) = bech32::decode(recipient).ok()?;
-    if !hrp.as_str().eq_ignore_ascii_case("age1yubikey") {
-        return None;
-    }
-    p256::PublicKey::from_sec1_bytes(&data).ok()
+    let (prefix, data) = age_recipient(recipient)?;
+    let point = match prefix.as_str() {
+        "age1yubikey" | "age1tag" if data.len() == P256_COMPRESSED_LEN => data.as_slice(),
+        "age1tagpq" if data.len() == MLKEM_PUBLIC_KEY_LEN + P256_UNCOMPRESSED_LEN => {
+            &data[MLKEM_PUBLIC_KEY_LEN..]
+        }
+        _ => return None,
+    };
+    p256::PublicKey::from_sec1_bytes(point).ok()
 }
 
 /// The digest behind a record's fingerprint and approval code.
@@ -870,5 +886,85 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    const YUBIKEY: &str = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
+
+    /// The key of `YUBIKEY`, and its compressed and uncompressed points.
+    fn yubikey_points() -> (p256::PublicKey, Vec<u8>, Vec<u8>) {
+        use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+        let key = yubikey_agreement_key(DeviceKind::Age, YUBIKEY).unwrap();
+        (
+            key,
+            key.to_encoded_point(true).as_bytes().to_vec(),
+            key.to_encoded_point(false).as_bytes().to_vec(),
+        )
+    }
+
+    fn hybrid(point: &[u8]) -> Vec<u8> {
+        [&[3; MLKEM_PUBLIC_KEY_LEN], point].concat()
+    }
+
+    #[test]
+    fn the_three_encodings_of_a_yubikey_recipient_name_the_same_key() {
+        let (key, compressed, uncompressed) = yubikey_points();
+        for recipient in [
+            long_bech32("age1yubikey", &compressed),
+            long_bech32("age1tag", &compressed),
+            long_bech32("age1tagpq", &hybrid(&uncompressed)),
+        ] {
+            for spelled in [recipient.clone(), recipient.to_ascii_uppercase()] {
+                assert_eq!(yubikey_agreement_key(DeviceKind::Age, &spelled), Some(key));
+                assert_eq!(yubikey_agreement_key(DeviceKind::Hpke, &spelled), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_yubikey_recipient_names_no_key() {
+        use bech32::primitives::iter::{ByteIterExt as _, Fe32IterExt as _};
+        let (_, compressed, uncompressed) = yubikey_points();
+        let recipient = long_bech32("age1tagpq", &hybrid(&uncompressed));
+        let mut broken = recipient.clone();
+        let last = if broken.pop() == Some('q') { 'p' } else { 'q' };
+        broken.push(last);
+        let mut mixed = recipient;
+        mixed.replace_range(..1, "A");
+        // 33 bytes leave one padding bit in the last character.
+        let mut characters: Vec<bech32::Fe32> = compressed.iter().copied().bytes_to_fes().collect();
+        let last = characters.pop().unwrap();
+        characters.push(bech32::Fe32::try_from(last.to_u8() | 1).unwrap());
+        let leftover: String = characters
+            .into_iter()
+            .with_checksum::<AgeBech32>(&bech32::Hrp::parse("age1yubikey").unwrap())
+            .chars()
+            .collect();
+        let mut off_curve = uncompressed.clone();
+        *off_curve.last_mut().unwrap() ^= 1;
+        let whole = hybrid(&uncompressed);
+        for refused in [
+            broken,
+            mixed,
+            leftover,
+            long_bech32("age1tagpq", &whole[1..]),
+            long_bech32("age1tagpq", &[whole.as_slice(), &[0]].concat()),
+            long_bech32("age1tagpq", &hybrid(&compressed)),
+            long_bech32("age1tagpq", &hybrid(&off_curve)),
+            long_bech32("age1yubikey", &uncompressed),
+            long_bech32("age1tag", &uncompressed),
+            long_bech32("age1pq", &whole),
+            long_bech32("age1pq", &xwing_key()),
+            bech32::encode::<bech32::Bech32m>(
+                bech32::Hrp::parse("age1yubikey").unwrap(),
+                &compressed,
+            )
+            .unwrap(),
+        ] {
+            assert_eq!(
+                yubikey_agreement_key(DeviceKind::Age, &refused),
+                None,
+                "{refused}"
+            );
+        }
     }
 }

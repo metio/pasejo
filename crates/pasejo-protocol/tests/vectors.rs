@@ -2941,7 +2941,9 @@ const ATTESTATION_NOW: u64 = 1_795_910_400;
 fn attestation_vectors() -> Value {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
     use pasejo_protocol::attestation::requirement::xwing_challenge;
-    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::testing::{
+        Authority, Description, LeafKey, hybrid_recipient,
+    };
     use pasejo_protocol::attestation::{BootState, DeviceAttestation, SecurityLevel, hex};
     use pasejo_protocol::device::{agreement_key, xwing_halves};
 
@@ -3206,6 +3208,64 @@ fn attestation_vectors() -> Value {
     case(
         "another YubiKey's key",
         &cli,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+
+    let mut tagged = person(None);
+    tagged.recipient = bech32::encode::<bech32::Bech32>(
+        bech32::Hrp::parse("age1tag").unwrap(),
+        key.to_encoded_point(true).as_bytes(),
+    )
+    .unwrap();
+    tagged.attestation = Some(piv(&key));
+    case(
+        "a YubiKey with a tagged recipient under hardware",
+        &tagged,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+
+    let mut hybrid = person(None);
+    hybrid.recipient = hybrid_recipient(&[13; 1184], &key);
+    hybrid.attestation = Some(piv(&key));
+    case(
+        "a post-quantum YubiKey under hardware",
+        &hybrid,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+    case(
+        "a post-quantum YubiKey under verified_boot",
+        &hybrid,
+        "verified_boot",
+        Value::Null,
+        json!("boot"),
+    );
+    hybrid.attestation = Some(piv(&yubikey_key(8)));
+    case(
+        "a post-quantum YubiKey attesting another P-256 key",
+        &hybrid,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+    let chain = |leaf| authority.chain(leaf, &Description::verified(), now - DAY, now + DAY);
+    hybrid.attestation = Some(DeviceAttestation {
+        platform: "android".into(),
+        signing: chain(LeafKey::P384(
+            hybrid.signing_key.ecdsa_half().unwrap().try_into().unwrap(),
+        )),
+        agreement: chain(LeafKey::P256(
+            key.to_encoded_point(false).as_bytes().try_into().unwrap(),
+        )),
+    });
+    case(
+        "an Android chain over a post-quantum YubiKey's P-256 key",
+        &hybrid,
         "hardware",
         Value::Null,
         json!("foreign"),
