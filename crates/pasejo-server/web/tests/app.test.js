@@ -363,9 +363,23 @@ describe("opening an organization", () => {
     assert.ok(text(view()).includes(fingerprint));
     const code = await deviceApprovalCode(device);
     assert.match(code, /^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/);
-    assert.ok(text(view()).includes(`pasejo org approve --fingerprint ${code}`));
+    assert.ok(text(view()).includes(`pasejo org approve --org ${ORG} --fingerprint ${code}`));
+    assert.ok(text(view()).includes(t("pending-own")));
     await click(view(), "Check again");
     assert.equal(app.model.screen, "pending");
+  });
+
+  test("a newcomer learns that an admin has to add them first", async () => {
+    const newcomer = "e7".repeat(16);
+    const { device } = await strangerDevice(30, newcomer);
+    const { app, view } = await setup({ user: newcomer }, { device });
+    await app.start();
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    assert.equal(app.model.screen, "pending");
+    assert.ok(text(view()).includes(t("pending-newcomer")));
+    assert.ok(text(view()).includes(t("pending-approver")));
+    assert.ok(!text(view()).includes(t("pending-own")));
   });
 
   test("a refused device says so and enrolls again only when asked to", async () => {

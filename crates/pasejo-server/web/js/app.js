@@ -11,7 +11,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -173,7 +173,7 @@ export class Console {
           () => this.organizations(),
         );
       case "pending":
-        return views.pending(t, model.org, model.approvalCode, model.deviceFingerprint, () => this.openOrg(model.org));
+        return views.pending(t, model.request, () => this.openOrg(model.org));
       case "refused":
         return views.refused(t, model.org, () => this.askAgain(model.org), () => this.organizations());
       case "org":
@@ -422,8 +422,14 @@ export class Console {
       this.set({
         screen: "pending",
         org,
-        deviceFingerprint: await deviceFingerprint(this.device),
-        approvalCode: await deviceApprovalCode(this.device),
+        request: {
+          org,
+          id: log.state.org,
+          device: this.device.id,
+          fingerprint: await deviceFingerprint(this.device),
+          approvalCode: await deviceApprovalCode(this.device),
+          standing: approvalStanding(log.state, this.api.session.user),
+        },
       });
       return;
     }

@@ -199,18 +199,38 @@ export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
   );
 }
 
-export function pending(t, org, approvalCode, fingerprint, onCheck) {
+/**
+ * Shown while this browser waits for approval: who can approve it and each
+ * way to do so. The commands hold only identifiers the log verified or this
+ * browser drew itself and the code it computed, never text the server
+ * chose, because people paste them into a shell.
+ */
+export function pending(t, { org, id, device, fingerprint, approvalCode, standing }, onCheck) {
+  const tab = t("tab-actions");
   return h(
     "main",
     {},
     h("h1", {}, t("title")),
     h("h2", {}, t("pending-title")),
     h("p", {}, t("pending-intro", { org: org.name })),
+    standing.member ? null : h("p", {}, t("pending-newcomer")),
+    h("p", {}, standing.automatic ? t("pending-automatic") : standing.own ? t("pending-own") : t("pending-approver")),
+    h("p", {}, t("pending-fingerprint")),
     h("p", {}, code(fingerprint)),
     h("p", {}, t("pending-code")),
     h("p", {}, code(approvalCode)),
-    h("p", { class: "muted" }, t("pending-cli")),
-    h("pre", {}, `pasejo org approve --fingerprint ${approvalCode}`),
+    h(
+      "p",
+      {},
+      standing.automatic
+        ? t("pending-console-automatic", { org: org.name, tab, run: t("action-run") })
+        : t("pending-console", { org: org.name, tab, approve: t("approve-button") }),
+    ),
+    h("p", {}, t("pending-cli")),
+    h("pre", {}, `pasejo org approve --org ${id} --fingerprint ${approvalCode}`),
+    standing.paper
+      ? [h("p", {}, t("pending-paper")), h("pre", {}, `pasejo org paper-device approve --key FILE ${device} --fingerprint ${approvalCode}`)]
+      : null,
     button(t("check-again"), onCheck),
   );
 }
