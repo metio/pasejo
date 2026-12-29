@@ -970,6 +970,16 @@ pub struct Recovered {
     pub values: BTreeMap<(Kind, String), ObjectPlain>,
 }
 
+/// Whether `object` holds a value of `kind`.
+const fn is_kind(object: &ObjectPlain, kind: Kind) -> bool {
+    matches!(
+        (object, kind),
+        (ObjectPlain::Secret { .. }, Kind::Secret)
+            | (ObjectPlain::Otp { .. }, Kind::Otp)
+            | (ObjectPlain::Passkey { .. }, Kind::Passkey)
+    )
+}
+
 /// Decrypts one store of the recovery export with the organization's
 /// offline recovery identity, verifying keys, index and objects against
 /// `log`.
@@ -977,7 +987,8 @@ pub struct Recovered {
 /// # Errors
 ///
 /// Fails when the organization has no recovery recipient, the identity does
-/// not open the keys, or anything does not verify.
+/// not open the keys, or anything does not verify, including an object of
+/// another kind than the index lists it under.
 pub fn recover(
     log: &OrgLog,
     export: &pasejo_protocol::api::RecoveryStore,
@@ -1037,6 +1048,11 @@ pub fn recover(
                 data,
                 &object.ciphertext.0,
             )?;
+            if !is_kind(&opened, kind) {
+                return Err(Error::verification(format!(
+                    "{name} is of another kind than the index says"
+                )));
+            }
             values.insert((kind, name.clone()), opened);
         }
     }
@@ -1472,6 +1488,82 @@ mod tests {
             ),
             "url: https://example.com"
         );
+    }
+
+    /// The recovery export of a store whose index lists `object` as the
+    /// secret `db`, with the fixture's identity as the recovery identity.
+    fn recovery_of(object: &ObjectPlain) -> Result<Recovered> {
+        let mut fixture = Fixture::new(1);
+        let recipient = fixture.device.recipient.clone();
+        fixture.append(Body::RecoverySet {
+            recipient: Some(recipient.clone()),
+        });
+        let (store, keys, id) = (fixture.store, &fixture.epochs[0], Id::random());
+        let ciphertext = seal_object(store, 0, id, 1, keys.data().unwrap(), object).unwrap();
+        let mut plain = IndexPlain {
+            label: "prod".into(),
+            ..IndexPlain::default()
+        };
+        plain.secrets.insert(
+            "db".into(),
+            IndexEntry {
+                id,
+                version: 1,
+                hash: Hash::of(&ciphertext),
+            },
+        );
+        let payload = IndexPayload {
+            store,
+            version: 1,
+            prev: None,
+            epoch: 0,
+            log_head: fixture.log.head(),
+            time: TIME,
+            index: Bytes(seal_index(store, 0, 1, &keys.names, &plain).unwrap()),
+            lookup_hash: None,
+            changed: vec![id],
+            deleted: vec![],
+        };
+        let mut wrapped = fixture.keys(true);
+        wrapped.wrappings[0].device = recovery_id(&recipient);
+        let export = pasejo_protocol::api::RecoveryStore {
+            id: store,
+            keys: wrapped,
+            index: Some(sign_index(&payload, fixture.device.id, &*fixture.device.signer).unwrap()),
+            objects: vec![SealedObject {
+                id,
+                version: 1,
+                epoch: 0,
+                ciphertext: Bytes(ciphertext),
+            }],
+        };
+        recover(&fixture.log, &export, &fixture.identities())
+    }
+
+    #[test]
+    fn a_recovered_object_must_be_of_the_kind_the_index_lists() {
+        let secret = ObjectPlain::Secret {
+            secret: "pw".into(),
+        };
+        let recovered = recovery_of(&secret);
+        let recovered = recovered.unwrap();
+        assert_eq!(recovered.label, "prod");
+        assert_eq!(recovered.values[&(Kind::Secret, "db".into())], secret);
+
+        let refused = recovery_of(&ObjectPlain::Otp {
+            otp: OtpParams {
+                secret: "JBSWY3DPEHPK3PXP".into(),
+                otp_type: "totp".into(),
+                algorithm: "sha1".into(),
+                digits: 6,
+                period: 30,
+                counter: 0,
+                skew: 1,
+            },
+        });
+        let error = refused.unwrap_err();
+        assert!(matches!(error, Error::Verification(_)), "{error}");
+        assert!(error.to_string().contains("db"), "{error}");
     }
 
     #[test]

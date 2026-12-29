@@ -16,13 +16,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use pasejo_client::store::Kind;
 use pasejo_protocol::passkey::Passkey;
-use pasejo_protocol::store::{ObjectPlain, OtpParams, StoreSettings};
+use pasejo_protocol::store::{ObjectPlain, StoreSettings};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
     ParsedRecipient, Protection, RecipientError, encryption_recipients, mixed_protection,
     parse_recipient, protection,
 };
-use pasejo_store::{OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore};
+use pasejo_store::{OneTimePassword, OneTimePasswordType, PasswordStore};
 use zeroize::Zeroizing;
 
 use crate::device::StoreView;
@@ -351,62 +351,15 @@ fn conflict(conflict: Conflict) -> FileConflict {
     }
 }
 
-pub fn params(otp: &OneTimePassword) -> OtpParams {
-    OtpParams {
-        secret: otp.secret.clone(),
-        otp_type: match otp.otp_type {
-            OneTimePasswordType::Totp => "totp",
-            OneTimePasswordType::Hotp => "hotp",
-        }
-        .to_owned(),
-        algorithm: match otp.algorithm {
-            OneTimePasswordAlgorithm::Sha1 => "sha1",
-            OneTimePasswordAlgorithm::Sha256 => "sha256",
-            OneTimePasswordAlgorithm::Sha512 => "sha512",
-        }
-        .to_owned(),
-        digits: otp.digits,
-        period: otp.period,
-        counter: otp.counter,
-        skew: otp.skew,
-    }
-}
-
-/// A one-time password from its wire form, refusing unknown types and
-/// algorithms.
-pub fn from_params(params: &OtpParams) -> Result<OneTimePassword, MobileError> {
-    let otp_type = match params.otp_type.as_str() {
-        "totp" => OneTimePasswordType::Totp,
-        "hotp" => OneTimePasswordType::Hotp,
-        _ => return Err(FileRefusal::OneTimePasswordInvalid.into()),
-    };
-    let algorithm = match params.algorithm.as_str() {
-        "sha1" => OneTimePasswordAlgorithm::Sha1,
-        "sha256" => OneTimePasswordAlgorithm::Sha256,
-        "sha512" => OneTimePasswordAlgorithm::Sha512,
-        _ => return Err(FileRefusal::OneTimePasswordInvalid.into()),
-    };
-    Ok(OneTimePassword {
-        secret: params.secret.clone(),
-        otp_type,
-        algorithm,
-        digits: params.digits,
-        period: params.period,
-        counter: params.counter,
-        skew: params.skew,
-    })
-}
-
 /// The value of the entry of `kind` named `name` in `store`.
 fn object_in(store: &PasswordStore, kind: Kind, name: &str) -> Option<ObjectPlain> {
     match kind {
         Kind::Secret => store.secrets.get(name).map(|secret| ObjectPlain::Secret {
             secret: secret.clone(),
         }),
-        Kind::Otp => store
-            .otp
-            .get(name)
-            .map(|otp| ObjectPlain::Otp { otp: params(otp) }),
+        Kind::Otp => store.otp.get(name).map(|otp| ObjectPlain::Otp {
+            otp: otp.to_params(),
+        }),
         Kind::Passkey => store
             .passkeys
             .get(name)
@@ -491,7 +444,8 @@ impl FileStores {
                     .insert(name.to_owned(), secret.clone());
             }
             ObjectPlain::Otp { otp } => {
-                let otp = from_params(otp)?;
+                let otp = OneTimePassword::from_params(otp)
+                    .map_err(|_| FileRefusal::OneTimePasswordInvalid)?;
                 opened.edit_entries()?.otp.insert(name.to_owned(), otp);
                 opened.held.remove(name);
                 opened.released.remove(name);
@@ -960,7 +914,10 @@ impl FileStores {
     /// Fails while locked, for unknown names and for HOTP entries.
     pub fn totp(&self, id: String, name: String) -> Result<TotpCode, MobileError> {
         let mut files = self.lock_files();
-        totp_at(&params(file(&mut files, &id)?.otp(&name)?), now_seconds())
+        totp_at(
+            &file(&mut files, &id)?.otp(&name)?.to_params(),
+            now_seconds(),
+        )
     }
 
     /// Whether one-time password `name` is a HOTP entry, whose code
@@ -1331,7 +1288,7 @@ impl FileStores {
                 });
                 return None;
             }
-            totp_text_at(&params(otp), now_seconds())
+            totp_text_at(&otp.to_params(), now_seconds())
                 .ok()
                 .map(|code| code.to_string())
         };
@@ -1355,6 +1312,7 @@ mod tests {
     // Classic keys stay supported next to post-quantum ones.
     #![allow(deprecated)]
 
+    use pasejo_store::OneTimePasswordAlgorithm;
     use pasejo_store::Recipient;
 
     use super::*;

@@ -26,10 +26,11 @@ use pasejo_protocol::log::{
     Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
 };
 use pasejo_protocol::policy::{Action as PolicyAction, Scope};
+use pasejo_store::recipient::parse_recipient;
 
 use crate::attestation::{AttestationReport, report_of};
 use crate::device::{Device, parse_id};
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 
 /// An organization role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -389,7 +390,8 @@ pub enum OrgChange {
     DeleteTeam {
         team: String,
     },
-    /// Sets or clears the recovery recipient.
+    /// Sets or clears the recovery recipient, refusing text that is no
+    /// public key.
     SetRecovery {
         recipient: Option<String>,
     },
@@ -955,6 +957,16 @@ pub fn view(
     }
 }
 
+/// The trimmed recovery recipient, which must be a public key age can name.
+/// Plugin recipients are accepted, although this device cannot recover with
+/// them.
+fn recovery_recipient(recipient: &str) -> Result<String, MobileError> {
+    let recipient = recipient.trim();
+    parse_recipient(recipient)
+        .map_err(|_| MobileError::invalid(InvalidReason::NotARecipientKey))?;
+    Ok(recipient.to_owned())
+}
+
 /// The operation `change` names, once its identifiers and values parse.
 /// An approval takes the record of the pending device from `enrollments`,
 /// the ones of the organization `org`, and refuses what does not confirm
@@ -1031,9 +1043,7 @@ pub fn operation(
             team: parse_id(team)?,
         },
         OrgChange::SetRecovery { recipient } => Operation::SetRecovery {
-            recipient: recipient
-                .as_ref()
-                .map(|recipient| recipient.trim().to_owned()),
+            recipient: recipient.as_deref().map(recovery_recipient).transpose()?,
         },
         OrgChange::GrantStore {
             store,
@@ -1468,6 +1478,33 @@ mod tests {
             }
             .into())
         );
+    }
+
+    #[test]
+    fn a_recovery_recipient_must_be_a_public_key() {
+        let set = |recipient: Option<&str>| {
+            operation(
+                &OrgChange::SetRecovery {
+                    recipient: recipient.map(str::to_owned),
+                },
+                &[],
+            )
+        };
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        assert_eq!(
+            set(Some(&format!(" {recipient}\n"))),
+            Ok(Operation::SetRecovery {
+                recipient: Some(recipient)
+            })
+        );
+        assert_eq!(set(None), Ok(Operation::SetRecovery { recipient: None }));
+        for text in ["not-a-recipient", ""] {
+            assert_eq!(
+                set(Some(text)),
+                Err(MobileError::invalid(InvalidReason::NotARecipientKey)),
+                "{text}"
+            );
+        }
     }
 
     #[test]

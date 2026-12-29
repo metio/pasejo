@@ -20,6 +20,7 @@ pub mod generator;
 pub mod integrity;
 pub mod merge;
 mod model;
+mod objects;
 pub mod recipient;
 pub mod secret_service;
 pub mod tag;
@@ -34,3 +35,4 @@ pub use crate::model::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
     StoreSettings,
 };
+pub use crate::objects::{ObjectError, UnknownOneTimePassword, recovery_store};

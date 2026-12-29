@@ -8,19 +8,25 @@
 use std::fs;
 
 use anyhow::Result;
-use pasejo_client::store::{Kind, recover as recover_store};
-use pasejo_protocol::store::ObjectPlain;
+use pasejo_client::store::recover as recover_store;
+use pasejo_protocol::policy::{Action, ClientFacts};
+use pasejo_store::recovery_store;
 
 use crate::cli::i18n;
 use crate::commands::org::OrgContext;
 use crate::models::cli::OrgRecoverArgs;
 use crate::models::configuration::{Configuration, encrypt_store_to_path};
-use crate::models::password_store::{PasswordStore, Recipient};
 use crate::remote::errors::Localize;
-use crate::remote::funnel::from_params;
+use crate::remote::policy;
 
 pub fn recover(configuration: &Configuration, args: &OrgRecoverArgs) -> Result<()> {
     let context = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
+    let (effective, administrator) = context.administration()?;
+    let facts = ClientFacts {
+        protection: policy::device_protection(configuration),
+        ..administrator
+    };
+    policy::allow(&effective, &facts, &context.org.name, Action::Export)?;
     let Some(recipient) = context.log.state().recovery.clone() else {
         anyhow::bail!(i18n::error_remote_no_recovery_recipient(&context.org.name));
     };
@@ -35,26 +41,12 @@ pub fn recover(configuration: &Configuration, args: &OrgRecoverArgs) -> Result<(
         .map_err(|_| anyhow::anyhow!(i18n::error_failed_to_create_directory(&output)))?;
     for exported in &export.stores {
         let recovered = recover_store(&context.log, exported, &identities).localized()?;
-        let mut store = PasswordStore::default();
-        store.recipients.push(Recipient {
-            name: "recovery".into(),
-            public_key: recipient.clone(),
-        });
-        for ((kind, name), value) in &recovered.values {
-            match (kind, value) {
-                (Kind::Secret, ObjectPlain::Secret { secret }) => {
-                    store.secrets.insert(name.clone(), secret.clone());
-                }
-                (Kind::Otp, ObjectPlain::Otp { otp }) => {
-                    store.otp.insert(name.clone(), from_params(otp, name)?);
-                }
-                (Kind::Passkey, ObjectPlain::Passkey { passkey }) => {
-                    store.passkeys.insert(name.clone(), passkey.clone());
-                }
-                _ => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
-            }
-        }
-        store.settings.passkeys = recovered.settings.passkeys;
+        let values = recovered
+            .values
+            .iter()
+            .map(|((_, name), value)| (name.as_str(), value));
+        let store = recovery_store(&recipient, &recovered.settings, values)
+            .map_err(|error| anyhow::anyhow!(i18n::error_remote_wrong_object_kind(&error.name)))?;
         let path = args.output.join(format!("{}.age", recovered.store));
         encrypt_store_to_path(&store, &path)?;
         i18n::remote_store_recovered(

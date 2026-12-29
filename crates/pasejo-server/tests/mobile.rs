@@ -15,6 +15,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use age::secrecy::ExposeSecret as _;
 use base64::Engine as _;
 use common::passkeys::{Algorithm, Authenticator};
 use common::phones::{
@@ -28,10 +29,10 @@ use pasejo_mobile::{
     DeviceTier, DomainVerifier, EmergencyRefusal, FileStores, FillRequest, Founding,
     FoundingRefusal, FoundingRequestState, InvalidReason, KeyAgreement, MobileError, OrgChange,
     OrgRole, PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal,
-    PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, RoleChoice, SaveOutcome,
-    SettingsChange, SettingsNotice, StoreRef, TransferEntry, TransferMode, TransferOutcome,
-    TransferRefusal, TransferRequest, WriteRefusal, autofill_secret, generate_mlkem_seed,
-    generate_secret, software_agreement, xwing_attestation_challenge,
+    PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, RecoveryRefusal,
+    RoleChoice, SaveOutcome, SettingsChange, SettingsNotice, StoreRef, TransferEntry, TransferMode,
+    TransferOutcome, TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
+    generate_mlkem_seed, generate_secret, software_agreement, xwing_attestation_challenge,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
@@ -4284,6 +4285,153 @@ async fn an_admins_phone_sets_and_clears_the_recovery_recipient() {
         );
         assert_eq!(sync(|| alice.admin_view()).unwrap().recovery, wanted);
     }
+}
+
+/// The recovery exports the organization's trail records, refused ones
+/// included.
+fn recovery_exports(device: &Device) -> usize {
+    sync(|| device.org_audit_page(0, 1000))
+        .unwrap()
+        .events
+        .iter()
+        .filter(|event| event.action == "recovery.export")
+        .count()
+}
+
+const fn unrecovered(refusal: RecoveryRefusal) -> MobileError {
+    MobileError::Recovery { refusal }
+}
+
+/// An admin's phone in an organization that takes post-quantum wrappings
+/// only recovers every store with the recovery identity, and every refused
+/// attempt ends before the server exports anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admins_phone_recovers_every_store_with_the_recovery_identity() {
+    use pasejo_protocol::passkey::{ES256, Passkey};
+    let mut w = world().await;
+    let passkey = Passkey::generate("example.com", "AQID", "alice", "Alice", ES256, 1_000).unwrap();
+    let mut changes = Changes::default();
+    changes
+        .passkeys
+        .insert("example".into(), Some(passkey.clone()));
+    changes.settings = Some(pasejo_protocol::store::StoreSettings {
+        passkeys: Some(true),
+        ..Default::default()
+    });
+    alice_commits(&w, &changes);
+    let (bob, _) = members_phone(&mut w, phone).await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+
+    let recovery = age::pq::Identity::generate();
+    let recipient = recovery.to_public().to_string();
+    let key = recovery.to_string().expose_secret().as_bytes().to_vec();
+    assert_eq!(
+        sync(|| alice.recover_org(key.clone())),
+        Err(unrecovered(RecoveryRefusal::NoRecipient))
+    );
+
+    let change = |change: OrgChange| {
+        assert_eq!(
+            sync(|| alice.administer_org(change)),
+            Ok(ChangeOutcome::Recorded)
+        );
+    };
+    change(OrgChange::SetRecovery {
+        recipient: Some(recipient.clone()),
+    });
+    change(OrgChange::RevokeDevice {
+        device: w.alice.client.device.id.to_string(),
+    });
+    change(OrgChange::ChangeSettings {
+        change: SettingsChange {
+            pq_wrappings: Some(true),
+            ..SettingsChange::default()
+        },
+    });
+    let team = sync(|| alice.create_store("Team".into())).unwrap().id;
+    sync(|| alice.set_secret(team.clone(), "db".into(), "s3cret".into())).unwrap();
+    sync(|| alice.run_store_actions(None, None)).unwrap();
+
+    let other = age::pq::Identity::generate();
+    assert_eq!(
+        sync(|| alice.recover_org(other.to_string().expose_secret().as_bytes().to_vec())),
+        Err(unrecovered(RecoveryRefusal::WrongIdentity))
+    );
+    assert_eq!(
+        sync(|| alice.recover_org(b"-----BEGIN OPENSSH PRIVATE KEY-----".to_vec())),
+        Err(unrecovered(RecoveryRefusal::UnsupportedIdentity))
+    );
+    assert_eq!(
+        sync(|| bob.device.recover_org(key.clone())),
+        Err(unrecovered(RecoveryRefusal::NotAdmin))
+    );
+    change(OrgChange::SetPolicy {
+        entries: vec![pasejo_mobile::PolicyAssignment {
+            key: "export_allowed".into(),
+            value_json: "false".into(),
+            server: false,
+        }],
+    });
+    assert_eq!(
+        denied(sync(|| alice.recover_org(key.clone()))).key,
+        "export_allowed"
+    );
+    change(OrgChange::UnsetPolicy {
+        keys: vec!["export_allowed".into()],
+    });
+    assert_eq!(recovery_exports(alice), 0);
+
+    let recovered = sync(|| alice.recover_org(key)).unwrap();
+    assert_eq!(recovery_exports(alice), 1);
+    assert_eq!(recovered.len(), 2);
+    let open = |id: &str| {
+        let store = recovered.iter().find(|store| store.id == id).unwrap();
+        let opened =
+            pasejo_store::decrypt_store(&store.file, &[Box::new(recovery.clone())]).unwrap();
+        assert_eq!(opened.recipients.len(), 1);
+        assert_eq!(opened.recipients[0].public_key, recipient);
+        (store.label.clone(), store.entries, opened)
+    };
+    let (label, entries, work) = open(&w.store.to_string());
+    assert_eq!((label.as_str(), entries), ("Work", 7));
+    assert_eq!(
+        work.secrets["example"],
+        "hunter2\nurl: https://example.com\nuser: alice"
+    );
+    assert_eq!(work.secrets.len(), 5);
+    assert_eq!(work.otp["example"].to_params(), totp());
+    assert_eq!(work.passkeys["example"], passkey);
+    assert_eq!(work.settings.passkeys, Some(true));
+    let (label, entries, team) = open(&team);
+    assert_eq!((label.as_str(), entries), ("Team", 1));
+    assert_eq!(team.secrets["db"], "s3cret");
+    assert_eq!(team.settings.passkeys, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_classic_recovery_identity_file_recovers_a_classic_organization() {
+    let w = world().await;
+    let alice = &w.phone.device;
+    sync(|| alice.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let recovery = age::x25519::Identity::generate();
+    let recipient = recovery.to_public().to_string();
+    sync(|| {
+        alice.administer_org(OrgChange::SetRecovery {
+            recipient: Some(recipient.clone()),
+        })
+    })
+    .unwrap();
+    sync(|| alice.run_store_actions(None, None)).unwrap();
+    let file = format!(
+        "# public key: {recipient}\n{}\n",
+        recovery.to_string().expose_secret()
+    );
+    let recovered = sync(|| alice.recover_org(file.into_bytes())).unwrap();
+    assert_eq!(recovered.len(), 1);
+    let opened = pasejo_store::decrypt_store(&recovered[0].file, &[Box::new(recovery)]).unwrap();
+    assert_eq!(opened.format(), 1);
+    assert_eq!(opened.secrets.len(), 5);
 }
 
 /// A server that signs an audit tree head every second.
