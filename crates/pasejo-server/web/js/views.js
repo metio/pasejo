@@ -26,8 +26,11 @@ function code(text) {
   return h("code", { class: "code" }, text);
 }
 
-/** The top of a screen; `onAccount` opens the signed-in account's audit log. */
-export function header(t, signedIn, onSignOut, onAccount = null) {
+/**
+ * The top of a screen; `onAccount` opens the signed-in account's audit log,
+ * `emergencyUntil` is the end of an emergency session.
+ */
+export function header(t, signedIn, onSignOut, onAccount = null, emergencyUntil = null) {
   return h(
     "header",
     { class: "top" },
@@ -42,6 +45,7 @@ export function header(t, signedIn, onSignOut, onAccount = null) {
           button(t("sign-out"), onSignOut, { class: "link" }),
         )
       : null,
+    emergencyUntil === null ? null : h("p", { class: "muted" }, t("session-emergency", { date: t.date(emergencyUntil) })),
   );
 }
 
@@ -63,8 +67,12 @@ export function storageUnavailable(t) {
   return h("main", {}, h("h1", {}, t("title")), h("p", { class: "error", role: "alert" }, t("storage-unavailable")));
 }
 
-/** `reason` says why the person is here, when the console signed them out. */
-export function signIn(t, reason = null) {
+/**
+ * `reason` says why the person is here, when the console signed them out.
+ * `emergencyUntil` is the end of the server's open emergency window, during
+ * which `onEmergency` signs in with the browser's device key.
+ */
+export function signIn(t, { reason = null, emergencyUntil = null, notice: status = null, busy = false } = {}, onEmergency = null) {
   return h(
     "main",
     {},
@@ -73,15 +81,25 @@ export function signIn(t, reason = null) {
     h("h2", {}, t("sign-in-title")),
     h("p", {}, t("sign-in-intro")),
     h("p", {}, h("a", { class: "button", href: "/auth/web/start" }, t("sign-in"))),
+    emergencyUntil === null
+      ? null
+      : h(
+          "section",
+          {},
+          h("h2", {}, t("sign-in-emergency-title")),
+          h("p", {}, t("sign-in-emergency-intro", { date: t.date(emergencyUntil) })),
+          h("p", {}, button(t("sign-in-emergency"), onEmergency, { disabled: busy })),
+        ),
+    notice({ notice: status }),
     h("p", { class: "muted" }, h("a", { href: "break-glass.html" }, t("break-glass-link"))),
   );
 }
 
-export function organizations(t, me, onOpen, onSignOut, onAccount) {
+export function organizations(t, me, onOpen, onSignOut, onAccount, emergencySession = null) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, onSignOut, onAccount),
+    header(t, me.name || me.email, onSignOut, onAccount, emergencySession),
     h("h2", {}, t("orgs-title")),
     me.orgs.length === 0
       ? h("p", {}, t("no-orgs"))
@@ -97,12 +115,12 @@ export function organizations(t, me, onOpen, onSignOut, onAccount) {
  * The first screen of an account without organization: a form founding
  * one, or why this account may not.
  */
-export function startOrganization(t, me, status, handlers) {
+export function startOrganization(t, { me, notice: status, emergencySession = null }, handlers) {
   const forbidden = me.org_creation === "forbidden";
   return h(
     "main",
     {},
-    header(t, me.name || me.email, handlers.signOut, handlers.account),
+    header(t, me.name || me.email, handlers.signOut, handlers.account, emergencySession),
     h("h2", {}, t("start-title")),
     forbidden
       ? [
@@ -1193,7 +1211,7 @@ export function account(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.me.name || model.me.email, handlers.signOut),
+    header(t, model.me.name || model.me.email, handlers.signOut, null, model.emergencySession),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, t("account-audit-title")),
     h("p", {}, t("account-audit-intro")),
@@ -1398,7 +1416,7 @@ export function organization(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.userName, handlers.signOut, handlers.openAccount),
+    header(t, model.userName, handlers.signOut, handlers.openAccount, model.emergencySession),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
     billing(t, model, handlers),

@@ -146,6 +146,7 @@ export async function fakeServer(options = {}) {
     sessionKey: null,
     token: null,
     emergencyUntil: null,
+    emergencyClaims: [],
     operatorPolicy: {},
     users: structuredClone(USERS),
     orgs: [{ id: ORG, name: "store" }],
@@ -273,6 +274,28 @@ export async function fakeServer(options = {}) {
       state.sessionKey = parsePublicKey(claim.signing_key);
       state.token = `token-${state.sessionKey[0]}`;
       return { token: state.token, expires: NOW + 3_600_000, user: state.user };
+    },
+    { anonymous: true },
+  );
+  route(
+    "POST /v1/auth/emergency",
+    (request, body) => {
+      const claim = open(parseEnvelope(body.claim));
+      if (claim.purpose !== "emergency") {
+        return errorResponse(400, "bad_request", "the claim has another purpose");
+      }
+      state.emergencyClaims.push(claim);
+      if (state.emergencyUntil === null || state.emergencyUntil <= NOW) {
+        return errorResponse(403, "forbidden", "no emergency window is open");
+      }
+      const key = parsePublicKey(claim.signing_key);
+      const known = [...state.log.state.devices.values()].some((device) => device.active && b64(device.record.signingKey) === b64(key));
+      if (!known) {
+        return errorResponse(401, "unauthorized", "no active device has this key");
+      }
+      state.sessionKey = key;
+      state.token = "emergency-token";
+      return { token: state.token, expires: Math.min(NOW + 3_600_000, state.emergencyUntil), user: ADMIN };
     },
     { anonymous: true },
   );

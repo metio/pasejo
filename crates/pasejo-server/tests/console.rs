@@ -132,6 +132,14 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
         stdout.contains("verified the server audit chain"),
         "{stdout}"
     );
+    assert!(
+        stdout.contains("signed in through the emergency window"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("closing the window ended the emergency session"),
+        "{stdout}"
+    );
 
     let log = alice.log(org).await;
     let approved = log.state().devices.get(&phone.record.id).unwrap();

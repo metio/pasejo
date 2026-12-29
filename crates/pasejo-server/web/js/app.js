@@ -20,6 +20,7 @@ import {
   cosignProposal,
   createOrg,
   draftChange,
+  emergencySignIn,
   enroll,
   enrollmentStatus,
   fetchLog,
@@ -90,6 +91,8 @@ export class Console {
     this.navigate = navigate;
     this.checkout = false;
     this.billingPortal = false;
+    // The end of the server's emergency window as last read, or null.
+    this.emergencyUntil = null;
     this.lockTimer = null;
     // The latest call to `loadActions`, whose answer counts.
     this.actionsLoad = null;
@@ -149,11 +152,11 @@ export class Console {
       case "failure":
         return views.failure(t, model.message, () => this.start());
       case "sign-in":
-        return views.signIn(t, model.reason);
+        return views.signIn(t, { ...model, emergencyUntil: this.emergencyOpen() ? this.emergencyUntil : null }, () => this.emergencySignIn());
       case "orgs":
-        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount());
+        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount(), model.emergencySession);
       case "start":
-        return views.startOrganization(t, model.me, model.notice, {
+        return views.startOrganization(t, model, {
           create: (name) => this.createOrganization(name),
           copyAccount: () => this.copyAccount(),
           requestFounding: (note) => this.requestFounding(note),
@@ -190,7 +193,7 @@ export class Console {
     } catch (error) {
       if (unauthorized(error)) {
         await this.dropSession();
-        this.set({ screen: "sign-in" });
+        await this.showSignIn();
       } else {
         this.set({ screen: "failure", message: views.errorText(this.t, error) });
       }
@@ -201,6 +204,67 @@ export class Console {
   async dropSession() {
     this.api.session = null;
     await this.kv.delete("session");
+  }
+
+  emergencyOpen() {
+    return this.emergencyUntil !== null && this.emergencyUntil > this.now();
+  }
+
+  /** The end of the current session when it is an emergency one, otherwise null. */
+  emergencySession() {
+    return this.api.session?.emergency ? this.api.session.expires : null;
+  }
+
+  /**
+   * Shows the sign-in screen and asks the server whether its emergency
+   * window is open. A server that does not answer leaves the screen without
+   * the emergency sign-in.
+   */
+  async showSignIn() {
+    const model = { screen: "sign-in", notice: null, busy: false };
+    this.model = model;
+    this.set({});
+    try {
+      const { info } = await serverKey(this.api, this.kv);
+      this.emergencyUntil = info.emergency_until ?? null;
+    } catch {
+      this.emergencyUntil = null;
+    }
+    if (this.model === model) {
+      this.set({});
+    }
+  }
+
+  /**
+   * Signs in with this browser's device key while the emergency window is
+   * open. The server is read again first, so a closed window or a changed
+   * checkpoint key stops the sign-in before anything is signed.
+   */
+  async emergencySignIn() {
+    const refuse = (text) => this.set({ busy: false, notice: { text, error: true } });
+    this.set({ busy: true, notice: null });
+    try {
+      const { info } = await serverKey(this.api, this.kv);
+      this.emergencyUntil = info.emergency_until ?? null;
+      if (!this.emergencyOpen()) {
+        this.emergencyUntil = null;
+        refuse(this.t("sign-in-emergency-closed"));
+        return;
+      }
+      await emergencySignIn(this.api, this.device);
+      await this.kv.put("session", this.api.session);
+    } catch (error) {
+      if (unauthorized(error)) {
+        refuse(this.t("sign-in-emergency-not-admitted"));
+      } else if (error instanceof ApiError && error.status === 403 && error.code !== "policy") {
+        this.emergencyUntil = null;
+        refuse(this.t("sign-in-emergency-closed"));
+      } else {
+        refuse(views.errorText(this.t, error));
+      }
+      return;
+    }
+    await this.organizations();
   }
 
   /** Reuses a stored session, else exchanges a console sign-in cookie for one. */
@@ -223,6 +287,7 @@ export class Console {
       this.facts = consoleFacts(pinned.info.version ?? "");
       this.checkout = pinned.info.checkout === true;
       this.billingPortal = pinned.info.billing_portal === true;
+      this.emergencyUntil = pinned.info.emergency_until ?? null;
       await this.session();
       await this.organizations();
     });
@@ -232,7 +297,7 @@ export class Console {
     return this.guard(async () => {
       const me = await this.api.get("/v1/me");
       this.me = me;
-      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, notice: null };
+      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, notice: null, emergencySession: this.emergencySession() };
       this.set({});
     });
   }
@@ -351,8 +416,7 @@ export class Console {
       } finally {
         await this.dropSession();
       }
-      this.model = { screen: "sign-in" };
-      this.set({});
+      await this.showSignIn();
     });
   }
 
@@ -434,6 +498,7 @@ export class Console {
       tab: "members",
       device: this.device.id,
       user: this.api.session.user,
+      emergencySession: this.emergencySession(),
       userName: this.me ? userDisplay({ ...this.me, id: this.me.user }) : "",
       now: this.now(),
       notice: null,
@@ -696,7 +761,7 @@ export class Console {
     } catch (error) {
       if (unauthorized(error)) {
         await this.dropSession();
-        this.set({ screen: "sign-in" });
+        await this.showSignIn();
         return;
       }
       this.set({ notice: { text: explain(this.t, error), error: true } });
@@ -1046,6 +1111,7 @@ export class Console {
     if (own && operation.role === "none") {
       // The server ended this session with the membership.
       await this.dropSession();
+      this.emergencyUntil = null;
       this.model = { screen: "sign-in", reason: this.t("member-own-removed", { org: model.log.state.name }) };
       this.set({});
       return null;
@@ -1159,7 +1225,7 @@ export class Console {
 
   /** Shows the account's own audit log, which belongs to no organization. */
   openAccount() {
-    this.model = { screen: "account", me: this.me, accountAudit: { state: "idle" } };
+    this.model = { screen: "account", me: this.me, accountAudit: { state: "idle" }, emergencySession: this.emergencySession() };
     this.set({});
   }
 

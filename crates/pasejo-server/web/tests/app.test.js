@@ -126,6 +126,116 @@ describe("signing in", () => {
   });
 });
 
+describe("emergency sign-in", () => {
+  const BUTTON = "Sign in with this browser's device key";
+  const POST = "POST /v1/auth/emergency";
+  const UNTIL = NOW + 600_000;
+  const offered = (view) => buttons(view()).some((node) => text(node) === BUTTON);
+
+  test("is not offered without an open window", async () => {
+    for (const emergencyUntil of [null, NOW - 1]) {
+      const { app, view } = await setup({ cookie: false, emergencyUntil });
+      await app.start();
+      assert.equal(app.model.screen, "sign-in");
+      assert.ok(!offered(view));
+    }
+  });
+
+  test("shows the window's end and signs the device in", async () => {
+    const { app, server, kv, device, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    assert.ok(text(view()).includes(t.date(UNTIL)));
+    await click(view(), BUTTON);
+    assert.equal(server.state.emergencyClaims.length, 1);
+    const [claim] = server.state.emergencyClaims;
+    assert.equal(claim.purpose, "emergency");
+    assert.equal(claim.value, "");
+    assert.deepEqual(claim.signing_key, publicKeyJson(device.signingPublic));
+    assert.equal(app.model.screen, "orgs");
+    assert.ok(text(view()).includes(`Emergency session, ends ${t.date(UNTIL)}`));
+    const stored = await kv.get("session");
+    assert.equal(stored.emergency, true);
+    assert.ok(stored.expires <= UNTIL);
+    await click(view(), "Account audit log");
+    assert.match(text(view()), /Emergency session/);
+    await app.organizations();
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    assert.equal(app.model.screen, "org");
+    assert.match(text(view()), /Emergency session/);
+  });
+
+  test("an ordinary session is not marked", async () => {
+    const { app, view } = await setup({ emergencyUntil: UNTIL });
+    await app.start();
+    assert.equal(app.model.screen, "orgs");
+    assert.doesNotMatch(text(view()), /Emergency session/);
+  });
+
+  test("reads the server again before signing", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    server.state.emergencyUntil = null;
+    await click(view(), BUTTON);
+    assert.ok(!server.paths().includes(POST));
+    assert.match(alerts(view()).join(), /The emergency window is closed/);
+    assert.ok(!offered(view));
+  });
+
+  test("a refusal by the server reads as a closed window", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL, forbid: new Set([POST]) });
+    await app.start();
+    await click(view(), BUTTON);
+    assert.ok(server.paths().includes(POST));
+    assert.match(alerts(view()).join(), /The emergency window is closed/);
+    assert.ok(!offered(view));
+  });
+
+  test("a refusal by a network policy names the policy and keeps the offer", async () => {
+    const { app, api, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    const { fetch } = api;
+    api.fetch = (url, init) =>
+      String(url).endsWith("/v1/auth/emergency")
+        ? Promise.resolve(new Response(JSON.stringify({ code: "policy", message: "x", policy: "allowed_networks" }), { status: 403 }))
+        : fetch(url, init);
+    await click(view(), BUTTON);
+    assert.match(alerts(view()).join(), /allowed_networks/);
+    assert.ok(offered(view));
+  });
+
+  test("a browser without an active device learns why it is not admitted", async () => {
+    const { device } = await strangerDevice();
+    const { app, kv, view } = await setup({ cookie: false, emergencyUntil: UNTIL }, { device });
+    await app.start();
+    await click(view(), BUTTON);
+    assert.equal(app.model.screen, "sign-in");
+    assert.deepEqual(alerts(view()), [t("sign-in-emergency-not-admitted")]);
+    assert.equal(await kv.get("session"), undefined);
+  });
+
+  test("a changed checkpoint key stops the sign-in before anything is signed", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    server.state.serverKey = publicKeyJson(await publicKey(vectorKey(9)));
+    await click(view(), BUTTON);
+    assert.match(alerts(view()).join(), /Verification failed.*checkpoint key/);
+    assert.ok(!server.paths().includes(POST));
+  });
+
+  test("a session that ended with the window leads back to a sign-in screen without the offer", async () => {
+    const { app, server, kv, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    await click(view(), BUTTON);
+    server.state.emergencyUntil = null;
+    server.state.token = null;
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "sign-in");
+    assert.equal(await kv.get("session"), undefined);
+    assert.ok(!offered(view));
+  });
+});
+
 describe("founding an organization", () => {
   const postedGenesis = (server) => {
     const request = server.requests.find((candidate) => candidate.method === "POST" && candidate.path === "/v1/orgs");
