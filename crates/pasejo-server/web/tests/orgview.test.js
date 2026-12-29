@@ -7,6 +7,7 @@ import { utf8 } from "../js/encoding.js";
 import { parseEnvelope } from "../js/envelope.js";
 import { OrgLog, parseEntry } from "../js/log.js";
 import {
+  approvalStanding,
   atDeviceLimit,
   auditRows,
   describeAction,
@@ -50,6 +51,45 @@ const replay = async (scenario) =>
 before(async () => {
   state = (await OrgLog.replay(logEnvelopes().map(parseEnvelope))).state;
   teams = await replay(vectors.scenarios.find((scenario) => Object.keys(scenario.state.teams).length > 0));
+});
+
+describe("approvalStanding", () => {
+  const devicesOf = (of, user) => [...of.devices.values()].filter(({ record }) => record.user === user);
+
+  test("a member with an active device can approve on it", () => {
+    assert.deepEqual(approvalStanding(state, ADMIN), { member: true, own: true, paper: false, automatic: false });
+  });
+
+  test("a user the log does not know is no member and has no device", () => {
+    assert.deepEqual(approvalStanding(state, "f".repeat(32)), { member: false, own: false, paper: false, automatic: false });
+  });
+
+  test("revoked devices do not count", () => {
+    const changed = structuredClone(state);
+    for (const device of devicesOf(changed, WRITER)) {
+      device.active = false;
+    }
+    assert.equal(approvalStanding(state, WRITER).own, true);
+    assert.deepEqual(approvalStanding(changed, WRITER), { member: true, own: false, paper: false, automatic: false });
+  });
+
+  test("an active paper device counts and is named", () => {
+    const changed = structuredClone(state);
+    const [first, ...others] = devicesOf(changed, ADMIN);
+    first.record.protection = "paper";
+    for (const device of others) {
+      device.active = false;
+    }
+    assert.deepEqual(approvalStanding(changed, ADMIN), { member: true, own: true, paper: true, automatic: false });
+    first.active = false;
+    assert.equal(approvalStanding(changed, ADMIN).paper, false);
+  });
+
+  test("follows the approval setting", () => {
+    const changed = structuredClone(state);
+    changed.settings.device_approval = "automatic";
+    assert.equal(approvalStanding(changed, ADMIN).automatic, true);
+  });
 });
 
 describe("names", () => {

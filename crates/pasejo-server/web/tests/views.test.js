@@ -6,11 +6,85 @@ import { describe, test } from "node:test";
 import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
-import { LOG_REFUSALS, errorText } from "../js/views.js";
+import { LOG_REFUSALS, errorText, pending } from "../js/views.js";
 import { Refused } from "../js/core.js";
+import { text } from "./tree.js";
 import "./helpers.js";
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
+
+describe("pending", () => {
+  const ID = "0f".repeat(16);
+  const DEVICE = "d1".repeat(16);
+  const CODE = "ABCD-EFGH-JKMN-PQRS";
+  const page = (standing, language = "en") =>
+    text(
+      pending(
+        translator(language),
+        {
+          org: { id: "unverified", name: "Acme" },
+          id: ID,
+          device: DEVICE,
+          fingerprint: "1234 5678",
+          approvalCode: CODE,
+          standing: { member: true, own: false, paper: false, automatic: false, ...standing },
+        },
+        () => {},
+      ),
+    );
+  const t = translator("en");
+
+  test("a person with another active device can approve there, in the console or with the CLI", () => {
+    const shown = page({ own: true });
+    assert.ok(shown.includes(t("pending-own")));
+    assert.ok(!shown.includes(t("pending-newcomer")));
+    assert.ok(shown.includes(t("pending-console", { org: "Acme", tab: t("tab-actions"), approve: t("approve-button") })));
+    assert.ok(shown.includes(`pasejo org approve --org ${ID} --fingerprint ${CODE}`));
+    assert.ok(shown.includes("1234 5678"));
+    assert.ok(!shown.includes("paper-device"));
+  });
+
+  test("a member without a device needs an admin or approver", () => {
+    const shown = page({});
+    assert.ok(shown.includes(t("pending-approver")));
+    assert.ok(!shown.includes(t("pending-own")));
+    assert.ok(!shown.includes(t("pending-newcomer")));
+  });
+
+  test("a newcomer learns first that an admin has to add them", () => {
+    const shown = page({ member: false });
+    const newcomer = shown.indexOf(t("pending-newcomer"));
+    assert.ok(newcomer >= 0);
+    assert.ok(newcomer < shown.indexOf(t("pending-approver")));
+  });
+
+  test("automatic approval claims no comparison and asks for no code", () => {
+    const shown = page({ own: true, automatic: true });
+    assert.ok(shown.includes(t("pending-automatic")));
+    assert.ok(shown.includes(t("pending-console-automatic", { org: "Acme", tab: t("tab-actions"), run: t("action-run") })));
+    for (const absent of [t("pending-own"), t("pending-approver"), "enter the approval code"]) {
+      assert.ok(!shown.includes(absent), absent);
+    }
+    assert.ok(shown.includes(`pasejo org approve --org ${ID} --fingerprint ${CODE}`));
+  });
+
+  test("a paper device gets its own command", () => {
+    const shown = page({ own: true, paper: true });
+    assert.ok(shown.includes(`pasejo org paper-device approve --key FILE ${DEVICE} --fingerprint ${CODE}`));
+  });
+
+  test("every language names the console's labels and fills every placeholder", () => {
+    for (const language of ["en", "de", "es", "fr", "it", "ja", "ko", "zh"]) {
+      const local = translator(language);
+      for (const automatic of [false, true]) {
+        const shown = page({ member: false, own: true, paper: true, automatic }, language);
+        assert.ok(shown.includes(local("tab-actions")), language);
+        assert.ok(shown.includes(local(automatic ? "action-run" : "approve-button")), language);
+        assert.doesNotMatch(shown, /[{}]/, language);
+      }
+    }
+  });
+});
 
 describe("errorText", () => {
   test("an entry of a kind this console does not know asks for a reload", () => {

@@ -482,6 +482,22 @@ export function describeEntry(entry, state, names, labels) {
 }
 
 /**
+ * What `user`'s place in the organization means for approving a new device
+ * of theirs: whether they are a `member`, hold an active device of their
+ * `own` (paper devices included) and a `paper` device among those, and
+ * whether the organization approves devices in `automatic` mode.
+ */
+export function approvalStanding(state, user) {
+  const active = [...state.devices.values()].filter((device) => device.active && device.record.user === user);
+  return {
+    member: state.members.has(user),
+    own: active.length > 0,
+    paper: active.some(({ record }) => record.protection === "paper"),
+    automatic: state.settings.device_approval === "automatic",
+  };
+}
+
+/**
  * The pending devices of the person `device` belongs to, other than
  * `device` itself, as `pasejo_admin::view::own_pending` picks them. Empty
  * while `device` is not active, and without records the log would refuse.

@@ -1003,7 +1003,14 @@ async fn a_second_device_of_the_same_person_is_announced_and_approved_by_its_cod
         "{}",
         german.stderr
     );
-    bob.ok(&["org", "approve", "--fingerprint", &code.to_lowercase()]);
+    bob.ok(&[
+        "org",
+        "approve",
+        "--org",
+        &org,
+        "--fingerprint",
+        &code.to_lowercase(),
+    ]);
     laptop.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
     assert_eq!(laptop.ok(&["secret", "show", "db"]).stdout, "s3cret\n\n");
     forget_notice_checks(&bob);
