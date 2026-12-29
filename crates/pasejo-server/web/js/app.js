@@ -7,9 +7,10 @@
 // without a browser.
 
 import { ApiError } from "./api.js";
+import { ARCHIVE_LIMIT, checkArchive } from "./archive.js";
 import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
-import { unb64, utf8 } from "./encoding.js";
+import { b64, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
 import { approvalStanding, bringsClassic, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
@@ -76,6 +77,9 @@ export class Console {
     schedule = (step, ms) => setTimeout(step, ms),
     cancel = (handle) => clearTimeout(handle),
     copy = () => Promise.reject(new Error("no clipboard")),
+    save = () => {
+      throw new Error("no download");
+    },
     navigate = (location) => globalThis.location.assign(location),
   }) {
     this.t = t;
@@ -87,6 +91,7 @@ export class Console {
     this.schedule = schedule;
     this.cancel = cancel;
     this.copy = copy;
+    this.save = save;
     this.navigate = navigate;
     this.checkout = false;
     this.billingPortal = false;
@@ -123,6 +128,8 @@ export class Console {
       reviewRecovery: (text) => this.reviewRecovery(text),
       removeRecovery: () => this.reviewChange("recovery", { operation: "set_recovery", recipient: null }),
       acceptClassic: () => this.acceptClassic(),
+      downloadArchive: () => this.downloadArchive(),
+      copyImportKey: () => this.copyImportKey(),
       confirmReview: () => this.confirmReview(),
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
@@ -477,7 +484,7 @@ export class Console {
       disabled ? [] : this.pendingDevices(org.id, log),
       this.loadPlan(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, namesLocked: false, namesOpened: disabled ? null : this.now() };
+    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, importKey: b64(this.serverKey), archiving: false, namesLocked: false, namesOpened: disabled ? null : this.now() };
     this.armLock();
     this.set({});
   }
@@ -782,6 +789,52 @@ export class Console {
       return Promise.resolve();
     }
     return this.reviewChange("recovery", { operation: "set_recovery", recipient });
+  }
+
+  /**
+   * Saves the organization's archive as a file once its start names the
+   * pinned server key. An answer that arrives after a sign-out or in another
+   * organization is dropped.
+   */
+  downloadArchive() {
+    const { model } = this;
+    const { session } = this.api;
+    if (model.archiving) {
+      return Promise.resolve();
+    }
+    const left = () => this.model !== model || this.api.session !== session;
+    this.set({ archiving: true, notice: null });
+    return this.attempt(async () => {
+      try {
+        const chunks = await this.api.download(`/v1/orgs/${model.org.id}/export`, {
+          limit: ARCHIVE_LIMIT,
+          check: (start, complete) => checkArchive(start, this.serverKey, complete),
+        });
+        if (left()) {
+          return null;
+        }
+        const name = `pasejo-${model.org.id}.json`;
+        this.save(name, chunks);
+        return this.t("archive-saved", { name });
+      } catch (error) {
+        if (left()) {
+          return null;
+        }
+        throw error;
+      } finally {
+        model.archiving = false;
+      }
+    }, views.archiveErrorText);
+  }
+
+  /** Copies the key `pasejo-server import --source-key` takes for this server's archives. */
+  async copyImportKey() {
+    try {
+      await this.copy(this.model.importKey);
+      this.set({ notice: { text: this.t("archive-key-copied"), error: false } });
+    } catch {
+      this.set({ notice: { text: this.t("copy-failed"), error: true } });
+    }
   }
 
   /** Accepts the classic recovery recipient under review, which only then can be confirmed. */

@@ -5,7 +5,7 @@
 // the device key, so a session token is useless without the key that
 // claimed it.
 
-import { fromUtf8, utf8 } from "./encoding.js";
+import { concat, fromUtf8, utf8 } from "./encoding.js";
 import { prove } from "./request.js";
 
 export class ApiError extends Error {
@@ -16,6 +16,15 @@ export class ApiError extends Error {
     this.code = code;
     this.currentVersion = currentVersion;
     this.policy = policy;
+  }
+}
+
+/** An answer longer than the caller takes. */
+export class TooLarge extends Error {
+  constructor(limit) {
+    super(`the answer is larger than ${limit} bytes`);
+    this.name = "TooLarge";
+    this.limit = limit;
   }
 }
 
@@ -51,7 +60,8 @@ export class Api {
     this.session = null;
   }
 
-  async request(method, path, body, { authenticated = true } = {}) {
+  /** Sends a request and returns the response of a success; any other answer throws. */
+  async send(method, path, body, { authenticated = true } = {}) {
     const bytes = body === undefined ? new Uint8Array(0) : utf8(JSON.stringify(body));
     const headers = {};
     if (body !== undefined) {
@@ -76,10 +86,15 @@ export class Api {
     } catch (error) {
       throw new ApiError(0, "unavailable", error.message);
     }
-    const answer = new Uint8Array(await response.arrayBuffer());
     if (!response.ok) {
-      throw apiError(response.status, answer);
+      throw apiError(response.status, new Uint8Array(await response.arrayBuffer()));
     }
+    return response;
+  }
+
+  async request(method, path, body, options) {
+    const response = await this.send(method, path, body, options);
+    const answer = new Uint8Array(await response.arrayBuffer());
     if (answer.length === 0) {
       return null;
     }
@@ -87,6 +102,52 @@ export class Api {
       return JSON.parse(fromUtf8(answer));
     } catch {
       throw new ApiError(response.status, "malformed", "malformed answer");
+    }
+  }
+
+  /**
+   * The body of a signed GET as the server sent it, in chunks. `check` gets
+   * the bytes read so far, and whether they are all, until it answers `true`;
+   * it throws to refuse the answer before the rest is read. A body of more
+   * than `limit` bytes is `TooLarge`.
+   */
+  async download(path, { limit, check }) {
+    const response = await this.send("GET", path);
+    const reader = response.body.getReader();
+    const chunks = [];
+    let length = 0;
+    let accepted = false;
+    try {
+      if (Number(response.headers.get("content-length") ?? 0) > limit) {
+        throw new TooLarge(limit);
+      }
+      for (;;) {
+        const { done, value } = await this.read(reader);
+        if (!done) {
+          length += value.length;
+          if (length > limit) {
+            throw new TooLarge(limit);
+          }
+          chunks.push(value);
+        }
+        accepted ||= check(concat(...chunks), done);
+        if (done) {
+          return chunks;
+        }
+      }
+    } catch (error) {
+      // Stops the transfer; a reader that already failed refuses, which changes nothing.
+      await reader.cancel().catch(() => {});
+      throw error;
+    }
+  }
+
+  /** The next chunk of a body; a connection that breaks off reads as one that never answered. */
+  async read(reader) {
+    try {
+      return await reader.read();
+    } catch (error) {
+      throw new ApiError(0, "unavailable", error.message);
     }
   }
 

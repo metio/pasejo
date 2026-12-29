@@ -340,6 +340,27 @@ const VALUE_REFUSALS = new Map([
 /** Settings the server's operator may hold stricter than the organization. */
 const OPERATOR_SETTINGS = new Set(["offline_reads", "device_approval"]);
 
+/** The message for an error that kept the archive from being saved. */
+export function archiveErrorText(t, error) {
+  if (error.name === "NotAnArchive") {
+    return t("archive-invalid");
+  }
+  if (error.name === "OtherServerKey") {
+    return t("archive-other-key");
+  }
+  if (error.name === "TooLarge") {
+    return t("archive-too-large", { limit: t.bytes(error.limit) });
+  }
+  // Without a status no server answered.
+  if (error.name === "ApiError" && error.status > 0) {
+    const key = { forbidden: "archive-forbidden", conflict: "archive-conflict", unavailable: "archive-unoffered" }[error.code];
+    if (key) {
+      return t(key);
+    }
+  }
+  return errorText(t, error);
+}
+
 /** The rules of the log a new recovery recipient breaks. */
 const RECOVERY_REFUSALS = new Map([
   ["InvalidRecovery", "recovery-invalid"],
@@ -861,6 +882,21 @@ function recoveryForm(t, model, handlers) {
   ];
 }
 
+/** The archive an admin downloads to move the organization to another server. */
+function archiveSection(t, model, handlers) {
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("archive-title")),
+    h("p", { class: "muted" }, t("archive-intro")),
+    h("p", { class: "muted" }, t("archive-audited")),
+    h("p", {}, button(t(model.archiving ? "archive-running" : "archive-download"), handlers.downloadArchive, { disabled: model.archiving })),
+    h("p", {}, t("archive-key")),
+    h("p", {}, code(model.importKey)),
+    h("p", {}, button(t("archive-key-copy"), handlers.copyImportKey)),
+  );
+}
+
 function recoveryTab(t, model, handlers) {
   if (model.review?.tab === "recovery") {
     return reviewPanel(t, model.review, handlers);
@@ -875,7 +911,7 @@ function recoveryTab(t, model, handlers) {
     recovery
       ? [h("p", {}, code(recovery)), h("p", { class: "muted" }, t(postQuantum("age", recovery) ? "recovery-kind-post-quantum" : "recovery-kind-classic"))]
       : h("p", { class: "notice" }, t("recovery-none")),
-    isAdmin(state, model.user) ? recoveryForm(t, model, handlers) : null,
+    isAdmin(state, model.user) ? [recoveryForm(t, model, handlers), archiveSection(t, model, handlers)] : null,
   );
 }
 

@@ -9,13 +9,13 @@ import { Console } from "../js/app.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
 import { Context, envelopeJson, parsePublicKey, publicKeyJson, sign } from "../js/envelope.js";
-import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
+import { b64, concat, fromUtf8, unb64, utf8 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { Refused } from "../js/log.js";
 import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
 import { RECIPIENTS, deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -1625,6 +1625,101 @@ describe("the recovery recipient", () => {
     assert.ok(text(view()).includes(postQuantum));
     assert.equal(findAll(view(), (node) => ["form", "textarea"].includes(node.tag)).length, 0);
     assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+});
+
+describe("the organization archive", () => {
+  const FILE = `pasejo-${ORG}.json`;
+
+  /** An open Recovery tab whose saved files are kept in `saved`. */
+  async function archiveTab(options = {}) {
+    const context = await opened(options);
+    context.saved = [];
+    context.app.save = (name, chunks) => context.saved.push({ name, text: fromUtf8(concat(...chunks)) });
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("is saved as the server sent it, once per click", async () => {
+    const { app, server, view, saved } = await archiveTab();
+    server.requests.length = 0;
+    await Promise.all([app.handlers.downloadArchive(), app.handlers.downloadArchive()]);
+    assert.deepEqual(server.paths(), [`GET /v1/orgs/${ORG}/export`]);
+    assert.deepEqual(saved, [{ name: FILE, text: archiveOf(server.state.serverKey) }]);
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(t("archive-saved", { name: FILE })));
+    const [button] = buttons(view()).filter((node) => text(node) === "Download archive");
+    assert.equal(button.attributes.disabled, false);
+  });
+
+  test("shows and copies the import key of the pinned server key", async () => {
+    const { app, server, view } = await archiveTab();
+    const { key } = server.state.serverKey;
+    assert.ok(text(view()).includes(key));
+    const copied = [];
+    app.copy = async (value) => copied.push(value);
+    await click(view(), "Copy import key");
+    assert.deepEqual(copied, [key]);
+    assert.ok(text(view()).includes(t("archive-key-copied")));
+  });
+
+  test("is not saved when it cannot be, and the tab says why", async () => {
+    const context = await archiveTab();
+    const { server, view, saved } = context;
+    const refusal = (status, code) => () => new Response(JSON.stringify({ code, message: "no" }), { status });
+    const other = { ...server.state.serverKey, key: b64(await publicKey(vectorKey(9))) };
+    for (const [archive, expected] of [
+      [() => new Response(archiveOf(other)), t("archive-other-key")],
+      [() => new Response("<html></html>"), t("archive-invalid")],
+      [() => new Response("", { headers: { "content-length": String(256 * 1024 * 1024 + 1) } }), t("archive-too-large", { limit: t.bytes(256 * 1024 * 1024) })],
+      [refusal(403, "forbidden"), t("archive-forbidden")],
+      [refusal(409, "conflict"), t("archive-conflict")],
+      [refusal(503, "unavailable"), t("archive-unoffered")],
+    ]) {
+      server.state.archive = archive;
+      await click(view(), "Download archive");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+    context.app.api.fetch = () => Promise.reject(new Error("offline"));
+    await click(view(), "Download archive");
+    assert.equal(alerts(view()).length, 1);
+    assert.notEqual(alerts(view())[0], t("archive-unoffered"));
+    assert.deepEqual(saved, []);
+  });
+
+  test("is dropped when the person left the organization or signed out meanwhile", async () => {
+    for (const leave of [(app) => app.handlers.back(), (app) => app.handlers.signOut()]) {
+      const { app, server, view, saved } = await archiveTab();
+      let answer;
+      const asked = new Promise((resolve) => {
+        server.state.archive = () => {
+          resolve();
+          return new Promise((respond) => (answer = respond));
+        };
+      });
+      const download = app.handlers.downloadArchive();
+      await asked;
+      assert.ok(text(view()).includes(t("archive-running")));
+      await leave(app);
+      const { screen } = app.model;
+      answer(new Response(archiveOf(server.state.serverKey)));
+      await download;
+      assert.deepEqual(saved, []);
+      assert.equal(app.model.screen, screen);
+      assert.ok(!app.model.notice);
+    }
+  });
+
+  test("can be saved while the organization is disabled", async () => {
+    const { view, saved } = await archiveTab({ plan: { ...NO_PLAN, plan: "team", status: "lapsed", phase: "disabled", lapsed_at: NOW - 1, disabled_from: NOW, deletable_from: NOW + 1 } });
+    await click(view(), "Download archive");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(saved.length, 1);
+  });
+
+  test("is for admins only", async () => {
+    const { view } = await archiveTab({ user: READER });
+    assert.ok(!text(view()).includes(t("archive-title")));
   });
 });
 
