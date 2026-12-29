@@ -180,6 +180,18 @@ pub struct ServerKeysArgs {
     /// could decrypt every store key the device receives
     #[arg(long)]
     pub allow_classic: bool,
+
+    /// A PEM file attesting the new age-plugin-yubikey recipient: the slot's
+    /// attestation certificate, then the YubiKey's f9 certificate.
+    /// Organizations that require hardware attestation need it
+    #[arg(long, value_hint = FilePath)]
+    pub attestation: Option<PathBuf>,
+
+    /// Record the attestation of the new age-plugin-yubikey recipient from
+    /// the connected YubiKey that holds it, instead of reading
+    /// --attestation. Needs a pasejo built with the yubikey feature
+    #[arg(long, conflicts_with = "attestation")]
+    pub attestation_from_yubikey: bool,
 }
 
 #[derive(Args)]

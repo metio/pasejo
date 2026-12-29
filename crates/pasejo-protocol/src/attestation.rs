@@ -105,9 +105,19 @@ pub enum KeyAlgorithm {
     Other,
 }
 
+/// The platform whose chain attests a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// Android Key Attestation.
+    Android,
+    /// The PIV attestation of a YubiKey slot.
+    YubiKeyPiv,
+}
+
 /// What a verified chain says about its leaf key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attested {
+    pub platform: Platform,
     /// The weaker of the attestation's and the key store's security level.
     pub security: SecurityLevel,
     pub algorithm: KeyAlgorithm,
@@ -320,6 +330,7 @@ pub fn verify_piv(
         return Err(AttestationError::NotPiv);
     }
     Ok(Attested {
+        platform: Platform::YubiKeyPiv,
         security: SecurityLevel::StrongBox,
         algorithm: algorithm(leaf),
         key: leaf
@@ -659,6 +670,7 @@ fn parse_key_description(value: &[u8]) -> Result<Attested, AttestationError> {
         None => None,
     };
     Ok(Attested {
+        platform: Platform::Android,
         security,
         algorithm: KeyAlgorithm::Other,
         key: Vec::new(),

@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: 0BSD
 
 //! The YubiKey PIV attestation of a device's age-plugin-yubikey recipient,
-//! read from a PEM file at `server login` and carried into every
-//! enrollment of the device.
+//! read from a PEM file at `server login` and `server keys` and carried into
+//! every enrollment of the device.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +14,7 @@ use pasejo_protocol::attestation::{Anchors, AttestationError, DeviceAttestation,
 use pasejo_protocol::device::DeviceKind;
 
 use crate::cli::i18n;
+use crate::recipients::read::abbreviate;
 
 /// Why an attestation file cannot attest a recipient.
 #[derive(Debug, PartialEq, Eq)]
@@ -115,11 +116,12 @@ pub fn now() -> u64 {
 /// the recipient.
 pub fn read(path: &Path, recipient: &str) -> Result<DeviceAttestation> {
     let file = path.display().to_string();
+    let shown = abbreviate(recipient);
     let text = std::fs::read_to_string(path).with_context(|| {
-        i18n::error_remote_attestation_file(&file, Problem::Unreadable.reason(), recipient)
+        i18n::error_remote_attestation_file(&file, Problem::Unreadable.reason(), &shown)
     })?;
     from_pem(&text, recipient, &Anchors::bundled(), now()).map_err(|problem| {
-        let message = i18n::error_remote_attestation_file(&file, problem.reason(), recipient);
+        let message = i18n::error_remote_attestation_file(&file, problem.reason(), &shown);
         match problem {
             Problem::Invalid(error) => anyhow::Error::new(error).context(message),
             Problem::Unreadable | Problem::Foreign => anyhow::anyhow!(message),
@@ -130,7 +132,8 @@ pub fn read(path: &Path, recipient: &str) -> Result<DeviceAttestation> {
 #[cfg(test)]
 mod tests {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-    use pasejo_protocol::attestation::testing::Authority;
+    use pasejo_protocol::attestation::testing::{Authority, hybrid_recipient};
+    use pasejo_protocol::device::yubikey_agreement_key;
 
     use super::*;
 
@@ -234,6 +237,25 @@ mod tests {
             for (other, (_, foreign)) in RECORDED.iter().enumerate() {
                 if other != index {
                     assert_eq!(from_pem(pem, foreign, &anchors, NOW), Err(Problem::Foreign));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_recorded_yubikey_slot_attests_a_hybrid_recipient_over_its_own_key() {
+        let anchors = Anchors::bundled();
+        let hybrid = |recipient: &str| {
+            let key = yubikey_agreement_key(DeviceKind::Age, recipient).unwrap();
+            hybrid_recipient(&[3; 1184], &key)
+        };
+        for (index, (pem, _)) in RECORDED.iter().enumerate() {
+            for (other, (_, recipient)) in RECORDED.iter().enumerate() {
+                let found = from_pem(pem, &hybrid(recipient), &anchors, NOW);
+                if other == index {
+                    assert_eq!(found.unwrap().platform, "yubikey-piv");
+                } else {
+                    assert_eq!(found, Err(Problem::Foreign));
                 }
             }
         }
