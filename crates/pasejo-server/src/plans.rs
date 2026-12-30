@@ -222,6 +222,32 @@ pub async fn assign_default(state: &AppState, org: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// Refuses a plan the catalog does not name.
+fn require_cataloged(state: &AppState, plan: &str) -> ApiResult<()> {
+    if state.config.plans.catalog.contains_key(plan) {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!(
+            "plans.catalog names no plan {plan}"
+        )))
+    }
+}
+
+/// The active record an imported organization starts with: of `plan`, else
+/// of the configured default plan, else none.
+///
+/// # Errors
+///
+/// Fails with `bad_request` for a plan the catalog does not name.
+pub fn import_record(state: &AppState, plan: Option<&str>) -> ApiResult<Option<PlanRecord>> {
+    if let Some(plan) = plan {
+        require_cataloged(state, plan)?;
+    }
+    Ok(plan
+        .or(state.config.plans.default.as_deref())
+        .map(|plan| PlanRecord::active(plan, state.now())))
+}
+
 /// Sets `org`'s plan to `plan` and its status to `status`, keeping what
 /// is not given.
 ///
@@ -242,12 +268,8 @@ pub async fn set_plan(
     if !state.db.org_exists(org).await? {
         return Err(ApiError::new(ErrorCode::UnknownOrg, "unknown organization"));
     }
-    if let Some(plan) = plan
-        && !state.config.plans.catalog.contains_key(plan)
-    {
-        return Err(ApiError::bad_request(format!(
-            "plans.catalog names no plan {plan}"
-        )));
+    if let Some(plan) = plan {
+        require_cataloged(state, plan)?;
     }
     let now = state.now();
     let current = match (state.db.plan(org).await?, plan) {

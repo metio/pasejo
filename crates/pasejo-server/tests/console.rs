@@ -600,7 +600,7 @@ async fn the_console_sets_the_recovery_recipient_and_downloads_an_archive_anothe
         ..Options::default()
     })
     .await;
-    let imported = pasejo_server::import::import(&target.state, &archive, &source_key)
+    let imported = pasejo_server::import::import(&target.state, &archive, &source_key, None)
         .await
         .unwrap();
     assert_eq!((imported.org, imported.stores), (org, 1));
