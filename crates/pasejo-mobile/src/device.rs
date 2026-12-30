@@ -1654,6 +1654,7 @@ impl Device {
             &passkey,
             authenticator::ClientData::Json(&data),
             client.user_verified,
+            &authenticator::assertion_extensions(false, None),
         )?;
         let session = inner
             .client

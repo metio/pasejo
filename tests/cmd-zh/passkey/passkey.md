@@ -27,7 +27,7 @@ $ pasejo passkey setting allow
 此存储接受通行密钥。
 
 $ pasejo import bitwarden vault.json
-警告：多人读取此存储，每人都能用这些通行密钥登录：work/Mail, Forge。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。
+警告：多人读取此存储，每人都能用这些通行密钥登录：work/Mail, Forge。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。每位读者还会从通行密钥得到相同的 PRF 结果，因此网站用这种通行密钥加密的数据，每位读者都能打开。
 存储 'something' 是为传统接收者 'age1fdalwkzzv0vztxm0…qssxx8qd' 加密的：任何用量子计算机破解其密钥的人都可能解密该存储。请使用 'pasejo recipient add --replace ...' 将存储迁移到后量子接收者。
 已导入的密钥：3
 警告：这些登录项在导入时未带通行密钥，因为它们不是单个 ES256 通行密钥：Old

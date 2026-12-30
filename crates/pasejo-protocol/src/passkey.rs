@@ -22,6 +22,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::encoding::{sha256, unb64};
 
+pub mod prf;
+
 /// The AAGUID of pasejo's authenticator, the same in every pasejo client.
 /// Relying parties that keep it name the provider of a passkey by it.
 pub const AAGUID: [u8; 16] = [
@@ -58,6 +60,9 @@ pub fn select(offered: &[i64]) -> Option<i64> {
 const KTY_AKP: i64 = 7;
 /// The length of an ML-DSA seed, the private key a passkey keeps.
 const ML_DSA_SEED: usize = 32;
+
+/// The length of a PRF secret.
+const PRF_SECRET: usize = 32;
 
 /// The longest credential identifier WebAuthn allows, in bytes.
 const MAX_CREDENTIAL_ID: usize = 1023;
@@ -96,6 +101,39 @@ pub struct Passkey {
     /// When the passkey was created, in milliseconds since the Unix epoch.
     #[serde(default)]
     pub created: u64,
+    /// The secret of WebAuthn's `prf` extension, for a passkey whose
+    /// relying party asked for the extension when it was created. A store
+    /// holding one is written in a format of its own, because clients that
+    /// do not know the field would rewrite the passkey without it, and
+    /// whatever a site encrypted under its outputs would be lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prf: Option<Prf>,
+}
+
+/// The secrets of a passkey's pseudo-random function, each 32 bytes as
+/// base64url without padding.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct Prf {
+    /// The secret pasejo evaluates, always after user verification: the
+    /// Credential Exchange Format's `credWithUV`, CTAP's
+    /// `CredRandomWithUV`.
+    pub with_uv: String,
+    /// The Credential Exchange Format's `credWithoutUV`, kept so an
+    /// exchange can carry it back out. pasejo never evaluates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_uv: Option<String>,
+}
+
+impl fmt::Debug for Prf {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Prf").finish_non_exhaustive()
+    }
+}
+
+/// The bytes of a PRF secret, unless it is malformed.
+fn prf_secret(text: &str) -> Option<Zeroizing<[u8; PRF_SECRET]>> {
+    let bytes = Zeroizing::new(unb64(text).ok()?);
+    bytes.as_slice().try_into().ok().map(Zeroizing::new)
 }
 
 impl fmt::Debug for Passkey {
@@ -136,6 +174,8 @@ pub enum PasskeyError {
     Algorithm(i64),
     #[error("the key is not a PKCS#8 private key of the passkey's algorithm")]
     Key,
+    #[error("a PRF secret is not 32 bytes of base64url")]
+    Prf,
 }
 
 /// Whether `rp_id` is a domain in the form WebAuthn compares: lowercase
@@ -291,14 +331,46 @@ impl Passkey {
             algorithm,
             key: crate::encoding::b64(&der),
             created,
+            prf: None,
         };
         passkey.check()?;
         Ok(passkey)
     }
 
+    /// The passkey with a fresh PRF secret.
+    ///
+    /// Only for a passkey [`Self::generate`] just returned, never for a
+    /// stored one: a site keeps data encrypted under the outputs of the
+    /// secret a passkey has, and one that never had a secret has told its
+    /// relying party so.
+    #[must_use]
+    pub fn with_new_prf(mut self) -> Self {
+        let secret = Zeroizing::new(crate::encoding::random::<PRF_SECRET>());
+        self.prf = Some(Prf {
+            with_uv: crate::encoding::b64(&*secret),
+            without_uv: None,
+        });
+        self
+    }
+
+    /// Evaluates the passkey's pseudo-random function over `values`.
+    ///
+    /// `None` for a passkey without a PRF secret, and without user
+    /// verification, which WebAuthn requires for every evaluation. Callers
+    /// verify the person before they ask, whatever the relying party's
+    /// `userVerification` says.
+    #[must_use]
+    pub fn evaluate_prf(&self, values: &prf::Values, user_verified: bool) -> Option<prf::Outputs> {
+        if !user_verified {
+            return None;
+        }
+        let secret = prf_secret(&self.prf.as_ref()?.with_uv)?;
+        prf::evaluate(&secret, values)
+    }
+
     /// Checks every field: a domain as relying party, identifiers within
-    /// WebAuthn's limits, single-line names, and a key of the passkey's
-    /// algorithm.
+    /// WebAuthn's limits, single-line names, a key of the passkey's
+    /// algorithm, and PRF secrets of 32 bytes.
     ///
     /// # Errors
     ///
@@ -316,7 +388,14 @@ impl Passkey {
         if !is_name(&self.user_name) || !is_name(&self.user_display_name) {
             return Err(PasskeyError::UserName);
         }
-        self.signing_key().map(drop)
+        self.signing_key()?;
+        if let Some(prf) = &self.prf {
+            let mut secrets = std::iter::once(&prf.with_uv).chain(&prf.without_uv);
+            if secrets.any(|secret| prf_secret(secret).is_none()) {
+                return Err(PasskeyError::Prf);
+            }
+        }
+        Ok(())
     }
 
     /// The metadata of this passkey a query may see.
@@ -653,6 +732,7 @@ mod tests {
             algorithm: ES256,
             key: b64(secret.to_pkcs8_der().unwrap().as_bytes()),
             created: 1,
+            prf: None,
         }
     }
 
@@ -750,6 +830,65 @@ mod tests {
         for (passkey, error) in cases {
             assert_eq!(passkey.check(), Err(error));
         }
+    }
+
+    fn prf(with_uv: &[u8], without_uv: Option<&[u8]>) -> Prf {
+        Prf {
+            with_uv: b64(with_uv),
+            without_uv: without_uv.map(b64),
+        }
+    }
+
+    #[test]
+    fn prf_secrets_have_32_bytes() {
+        for (secrets, expected) in [
+            (prf(&[1; 32], None), Ok(())),
+            (prf(&[1; 32], Some(&[2; 32])), Ok(())),
+            (prf(&[1; 31], None), Err(PasskeyError::Prf)),
+            (prf(&[1; 33], None), Err(PasskeyError::Prf)),
+            (prf(&[1; 32], Some(&[2; 31])), Err(PasskeyError::Prf)),
+        ] {
+            assert_eq!(
+                with(|passkey| passkey.prf = Some(secrets)).check(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_prf_secret_is_random_and_evaluates_only_after_verification() {
+        let values = prf::Values {
+            first: b"input".to_vec(),
+            second: None,
+        };
+        let passkey = es256().with_new_prf();
+        assert_eq!(passkey.check(), Ok(()));
+        assert_ne!(passkey.prf, es256().with_new_prf().prf);
+        assert_eq!(passkey.evaluate_prf(&values, false), None);
+        let outputs = passkey.evaluate_prf(&values, true).unwrap();
+        assert_eq!(passkey.evaluate_prf(&values, true), Some(outputs));
+        assert_eq!(es256().evaluate_prf(&values, true), None);
+    }
+
+    #[test]
+    fn a_passkey_without_a_prf_secret_serializes_without_the_field() {
+        let passkey = with(|passkey| passkey.key = "a2V5".into());
+        assert_eq!(
+            serde_json::to_string(&passkey).unwrap(),
+            r#"{"rp_id":"example.com","credential_id":"BwcHBwcHBwcHBwcHBwcHBw","user_handle":"CQkJCQkJCQkJCQkJCQkJCQ","user_name":"alice@example.com","user_display_name":"Alice","algorithm":-7,"key":"a2V5","created":1}"#
+        );
+    }
+
+    #[test]
+    fn prf_secrets_are_neither_shown_nor_left_behind() {
+        let mut passkey = with(|passkey| passkey.prf = Some(prf(&[1; 32], Some(&[2; 32]))));
+        let debug = format!("{passkey:?} {:?}", passkey.prf);
+        assert!(!debug.contains(&b64(&[1; 32])), "{debug}");
+        assert!(!debug.contains(&b64(&[2; 32])), "{debug}");
+        let lookup = serde_json::to_string(&passkey.lookup()).unwrap();
+        assert!(!lookup.contains("prf") && !lookup.contains(&b64(&[1; 32])));
+        passkey.zeroize();
+        assert_eq!(passkey.prf, None);
     }
 
     #[test]

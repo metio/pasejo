@@ -314,6 +314,7 @@ browser-log-header-caller = Appelant
 browser-log-header-kind = Type
 browser-log-kind-password = mot de passe
 browser-log-kind-passkey = clé d'accès
+browser-log-kind-passkey-prf = clé d'accès (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' n'est pas une date au format AAAA-MM-JJ.
@@ -629,23 +630,26 @@ prompt-remove-passkey = Supprimer la clé d'accès ?
 error-no-passkey-found = Aucune clé d'accès trouvée à '{ $name }'
 error-not-allowed-to-remove-passkey = Suppression de la clé d'accès à '{ $name }' non autorisée
 passkey-setting-allowed = Le coffre accepte les clés d'accès.
+passkey-setting-allowed-prf = Chaque lecteur obtient aussi les mêmes résultats PRF d'une clé d'accès ; les données qu'un site a chiffrées avec une telle clé s'ouvrent donc pour chacun d'eux.
 passkey-setting-refused = Le coffre refuse les nouvelles clés d'accès.
 passkey-setting-default-accepts = Le coffre n'a pas de réglage des clés d'accès et les accepte tant qu'une seule personne le lit.
 passkey-setting-default-refuses = Le coffre n'a pas de réglage des clés d'accès et les refuse parce que plus d'une personne le lit.
 error-passkeys-refused = Le coffre refuse les clés d'accès, rien n'a donc été écrit : { $names }. Une clé d'accès dans un coffre est un identifiant que chaque lecteur détient ; n'exécutez 'pasejo passkey setting allow' que si chaque lecteur peut la détenir.
-passkey-shared-warning = Attention : plus d'une personne lit ce coffre, et chacune peut se connecter avec ces clés d'accès : { $names }. Retirer un lecteur ne reprend pas une clé d'accès ; seul l'enregistrement d'une nouvelle clé auprès de la partie de confiance et la suppression de l'ancienne là-bas le font.
+passkey-shared-warning = Attention : plus d'une personne lit ce coffre, et chacune peut se connecter avec ces clés d'accès : { $names }. Retirer un lecteur ne reprend pas une clé d'accès ; seul l'enregistrement d'une nouvelle clé auprès de la partie de confiance et la suppression de l'ancienne là-bas le font. Chaque lecteur obtient aussi les mêmes résultats PRF d'une clé d'accès ; les données qu'un site a chiffrées avec une telle clé s'ouvrent donc pour chacun d'eux.
 error-invalid-passkey = La clé d'accès '{ $name }' est inutilisable : { $reason ->
     [rp-id] sa partie de confiance n'est pas un domaine.
     [credential-id] son identifiant d'identifiant n'est pas de 1 à 1023 octets en base64url.
     [user-handle] son identifiant utilisateur n'est pas de 1 à 64 octets en base64url.
     [user-name] un nom d'utilisateur contient des caractères de contrôle ou plus de 1024 caractères.
     [algorithm] son algorithme n'est ni ML-DSA-87, ni ML-DSA-65, ni ES256, ni EdDSA.
+    [prf] un secret PRF n'est pas de 32 octets en base64url.
    *[key] sa clé n'est pas une clé privée de son algorithme.
 }
 error-store-format = Le coffre est écrit dans un format que cette version de pasejo ne connaît pas, ou son contenu contredit son format. Mettez pasejo à jour.
 import-bitwarden-unreadable-passkeys = Attention : ces identifiants ont été importés sans leurs clés d'accès, qui ne sont pas des clés ES256 uniques : { $names }
 export-passkeys-not-requested = Ces clés d'accès ne font pas partie de l'export ; passez --passkeys pour les exporter avec leurs clés privées : { $names }
 export-passkeys-unsupported = Attention : Bitwarden ne stocke que des clés d'accès ES256, celles-ci ne font donc pas partie de l'export : { $names }
+export-passkeys-prf-omitted = Attention : Bitwarden ne stocke pas de secrets PRF, ces clés d'accès ont donc été exportées sans le leur : { $names }. Les données qu'un site a chiffrées avec l'une d'elles ne s'ouvrent pas avec la copie exportée.
 export-passkeys-warning = Attention : l'export contient les clés privées de { $count } clés d'accès. Quiconque le détient peut se connecter avec elles.
 export-google-csv-passkeys-omitted = Attention : le format CSV de Google n'a pas de clés d'accès, celles-ci ne font donc pas partie de l'export : { $names }
 remote-rotation-passkey = { $name } : clé d'accès chez { $rp_id }. Enregistrez-y une nouvelle clé et supprimez celle-ci ; pasejo ne peut pas la reprendre.

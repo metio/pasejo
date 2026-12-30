@@ -22,7 +22,7 @@
 //! lost.
 
 use pasejo_match::passkey::{Caller, find_passkeys_for, origin_host, rp_id_permitted, select_for};
-use pasejo_protocol::passkey::AppOrigin;
+use pasejo_protocol::passkey::{AppOrigin, prf};
 use serde_json::Value;
 
 use super::{FileStores, OpenFile, SaveOutcome, file};
@@ -232,13 +232,20 @@ impl FileStores {
     /// and the request's challenge. `user_verified` says whether the app
     /// verified the person for this assertion, which sets the UV flag.
     ///
+    /// A request with the `prf` extension is answered with the results of
+    /// the passkey's pseudo-random function, for which the person has to be
+    /// verified whatever the request's `userVerification` says. A passkey
+    /// without a PRF secret answers none.
+    ///
     /// # Errors
     ///
     /// `Passkey` with `OriginMismatch` for a browser origin that may not use
     /// the relying party, `AppOrigin` for an app origin the core does not
     /// know, and `NotOffered` for a passkey [`Self::query_passkeys`] would
     /// not offer this request; `VerificationRequired` for a request whose
-    /// `userVerification` is `required` without `user_verified`;
+    /// `userVerification` is `required`, or that evaluates the passkey's
+    /// pseudo-random function, without `user_verified`; `PrfNotSupported`
+    /// and `PrfSyntax` for a `prf` input WebAuthn refuses;
     /// `Verification` for a request that does not parse or a hash that is
     /// not 32 bytes.
     pub fn assert_passkey(
@@ -287,15 +294,32 @@ impl FileStores {
             .cloned()
             .ok_or(PasskeyRefusal::NotOffered)?
         };
-        let answer = match &checked {
-            Checked::Browser { hash, .. } => {
-                authenticator::assertion(&passkey, ClientData::Hash(hash), user_verified)?
-            }
+        let values = match &request.prf {
+            Some(input) => prf::choose(
+                input,
+                prf::Ceremony::Get,
+                &request.allow,
+                &passkey.credential_id,
+            )
+            .map_err(PasskeyRefusal::from)?
+            .filter(|_| passkey.prf.is_some()),
+            None => None,
+        };
+        if values.is_some() && !user_verified {
+            return Err(PasskeyRefusal::VerificationRequired.into());
+        }
+        let outputs = values.and_then(|values| passkey.evaluate_prf(values, user_verified));
+        let extensions =
+            authenticator::assertion_extensions(request.prf.is_some(), outputs.as_ref());
+        let data;
+        let client_data = match &checked {
+            Checked::Browser { hash, .. } => ClientData::Hash(hash),
             Checked::App(origin) => {
-                let data = authenticator::client_data("webauthn.get", &request.challenge, *origin);
-                authenticator::assertion(&passkey, ClientData::Json(&data), user_verified)?
+                data = authenticator::client_data("webauthn.get", &request.challenge, *origin);
+                ClientData::Json(&data)
             }
         };
+        let answer = authenticator::assertion(&passkey, client_data, user_verified, &extensions)?;
         Ok(answer.to_string())
     }
 
@@ -309,14 +333,17 @@ impl FileStores {
     /// [`Self::passkey_registration`]. A save other than
     /// [`SaveOutcome::Write`] takes the passkey back out and creates
     /// nothing. `user_verified` says whether the app verified the person,
-    /// which sets the UV flag.
+    /// which sets the UV flag. Options with the `prf` extension give the
+    /// passkey a PRF secret, and its registration says the extension is
+    /// enabled.
     ///
     /// # Errors
     ///
     /// `Passkey` with `OriginMismatch` or `AppOrigin` for a caller as in
     /// [`Self::assert_passkey`], `Algorithm` for options offering no
     /// algorithm the core creates, `VerificationRequired` for options
-    /// requiring user verification without `user_verified`, `Excluded`
+    /// requiring user verification without `user_verified`,
+    /// `PrfNotSupported` for a `prf` input naming credentials, `Excluded`
     /// when an open store holds a
     /// credential the options exclude, and `StoreRefuses` for a store that
     /// takes no passkeys; `File` for a name that is empty or taken and a
@@ -338,12 +365,18 @@ impl FileStores {
         if creation.verification_required && !user_verified {
             return Err(PasskeyRefusal::VerificationRequired.into());
         }
+        if let Some(input) = &creation.prf {
+            prf::choose(input, prf::Ceremony::Create, &[], "").map_err(PasskeyRefusal::from)?;
+        }
         let checked = Checked::new(caller, &creation.rp_id)?;
         if self.excluded(&creation) {
             return Err(PasskeyRefusal::Excluded.into());
         }
         let now = crate::otp::now_seconds().saturating_mul(1000);
-        let passkey = authenticator::generate(&creation, now)?;
+        let mut passkey = authenticator::generate(&creation, now)?;
+        if creation.prf.is_some() {
+            passkey = passkey.with_new_prf();
+        }
         let registration = match &checked {
             Checked::Browser { hash, .. } => {
                 authenticator::registration(&passkey, ClientData::Hash(hash), user_verified)?

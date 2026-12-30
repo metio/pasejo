@@ -314,6 +314,7 @@ browser-log-header-caller = Chiamante
 browser-log-header-kind = Tipo
 browser-log-kind-password = password
 browser-log-kind-passkey = passkey
+browser-log-kind-passkey-prf = passkey (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' non è una data nel formato AAAA-MM-GG.
@@ -629,23 +630,26 @@ prompt-remove-passkey = Rimuovere la passkey?
 error-no-passkey-found = Nessuna passkey trovata in '{ $name }'
 error-not-allowed-to-remove-passkey = Non è consentito rimuovere la passkey in '{ $name }'
 passkey-setting-allowed = L'archivio accetta le passkey.
+passkey-setting-allowed-prf = Ogni lettore ottiene inoltre gli stessi risultati PRF da una passkey, quindi i dati che un sito ha cifrato con essa si aprono per ciascuno di loro.
 passkey-setting-refused = L'archivio rifiuta nuove passkey.
 passkey-setting-default-accepts = L'archivio non ha un'impostazione per le passkey e le accetta finché una sola persona lo legge.
 passkey-setting-default-refuses = L'archivio non ha un'impostazione per le passkey e le rifiuta perché più di una persona lo legge.
 error-passkeys-refused = L'archivio rifiuta le passkey, quindi non è stato scritto nulla: { $names }. Una passkey in un archivio è una credenziale posseduta da ogni lettore; esegui 'pasejo passkey setting allow' solo se ogni lettore può possederla.
-passkey-shared-warning = Attenzione: più di una persona legge questo archivio, e ognuna può accedere con queste passkey: { $names }. Rimuovere un lettore non riprende una passkey; solo registrarne una nuova presso la parte affidataria ed eliminare lì la vecchia lo fa.
+passkey-shared-warning = Attenzione: più di una persona legge questo archivio, e ognuna può accedere con queste passkey: { $names }. Rimuovere un lettore non riprende una passkey; solo registrarne una nuova presso la parte affidataria ed eliminare lì la vecchia lo fa. Ogni lettore ottiene inoltre gli stessi risultati PRF da una passkey, quindi i dati che un sito ha cifrato con essa si aprono per ciascuno di loro.
 error-invalid-passkey = La passkey '{ $name }' non è utilizzabile: { $reason ->
     [rp-id] la sua parte affidataria non è un dominio.
     [credential-id] il suo identificativo di credenziale non è di 1-1023 byte in base64url.
     [user-handle] il suo identificativo utente non è di 1-64 byte in base64url.
     [user-name] un nome utente contiene caratteri di controllo o più di 1024 caratteri.
     [algorithm] il suo algoritmo non è né ML-DSA-87, né ML-DSA-65, né ES256, né EdDSA.
+    [prf] un segreto PRF non è di 32 byte in base64url.
    *[key] la sua chiave non è una chiave privata del suo algoritmo.
 }
 error-store-format = L'archivio è scritto in un formato che questa versione di pasejo non conosce, oppure il suo contenuto contraddice il suo formato. Aggiorna pasejo.
 import-bitwarden-unreadable-passkeys = Attenzione: questi accessi sono stati importati senza le loro passkey, che non sono singole passkey ES256: { $names }
 export-passkeys-not-requested = Queste passkey non fanno parte dell'esportazione; usa --passkeys per esportarle con le loro chiavi private: { $names }
 export-passkeys-unsupported = Attenzione: Bitwarden memorizza solo passkey ES256, quindi queste non fanno parte dell'esportazione: { $names }
+export-passkeys-prf-omitted = Attenzione: Bitwarden non memorizza segreti PRF, quindi queste passkey sono state esportate senza il loro: { $names }. I dati che un sito ha cifrato con una di esse non si aprono con la copia esportata.
 export-passkeys-warning = Attenzione: l'esportazione contiene le chiavi private di { $count } passkey. Chiunque la possieda può accedere con esse.
 export-google-csv-passkeys-omitted = Attenzione: il formato CSV di Google non prevede passkey, quindi queste non fanno parte dell'esportazione: { $names }
 remote-rotation-passkey = { $name }: passkey presso { $rp_id }. Registra lì una nuova passkey ed elimina questa; pasejo non può riprenderla.

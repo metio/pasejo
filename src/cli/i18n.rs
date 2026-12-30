@@ -1420,6 +1420,7 @@ fl_string!(browser_log_header_caller, "browser-log-header-caller");
 fl_string!(browser_log_header_kind, "browser-log-header-kind");
 fl_string!(browser_log_kind_password, "browser-log-kind-password");
 fl_string!(browser_log_kind_passkey, "browser-log-kind-passkey");
+fl_string!(browser_log_kind_passkey_prf, "browser-log-kind-passkey-prf");
 
 fl_log_path!(
     warn,
@@ -2652,6 +2653,7 @@ fl_string!(
     name
 );
 fl_println!(passkey_setting_allowed, "passkey-setting-allowed");
+fl_println!(passkey_setting_allowed_prf, "passkey-setting-allowed-prf");
 fl_println!(passkey_setting_refused, "passkey-setting-refused");
 fl_println!(
     passkey_setting_default_accepts,
@@ -2686,6 +2688,12 @@ fl_log!(
     warn,
     export_passkeys_unsupported,
     "export-passkeys-unsupported",
+    names
+);
+fl_log!(
+    warn,
+    export_passkeys_prf_omitted,
+    "export-passkeys-prf-omitted",
     names
 );
 fl_log!(

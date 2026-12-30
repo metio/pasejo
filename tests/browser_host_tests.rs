@@ -1228,8 +1228,14 @@ fn host_answers_callers_among_its_allowed_callers() {
             serde_json::from_str(&read_response(&mut stdout)).unwrap();
         let features = response["features"].as_array().unwrap();
         assert!(
-            features == &["passkeys", "passkeys-ml-dsa"]
-                || features == &["passkeys", "passkeys-ml-dsa", "passkeys-user-verification"],
+            features == &["passkeys", "passkeys-ml-dsa", "passkeys-prf"]
+                || features
+                    == &[
+                        "passkeys",
+                        "passkeys-ml-dsa",
+                        "passkeys-prf",
+                        "passkeys-user-verification"
+                    ],
             "{browser_args:?}: {response}"
         );
         assert_eq!(
@@ -1516,4 +1522,64 @@ fn host_translates_the_refusal_of_a_passkey_in_a_shared_store() {
     );
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn host_creates_a_prf_passkey_and_the_cli_says_what_its_secret_means() {
+    let temp = setup_store_with_secret("example", "hunter2\nurl: https://example.com\n");
+    let config = temp.path().join("config.toml");
+    let mut child = spawn_host_for_extension(&temp, "en");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let request = String::from_utf8(PASSKEY_CREATE.to_vec()).unwrap();
+    write_request(
+        &mut stdin,
+        request
+            .replace(r#""algorithms""#, r#""prf":{},"algorithms""#)
+            .as_bytes(),
+    );
+    let created: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    assert_eq!(
+        created["registration"]["prf"],
+        serde_json::json!({"enabled": true}),
+        "{created}"
+    );
+    // Without inputs nothing is evaluated, so nobody is asked to verify.
+    write_request(
+        &mut stdin,
+        br#"{"request_id":2,"action":"passkey_get","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","client_data_hash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","prf":{}}"#,
+    );
+    let signed: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    assert!(signed["assertion"]["signature"].is_string(), "{signed}");
+    assert_eq!(signed["assertion"]["prf"], serde_json::json!({}));
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    let german = |args: &[&str]| {
+        let output = pasejo(&config)
+            .args(args)
+            .env("LANG", "de")
+            .env("LC_ALL", "de")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (exported, warnings) = german(&["export", "bitwarden", "--passkeys"]);
+    assert!(
+        warnings.contains(
+            "Bitwarden speichert keine PRF-Geheimnisse, daher wurden diese Passkeys ohne ihres exportiert: example."
+        ),
+        "{warnings}"
+    );
+    assert!(exported.contains("fido2Credentials"));
+    assert!(!exported.contains("with_uv"));
+    let sentence = "Jede lesende Person erhält außerdem dieselben PRF-Ergebnisse eines Passkeys";
+    let (allowed, _) = german(&["passkey", "setting", "allow"]);
+    assert!(allowed.contains(sentence), "{allowed}");
+    let (shown, _) = german(&["passkey", "setting"]);
+    assert!(!shown.contains(sentence), "{shown}");
 }

@@ -384,3 +384,32 @@ fn an_action_granted_without_a_challenge_verifies_nobody() {
     assert!(!user_verified(&response), "{response}");
     assert_eq!(world.flags(), [0, 0]);
 }
+
+#[test]
+fn prf_outputs_need_verification_the_relying_party_did_not_ask_for_and_stay_the_same() {
+    if !tool_available("dbus-daemon") {
+        return;
+    }
+    let mut world = World::new(Some(Policy::challenge(true, false)));
+    let created = world.request(
+        r#"{"request_id":2,"action":"passkey_create","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","user_handle":"AwMDAwMDAwMDAwMDAwMDAw","user_name":"alice@example.com","algorithms":[-7],"prf":{}}"#,
+    );
+    assert_eq!(created["registration"]["prf"]["enabled"], true, "{created}");
+    assert!(world.flags().is_empty());
+    let mut outputs = Vec::new();
+    for round in 1..=2 {
+        let response = world.request(
+            r#"{"request_id":3,"action":"passkey_get","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","client_data_hash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","user_verification":"discouraged","prf":{"eval":{"first":"AQ","second":"Ag"}}}"#,
+        );
+        assert!(user_verified(&response), "{response}");
+        assert_eq!(world.flags(), [0, 1].repeat(round));
+        let results = &response["assertion"]["prf"]["results"];
+        for output in ["first", "second"] {
+            let output = results[output].as_str().unwrap();
+            assert_eq!(URL_SAFE_NO_PAD.decode(output).unwrap().len(), 32);
+        }
+        assert_ne!(results["first"], results["second"]);
+        outputs.push(results.clone());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}

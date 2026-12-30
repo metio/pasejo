@@ -559,6 +559,30 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn rekeying_a_store_keeps_a_passkey_s_prf_secret() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let mut log = sync(|| {
+        alice
+            .client
+            .create_org(Id::random(), "Acme", Settings::default())
+    })
+    .unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "personal")).unwrap();
+    let passkey = passkey("github.com").with_new_prf();
+    let mut changes = Changes::default();
+    changes
+        .passkeys
+        .insert("github".into(), Some(passkey.clone()));
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+    let rekeyed = sync(|| alice.client.rekey(&log, &ring, &snapshot)).unwrap();
+    assert_eq!(rekeyed.plain.passkeys["github"].version, 2);
+    let wanted = [(Kind::Passkey, "github".into())];
+    let values = sync(|| alice.client.objects(&log, &ring, &rekeyed, &wanted)).unwrap();
+    assert_eq!(values[&wanted[0]], ObjectPlain::Passkey { passkey });
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn removing_a_reader_rotates_the_epoch_and_lists_what_to_rotate() {
     let harness = Harness::start().await;
     let alice = signed_in(&harness, "alice").await;

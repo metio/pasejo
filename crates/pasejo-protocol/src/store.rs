@@ -44,13 +44,44 @@ impl Drop for ObjectPlain {
     }
 }
 
-fn object_info(id: Id, version: u64) -> Vec<u8> {
-    concat(&[b"pasejo object v1", id.as_bytes(), &version.to_be_bytes()])
+/// The newest object format this crate reads and writes.
+pub const OBJECT_FORMAT: u32 = 2;
+
+impl ObjectPlain {
+    /// The format the object is sealed in: 2 for a passkey holding a PRF
+    /// secret, 1 otherwise.
+    ///
+    /// Clients that predate format 2 ignore the secret and would rewrite
+    /// the passkey without it when they rekey a store. Format 2 seals under
+    /// its own key and associated data, so those clients fail to open the
+    /// object and write nothing, while every other object of the store
+    /// stays readable for them.
+    #[must_use]
+    pub const fn format(&self) -> u32 {
+        match self {
+            Self::Passkey { passkey } if passkey.prf.is_some() => 2,
+            _ => 1,
+        }
+    }
 }
 
-fn object_aad(store: Id, epoch: u64, id: Id, version: u64) -> Vec<u8> {
+/// The label of an object format, which both its key derivation and its
+/// associated data start with.
+const fn object_label(format: u32) -> &'static [u8] {
+    if format == 1 {
+        b"pasejo object v1"
+    } else {
+        b"pasejo object v2"
+    }
+}
+
+fn object_info(format: u32, id: Id, version: u64) -> Vec<u8> {
+    concat(&[object_label(format), id.as_bytes(), &version.to_be_bytes()])
+}
+
+fn object_aad(format: u32, store: Id, epoch: u64, id: Id, version: u64) -> Vec<u8> {
     concat(&[
-        b"pasejo object v1",
+        object_label(format),
         store.as_bytes(),
         &epoch.to_be_bytes(),
         id.as_bytes(),
@@ -58,7 +89,7 @@ fn object_aad(store: Id, epoch: u64, id: Id, version: u64) -> Vec<u8> {
     ])
 }
 
-/// Encrypts one version of a secret object.
+/// Encrypts one version of a secret object in its [`ObjectPlain::format`].
 ///
 /// # Errors
 ///
@@ -71,17 +102,20 @@ pub fn seal_object(
     data_key: &Key,
     plain: &ObjectPlain,
 ) -> Result<Vec<u8>, Error> {
-    let key = derive(data_key, store, &object_info(id, version));
+    let format = plain.format();
+    let key = derive(data_key, store, &object_info(format, id, version));
     let json = Zeroizing::new(serde_json::to_vec(plain)?);
-    seal_padded(&key, &json, &object_aad(store, epoch, id, version))
+    seal_padded(&key, &json, &object_aad(format, store, epoch, id, version))
 }
 
-/// Decrypts one version of a secret object.
+/// Decrypts one version of a secret object of any format up to
+/// [`OBJECT_FORMAT`].
 ///
 /// # Errors
 ///
 /// Fails when the object was not sealed for exactly this store, epoch,
-/// identifier and version.
+/// identifier and version, or its content does not match the format it was
+/// sealed in.
 pub fn open_object(
     store: Id,
     epoch: u64,
@@ -90,9 +124,19 @@ pub fn open_object(
     data_key: &Key,
     sealed: &[u8],
 ) -> Result<ObjectPlain, Error> {
-    let key = derive(data_key, store, &object_info(id, version));
-    let json = open_padded(&key, sealed, &object_aad(store, epoch, id, version))?;
-    serde_json::from_slice(&json).map_err(|_| Error::Decryption)
+    for format in 1..=OBJECT_FORMAT {
+        let key = derive(data_key, store, &object_info(format, id, version));
+        let aad = object_aad(format, store, epoch, id, version);
+        let Ok(json) = open_padded(&key, sealed, &aad) else {
+            continue;
+        };
+        let plain: ObjectPlain = serde_json::from_slice(&json).map_err(|_| Error::Decryption)?;
+        if plain.format() != format {
+            return Err(Error::Invalid("object format"));
+        }
+        return Ok(plain);
+    }
+    Err(Error::Decryption)
 }
 
 /// Where a name points in the index.
@@ -498,6 +542,7 @@ mod tests {
             algorithm: crate::passkey::ES256,
             key: "not-checked-here".into(),
             created: 5,
+            prf: None,
         }
     }
 
@@ -515,6 +560,64 @@ mod tests {
         let plain = ObjectPlain::Passkey { passkey: passkey() };
         let sealed = seal_object(store, 0, id, 1, &key, &plain).unwrap();
         assert_eq!(open_object(store, 0, id, 1, &key, &sealed).unwrap(), plain);
+    }
+
+    /// Seals `plain` under the label of `format`, whatever its content.
+    fn seal_as(format: u32, store: Id, id: Id, key: &Key, plain: &ObjectPlain) -> Vec<u8> {
+        seal_padded(
+            &derive(key, store, &object_info(format, id, 1)),
+            &serde_json::to_vec(plain).unwrap(),
+            &object_aad(format, store, 0, id, 1),
+        )
+        .unwrap()
+    }
+
+    fn opens_as(format: u32, store: Id, id: Id, key: &Key, sealed: &[u8]) -> bool {
+        open_padded(
+            &derive(key, store, &object_info(format, id, 1)),
+            sealed,
+            &object_aad(format, store, 0, id, 1),
+        )
+        .is_ok()
+    }
+
+    #[test]
+    fn passkeys_with_a_prf_secret_seal_in_format_2_which_older_clients_cannot_open() {
+        let (store, id, key) = (Id::random(), Id::random(), Key::random());
+        let plain = ObjectPlain::Passkey {
+            passkey: passkey().with_new_prf(),
+        };
+        assert_eq!(plain.format(), 2);
+        let sealed = seal_object(store, 0, id, 1, &key, &plain).unwrap();
+        assert_eq!(open_object(store, 0, id, 1, &key, &sealed).unwrap(), plain);
+        assert!(!opens_as(1, store, id, &key, &sealed));
+        assert!(opens_as(2, store, id, &key, &sealed));
+    }
+
+    #[test]
+    fn other_objects_keep_format_1() {
+        let (store, id, key) = (Id::random(), Id::random(), Key::random());
+        for plain in [
+            ObjectPlain::Passkey { passkey: passkey() },
+            ObjectPlain::Secret { secret: "x".into() },
+            ObjectPlain::Otp { otp: otp() },
+        ] {
+            assert_eq!(plain.format(), 1);
+            let sealed = seal_object(store, 0, id, 1, &key, &plain).unwrap();
+            assert!(opens_as(1, store, id, &key, &sealed));
+        }
+    }
+
+    #[test]
+    fn an_object_whose_content_contradicts_its_format_is_refused() {
+        let (store, id, key) = (Id::random(), Id::random(), Key::random());
+        for (format, passkey) in [(2, passkey()), (1, passkey().with_new_prf())] {
+            let sealed = seal_as(format, store, id, &key, &ObjectPlain::Passkey { passkey });
+            assert_eq!(
+                open_object(store, 0, id, 1, &key, &sealed),
+                Err(Error::Invalid("object format"))
+            );
+        }
     }
 
     #[test]

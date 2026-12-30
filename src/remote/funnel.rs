@@ -46,6 +46,9 @@ pub enum Fetch {
     Everything,
     /// Every value, passkeys included.
     WithPasskeys,
+    /// The passkeys alone; secrets and one-time passwords stay
+    /// placeholders.
+    Passkeys,
     /// The lookup and policy fields of every secret and the metadata of
     /// every passkey, from the lookup object, under a placeholder password
     /// and without passkey keys. Commands reading this never write.
@@ -263,6 +266,7 @@ pub fn open_with(
             .collect(),
         Fetch::Everything => every(snapshot, &[Kind::Secret, Kind::Otp]),
         Fetch::WithPasskeys => every(snapshot, &[Kind::Secret, Kind::Otp, Kind::Passkey]),
+        Fetch::Passkeys => every(snapshot, &[Kind::Passkey]),
     };
     let values = opened
         .remote

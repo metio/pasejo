@@ -2216,6 +2216,50 @@ async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
     assert!(!alice.ok(&["passkey", "list"]).stdout.contains("web/other"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prf_passkey_of_a_remote_store_keeps_its_secret() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    let created = sync(|| {
+        exchange(
+            &alice,
+            &json!({"request_id": 1, "action": "passkey_create", "store": "team", "name": "github",
+                    "origin": "https://github.com", "rp_id": "github.com",
+                    "user_handle": "AwMDAwMDAwMDAwMDAwMDAw", "user_name": "alice",
+                    "algorithms": [-7], "prf": {}}),
+        )
+    });
+    assert_eq!(created["registration"]["prf"]["enabled"], true, "{created}");
+    // An assertion without inputs evaluates nothing, so the platform asks
+    // nobody to verify.
+    let signed = sync(|| {
+        exchange(
+            &alice,
+            &json!({"request_id": 2, "action": "passkey_get", "store": "team", "name": "github",
+                    "origin": "https://github.com", "rp_id": "github.com",
+                    "client_data_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE", "prf": {}}),
+        )
+    });
+    assert!(signed["assertion"]["signature"].is_string(), "{signed}");
+    assert_eq!(signed["assertion"]["prf"], json!({}));
+
+    let values = pasejo_protocol::passkey::prf::Values {
+        first: b"one".to_vec(),
+        second: Some(b"two".to_vec()),
+    };
+    let outputs = || {
+        let plaintext = alice.ok(&["store", "decrypt", "--yes-i-know"]).stdout;
+        let store: pasejo_store::PasswordStore = toml::from_str(&plaintext).unwrap();
+        store.passkeys["github"]
+            .evaluate_prf(&values, true)
+            .unwrap()
+    };
+    let before = outputs();
+    let setting = alice.ok(&["passkey", "setting", "allow"]).stdout;
+    assert!(setting.contains("same PRF results"), "{setting}");
+    assert_eq!(outputs(), before);
+}
+
 /// Sends one native-messaging message to a fresh `browser host` and returns
 /// its reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

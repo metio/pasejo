@@ -314,6 +314,7 @@ browser-log-header-caller = 调用方
 browser-log-header-kind = 类型
 browser-log-kind-password = 密码
 browser-log-kind-passkey = 通行密钥
+browser-log-kind-passkey-prf = 通行密钥 (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' 不是 YYYY-MM-DD 格式的日期。
@@ -629,23 +630,26 @@ prompt-remove-passkey = 删除该通行密钥？
 error-no-passkey-found = 在 '{ $name }' 未找到通行密钥
 error-not-allowed-to-remove-passkey = 不允许删除 '{ $name }' 的通行密钥
 passkey-setting-allowed = 此存储接受通行密钥。
+passkey-setting-allowed-prf = 每位读者还会从通行密钥得到相同的 PRF 结果，因此网站用这种通行密钥加密的数据，每位读者都能打开。
 passkey-setting-refused = 此存储拒绝新的通行密钥。
 passkey-setting-default-accepts = 此存储没有通行密钥设置，在只有一个人读取时接受通行密钥。
 passkey-setting-default-refuses = 此存储没有通行密钥设置，因为有多人读取而拒绝通行密钥。
 error-passkeys-refused = 此存储拒绝通行密钥，因此未写入任何内容：{ $names }。存储中的通行密钥是每位读者都持有的凭据；仅当每位读者都可以持有它时才运行 'pasejo passkey setting allow'。
-passkey-shared-warning = 警告：多人读取此存储，每人都能用这些通行密钥登录：{ $names }。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。
+passkey-shared-warning = 警告：多人读取此存储，每人都能用这些通行密钥登录：{ $names }。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。每位读者还会从通行密钥得到相同的 PRF 结果，因此网站用这种通行密钥加密的数据，每位读者都能打开。
 error-invalid-passkey = 通行密钥 '{ $name }' 不可用：{ $reason ->
     [rp-id] 其依赖方不是域名。
     [credential-id] 其凭据 ID 不是 1 到 1023 字节的 base64url。
     [user-handle] 其用户句柄不是 1 到 64 字节的 base64url。
     [user-name] 用户名包含控制字符或超过 1024 个字符。
     [algorithm] 其算法不是 ML-DSA-87、ML-DSA-65、ES256 或 EdDSA 中的任何一种。
+    [prf] PRF 密钥不是 32 字节的 base64url。
    *[key] 其密钥不是该算法的私钥。
 }
 error-store-format = 此存储使用的格式此版本的 pasejo 无法识别，或其内容与格式矛盾。请更新 pasejo。
 import-bitwarden-unreadable-passkeys = 警告：这些登录项在导入时未带通行密钥，因为它们不是单个 ES256 通行密钥：{ $names }
 export-passkeys-not-requested = 这些通行密钥不在导出中；传入 --passkeys 可连同私钥一起导出：{ $names }
 export-passkeys-unsupported = 警告：Bitwarden 只存储 ES256 通行密钥，因此这些不在导出中：{ $names }
+export-passkeys-prf-omitted = 警告：Bitwarden 不存储 PRF 密钥，因此这些通行密钥导出时未带 PRF 密钥：{ $names }。网站用其中某个加密的数据无法用导出的副本打开。
 export-passkeys-warning = 警告：导出包含 { $count } 个通行密钥的私钥。任何持有它的人都能用它们登录。
 export-google-csv-passkeys-omitted = 警告：Google 的 CSV 格式没有通行密钥，因此这些不在导出中：{ $names }
 remote-rotation-passkey = { $name }：{ $rp_id } 的通行密钥。请在那里注册新的通行密钥并删除这个；pasejo 无法收回它。
