@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -194,7 +194,7 @@ export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
     {},
     h("h1", {}, t("title")),
     h("h2", {}, t("confirm-title")),
-    h("p", {}, t("confirm-intro", { org: org.name })),
+    h("p", {}, t("confirm-intro", { org: org.name, connect: t("connect-title") })),
     h("p", {}, code(fingerprint)),
     h("p", { class: "actions" }, button(t("confirm-button"), onConfirm, { class: "primary" }), " ", button(t("cancel"), onCancel)),
   );
@@ -1548,6 +1548,41 @@ function ownPendingBanner(t, model, handlers) {
   );
 }
 
+/** The commands that connect the CLI, and what happens to the device then. */
+function connectCommands(t, model, handlers) {
+  const automatic = model.log.state.settings.device_approval === "automatic";
+  return [
+    h("p", {}, t("connect-identity")),
+    h("p", {}, t("connect-commands")),
+    h("pre", {}, h("code", {}, model.connection.commands)),
+    h("p", {}, button(t("connect-copy-commands"), () => handlers.copyConnection("commands"))),
+    h("p", {}, automatic ? t("connect-approval-automatic") : t("connect-approval-manual", { tab: t("tab-actions") })),
+  ];
+}
+
+/**
+ * What another device needs to join, for every member and on every tab;
+ * collapsed to its button until the person opens it.
+ */
+function connectSection(t, model, handlers) {
+  const value = (part) => [
+    h("dt", {}, t(`connect-${part}`)),
+    h("dd", {}, code(model.connection[part]), " ", button(t(`connect-copy-${part}`), () => handlers.copyConnection(part))),
+  ];
+  return h(
+    "section",
+    { class: "connect" },
+    button(t("connect-title"), handlers.toggleConnect, { "aria-expanded": String(model.connecting) }),
+    model.connecting
+      ? [
+          h("p", {}, t("connect-intro")),
+          h("dl", {}, ["url", "org", "fingerprint"].map(value)),
+          deviceAdmission(model) === "open" ? connectCommands(t, model, handlers) : h("p", {}, t("connect-plan")),
+        ]
+      : null,
+  );
+}
+
 export function organization(t, model, handlers) {
   return h(
     "main",
@@ -1555,6 +1590,7 @@ export function organization(t, model, handlers) {
     header(t, model.userName, handlers.signOut, handlers.openAccount),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
+    connectSection(t, model, handlers),
     billing(t, model, handlers),
     planNotice(t, model.plan),
     model.log.state.settings.device_approval === "automatic" ? h("p", { class: "notice error" }, t("org-automatic-approval")) : null,

@@ -4,9 +4,10 @@
 // Drives the console through founding an organization against a running
 // server. crates/pasejo-server/tests/console.rs runs it three times with
 // PASEJO_CONSOLE_E2E: phase "found" signs in an account without
-// organization and founds one, printing its identifier; phase "approve"
-// signs in again and approves the founder's next device; phase "plan"
-// opens the organization once its lapsed subscription disabled it.
+// organization and founds one, printing its identifier and the join command
+// the console shows; phase "approve" signs in again and approves the
+// founder's next device; phase "plan" opens the organization once its
+// lapsed subscription disabled it.
 
 import assert from "node:assert/strict";
 import { Api } from "../js/api.js";
@@ -36,7 +37,7 @@ const fetchWithCookie = (url, init) =>
 
 const api = new Api({ base: config.url, signingKey: signerOf(device), fetch: fetchWithCookie });
 let tree = null;
-const app = new Console({ t: translator("en"), api, kv: memoryStore(), device, show: (next) => (tree = next) });
+const app = new Console({ t: translator("en"), api, kv: memoryStore(), device, origin: config.url, show: (next) => (tree = next) });
 const step = (name) => process.stdout.write(`${name}\n`);
 const expectScreen = (screen) => assert.equal(app.model.screen, screen, `${app.model.message ?? ""} ${alerts(tree).join(" ")}`);
 
@@ -47,6 +48,8 @@ if (config.phase === "found") {
   expectScreen("org");
   assert.equal(app.model.org.name, config.name);
   assert.match(text(tree), /is ready/);
+  const [commands] = findAll(tree, (node) => node.tag === "pre").map(text);
+  step(commands.split("\n").find((line) => line.startsWith("pasejo org join ")));
   await click(tree, "Devices");
   assert.ok(text(tree).includes("Firefox console (this browser)"));
   step(`founded ${app.model.org.id}`);

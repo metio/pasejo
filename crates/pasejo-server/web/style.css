@@ -227,6 +227,22 @@ td {
   border-bottom: 1px solid var(--border);
 }
 
+.connect {
+  margin: 1rem 0;
+}
+
+.connect dt {
+  color: var(--muted);
+}
+
+.connect dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+}
+
 .cards {
   display: grid;
   gap: 1rem;

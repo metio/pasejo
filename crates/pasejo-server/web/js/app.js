@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./de
 import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
 import { b64, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -81,6 +81,7 @@ export class Console {
       throw new Error("no download");
     },
     navigate = (location) => globalThis.location.assign(location),
+    origin = globalThis.location?.origin ?? "",
   }) {
     this.t = t;
     this.api = api;
@@ -93,6 +94,7 @@ export class Console {
     this.copy = copy;
     this.save = save;
     this.navigate = navigate;
+    this.origin = origin;
     this.checkout = false;
     this.billingPortal = false;
     this.lockTimer = null;
@@ -113,6 +115,8 @@ export class Console {
       openAccount: () => this.openAccount(),
       loadAccountAudit: () => this.loadAccountAudit(),
       unlockNames: () => this.unlockNames(),
+      toggleConnect: () => this.set({ connecting: !this.model.connecting }),
+      copyConnection: (part) => this.copyText(this.model.connection[part], "connect-copied"),
       copyStoreId: (store) => this.copyStoreId(store),
       createScimToken: () => this.createScimToken(),
       revokeScimToken: (id) => this.revokeScimToken(id),
@@ -272,7 +276,8 @@ export class Console {
       await this.kv.put(`genesis:${org.id}`, log.genesisHash);
       this.me = { ...this.me, orgs: [...this.me.orgs, org] };
       await this.enterOrg(org, log);
-      return this.t("org-created", { org: org.name });
+      this.set({ connecting: true });
+      return this.t("org-created", { org: org.name, connect: this.t("connect-title") });
     });
   }
 
@@ -328,30 +333,32 @@ export class Console {
   }
 
   /**
-   * Copies the account identifier, which the operator needs to let this
-   * account found an organization. A browser that refuses the clipboard
-   * leaves the identifier on screen to copy by hand.
+   * Copies `value` and says so with the message `done`. A browser that
+   * refuses the clipboard leaves the value on screen to copy by hand.
    */
-  async copyAccount() {
+  async copyText(value, done) {
     try {
-      await this.copy(this.model.me.user);
-      this.set({ notice: { text: this.t("start-account-copied"), error: false } });
+      await this.copy(value);
+      this.set({ notice: { text: this.t(done), error: false } });
     } catch {
       this.set({ notice: { text: this.t("copy-failed"), error: true } });
     }
   }
 
   /**
+   * Copies the account identifier, which the operator needs to let this
+   * account found an organization.
+   */
+  copyAccount() {
+    return this.copyText(this.model.me.user, "start-account-copied");
+  }
+
+  /**
    * Copies a store's identifier, which names the store to the CLI while
    * this browser cannot read the store's label.
    */
-  async copyStoreId(store) {
-    try {
-      await this.copy(store);
-      this.set({ notice: { text: this.t("store-id-copied"), error: false } });
-    } catch {
-      this.set({ notice: { text: this.t("copy-failed"), error: true } });
-    }
+  copyStoreId(store) {
+    return this.copyText(store, "store-id-copied");
   }
 
   signOut() {
@@ -453,6 +460,10 @@ export class Console {
       userName: this.me ? userDisplay({ ...this.me, id: this.me.user }) : "",
       now: this.now(),
       notice: null,
+      // What another device needs to join; the genesis it names never changes.
+      connection: connection(log, this.origin),
+      // Whether the section showing it is open.
+      connecting: false,
       actions: null,
       actionsError: null,
       proposals: [],
@@ -828,13 +839,8 @@ export class Console {
   }
 
   /** Copies the key `pasejo-server import --source-key` takes for this server's archives. */
-  async copyImportKey() {
-    try {
-      await this.copy(this.model.importKey);
-      this.set({ notice: { text: this.t("archive-key-copied"), error: false } });
-    } catch {
-      this.set({ notice: { text: this.t("copy-failed"), error: true } });
-    }
+  copyImportKey() {
+    return this.copyText(this.model.importKey, "archive-key-copied");
   }
 
   /** Accepts the classic recovery recipient under review, which only then can be confirmed. */

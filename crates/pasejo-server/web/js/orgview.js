@@ -5,7 +5,8 @@
 // directory and the store indexes this browser could open. Pure functions:
 // they take data and return data.
 
-import { parseRecord, postQuantum, validRecord } from "./device.js";
+import { orgFingerprint, parseRecord, postQuantum, validRecord } from "./device.js";
+import { unb64 } from "./encoding.js";
 import { activeDevice, parsePrincipalKey, principalKey, storeRoleRank } from "./log.js";
 
 /** How a user is named: `machine:NAME` for machines, else name or email. */
@@ -30,6 +31,35 @@ const byText = (key) => (left, right) => key(left).localeCompare(key(right));
 /** Whether `user` is an admin in the verified log. */
 export function isAdmin(state, user) {
   return state.members.get(user) === "admin";
+}
+
+/** The command that joins an organization; the quotes hold the spaces of the grouped fingerprint. */
+export function joinCommand(origin, org, fingerprint) {
+  return `pasejo org join ${origin} ${org} --fingerprint "${fingerprint}"`;
+}
+
+/**
+ * What another device needs to join the organization of the verified `log`
+ * on the server at `origin`. The CLI signs in to a server before it joins
+ * an organization there.
+ */
+export function connection(log, origin) {
+  const { org } = log.state;
+  const fingerprint = orgFingerprint(unb64(log.fingerprintHash));
+  return { url: origin, org, fingerprint, commands: `pasejo server login ${origin}\n${joinCommand(origin, org, fingerprint)}` };
+}
+
+/**
+ * Whether the server lets a new device ask to join: `open`, or the plan
+ * phase, `lapsed` or `disabled`, that refuses it. Only admins read the
+ * plan; anybody else learns of a disabled organization from the refused
+ * user list.
+ */
+export function deviceAdmission({ plan, usersError }) {
+  if (plan?.phase === "disabled" || usersError?.code === "plan_disabled") {
+    return "disabled";
+  }
+  return plan?.phase === "lapsed" ? "lapsed" : "open";
 }
 
 /**
