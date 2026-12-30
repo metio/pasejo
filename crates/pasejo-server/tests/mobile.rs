@@ -4285,6 +4285,28 @@ async fn an_admins_phone_sets_and_clears_the_recovery_recipient() {
         );
         assert_eq!(sync(|| alice.admin_view()).unwrap().recovery, wanted);
     }
+
+    let mut mistyped = age::pq::Identity::generate().to_public().to_string();
+    let last = if mistyped.pop() == Some('q') {
+        'p'
+    } else {
+        'q'
+    };
+    mistyped.push(last);
+    let set = |recipient| sync(|| alice.administer_org(OrgChange::SetRecovery { recipient }));
+    assert_eq!(
+        set(Some(mistyped)),
+        Err(MobileError::Invalid {
+            reason: InvalidReason::NotARecipientKey
+        })
+    );
+    assert!(matches!(
+        set(None),
+        Err(MobileError::Admin {
+            refusal: AdminRefusal::Unchanged
+        })
+    ));
+    assert_eq!(sync(|| alice.admin_view()).unwrap().recovery, None);
 }
 
 /// The recovery exports the organization's trail records, refused ones

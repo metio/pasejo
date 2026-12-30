@@ -1093,19 +1093,66 @@ fn setting_the_recovery_recipient_records_it() {
     assert_eq!(log.state().recovery.as_deref(), Some(recipient.as_str()));
 }
 
+fn set_recovery(recipient: Option<&str>) -> Operation {
+    Operation::SetRecovery {
+        recipient: recipient.map(ToOwned::to_owned),
+    }
+}
+
 #[test]
-fn an_invalid_recovery_recipient_is_refused() {
+fn a_recovery_recipient_that_does_not_decode_is_refused() {
     let org = Org::new();
-    assert_eq!(
-        refused(
-            &org,
-            &org.a,
-            &Operation::SetRecovery {
-                recipient: Some("not-a-recipient".into())
-            }
-        ),
-        Refusal::Log(Rejection::InvalidRecovery)
-    );
+    let mut mistyped = recipient();
+    let last = if mistyped.pop() == Some('q') {
+        'p'
+    } else {
+        'q'
+    };
+    mistyped.push(last);
+    for refused_recipient in ["not-a-recipient", "age1pq1nonsense", &mistyped] {
+        assert_eq!(
+            refused(&org, &org.a, &set_recovery(Some(refused_recipient))),
+            Refusal::Log(Rejection::InvalidRecovery),
+            "{refused_recipient}"
+        );
+    }
+}
+
+#[test]
+fn the_recovery_recipient_is_replaced_and_removed_but_not_set_again() {
+    let mut org = Org::new();
+    let nothing = set_recovery(None);
+    assert_eq!(refused(&org, &org.a, &nothing), Refusal::Unchanged);
+
+    let (first, second) = (recipient(), recipient());
+    org.log = appended(&org, &org.a, &set_recovery(Some(&first)));
+    let same = set_recovery(Some(&first));
+    assert_eq!(refused(&org, &org.a, &same), Refusal::Unchanged);
+    org.log = appended(&org, &org.a, &set_recovery(Some(&second)));
+    assert_eq!(org.log.state().recovery, Some(second));
+    org.log = appended(&org, &org.a, &nothing);
+    assert_eq!(org.log.state().recovery, None);
+}
+
+#[test]
+fn a_recovery_recipient_waits_for_the_second_admin_where_two_are_required() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let draft = try_draft(&org, &org.a, &set_recovery(Some(&recipient()))).unwrap();
+    assert_eq!(draft.route, Route::Propose);
 }
 
 fn outdated() -> Policy {

@@ -2152,6 +2152,7 @@ fl_log!(
     user
 );
 fl_log!(info, remote_settings_unchanged, "remote-settings-unchanged");
+fl_log!(info, remote_recovery_unchanged, "remote-recovery-unchanged");
 fl_log!(
     warn,
     remote_automatic_approval_warning,

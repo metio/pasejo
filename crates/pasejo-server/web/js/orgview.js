@@ -5,7 +5,7 @@
 // directory and the store indexes this browser could open. Pure functions:
 // they take data and return data.
 
-import { parseRecord, validRecord } from "./device.js";
+import { parseRecord, postQuantum, validRecord } from "./device.js";
 import { activeDevice, parsePrincipalKey, principalKey, storeRoleRank } from "./log.js";
 
 /** How a user is named: `machine:NAME` for machines, else name or email. */
@@ -408,11 +408,48 @@ export function policyProblem(state, form, serverVersion) {
   return null;
 }
 
+/** The key under which `entryChanges` lists the recovery recipient. */
+const RECOVERY = "recovery";
+
+/** An age secret key of any kind, as an identity file holds it. */
+const SECRET_KEY = /age-secret-key-/i;
+
+/** An SSH key, or a Bech32 recipient of any age plugin: `age1NAME1DATA`. */
+const OTHER_RECIPIENT = /^(ssh-|age1(?!pq1)[a-z0-9+._-]{1,20}1[02-9ac-hj-np-z]*$)/;
+
 /**
- * What a settings or policy entry changes in `state`, as
- * `{key, from, to}` with `null` for a policy that is not set. Every policy
- * key the entry names is listed, also one that keeps its value. Entries of
- * other kinds have no list.
+ * The recovery recipient `text` names, as `{recipient}`, or why the console
+ * does not draft it, as `{problem}`, a message key. core.wasm checks that
+ * the recipient decodes. An SSH key carries no checksum, and only a machine
+ * with the plugin can wrap keys to a plugin's recipient, so the CLI, which
+ * checks both, takes those.
+ */
+export function recoveryInput(text) {
+  if (SECRET_KEY.test(text)) {
+    return { problem: "recovery-secret" };
+  }
+  const recipient = text.trim();
+  return OTHER_RECIPIENT.test(recipient) ? { problem: "recovery-cli-only" } : { recipient };
+}
+
+/** Whether a recovery change brings in a classic key, which a person accepts explicitly. */
+export function bringsClassic(changes) {
+  return changes.some(({ key, to }) => key === RECOVERY && to !== null && !postQuantum("age", to));
+}
+
+/** The message key of what follows from changing the recovery recipient. */
+export function recoveryEffect({ from, to }) {
+  if (to === null) {
+    return "recovery-effect-remove";
+  }
+  return from === null ? "recovery-effect-first" : "recovery-effect-replace";
+}
+
+/**
+ * What a settings, policy or recovery entry changes in `state`, as
+ * `{key, from, to}` with `null` for a policy or recipient that is not set.
+ * Every policy key the entry names is listed, also one that keeps its value.
+ * Entries of other kinds have no list.
  */
 export function entryChanges(entry, state) {
   const { body } = entry;
@@ -430,6 +467,8 @@ export function entryChanges(entry, state) {
         ...body.unset.map((key) => ({ key, from: held(key), to: null })),
       ];
     }
+    case "recovery.set":
+      return [{ key: RECOVERY, from: state.recovery ?? null, to: body.recipient ?? null }];
     default:
       return [];
   }

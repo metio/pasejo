@@ -488,6 +488,7 @@ remote-org-created = Organisation { $name } créée avec l'identifiant { $org } 
 remote-rotation-access-continues = { $user } a toujours accès au coffre.
 remote-rotation-nothing = { $user } n'a rien récupéré qui doive encore être renouvelé.
 remote-settings-unchanged = Les paramètres ont déjà ces valeurs.
+remote-recovery-unchanged = C'est déjà le destinataire de récupération de l'organisation.
 remote-automatic-approval-warning = Avec l'approbation automatique, `pasejo org actions --run` ajoute chaque appareil qu'un membre de l'organisation inscrit, sans que personne ne compare son empreinte. Un serveur ou un fournisseur d'identité compromis peut alors inscrire son propre appareil et recevoir les clés des magasins. Vérifiez régulièrement `pasejo org devices`.
 remote-offline-reads-warning = Les lectures hors ligne permettent aux appareils de garder une copie des secrets et de la lire sans le serveur. Une telle lecture n'atteint le journal d'audit que lorsque l'appareil la signale après s'être reconnecté ; un appareil perdu ou compromis ne signale rien, et retirer un membre laisse les copies sur ses appareils. Ne les autorisez que là où lire sans réseau compte plus qu'un journal d'audit complet.
 remote-audit-offline-reads-open = Les lectures hors ligne sont autorisées depuis { $from }. Les lectures de copies hors ligne n'apparaissent dans ce journal que dans la mesure où les appareils les ont signalées.

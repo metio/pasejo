@@ -101,6 +101,12 @@ export const NO_PLAN = {
   usage: { seats: 3, stores: 1, storage_bytes: 1536, devices_per_person: { most: 2, at_limit: [] } },
 };
 
+/** An organization archive as the server writes it, naming `key`; only its start is real. */
+export function archiveOf(key, format = "pasejo-org-export/v1") {
+  // Written out again as JSON, the numbers of the body would change.
+  return `{"format":${JSON.stringify(format)},"key":${JSON.stringify(key)},"signature":"c2ln","archive":{"org":"${ORG}", "ratio":1.0}}`;
+}
+
 /** What a disabled organization still answers, as the server's `route_gate` has it. */
 const DISABLED_ROUTES = new Set(["GET log", "GET recovery", "GET export", "GET plan", "POST billing/portal"]);
 
@@ -114,7 +120,8 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
  * device records before the next append, which then answers conflict),
- * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal) and
+ * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal),
+ * `archive` (a function answering the export with a `Response`) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
  * it sorts by chain name.
@@ -160,6 +167,7 @@ export async function fakeServer(options = {}) {
     webhook: null,
     trees: [],
     tamperProof: (proof) => proof,
+    archive: () => new Response(archiveOf(state.serverKey)),
     ...options,
   };
   const treeKey = await signingKey(SERVER_SEED);
@@ -377,6 +385,7 @@ export async function fakeServer(options = {}) {
   route(`GET /v1/orgs/${ORG}/plan`, () =>
     state.log.state.members.get(state.user) === "admin" ? state.plan : errorResponse(403, "forbidden", "only admins read the plan"),
   );
+  route(`GET /v1/orgs/${ORG}/export`, () => state.archive());
   route(`GET /v1/orgs/${ORG}/log/proposals`, () => ({ proposals: state.proposals }));
   route(`POST /v1/orgs/${ORG}/log/proposals`, (request, body) => {
     if (state.refuseOnce) {

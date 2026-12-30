@@ -488,6 +488,7 @@ remote-org-created = Organisation { $name } mit der Kennung { $org } und dem Fin
 remote-rotation-access-continues = { $user } hat weiterhin Zugriff auf den Speicher.
 remote-rotation-nothing = { $user } hat nichts abgerufen, das noch erneuert werden muss.
 remote-settings-unchanged = Die Einstellungen haben bereits diese Werte.
+remote-recovery-unchanged = Dies ist bereits der Wiederherstellungsempfänger der Organisation.
 remote-automatic-approval-warning = Mit automatischer Freigabe fügt `pasejo org actions --run` jedes Gerät hinzu, das ein Mitglied der Organisation anmeldet, ohne dass jemand seinen Fingerabdruck vergleicht. Ein kompromittierter Server oder Identitätsanbieter kann dann ein eigenes Gerät anmelden und Store-Schlüssel erhalten. Prüfe `pasejo org devices` regelmäßig.
 remote-offline-reads-warning = Offline-Lesezugriffe erlauben Geräten, eine Kopie der Geheimnisse zu behalten und sie ohne Server zu lesen. Ein solcher Zugriff erscheint im Audit-Log erst, wenn das Gerät ihn nach dem erneuten Verbinden meldet; ein verlorenes oder kompromittiertes Gerät meldet nichts, und das Entfernen eines Mitglieds lässt die Kopien auf seinen Geräten bestehen. Erlaube sie nur, wo das Lesen ohne Netzwerk wichtiger ist als ein vollständiges Audit-Log.
 remote-audit-offline-reads-open = Offline-Lesezugriffe sind seit { $from } erlaubt. Zugriffe auf Offline-Kopien erscheinen in diesem Log nur, soweit Geräte sie gemeldet haben.

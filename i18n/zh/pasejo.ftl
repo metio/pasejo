@@ -488,6 +488,7 @@ remote-org-created = 已创建组织 { $name }，标识符为 { $org }，指纹�
 remote-rotation-access-continues = { $user } 仍可访问该存储。
 remote-rotation-nothing = { $user } 获取的内容中没有仍需轮换的条目。
 remote-settings-unchanged = 设置已经是这些值。
+remote-recovery-unchanged = 这已经是组织的恢复接收者。
 remote-automatic-approval-warning = 启用自动批准后，`pasejo org actions --run` 会添加组织成员注册的每台设备，而无人比较其指纹。被攻破的服务器或身份提供商随后可以注册自己的设备并获得存储密钥。请定期检查 `pasejo org devices`。
 remote-offline-reads-warning = 允许离线读取后，设备可以保留机密的副本并在没有服务器的情况下读取。这种读取只有在设备重新连接后报告时才会进入审计日志；丢失或被入侵的设备不会报告任何内容，移除成员后其设备上的副本仍会保留。仅在无网络读取比完整的审计日志更重要时才允许。
 remote-audit-offline-reads-open = 自 { $from } 起允许离线读取。从离线副本进行的读取仅在设备已报告的范围内显示在此日志中。

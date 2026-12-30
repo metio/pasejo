@@ -488,6 +488,7 @@ remote-org-created = 組織 { $name } を識別子 { $org }、フィンガープ
 remote-rotation-access-continues = { $user } は引き続きストアにアクセスできます。
 remote-rotation-nothing = { $user } が取得したもので、まだローテーションが必要なものはありません。
 remote-settings-unchanged = 設定は既にこれらの値です。
+remote-recovery-unchanged = これは既に組織の復旧用の受信者です。
 remote-automatic-approval-warning = 自動承認では、`pasejo org actions --run` が組織のメンバーが登録したすべてのデバイスを、誰もフィンガープリントを比較せずに追加します。侵害されたサーバーや ID プロバイダーは自分のデバイスを登録し、ストアの鍵を受け取れます。`pasejo org devices` を定期的に確認してください。
 remote-offline-reads-warning = オフライン読み取りを許可すると、デバイスはシークレットのコピーを保持し、サーバーなしで読み取れます。その読み取りは、デバイスが再接続後に報告したときにのみ監査ログに記録されます。紛失または侵害されたデバイスは何も報告せず、メンバーを削除してもそのデバイス上のコピーは残ります。ネットワークなしで読めることが完全な監査ログより重要な場合にのみ許可してください。
 remote-audit-offline-reads-open = オフライン読み取りは { $from } から許可されています。オフラインコピーからの読み取りは、デバイスが報告した範囲でのみこのログに表示されます。

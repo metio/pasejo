@@ -10,6 +10,7 @@ import {
   approvalStanding,
   atDeviceLimit,
   auditRows,
+  bringsClassic,
   describeAction,
   describeEntry,
   deviceRows,
@@ -30,6 +31,8 @@ import {
   policyRows,
   principalName,
   readableStores,
+  recoveryEffect,
+  recoveryInput,
   removalOf,
   settingRows,
   settingsChange,
@@ -39,7 +42,7 @@ import {
   typedPolicies,
   userDisplay,
 } from "../js/orgview.js";
-import { vectors } from "./helpers.js";
+import { RECIPIENTS, vectors } from "./helpers.js";
 import { ADMIN, NO_PLAN, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
 
 let state;
@@ -435,6 +438,33 @@ describe("what an entry changes", () => {
       key: "entry-org-policy",
       args: { keys: "export_allowed, org_future, unlock_max_seconds, clipboard_allowed" },
     });
+  });
+
+  test("a recovery entry lists the old and the new recipient", () => {
+    const { postQuantum, classic } = RECIPIENTS;
+    const changes = (from, to) => entryChanges(entryOf("recovery.set", { recipient: to }), { ...state, recovery: from });
+    assert.deepEqual(changes(null, classic), [{ key: "recovery", from: null, to: classic }]);
+    assert.deepEqual(changes(classic, null), [{ key: "recovery", from: classic, to: null }]);
+    assert.equal(bringsClassic(changes(null, classic)), true);
+    assert.equal(bringsClassic(changes(classic, postQuantum)), false);
+    assert.equal(bringsClassic(changes(classic, null)), false);
+    assert.equal(recoveryEffect(changes(null, classic)[0]), "recovery-effect-first");
+    assert.equal(recoveryEffect(changes(classic, postQuantum)[0]), "recovery-effect-replace");
+    assert.equal(recoveryEffect(changes(classic, null)[0]), "recovery-effect-remove");
+  });
+
+  test("a new recovery recipient is read from what a person pastes", () => {
+    const { postQuantum, classic, ssh, plugin } = RECIPIENTS;
+    assert.deepEqual(recoveryInput(` ${postQuantum}\n`), { recipient: postQuantum });
+    assert.deepEqual(recoveryInput(`\t${classic} `), { recipient: classic });
+    for (const other of [ssh, plugin, "age1tag1qqqqqq"]) {
+      assert.deepEqual(recoveryInput(other), { problem: "recovery-cli-only" }, other);
+    }
+    for (const secret of ["AGE-SECRET-KEY-1QQQ", "age-secret-key-pq-1qqq", `# public key: ${classic}\nAGE-SECRET-KEY-1QQQ\n`]) {
+      assert.deepEqual(recoveryInput(secret), { problem: "recovery-secret" });
+    }
+    // Two recipients in one paste are no plugin's, and core.wasm refuses them.
+    assert.deepEqual(recoveryInput(classic + classic), { recipient: classic + classic });
   });
 
   test("an entry of another kind lists nothing", () => {

@@ -9,13 +9,13 @@ import { Console } from "../js/app.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
 import { Context, envelopeJson, parsePublicKey, publicKeyJson, sign } from "../js/envelope.js";
-import { b64, fromUtf8, unb64, utf8 } from "../js/encoding.js";
+import { b64, concat, fromUtf8, unb64, utf8 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
 import { Refused } from "../js/log.js";
 import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
-import { deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { RECIPIENTS, deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
@@ -1465,6 +1465,261 @@ describe("settings", () => {
     assert.match(text(view()), /Auto-join/);
     assert.match(text(view()), /manual/);
     assert.equal(findAll(view(), (node) => ["form", "select"].includes(node.tag)).length, 0);
+  });
+});
+
+describe("the recovery recipient", () => {
+  const { postQuantum, classic, ssh, plugin } = RECIPIENTS;
+  const setRecovery = (recipient) => ({ operation: "set_recovery", recipient });
+  const recoveryOf = ({ server }) => server.state.log.state.recovery;
+  const typed = (tree) => findAll(tree, (node) => node.tag === "textarea")[0].attributes.value;
+
+  /** An open Recovery tab after `operations`. */
+  async function recoveryTab(...operations) {
+    const context = await opened();
+    for (const operation of operations) {
+      await elsewhere(context, operation);
+    }
+    await context.app.refreshLog();
+    context.server.requests.length = 0;
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("an admin sets it after reviewing it in full, and learns who hands out the keys", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    assert.ok(text(view()).includes(t("recovery-none")));
+    await fill(view(), { recipient: `  ${postQuantum}\n` });
+    assert.deepEqual(changesShown(view()), [`Current recipient: none`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-first")));
+    assert.ok(!text(view()).includes(t("recovery-classic")));
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    await Promise.all([app.handlers.confirmReview(), app.handlers.confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(posted(context).length, 1);
+    assert.deepEqual(postedEntry(posted(context)[0]).body, { recipient: postQuantum });
+    assert.equal(recoveryOf(context), postQuantum);
+    assert.equal(app.model.notice.text, `${t("action-done")} ${t("recovery-effect-first")}`);
+    assert.ok(text(view()).includes(t("recovery-kind-post-quantum")));
+    assert.equal(typed(view()), "");
+    assert.ok(!context.server.paths().includes(`GET /v1/orgs/${ORG}/actions`));
+  });
+
+  test("it is replaced and removed with what each means for the stores", async () => {
+    const context = await recoveryTab(setRecovery(classic));
+    const { view } = context;
+    assert.ok(text(view()).includes(classic) && text(view()).includes(t("recovery-kind-classic")));
+    await fill(view(), { recipient: postQuantum });
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-replace")));
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), postQuantum);
+
+    await click(view(), "Remove recovery recipient");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, "New recipient: none"]);
+    assert.ok(text(view()).includes(t("recovery-effect-remove")));
+    await click(view(), "Cancel");
+    assert.equal(recoveryOf(context), postQuantum);
+    await click(view(), "Remove recovery recipient");
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), null);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+
+  test("a recipient that is mistyped, unchanged or for the CLI is refused and stays in the form", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { view } = context;
+    for (const [recipient, expected] of [
+      [`${classic.slice(0, -1)}q`, "recovery-invalid"],
+      [`${classic.slice(0, 30)}\n${classic.slice(30)}`, "recovery-invalid"],
+      ["age1hello, this is not a key", "recovery-invalid"],
+      ["", "recovery-invalid"],
+      [postQuantum, "recovery-unchanged"],
+      [ssh, "recovery-cli-only"],
+      [plugin, "recovery-cli-only"],
+    ]) {
+      await fill(view(), { recipient });
+      assert.deepEqual(alerts(view()), [t(expected)], recipient);
+      assert.equal(typed(view()), recipient);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a pasted secret key is told apart, kept nowhere and sent nowhere", async () => {
+    const context = await recoveryTab();
+    const { app, view, shown, server } = context;
+    const secret = "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQY";
+    await fill(view(), { recipient: "age1typo" });
+    for (const pasted of [secret, secret.toLowerCase(), `# public key: ${classic}\n${secret}\n`]) {
+      await fill(view(), { recipient: pasted });
+      assert.deepEqual(alerts(view()), [t("recovery-secret")]);
+      assert.equal(typed(view()), "");
+    }
+    const kept = JSON.stringify([shown, app.model.typed, app.model.notice, app.model.review, server.requests]).toLowerCase();
+    assert.ok(!kept.includes(secret.toLowerCase().slice(16)));
+    assert.equal(server.requests.length, 0);
+  });
+
+  test("a classic key takes a confirmation of its own", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("recovery-classic")));
+    assert.ok(!buttons(view()).some((node) => text(node) === "Confirm"));
+    await app.handlers.confirmReview();
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Use this classic key anyway");
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a classic key is refused where only post-quantum keys are allowed", async () => {
+    const context = await recoveryTab({ operation: "change_settings", settings: { pq_wrappings: true } });
+    const { view } = context;
+    assert.ok(text(view()).includes(t("recovery-post-quantum-only")));
+    await fill(view(), { recipient: classic });
+    assert.deepEqual(alerts(view()), [t("recovery-classic-refused")]);
+  });
+
+  test("a recipient somebody else set meanwhile is reviewed again", async () => {
+    const context = await recoveryTab();
+    const { view } = context;
+    await fill(view(), { recipient: postQuantum });
+    await elsewhere(context, setRecovery(classic));
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-moved")]);
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a second admin reads both recipients in full before co-signing", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { server, view } = context;
+    const writer = (await keyedDevice("02".repeat(16), 2));
+    await server.record({ operation: "set_role", user: WRITER, role: "admin" });
+    await server.record({ operation: "change_settings", settings: { two_admin: true } }, writer);
+    await context.app.refreshLog();
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(t("settings-two-admin-on")));
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("change-second-admin")));
+    await click(view(), "Use this classic key anyway");
+    await click(view(), "Confirm");
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+    assert.ok(!text(view()).includes(t("recovery-effect-replace")));
+
+    await click(view(), "Pending actions");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, `New recipient: ${classic}`]);
+    assert.ok(text(view()).includes(t("recovery-classic")));
+  });
+
+  test("a member reads it without controls", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    Object.assign(context.server.state, { user: READER, cookie: true });
+    const { view } = await opened({}, { server: context.server });
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(postQuantum));
+    assert.equal(findAll(view(), (node) => ["form", "textarea"].includes(node.tag)).length, 0);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+});
+
+describe("the organization archive", () => {
+  const FILE = `pasejo-${ORG}.json`;
+
+  /** An open Recovery tab whose saved files are kept in `saved`. */
+  async function archiveTab(options = {}) {
+    const context = await opened(options);
+    context.saved = [];
+    context.app.save = (name, chunks) => context.saved.push({ name, text: fromUtf8(concat(...chunks)) });
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("is saved as the server sent it, once per click", async () => {
+    const { app, server, view, saved } = await archiveTab();
+    server.requests.length = 0;
+    await Promise.all([app.handlers.downloadArchive(), app.handlers.downloadArchive()]);
+    assert.deepEqual(server.paths(), [`GET /v1/orgs/${ORG}/export`]);
+    assert.deepEqual(saved, [{ name: FILE, text: archiveOf(server.state.serverKey) }]);
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(t("archive-saved", { name: FILE })));
+    const [button] = buttons(view()).filter((node) => text(node) === "Download archive");
+    assert.equal(button.attributes.disabled, false);
+  });
+
+  test("shows and copies the import key of the pinned server key", async () => {
+    const { app, server, view } = await archiveTab();
+    const { key } = server.state.serverKey;
+    assert.ok(text(view()).includes(key));
+    const copied = [];
+    app.copy = async (value) => copied.push(value);
+    await click(view(), "Copy import key");
+    assert.deepEqual(copied, [key]);
+    assert.ok(text(view()).includes(t("archive-key-copied")));
+  });
+
+  test("is not saved when it cannot be, and the tab says why", async () => {
+    const context = await archiveTab();
+    const { server, view, saved } = context;
+    const refusal = (status, code) => () => new Response(JSON.stringify({ code, message: "no" }), { status });
+    const other = { ...server.state.serverKey, key: b64(await publicKey(vectorKey(9))) };
+    for (const [archive, expected] of [
+      [() => new Response(archiveOf(other)), t("archive-other-key")],
+      [() => new Response("<html></html>"), t("archive-invalid")],
+      [() => new Response("", { headers: { "content-length": String(256 * 1024 * 1024 + 1) } }), t("archive-too-large", { limit: t.bytes(256 * 1024 * 1024) })],
+      [refusal(403, "forbidden"), t("archive-forbidden")],
+      [refusal(409, "conflict"), t("archive-conflict")],
+      [refusal(503, "unavailable"), t("archive-unoffered")],
+    ]) {
+      server.state.archive = archive;
+      await click(view(), "Download archive");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+    context.app.api.fetch = () => Promise.reject(new Error("offline"));
+    await click(view(), "Download archive");
+    assert.equal(alerts(view()).length, 1);
+    assert.notEqual(alerts(view())[0], t("archive-unoffered"));
+    assert.deepEqual(saved, []);
+  });
+
+  test("is dropped when the person left the organization or signed out meanwhile", async () => {
+    for (const leave of [(app) => app.handlers.back(), (app) => app.handlers.signOut()]) {
+      const { app, server, view, saved } = await archiveTab();
+      let answer;
+      const asked = new Promise((resolve) => {
+        server.state.archive = () => {
+          resolve();
+          return new Promise((respond) => (answer = respond));
+        };
+      });
+      const download = app.handlers.downloadArchive();
+      await asked;
+      assert.ok(text(view()).includes(t("archive-running")));
+      await leave(app);
+      const { screen } = app.model;
+      answer(new Response(archiveOf(server.state.serverKey)));
+      await download;
+      assert.deepEqual(saved, []);
+      assert.equal(app.model.screen, screen);
+      assert.ok(!app.model.notice);
+    }
+  });
+
+  test("can be saved while the organization is disabled", async () => {
+    const { view, saved } = await archiveTab({ plan: { ...NO_PLAN, plan: "team", status: "lapsed", phase: "disabled", lapsed_at: NOW - 1, disabled_from: NOW, deletable_from: NOW + 1 } });
+    await click(view(), "Download archive");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(saved.length, 1);
+  });
+
+  test("is for admins only", async () => {
+    const { view } = await archiveTab({ user: READER });
+    assert.ok(!text(view()).includes(t("archive-title")));
   });
 });
 

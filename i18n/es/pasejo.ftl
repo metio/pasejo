@@ -488,6 +488,7 @@ remote-org-created = Se creó la organización { $name } con el identificador { 
 remote-rotation-access-continues = { $user } todavía tiene acceso al almacén.
 remote-rotation-nothing = { $user } no obtuvo nada que aún deba rotarse.
 remote-settings-unchanged = La configuración ya tiene estos valores.
+remote-recovery-unchanged = Este ya es el destinatario de recuperación de la organización.
 remote-automatic-approval-warning = Con la aprobación automática, `pasejo org actions --run` añade cada dispositivo que inscribe un miembro de la organización sin que nadie compare su huella. Un servidor o proveedor de identidad comprometido puede entonces inscribir un dispositivo propio y recibir las claves de los almacenes. Revisa `pasejo org devices` con regularidad.
 remote-offline-reads-warning = Las lecturas sin conexión permiten a los dispositivos guardar una copia de los secretos y leerla sin el servidor. Esa lectura llega al registro de auditoría solo cuando el dispositivo la informa al volver a conectarse; un dispositivo perdido o comprometido no informa nada, y quitar a un miembro deja las copias en sus dispositivos. Permítelas solo donde leer sin red pese más que un registro de auditoría completo.
 remote-audit-offline-reads-open = Las lecturas sin conexión están permitidas desde { $from }. Las lecturas de copias sin conexión aparecen en este registro solo en la medida en que los dispositivos las informaron.

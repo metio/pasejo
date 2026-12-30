@@ -204,6 +204,37 @@ pub fn validate_recipient(kind: DeviceKind, recipient: &str) -> Result<(), Error
     }
 }
 
+/// Checks that an age recipient decodes: its Bech32 checksum, and for
+/// `age1…` and `age1pq1…` the padding and the length of the key.
+///
+/// A plugin's recipient passes on its checksum, since only the plugin knows
+/// its key format, and an SSH recipient on its shape, since it carries no
+/// checksum.
+///
+/// # Errors
+///
+/// Fails for a recipient that is malformed or does not decode.
+pub fn check_age_recipient(recipient: &str) -> Result<(), Error> {
+    validate_recipient(DeviceKind::Age, recipient)?;
+    if recipient.starts_with("ssh-") || age_key_decodes(recipient) {
+        Ok(())
+    } else {
+        Err(Error::Invalid("age recipient"))
+    }
+}
+
+fn age_key_decodes(recipient: &str) -> bool {
+    let Some((prefix, key)) = age_recipient(recipient) else {
+        return false;
+    };
+    let length = match prefix.as_str() {
+        "age" => X25519_PUBLIC_KEY_LEN,
+        "age1pq" => XWING_PUBLIC_KEY_LEN,
+        _ => return true,
+    };
+    key.is_some_and(|key| key.len() == length)
+}
+
 /// Whether wrappings to `recipient` open only with a post-quantum key.
 ///
 /// Post-quantum keys are X-Wing HPKE keys and `age1pq1…` or `age1tagpq1…`
@@ -236,11 +267,11 @@ pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
     let bytes = match kind {
         DeviceKind::Hpke => unb64(recipient).ok()?,
         DeviceKind::Age => {
-            let (hrp, data) = bech32::decode(recipient).ok()?;
-            if !hrp.as_str().eq_ignore_ascii_case("age") {
+            let (prefix, key) = age_recipient(recipient)?;
+            if prefix != "age" {
                 return None;
             }
-            data
+            key?
         }
     };
     bytes.try_into().ok()
@@ -253,14 +284,14 @@ pub fn agreement_key(kind: DeviceKind, recipient: &str) -> Option<[u8; 32]> {
 pub(crate) enum AgeBech32 {}
 
 /// The lowercase human-readable part of an age `recipient` and the bytes it
-/// carries. SSH recipients and strings that are no Bech32 have none.
-fn age_recipient(recipient: &str) -> Option<(String, Vec<u8>)> {
+/// carries, or `None` in their place when leftover bits are set, so a key has
+/// one spelling. SSH recipients and strings that are no Bech32 have neither.
+fn age_recipient(recipient: &str) -> Option<(String, Option<Vec<u8>>)> {
     let checked = bech32::primitives::decode::CheckedHrpstring::new::<AgeBech32>(recipient).ok()?;
-    // Leftover bits must be zero, so a key has one spelling.
-    checked.validate_segwit_padding().ok()?;
+    let padded = checked.validate_segwit_padding().is_ok();
     Some((
         checked.hrp().as_str().to_ascii_lowercase(),
-        checked.byte_iter().collect(),
+        padded.then(|| checked.byte_iter().collect()),
     ))
 }
 
@@ -283,10 +314,13 @@ impl bech32::Checksum for AgeBech32 {
 pub fn xwing_halves(kind: DeviceKind, recipient: &str) -> Option<(Vec<u8>, [u8; 32])> {
     let mut mlkem = match kind {
         DeviceKind::Hpke => unb64(recipient).ok()?,
-        DeviceKind::Age => match age_recipient(recipient)? {
-            (prefix, key) if prefix == "age1pq" => key,
-            _ => return None,
-        },
+        DeviceKind::Age => {
+            let (prefix, key) = age_recipient(recipient)?;
+            if prefix != "age1pq" {
+                return None;
+            }
+            key?
+        }
     };
     if mlkem.len() != XWING_PUBLIC_KEY_LEN {
         return None;
@@ -306,6 +340,7 @@ pub fn yubikey_agreement_key(kind: DeviceKind, recipient: &str) -> Option<p256::
         return None;
     }
     let (prefix, data) = age_recipient(recipient)?;
+    let data = data?;
     let point = match prefix.as_str() {
         "age1yubikey" | "age1tag" if data.len() == P256_COMPRESSED_LEN => data.as_slice(),
         "age1tagpq" if data.len() == MLKEM_PUBLIC_KEY_LEN + P256_UNCOMPRESSED_LEN => {
@@ -874,6 +909,61 @@ mod tests {
         assert_eq!(xwing_halves(DeviceKind::Age, &recipient), None);
     }
 
+    /// Two recipients age generated and one an age plugin did.
+    const X25519: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+    const YUBIKEY: &str = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
+    const SSH: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHsKLqeplhpW+uObz5dvMgjz1OxfM/XXUB+VHtZ6isGN";
+
+    #[test]
+    fn a_recipient_that_decodes_passes_the_check() {
+        let xwing = long_bech32("age1pq", &xwing_key());
+        for recipient in [X25519, &xwing, YUBIKEY, SSH] {
+            assert!(check_age_recipient(recipient).is_ok(), "{recipient}");
+        }
+    }
+
+    #[test]
+    fn a_recipient_with_any_character_changed_fails_the_check() {
+        for recipient in [X25519, YUBIKEY, &long_bech32("age1pq", &xwing_key())] {
+            let data = recipient.rfind('1').unwrap() + 1;
+            for at in data..recipient.len() {
+                let mut changed = recipient.to_owned();
+                let other = if &recipient[at..=at] == "q" { "p" } else { "q" };
+                changed.replace_range(at..=at, other);
+                assert!(check_age_recipient(&changed).is_err(), "{changed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_recipient_that_does_not_decode_fails_the_check() {
+        for refused in [
+            &X25519[..X25519.len() - 1],
+            &format!("{X25519}{X25519}"),
+            &X25519.to_ascii_uppercase(),
+            &format!(" {X25519}"),
+            &long_bech32("age", &[7; 31]),
+            &long_bech32("age", &xwing_key()),
+            &long_bech32("age1pq", &[7; 32]),
+            &long_bech32("age1pq", &xwing_key()[1..]),
+            "age1hello, this is not a key",
+            "age1pq1nonsense",
+            "",
+        ] {
+            assert!(check_age_recipient(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_agreement_key_is_read_from_bech32_only() {
+        assert!(agreement_key(DeviceKind::Age, X25519).is_some());
+        assert!(agreement_key(DeviceKind::Age, YUBIKEY).is_none());
+        let hrp = bech32::Hrp::parse("age").unwrap();
+        let bech32m = bech32::encode::<bech32::Bech32m>(hrp, &[7; 32]).unwrap();
+        assert!(agreement_key(DeviceKind::Age, &bech32m).is_none());
+    }
+
     #[test]
     fn a_yubikey_recipient_names_its_point() {
         let recipient = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
@@ -887,8 +977,6 @@ mod tests {
             .is_none()
         );
     }
-
-    const YUBIKEY: &str = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
 
     /// The key of `YUBIKEY`, and its compressed and uncompressed points.
     fn yubikey_points() -> (p256::PublicKey, Vec<u8>, Vec<u8>) {

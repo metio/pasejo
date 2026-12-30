@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
-use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, check_age_recipient, post_quantum};
+use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Rejection, Role, Settings};
 use pasejo_protocol::policy::{self, KEYS, Known, Policy, Scope, valid_key};
 use serde::{Deserialize, Serialize};
 
@@ -319,9 +319,7 @@ pub fn body(
             role: *role,
             expires: *expires,
         },
-        Operation::SetRecovery { recipient } => Body::RecoverySet {
-            recipient: recipient.clone(),
-        },
+        Operation::SetRecovery { recipient } => recovery(state, recipient.as_deref())?,
     })
 }
 
@@ -357,6 +355,21 @@ fn paper(
     }
     Ok(Body::DeviceAdd {
         device: device.clone(),
+    })
+}
+
+/// The entry making `recipient` the recovery recipient, or removing it. The
+/// log checks a recipient's shape only, and store keys wrapped to a mistyped
+/// one open for nobody.
+fn recovery(state: &OrgState, recipient: Option<&str>) -> Result<Body, Refusal> {
+    if state.recovery.as_deref() == recipient {
+        return Err(Refusal::Unchanged);
+    }
+    if let Some(recipient) = recipient {
+        check_age_recipient(recipient).map_err(|_| Refusal::Log(Rejection::InvalidRecovery))?;
+    }
+    Ok(Body::RecoverySet {
+        recipient: recipient.map(ToOwned::to_owned),
     })
 }
 

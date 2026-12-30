@@ -16,18 +16,19 @@ use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Committed, LogPage};
-use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
-use pasejo_protocol::encoding::b64;
-use pasejo_protocol::envelope::Signer;
+use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::envelope::{PublicKey, Signer};
 use pasejo_protocol::log::{
-    Body, Principal, Role, RoleChange, Settings, StoreRoleChange, open_entry,
+    Body, OrgLog, Principal, Role, RoleChange, Settings, StoreRoleChange, open_entry,
 };
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
 use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::LogStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -556,6 +557,102 @@ async fn add_browser(member: &Member, org: Id) -> Value {
         "hpke_private": b64(&hpke_private),
         "hpke_public": b64(&hpke_public),
     })
+}
+
+#[tokio::test]
+async fn the_console_sets_the_recovery_recipient_and_downloads_an_archive_another_server_imports() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let device = add_browser(&alice, org).await;
+    let store = named_store(&alice, org, &[Target::Age(&alice)], "Production — prod").await;
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("archive.json");
+
+    let stdout = run_console(
+        node,
+        "e2e-recovery.js",
+        &json!({
+            "url": harness.url,
+            "cookie": console_cookie(&harness, "alice").await,
+            "org": org,
+            "recipient": recipient,
+            "archive": file,
+            "device": device,
+        }),
+    )
+    .await;
+    let log = alice.log(org).await;
+    assert_eq!(log.state().recovery.as_deref(), Some(recipient.as_str()));
+
+    let import_key = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("import-key "))
+        .expect("the import key");
+    let source_key = PublicKey::from_parts(ALGORITHM, &unb64(import_key).unwrap()).unwrap();
+    let archive = std::fs::read(&file).unwrap();
+    let target = Harness::start_with(Options {
+        master_key: Some([7; 32]),
+        ..Options::default()
+    })
+    .await;
+    let imported = pasejo_server::import::import(&target.state, &archive, &source_key)
+        .await
+        .unwrap();
+    assert_eq!((imported.org, imported.stores), (org, 1));
+    assert_ne!(imported.checkpoint_key, source_key);
+    let copy = target.state.db.log_after(org, None).await.unwrap();
+    let copy = OrgLog::replay(copy).unwrap();
+    assert_eq!(copy.head(), log.head());
+    assert!(copy.state().stores.contains_key(&store));
+}
+
+/// The browser the save test drives: `PASEJO_CHROME`, or Chrome where its
+/// installer puts it.
+fn chrome() -> Option<String> {
+    let installed = if cfg!(target_os = "macos") {
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    } else {
+        "google-chrome"
+    };
+    let chrome = std::env::var("PASEJO_CHROME").unwrap_or_else(|_| installed.into());
+    let found = Command::new(&chrome)
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if found {
+        return Some(chrome);
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "Chrome is required to test saving a file in CI"
+    );
+    eprintln!("skipping the save test: Chrome is not installed");
+    None
+}
+
+#[tokio::test]
+async fn a_browser_saves_a_file_under_the_consoles_security_policy() {
+    let (Some(node), Some(chrome)) = (node(), chrome()) else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let stdout = run_console(
+        node,
+        "e2e-save.js",
+        &json!({
+            "url": harness.url,
+            "chrome": chrome,
+            "directory": directory.path(),
+        }),
+    )
+    .await;
+    assert!(stdout.contains("saved a file"), "{stdout}");
 }
 
 #[tokio::test]
