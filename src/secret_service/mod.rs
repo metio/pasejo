@@ -5,6 +5,7 @@
 //! freedesktop Secret Service, which `pasejo-secret-service` serves on the
 //! session bus.
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod install;
 pub mod plan;
 pub mod release;

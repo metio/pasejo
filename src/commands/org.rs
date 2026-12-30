@@ -737,15 +737,14 @@ fn hand_over_keys(
     let now = context.remote.client.now();
     let stores: Vec<Id> = state
         .active_device(context.remote.client.device.id)
-        .map(|own| {
+        .map_or_default(|own| {
             state
                 .stores
                 .keys()
                 .copied()
                 .filter(|store| state.store_role(*store, own.user, now).is_some())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let names_device = |action: &Action| matches!(action, Action::WrapKeys { devices, .. } if devices.contains(&device));
     let runnable = |action: &Action| {
         names_device(action)
@@ -764,7 +763,7 @@ fn hand_over_keys(
     let mut pending = waiting(context)?;
     // Reading identities may ask for a passphrase, so it waits until there
     // is something to wrap.
-    if pending.iter().any(|action| runnable(action)) {
+    if pending.iter().any(&runnable) {
         let identities = OrgContext::identities(configuration)?;
         let key = context.server_key()?;
         let (policy, facts) = context.administration()?;

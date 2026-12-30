@@ -233,7 +233,8 @@ macro_rules! fl_log_error {
 /// for content the caller embeds in a `Result` / `anyhow` context, or
 /// passes as a prompt string to `inquire`.
 macro_rules! fl_string {
-    ($fn:ident, $key:literal $(, $arg:ident)* $(,)?) => {
+    ($(#[$attribute:meta])* $fn:ident, $key:literal $(, $arg:ident)* $(,)?) => {
+        $(#[$attribute])*
         pub fn $fn($($arg: &str),*) -> String {
             fl!(LANGUAGE_LOADER, $key $(, $arg = $arg)*)
         }
@@ -905,13 +906,19 @@ fl_string!(
     "error-failed-to-decode-qrcode",
     qrcode
 );
-fl_string!(error_qr_sandbox_failed, "error-qr-sandbox-failed");
 fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    error_qr_sandbox_failed,
+    "error-qr-sandbox-failed"
+);
+fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     error_qr_sandbox_child_signal,
     "error-qr-sandbox-child-signal",
     signal
 );
 fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     error_qr_sandbox_not_enforced,
     "error-qr-sandbox-not-enforced"
 );

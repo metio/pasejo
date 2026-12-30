@@ -39,6 +39,7 @@ pub struct Access {
 }
 
 impl Access {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[allow(clippy::too_many_arguments)]
     pub fn now(
         action: Action,
