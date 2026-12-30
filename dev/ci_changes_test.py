@@ -49,11 +49,11 @@ class Paths(unittest.TestCase):
         )
 
     def test_command_docs_are_snapshot_tests_of_the_check_job(self):
-        self.assertEqual(running("docs/commands/pasejo-cmd-exec.md"), {"check"})
-        self.assertEqual(running("docs/commands/pasejo-cmd-exec.in/.keep"), {"check"})
+        self.assertEqual(running("docs/commands/pasejo-cmd-exec.md"), {"check", "ci-local"})
+        self.assertEqual(running("docs/commands/pasejo-cmd-exec.in/.keep"), {"check", "ci-local"})
 
     def test_cli_snapshot_tests_run_the_check_job(self):
-        self.assertEqual(running("tests/cmd/secret/add/add.md"), {"check"})
+        self.assertEqual(running("tests/cmd/secret/add/add.md"), {"check", "ci-local"})
 
     def test_build_inputs_run_everything(self):
         for path in (
@@ -80,27 +80,27 @@ class Paths(unittest.TestCase):
 
     def test_the_cli_runs_its_consumers(self):
         self.assertEqual(
-            running("src/main.rs"), {"check", "server", "web-extension-e2e"}
+            running("src/main.rs"), {"check", "ci-local", "server", "web-extension-e2e"}
         )
         self.assertEqual(
-            running("i18n/de/pasejo.ftl"), {"check", "server", "web-extension-e2e"}
+            running("i18n/de/pasejo.ftl"), {"check", "ci-local", "server", "web-extension-e2e"}
         )
 
     def test_the_protocol_runs_every_workspace_job(self):
         self.assertEqual(
             running("crates/pasejo-protocol/src/lib.rs"),
-            {"check", "server", "wasm", "model", "container", "web-extension-e2e"},
+            {"check", "ci-local", "server", "wasm", "model", "container", "web-extension-e2e"},
         )
 
     def test_the_mobile_core_skips_the_cli_and_the_images(self):
         self.assertEqual(
-            running("crates/pasejo-mobile/src/files.rs"), {"check", "server", "model"}
+            running("crates/pasejo-mobile/src/files.rs"), {"check", "ci-local", "server", "model"}
         )
 
     def test_the_console_runs_the_server_and_its_image(self):
         self.assertEqual(
             running("crates/pasejo-server/web/app.js"),
-            {"check", "server", "model", "container"},
+            {"check", "ci-local", "server", "model", "container"},
         )
 
     def test_the_git_library_runs_its_own_job(self):
@@ -122,33 +122,48 @@ class Paths(unittest.TestCase):
 
     def test_the_worker_runs_the_wasm_job(self):
         self.assertEqual(
-            running("crates/pasejo-server-workers/src/lib.rs"), {"check", "wasm"}
+            running("crates/pasejo-server-workers/src/lib.rs"), {"check", "ci-local", "wasm"}
         )
 
     def test_the_admin_operations_run_the_wasm_job(self):
         self.assertTrue(
-            {"check", "server", "wasm"} <= running("crates/pasejo-admin/src/lib.rs")
+            {"check", "ci-local", "server", "wasm"} <= running("crates/pasejo-admin/src/lib.rs")
         )
 
     def test_the_console_module_runs_the_wasm_job(self):
         self.assertEqual(
-            running("crates/pasejo-console-wasm/src/lib.rs"), {"check", "wasm"}
+            running("crates/pasejo-console-wasm/src/lib.rs"), {"check", "ci-local", "wasm"}
         )
         self.assertEqual(running("dev/build-console-wasm.sh"), {"wasm"})
         self.assertEqual(running("dev/build-console-wasm-test.sh"), {"wasm"})
         self.assertEqual(
             running("crates/pasejo-server/web/js/xwing.wasm"),
-            {"check", "server", "wasm", "model", "container"},
+            {"check", "ci-local", "server", "wasm", "model", "container"},
         )
 
     def test_the_console_core_runs_the_wasm_job(self):
         self.assertEqual(
-            running("crates/pasejo-console-core/src/lib.rs"), {"check", "wasm"}
+            running("crates/pasejo-console-core/src/lib.rs"), {"check", "ci-local", "wasm"}
         )
         self.assertEqual(
             running("crates/pasejo-server/web/js/core.wasm"),
-            {"check", "server", "wasm", "model", "container"},
+            {"check", "ci-local", "server", "wasm", "model", "container"},
         )
+
+    def test_format_and_lint_configuration_runs_the_jobs_that_read_it(self):
+        self.assertEqual(running("rustfmt.toml"), {"ci-local", "git"})
+        self.assertEqual(running("clippy.toml"), {"ci-local", "git"})
+
+    def test_paths_outside_the_workspace_skip_the_local_gate(self):
+        for path in (
+            "dev/verify-windows-e2e.ps1",
+            "deny.toml",
+            "crates/pasejo-git/src/lib.rs",
+            "crates/pasejo-git/Cargo.toml",
+            "crates/pasejo-git/Cargo.lock",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("ci-local", running(path))
 
     def test_container_inputs(self):
         self.assertEqual(running(".dockerignore"), {"container"})

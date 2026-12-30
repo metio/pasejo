@@ -40,6 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 JOBS = (
     "check",
+    "ci-local",
     "server",
     "wasm",
     "model",
@@ -100,10 +101,10 @@ JOB_PATHS = (
     ("crates/pasejo-git/Cargo.lock", {"git", "dependencies"}),
     ("crates/pasejo-git/*", {"git"}),
     ("deny.toml", {"dependencies"}),
-    # rustfmt and clippy read these in pasejo-git as well, the only crate
-    # Verify formats and lints.
-    ("rustfmt.toml", {"git"}),
-    ("clippy.toml", {"git"}),
+    # rustfmt and clippy read these in the workspace, which the ci-local job
+    # formats and lints, and in pasejo-git.
+    ("rustfmt.toml", {"ci-local", "git"}),
+    ("clippy.toml", {"ci-local", "git"}),
     (".dockerignore", {"container"}),
     ("LICENSES/AGPL-3.0-or-later.txt", {"container"}),
     ("dev/verify-windows-install-manifest.ps1", {"check"}),
@@ -114,9 +115,9 @@ JOB_PATHS = (
     # committed ones.
     ("dev/build-console-wasm.sh", {"wasm"}),
     ("dev/build-console-wasm-test.sh", {"wasm"}),
-    # Snapshot tests of the CLI, run by the check job only.
-    ("tests/*", {"check"}),
-    ("docs/commands/*", {"check"}),
+    # Snapshot tests of the CLI, run by the check and ci-local jobs.
+    ("tests/*", {"check", "ci-local"}),
+    ("docs/commands/*", {"check", "ci-local"}),
 )
 
 # Files of a workspace package that a job outside the package's dependents
@@ -295,8 +296,10 @@ def jobs_for(paths: list[str], packages: dict[str, Package]):
         changed |= names
     if changed:
         # Every workspace package compiles, and all but the server are
-        # tested, on each of the three operating systems.
+        # tested, on each of the three operating systems. The ci-local job
+        # formats, lints and type-checks all of them.
         run["check"] = True
+        run["ci-local"] = True
         for job, (roots, dev) in JOB_PACKAGES.items():
             if changed & closure(packages, roots, dev):
                 run[job] = True
