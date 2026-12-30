@@ -4,4 +4,6 @@
 pub mod callbacks;
 mod files;
 
-pub use self::files::{is_passphrase_protected, read, read_with_callbacks, read_without_terminal};
+#[cfg(target_os = "linux")]
+pub use self::files::read_with_callbacks;
+pub use self::files::{is_passphrase_protected, read, read_without_terminal};

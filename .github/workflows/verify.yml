@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       check: ${{ steps.detect.outputs.check }}
+      ci-local: ${{ steps.detect.outputs.ci-local }}
       server: ${{ steps.detect.outputs.server }}
       wasm: ${{ steps.detect.outputs.wasm }}
       model: ${{ steps.detect.outputs.model }}
@@ -139,6 +140,35 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: ./dev/verify-windows-install-manifest.ps1
+  # The gate a developer runs before a push, as .breto.edn defines it. It is
+  # the only job that formats and lints the workspace.
+  ci-local:
+    name: Local gate
+    needs: changes
+    if: needs.changes.outputs.ci-local == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The gate only type-checks and tests, so it leaves out what makes a
+    # target directory large.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
+        with:
+          name: ci-local
+      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+        with:
+          registries: github:metio/toolchains
+      - name: Install clippy
+        run: rustup component add clippy
+      - name: Run the local gate
+        run: breto run ci-local
   server:
     name: Server on ${{ matrix.database }}
     needs: changes
@@ -252,19 +282,9 @@ jobs:
         working-directory: crates/pasejo-mobile/model
         run: npm run simulate
       - name: Replay fresh file-store traces against the core
-        run: |
-          set -eu
-          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
-          echo "Replaying traces of seed ${seed}"
-          crates/pasejo-mobile/model/traces.sh files "${RUNNER_TEMP}/traces" "${seed}" 300
-          PASEJO_MODEL_TRACES="${RUNNER_TEMP}/traces" cargo test --package pasejo-mobile --test model_replay
+        run: crates/pasejo-mobile/model/replay.sh files 300
       - name: Replay fresh device traces against the core and the server
-        run: |
-          set -eu
-          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
-          echo "Replaying traces of seed ${seed}"
-          crates/pasejo-mobile/model/traces.sh device "${RUNNER_TEMP}/device-traces" "${seed}" 100
-          PASEJO_DEVICE_TRACES="${RUNNER_TEMP}/device-traces" cargo test --package pasejo-server --test device_model
+        run: crates/pasejo-mobile/model/replay.sh device 100
   # RustSec advisories, banned crates, licences and sources, as deny.toml
   # configures them, for the workspace and for pasejo-git with its own
   # Cargo.lock. The scheduled Advisories workflow runs the advisory check on
@@ -315,16 +335,14 @@ jobs:
       - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           registries: github:metio/toolchains
-      - name: Install rustfmt and clippy
-        run: |
-          rustup toolchain install nightly --profile minimal --component rustfmt
-          rustup component add clippy
+      - name: Install clippy
+        run: rustup component add clippy
       - name: Check formatting
-        run: cargo +nightly fmt --manifest-path crates/pasejo-git/Cargo.toml --check
+        run: breto run ci-git-format
       - name: Lint
-        run: cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- -D warnings -W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used
+        run: breto run ci-git-clippy
       - name: Test
-        run: cargo test --manifest-path crates/pasejo-git/Cargo.toml --locked
+        run: breto run ci-git-test
   container:
     name: Container ${{ matrix.image }}
     needs: changes
@@ -547,7 +565,7 @@ jobs:
   # detection, after which every job is skipped.
   verify:
     name: Verify
-    needs: [changes, check, server, wasm, model, dependencies, git, container, build, windows-e2e, web-extension-e2e]
+    needs: [changes, check, ci-local, server, wasm, model, dependencies, git, container, build, windows-e2e, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

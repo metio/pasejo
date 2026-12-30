@@ -35,7 +35,8 @@ jobs:
     name: Breto
     uses: metio/ci/.github/workflows/warm-cache.yml@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
     with:
-      # The server, model, dependencies and git jobs, and web-extension-e2e.
+      # The ci-local, server, model, dependencies and git jobs, and
+      # web-extension-e2e.
       combinations: |
         [{"runs-on": "ubuntu-latest"},
          {"runs-on": "ubuntu-26.04", "project": "web-extension",
@@ -121,6 +122,36 @@ jobs:
           cargo test --features yubikey --bin pasejo --no-run
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
+  ci-local:
+    name: Cargo ci-local
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The same values as in Verify, since they change what cargo builds.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        id: cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
+        with:
+          name: ci-local
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+        with:
+          registries: github:metio/toolchains
+      - name: Build as the ci-local job does
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rustup component add clippy
+          breto run ci-clippy
+          breto run ci-check
+          breto run ci-test --no-run
   server:
     name: Cargo server
     runs-on: ubuntu-latest
@@ -214,8 +245,8 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           rustup component add clippy
-          cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- -D warnings -W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used
-          cargo test --manifest-path crates/pasejo-git/Cargo.toml --locked --no-run
+          breto run ci-git-clippy
+          breto run ci-git-test --no-run
   web-extension-e2e:
     name: Cargo web-extension-e2e
     runs-on: ubuntu-26.04
