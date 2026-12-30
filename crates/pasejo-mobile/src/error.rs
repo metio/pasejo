@@ -234,7 +234,27 @@ pub enum PasskeyRefusal {
     /// The relying party requires user verification and the app did not
     /// verify the person for this operation: the prompt was cancelled or
     /// failed, or the app did not show one. Nothing was signed or created.
+    /// An assertion that would release results of the `prf` extension
+    /// requires it whatever the relying party's `userVerification` says.
     VerificationRequired,
+    /// The `prf` extension's input carries `evalByCredential` in a creation
+    /// or in a request without `allowCredentials`. WebAuthn answers the
+    /// caller with a `NotSupportedError`.
+    PrfNotSupported,
+    /// The `prf` extension's `evalByCredential` names a credential that
+    /// `allowCredentials` does not list. WebAuthn answers the caller with a
+    /// `SyntaxError`.
+    PrfSyntax,
+}
+
+impl From<pasejo_protocol::passkey::prf::InputError> for PasskeyRefusal {
+    fn from(error: pasejo_protocol::passkey::prf::InputError) -> Self {
+        use pasejo_protocol::passkey::prf::InputError;
+        match error {
+            InputError::NotSupported => Self::PrfNotSupported,
+            InputError::Syntax => Self::PrfSyntax,
+        }
+    }
 }
 
 impl From<PasskeyRefusal> for MobileError {

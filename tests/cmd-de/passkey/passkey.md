@@ -27,7 +27,7 @@ Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztx
 Der Store akzeptiert Passkeys.
 
 $ pasejo import bitwarden vault.json
-Warnung: Mehr als eine Person liest diesen Store, und jede von ihnen kann sich mit diesen Passkeys anmelden: work/Mail, Forge. Das Entfernen einer lesenden Person nimmt keinen Passkey zurück; das gelingt nur, indem bei der vertrauenden Partei ein neuer Passkey registriert und der alte dort gelöscht wird.
+Warnung: Mehr als eine Person liest diesen Store, und jede von ihnen kann sich mit diesen Passkeys anmelden: work/Mail, Forge. Das Entfernen einer lesenden Person nimmt keinen Passkey zurück; das gelingt nur, indem bei der vertrauenden Partei ein neuer Passkey registriert und der alte dort gelöscht wird. Jede lesende Person erhält außerdem dieselben PRF-Ergebnisse eines Passkeys, sodass sich Daten, die eine Website mit einem solchen Passkey verschlüsselt hat, für jede von ihnen öffnen lassen.
 Der Speicher 'something' ist für den klassischen Empfänger 'age1fdalwkzzv0vztxm0…qssxx8qd' verschlüsselt: Wer dessen Schlüssel mit einem Quantencomputer bricht, könnte den Speicher entschlüsseln. Stellen Sie den Speicher mit 'pasejo recipient add --replace ...' auf Post-Quanten-Empfänger um.
 Importierte Geheimnisse: 3
 Warnung: Diese Logins wurden ohne ihre Passkeys importiert, da es keine einzelnen ES256-Passkeys sind: Old

@@ -58,6 +58,16 @@ pub struct Release {
     /// The origin of the page a passkey signed for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// Whether a passkey assertion also released outputs of the passkey's
+    /// pseudo-random function. Neither inputs nor outputs are recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prf: bool,
+}
+
+// serde's skip_serializing_if passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What a release handed out: a password, or a passkey assertion, which
@@ -90,6 +100,7 @@ impl Release {
             caller: caller.map(str::to_owned),
             kind: ReleaseKind::Password,
             origin: None,
+            prf: false,
         }
     }
 
@@ -103,17 +114,20 @@ impl Release {
         }
     }
 
-    /// An assertion the passkey `name` signed for `rp_id` on `origin`.
+    /// An assertion the passkey `name` signed for `rp_id` on `origin`;
+    /// `prf` says whether it released PRF outputs as well.
     pub fn passkey_now(
         rp_id: &str,
         origin: &str,
         store: &str,
         name: &str,
         caller: Option<&str>,
+        prf: bool,
     ) -> Self {
         Self {
             kind: ReleaseKind::Passkey,
             origin: Some(origin.to_owned()),
+            prf,
             ..Self::now(rp_id, store, name, caller)
         }
     }
@@ -305,6 +319,7 @@ mod tests {
             caller: Some("chrome-extension://abcdefgh/".into()),
             kind: ReleaseKind::Password,
             origin: None,
+            prf: false,
         }
     }
 
@@ -355,6 +370,7 @@ mod tests {
             "personal",
             "alice",
             None,
+            false,
         );
         passkey.time = "2025-11-06T12:00:00Z".into();
         log.append(&passkey).unwrap();
@@ -363,7 +379,12 @@ mod tests {
             content,
             "{\"time\":\"2025-11-06T12:00:00Z\",\"domain\":\"example.com\",\"store\":\"personal\",\"name\":\"alice\",\"kind\":\"passkey\",\"origin\":\"https://login.example.com\"}\n"
         );
-        assert_eq!(log.read().unwrap().releases, vec![passkey]);
+        let mut with_prf = passkey.clone();
+        with_prf.prf = true;
+        log.append(&with_prf).unwrap();
+        let content = fs::read_to_string(log.path()).unwrap();
+        assert!(content.ends_with(",\"prf\":true}\n"), "{content}");
+        assert_eq!(log.read().unwrap().releases, vec![passkey, with_prf]);
     }
 
     #[test]

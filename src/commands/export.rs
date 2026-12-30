@@ -76,6 +76,9 @@ fn export_as_json(
     if !omitted.unsupported.is_empty() {
         i18n::export_passkeys_unsupported(&omitted.unsupported.join(", "));
     }
+    if !omitted.prf_secrets.is_empty() {
+        i18n::export_passkeys_prf_omitted(&omitted.prf_secrets.join(", "));
+    }
     let exported = store.passkeys.len() - omitted.not_requested.len() - omitted.unsupported.len();
     if exported > 0 {
         i18n::export_passkeys_warning(&exported.to_string());

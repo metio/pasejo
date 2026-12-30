@@ -75,6 +75,14 @@ impl StoreSettings {
 /// stay in format 1, plain TOML, which those clients still read.
 const FORMAT_2: &str = "pasejo-store v2\n";
 
+/// The first line of the plaintext of a store in format 3.
+///
+/// A store holding a passkey with a PRF secret is written in format 3.
+/// Clients that know format 2 only would drop the secret when they rewrite
+/// the store, and with it whatever a site encrypted under its outputs; they
+/// refuse a format they do not know.
+const FORMAT_3: &str = "pasejo-store v3\n";
+
 /// The start of any format line.
 const FORMAT_PREFIX: &str = "pasejo-store v";
 
@@ -131,11 +139,14 @@ impl PasswordStore {
         self.passkeys.keys().cloned().collect()
     }
 
-    /// The format the store is written in: 2 when it holds passkeys, the
-    /// passkey setting or Secret Service metadata, 1 otherwise.
+    /// The format the store is written in: 3 when a passkey holds a PRF
+    /// secret, otherwise 2 when the store holds passkeys, the passkey
+    /// setting or Secret Service metadata, 1 otherwise.
     #[must_use]
     pub fn format(&self) -> u32 {
-        if self.passkeys.is_empty()
+        if self.holds_prf_passkey() {
+            3
+        } else if self.passkeys.is_empty()
             && self.settings.passkeys.is_none()
             && self.secret_service.is_empty()
         {
@@ -145,6 +156,12 @@ impl PasswordStore {
         }
     }
 
+    /// Whether any passkey of the store holds a PRF secret.
+    #[must_use]
+    pub fn holds_prf_passkey(&self) -> bool {
+        self.passkeys.values().any(|passkey| passkey.prf.is_some())
+    }
+
     /// Whether the store accepts passkeys, by its setting and else by its
     /// number of recipients.
     #[must_use]
@@ -152,8 +169,8 @@ impl PasswordStore {
         pasejo_protocol::passkey::allowed(self.settings.passkeys, self.recipients.len())
     }
 
-    /// Reads a store from its plaintext: TOML, after the format line in
-    /// format 2.
+    /// Reads a store from its plaintext: TOML, after the format line from
+    /// format 2 on.
     ///
     /// # Errors
     ///
@@ -161,17 +178,24 @@ impl PasswordStore {
     /// [`Error::Format`] for a format this crate does not know or one its
     /// content contradicts.
     pub fn from_toml(plaintext: &str) -> Result<Self, Error> {
-        let (format, toml) = match plaintext.strip_prefix(FORMAT_2) {
-            Some(toml) => (2, toml),
-            None if plaintext.starts_with(FORMAT_PREFIX) => return Err(Error::Format),
-            None => (1, plaintext),
+        let (format, toml) = if let Some(toml) = plaintext.strip_prefix(FORMAT_2) {
+            (2, toml)
+        } else if let Some(toml) = plaintext.strip_prefix(FORMAT_3) {
+            (3, toml)
+        } else if plaintext.starts_with(FORMAT_PREFIX) {
+            return Err(Error::Format);
+        } else {
+            (1, plaintext)
         };
         let store: Self = toml::from_str(toml)?;
         // Format 2 may also announce a store whose only format-2 content is
         // its integrity fields, so a later writer can keep clients that
         // predate those fields from rewriting it without them.
-        let consistent = store.format() == format
-            || (format == 2 && (store.store_key.is_some() || store.generation != 0));
+        let content = store.format();
+        let consistent = content == format
+            || (format == 2
+                && content == 1
+                && (store.store_key.is_some() || store.generation != 0));
         if !consistent {
             return Err(Error::Format);
         }
@@ -187,11 +211,13 @@ impl PasswordStore {
     /// Returns [`Error::Serialize`] when the store cannot be serialized.
     pub fn to_toml(&self) -> Result<Zeroizing<String>, Error> {
         let toml = Zeroizing::new(toml::to_string_pretty(self)?);
-        if self.format() == 1 {
-            return Ok(toml);
-        }
-        let mut plaintext = Zeroizing::new(String::with_capacity(FORMAT_2.len() + toml.len()));
-        plaintext.push_str(FORMAT_2);
+        let line = match self.format() {
+            1 => return Ok(toml),
+            2 => FORMAT_2,
+            _ => FORMAT_3,
+        };
+        let mut plaintext = Zeroizing::new(String::with_capacity(line.len() + toml.len()));
+        plaintext.push_str(line);
         plaintext.push_str(&toml);
         Ok(plaintext)
     }
@@ -623,7 +649,7 @@ mod tests {
     #[test]
     fn unknown_formats_and_contradicting_content_are_refused() {
         assert!(matches!(
-            PasswordStore::from_toml("pasejo-store v3\nsecrets = {}\notp = {}\nrecipients = []\n"),
+            PasswordStore::from_toml("pasejo-store v4\nsecrets = {}\notp = {}\nrecipients = []\n"),
             Err(Error::Format)
         ));
         assert!(matches!(
@@ -638,6 +664,55 @@ mod tests {
             PasswordStore::from_toml(without_line),
             Err(Error::Format)
         ));
+    }
+
+    fn with_prf_passkey() -> PasswordStore {
+        let mut store = populated_store();
+        store
+            .passkeys
+            .insert(String::from("example"), passkey().with_new_prf());
+        store.passkeys.insert(String::from("plain"), passkey());
+        store
+    }
+
+    #[test]
+    fn a_passkey_with_a_prf_secret_writes_format_3_and_reads_back() {
+        let mut store = with_prf_passkey();
+        store.generation = 7;
+        assert_eq!(store.format(), 3);
+        let plaintext = store.to_toml().unwrap();
+        assert!(plaintext.starts_with("pasejo-store v3\n"));
+        assert!(toml::from_str::<toml::Table>(&plaintext).is_err());
+        let parsed = PasswordStore::from_toml(&plaintext).unwrap();
+        assert_eq!(parsed.passkeys, store.passkeys);
+        assert_eq!(parsed.generation, 7);
+        store.passkeys.remove("example");
+        assert_eq!(store.format(), 2);
+    }
+
+    #[test]
+    fn a_format_line_and_prf_secrets_that_contradict_each_other_are_refused() {
+        let mut with_prf = with_prf_passkey();
+        // Integrity fields excuse a format 2 line only for format 1 content.
+        with_prf.generation = 1;
+        let plaintext = with_prf.to_toml().unwrap();
+        let toml = plaintext.strip_prefix(FORMAT_3).unwrap();
+        let mut without_prf = populated_store();
+        without_prf
+            .passkeys
+            .insert(String::from("example"), passkey());
+        without_prf.generation = 1;
+        let format_2 = without_prf.to_toml().unwrap();
+        for contradicting in [
+            toml.to_owned(),
+            format!("{FORMAT_2}{toml}"),
+            format!("{FORMAT_3}{}", format_2.strip_prefix(FORMAT_2).unwrap()),
+        ] {
+            assert!(matches!(
+                PasswordStore::from_toml(&contradicting),
+                Err(Error::Format)
+            ));
+        }
     }
 
     fn with_integrity_fields() -> PasswordStore {
