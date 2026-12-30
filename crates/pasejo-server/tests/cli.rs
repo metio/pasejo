@@ -1060,6 +1060,56 @@ async fn a_refused_device_is_not_announced_again() {
     assert!(!automatic.contains("pasejo org approve"), "{automatic}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_device_cannot_join_again_with_its_keys() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let laptop = Installation::new(&harness);
+    laptop.login(&harness, "alice").await;
+    let (revoked, code) = laptop.join(&org, &fingerprint);
+    alice.ok(&["org", "approve", &revoked, "--fingerprint", &code]);
+    alice.ok(&["org", "revoke", &revoked]);
+
+    // Signing in again keeps the device's identifier and keys.
+    laptop.login(&harness, "alice").await;
+    let join = [
+        "org",
+        "join",
+        &harness.url,
+        &org,
+        "--fingerprint",
+        &fingerprint,
+    ];
+    let forget = format!("'pasejo server logout --forget {}'", harness.url);
+    let refused = laptop.fails(&join);
+    assert!(
+        refused.contains("refuses to enroll this device")
+            && refused.contains(&forget)
+            && refused.contains("belonged to a revoked device"),
+        "{refused}"
+    );
+    assert!(!refused.contains("waits for approval"), "{refused}");
+    let refused = german(&laptop, &join);
+    assert!(!refused.success, "{}", refused.all());
+    assert!(
+        refused.stderr.contains("nimmt dieses Gerät nicht auf") && refused.stderr.contains(&forget),
+        "{}",
+        refused.stderr
+    );
+
+    laptop.ok(&["server", "logout", "--forget", &harness.url]);
+    laptop.login(&harness, "alice").await;
+    let (device, code) = laptop.join(&org, &fingerprint);
+    assert_ne!(device, revoked);
+    // The device already waits, so the server answers this request with a
+    // conflict as well.
+    let again = laptop.ok(&join).all();
+    assert!(again.contains("waits for approval"), "{again}");
+    alice.ok(&["org", "approve", &device, "--fingerprint", &code]);
+    let active = laptop.ok(&join).all();
+    assert!(active.contains("This device is active"), "{active}");
+}
+
 /// The commands the pending-device notices in `text` quote, without the
 /// program's name.
 fn quoted_commands(text: &str) -> Vec<Vec<&str>> {

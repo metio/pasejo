@@ -399,6 +399,7 @@ error-remote-session-rejected = Il server non accetta più la sessione di questo
 error-remote-signing-key-unreadable = Impossibile leggere la chiave di firma del dispositivo in { $path }.
 error-remote-signing-key-outdated = La chiave di firma del dispositivo in { $path } non è una chiave composita ML-DSA-87 ed ECDSA P-384, richiesta da questo pasejo. Registra di nuovo il dispositivo: esegui 'pasejo server logout --forget' e poi 'pasejo server login'.
 error-remote-checkpoint-key-outdated = La chiave di checkpoint fissata per { $url } non è una chiave composita ML-DSA-87 ed ECDSA P-384, richiesta da questo pasejo. Registra di nuovo il dispositivo: esegui 'pasejo server logout --forget { $url }' e poi 'pasejo server login { $url }'.
+error-remote-device-keys-retired = L'organizzazione { $org } rifiuta di registrare questo dispositivo: la sua chiave di firma o il suo identificatore appartiene a un dispositivo che l'organizzazione conosce già, ad esempio uno revocato, e le chiavi revocate non tornano mai valide. Crea nuove chiavi del dispositivo: esegui 'pasejo server logout --forget { $url }' e poi 'pasejo server login { $url }', quindi unisciti di nuovo.
 error-remote-store-command-not-applicable = L'archivio '{ $store_name }' è remoto; destinatari, hook e unioni non si applicano.
 error-remote-store-name-taken = Esiste già un archivio chiamato '{ $name }'.
 error-remote-store-required = L'archivio '{ $store_name }' non è un archivio remoto.

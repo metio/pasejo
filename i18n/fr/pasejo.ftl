@@ -399,6 +399,7 @@ error-remote-session-rejected = Le serveur n'accepte plus la session de cet appa
 error-remote-signing-key-unreadable = La clé de signature de l'appareil à { $path } ne peut pas être lue.
 error-remote-signing-key-outdated = La clé de signature de l'appareil à { $path } n'est pas une clé composite ML-DSA-87 et ECDSA P-384, que ce pasejo exige. Enregistrez à nouveau l'appareil : exécutez 'pasejo server logout --forget' puis 'pasejo server login'.
 error-remote-checkpoint-key-outdated = La clé de checkpoint épinglée pour { $url } n'est pas une clé composite ML-DSA-87 et ECDSA P-384, que ce pasejo exige. Enregistrez à nouveau l'appareil : exécutez 'pasejo server logout --forget { $url }' puis 'pasejo server login { $url }'.
+error-remote-device-keys-retired = L'organisation { $org } refuse d'inscrire cet appareil : sa clé de signature ou son identifiant appartient à un appareil que l'organisation connaît déjà, par exemple un appareil révoqué, et les clés révoquées ne reviennent jamais. Créez de nouvelles clés d'appareil : exécutez 'pasejo server logout --forget { $url }' puis 'pasejo server login { $url }', puis rejoignez à nouveau l'organisation.
 error-remote-store-command-not-applicable = Le coffre '{ $store_name }' est distant ; les destinataires, hooks et fusions ne s'y appliquent pas.
 error-remote-store-name-taken = Un coffre nommé '{ $name }' existe déjà.
 error-remote-store-required = Le coffre '{ $store_name }' n'est pas un coffre distant.

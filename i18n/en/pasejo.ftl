@@ -399,6 +399,7 @@ error-remote-session-rejected = The server no longer accepts this device's sessi
 error-remote-signing-key-unreadable = The device's signing key at { $path } cannot be read.
 error-remote-signing-key-outdated = The device's signing key at { $path } is not a composite ML-DSA-87 and ECDSA P-384 key, which this pasejo requires. Register the device again: run 'pasejo server logout --forget' and then 'pasejo server login'.
 error-remote-checkpoint-key-outdated = The checkpoint key pinned for { $url } is not a composite ML-DSA-87 and ECDSA P-384 key, which this pasejo requires. Register the device again: run 'pasejo server logout --forget { $url }' and then 'pasejo server login { $url }'.
+error-remote-device-keys-retired = The organization { $org } refuses to enroll this device: its signing key or identifier belongs to a device the organization already knows, such as a revoked one, and revoked keys never return. Create new device keys: run 'pasejo server logout --forget { $url }' and then 'pasejo server login { $url }', then join again.
 error-remote-store-command-not-applicable = The store '{ $store_name }' is a remote store; recipients, hooks and merges do not apply to it.
 error-remote-store-name-taken = A store named '{ $name }' already exists.
 error-remote-store-required = The store '{ $store_name }' is not a remote store.

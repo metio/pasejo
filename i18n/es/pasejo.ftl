@@ -399,6 +399,7 @@ error-remote-session-rejected = El servidor ya no acepta la sesión de este disp
 error-remote-signing-key-unreadable = No se puede leer la clave de firma del dispositivo en { $path }.
 error-remote-signing-key-outdated = La clave de firma del dispositivo en { $path } no es una clave compuesta ML-DSA-87 y ECDSA P-384, que este pasejo requiere. Registre el dispositivo de nuevo: ejecute 'pasejo server logout --forget' y después 'pasejo server login'.
 error-remote-checkpoint-key-outdated = La clave de checkpoint fijada para { $url } no es una clave compuesta ML-DSA-87 y ECDSA P-384, que este pasejo requiere. Registre el dispositivo de nuevo: ejecute 'pasejo server logout --forget { $url }' y después 'pasejo server login { $url }'.
+error-remote-device-keys-retired = La organización { $org } rechaza inscribir este dispositivo: su clave de firma o su identificador pertenece a un dispositivo que la organización ya conoce, por ejemplo uno revocado, y las claves revocadas nunca vuelven. Cree claves de dispositivo nuevas: ejecute 'pasejo server logout --forget { $url }' y después 'pasejo server login { $url }', y vuelva a unirse.
 error-remote-store-command-not-applicable = El almacén '{ $store_name }' es remoto; los destinatarios, hooks y fusiones no se aplican a él.
 error-remote-store-name-taken = Ya existe un almacén llamado '{ $name }'.
 error-remote-store-required = El almacén '{ $store_name }' no es un almacén remoto.

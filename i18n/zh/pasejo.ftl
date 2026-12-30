@@ -399,6 +399,7 @@ error-remote-session-rejected = 服务器不再接受此设备的会话。请重
 error-remote-signing-key-unreadable = 无法读取位于 { $path } 的设备签名密钥。
 error-remote-signing-key-outdated = 位于 { $path } 的设备签名密钥不是此 pasejo 所需的 ML-DSA-87 与 ECDSA P-384 复合密钥。请重新注册设备：先运行 'pasejo server logout --forget'，再运行 'pasejo server login'。
 error-remote-checkpoint-key-outdated = 为 { $url } 固定的检查点密钥不是此 pasejo 所需的 ML-DSA-87 与 ECDSA P-384 复合密钥。请重新注册设备：先运行 'pasejo server logout --forget { $url }'，再运行 'pasejo server login { $url }'。
+error-remote-device-keys-retired = 组织 { $org } 拒绝登记此设备：其签名密钥或标识符属于组织已知的设备（例如已撤销的设备），而已撤销的密钥永远不会恢复。请创建新的设备密钥：先运行 'pasejo server logout --forget { $url }'，再运行 'pasejo server login { $url }'，然后重新加入。
 error-remote-store-command-not-applicable = 存储 '{ $store_name }' 是远程存储；接收者、钩子和合并不适用于它。
 error-remote-store-name-taken = 名为 '{ $name }' 的存储已存在。
 error-remote-store-required = 存储 '{ $store_name }' 不是远程存储。

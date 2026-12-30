@@ -1631,6 +1631,12 @@ fl_string!(
     url
 );
 fl_string!(
+    error_remote_device_keys_retired,
+    "error-remote-device-keys-retired",
+    org,
+    url
+);
+fl_string!(
     error_remote_store_command_not_applicable,
     "error-remote-store-command-not-applicable",
     store_name
