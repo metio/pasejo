@@ -64,7 +64,7 @@ pub fn plan_lines(org: Id, view: &PlanView) -> Vec<String> {
     {
         lines.push(match limited {
             Limited::Seats => format!(
-                "over the plan's seats: {used} used, {limit} allowed; nobody can be added until members leave"
+                "over the plan's seats: {used} used, {limit} allowed; no person can be added until members leave"
             ),
             Limited::DevicesPerPerson => format!(
                 "over the plan's devices per person: one person holds {used}, {limit} allowed; whoever holds {limit} or more adds no device until they are below the limit"
@@ -161,19 +161,22 @@ pub async fn import(
     }
     // Repeating the import is refused from here on, so a failure says that
     // the organization is there.
-    let unrecorded = || {
-        format!(
-            "organization {org} was imported, but its import could not be recorded in the audit chain"
-        )
-    };
     audit::record(state, None, Event::ok("org.import").org(org).detail(detail))
         .await
         .map_err(|error| anyhow::anyhow!(error.message))
-        .with_context(unrecorded)?;
+        .with_context(|| {
+            format!(
+                "organization {org} was imported, but its import could not be recorded in the audit chain"
+            )
+        })?;
     audit::checkpoint_chain(state, &audit::chain(Some(org)))
         .await
         .map_err(|error| anyhow::anyhow!(error.message))
-        .with_context(unrecorded)?;
+        .with_context(|| {
+            format!(
+                "organization {org} was imported, but its audit chain could not be checkpointed"
+            )
+        })?;
     Ok(Imported {
         org,
         name: archive.name,
@@ -238,7 +241,7 @@ mod tests {
             plan_lines(org, &view(Some("team"), below)),
             [
                 "plan: team".to_owned(),
-                "over the plan's seats: 5 used, 2 allowed; nobody can be added until members leave".into(),
+                "over the plan's seats: 5 used, 2 allowed; no person can be added until members leave".into(),
                 "over the plan's devices per person: one person holds 4, 2 allowed; whoever holds 2 or more adds no device until they are below the limit".into(),
                 "over the plan's stores: 3 used, 1 allowed; no store can be created until some are deleted".into(),
                 "over the plan's storage: 52311 bytes used, 1000 allowed; no value can be added or changed, HOTP counters included".into(),

@@ -595,7 +595,7 @@ async fn an_identity_taken_by_another_user_refuses_the_import() {
     let source = source().await;
     let source_key = key_of(&source.harness);
     let bytes = sync(|| source.alice.client.export_org(source.org, LIMIT)).unwrap();
-    let target = target(&source.harness).await;
+    let target = target_with(&source.harness, PLANS).await;
     // Bob signs in at the new server before the move and gets a user of
     // his own there, which the imported log does not name.
     let early = signed_in(&target, "bob").await;
@@ -690,6 +690,13 @@ async fn a_named_plan_wins_over_the_default_and_must_be_in_the_catalog() {
     let record = stored_plan(&target, source.org).await.unwrap();
     assert_eq!(record.plan, "big");
     let (alice, mut log) = alice_at(&source, &target).await;
+    let events = sync(|| alice.client.audit_events(source.org, 0)).unwrap();
+    let import = events
+        .iter()
+        .find(|event| event.action == "org.import")
+        .unwrap();
+    let detail = import.detail.as_deref().unwrap();
+    assert!(detail.ends_with(", plan big"), "{detail}");
     sync(|| alice.client.new_store(&mut log, "third")).unwrap();
 
     // A repeated import is refused and leaves the record alone.
