@@ -14,7 +14,7 @@ import { translator } from "../js/i18n.js";
 import { Refused } from "../js/log.js";
 import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
-import { RECIPIENTS, deviceKeys, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { RECIPIENTS, deviceKeys, errorResponse, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, READER, STORE, WRITER, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, clickInRow, dialog, fill, rowOf, rows, saveDisabled, submit, text } from "./tree.js";
 
@@ -1726,6 +1726,101 @@ describe("access reviews", () => {
     const { view } = await opened();
     await click(view(), "Access reviews");
     assert.ok(text(view()).includes("No access reviews."));
+  });
+
+  const TODAY = new Date(NOW).toISOString().slice(0, 10);
+  const TOMORROW = new Date(NOW + DAY).toISOString().slice(0, 10);
+  const END_OF_TOMORROW = Date.parse(TOMORROW) + DAY;
+  const field = (tree, name) => findAll(tree, (node) => node.attributes.name === name)[0];
+  const entered = { store: STORE, [`reviewer:${WRITER}`]: true, [`reviewer:${READER}`]: false, due: TOMORROW };
+
+  async function openedReviews(operations = [], options = {}, extra) {
+    const context = await openedAfter(operations, options, extra);
+    await click(context.view(), "Access reviews");
+    return context;
+  }
+
+  test("an admin opens a review and sees it listed for the day they chose", async () => {
+    const { app, server, view } = await openedReviews();
+    assert.equal(field(view(), "due").attributes.min, TODAY);
+    assert.deepEqual(findAll(field(view(), "store"), (node) => node.tag === "option").map(text), [LABEL]);
+    assert.deepEqual(
+      findAll(view(), (node) => node.tag === "label" && findAll(node, (input) => input.attributes.type === "checkbox").length > 0).map((node) => text(node).trim()),
+      ["Ada", "Grace", "linus@example.com"],
+    );
+    const first = submit(view(), entered);
+    await submit(view(), entered);
+    await first;
+    assert.deepEqual(server.state.openedReviews, [{ store: STORE, reviewers: [WRITER], due: END_OF_TOMORROW }]);
+    const day = t.utcDay(Date.parse(TOMORROW));
+    assert.ok(text(view()).includes(t("review-title", { store: LABEL, date: day })));
+    assert.ok(text(view()).includes(t("review-opened", { store: LABEL, date: day })));
+    assert.equal(app.model.busy, false);
+    assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, false);
+  });
+
+  test("what cannot be a review is refused before it is sent, and stays in the form", async () => {
+    const { server, view } = await openedReviews();
+    for (const [change, message] of [
+      [{ [`reviewer:${WRITER}`]: false }, "review-reviewers-required"],
+      [{ due: "" }, "review-due-invalid"],
+      [{ due: "2027-02-29" }, "review-due-invalid"],
+      [{ due: new Date(NOW - DAY).toISOString().slice(0, 10) }, "review-due-past"],
+    ]) {
+      const values = { ...entered, ...change };
+      await submit(view(), values);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(field(view(), "due").attributes.value, values.due);
+      assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, values[`reviewer:${WRITER}`]);
+    }
+    assert.deepEqual(server.state.openedReviews, []);
+    await submit(view(), { ...entered, due: TODAY });
+    assert.equal(server.state.openedReviews[0].due, Date.parse(TODAY) + DAY);
+  });
+
+  test("the server's refusals are worded and leave the form as it was", async () => {
+    const { app, server, view } = await openedReviews();
+    for (const [status, code, message] of [
+      [403, "forbidden", "review-open-forbidden"],
+      [400, "bad_request", "review-open-invalid"],
+      [404, "unknown_store", "review-open-unknown-store"],
+      [402, "plan_lapsed", "plan-lapsed"],
+    ]) {
+      server.on(`POST /v1/orgs/${ORG}/reviews`, () => errorResponse(status, code, "refused"));
+      await submit(view(), entered);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(app.model.busy, false);
+      assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, true);
+    }
+  });
+
+  test("a store admin opens reviews, through a team as well, while the grant lasts", async () => {
+    const demoted = [setRole(WRITER, "admin"), setRole(ADMIN, "member")];
+    const viaTeam = [
+      createTeam,
+      { operation: "set_team_member", team: TEAM, user: ADMIN, member: true },
+      grantStore({ team: TEAM }, "admin", NOW + DAY),
+      grantStore({ user: WRITER }, "admin"),
+      grantStore({ user: ADMIN }, "reader"),
+      ...demoted,
+    ];
+    assert.ok(field((await openedReviews(demoted)).view(), "due"));
+    const { api, view } = await openedReviews(viaTeam);
+    assert.ok(field(view(), "due"));
+    api.now = () => NOW + 2 * DAY;
+    await click(view(), "Members");
+    await click(view(), "Access reviews");
+    assert.equal(field(view(), "due"), undefined);
+  });
+
+  test("nobody else sees the form, nor anybody while the list is unavailable", async () => {
+    const reader = [grantStore({ user: WRITER }, "admin"), grantStore({ user: ADMIN }, "reader"), setRole(WRITER, "admin"), setRole(ADMIN, "member")];
+    const { view } = await openedReviews(reader);
+    assert.ok(text(view()).includes("No access reviews."));
+    assert.equal(field(view(), "due"), undefined);
+    const refused = await openedReviews([], { forbid: new Set([`GET /v1/orgs/${ORG}/reviews`]) });
+    assert.equal(field(refused.view(), "due"), undefined);
+    assert.equal(alerts(refused.view()).length, 1);
   });
 });
 

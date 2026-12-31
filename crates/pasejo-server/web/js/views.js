@@ -7,8 +7,8 @@
 
 import { effective } from "./log.js";
 import { postQuantum, validName } from "./device.js";
-import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { fieldChecked, fieldValue, h } from "./view.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, reviewableStores, reviewers, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -410,6 +410,18 @@ export function archiveErrorText(t, error) {
     }
   }
   return errorText(t, error);
+}
+
+/** Why the server refused to open an access review, by its code. */
+const REVIEW_REFUSALS = new Map([
+  ["forbidden", "review-open-forbidden"],
+  ["bad_request", "review-open-invalid"],
+  ["unknown_store", "review-open-unknown-store"],
+]);
+
+/** The message for an error that kept an access review from being opened. */
+export function reviewErrorText(t, error) {
+  return error.name === "ApiError" && REVIEW_REFUSALS.has(error.code) ? t(REVIEW_REFUSALS.get(error.code)) : errorText(t, error);
 }
 
 /** The rules of the log a new recovery recipient breaks. */
@@ -1415,13 +1427,63 @@ function actionsTab(t, model, handlers) {
   );
 }
 
+/** The form opening an access review, for a person who may open one of some store. */
+function openReviewForm(t, model, handlers) {
+  const { state } = model.log;
+  const stores = reviewableStores(state, model.user, model.grantStores)
+    .map((id) => [id, storeName(id, model.labels)])
+    .sort(([leftId, left], [rightId, right]) => left.localeCompare(right) || leftId.localeCompare(rightId));
+  if (stores.length === 0) {
+    return null;
+  }
+  const people = reviewers(state, model.users);
+  const entered = model.openingReview ?? { store: stores[0][0], reviewers: [], day: "" };
+  const control = (id) => `reviewer:${id}`;
+  return h(
+    "form",
+    {
+      class: "card",
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          return handlers.openReview({
+            store: fieldValue(event, "store"),
+            reviewers: people.map(({ id }) => id).filter((id) => fieldChecked(event, control(id))),
+            day: fieldValue(event, "due"),
+          });
+        },
+      },
+    },
+    h("h3", {}, t("review-open-title")),
+    select("store", t("review-store"), stores, entered.store),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, t("review-reviewers")),
+      people.map(({ id, name }) =>
+        h("p", {}, h("label", {}, h("input", { type: "checkbox", name: control(id), checked: entered.reviewers.includes(id) }), " ", name)),
+      ),
+    ),
+    // `lastDay` answers the day before a moment, so today's for the next one.
+    h("p", {}, h("label", {}, t("review-due"), " ", h("input", { name: "due", type: "date", required: true, min: lastDay(model.now + 1), value: entered.day }))),
+    h("p", { class: "actions" }, h("button", { type: "submit", class: "primary", disabled: model.busy }, t("review-open-submit"))),
+  );
+}
+
 function reviewsTab(t, model, handlers) {
-  const names = directory(model.users);
-  const state = model.log.state;
   if (model.reviewsError) {
     return sectionError(t, model.reviewsError);
   }
-  const reviews = model.reviews ?? [];
+  if (model.reviews === null) {
+    return null;
+  }
+  return h("div", {}, openReviewForm(t, model, handlers), reviewList(t, model, handlers));
+}
+
+function reviewList(t, model, handlers) {
+  const names = directory(model.users);
+  const state = model.log.state;
+  const { reviews } = model;
   if (reviews.length === 0) {
     return h("p", {}, t("no-reviews"));
   }
@@ -1433,7 +1495,7 @@ function reviewsTab(t, model, handlers) {
       return h(
         "section",
         { class: "card" },
-        h("h3", {}, t("review-title", { store: model.labels.get(review.store) ?? review.store, date: t.day(review.due) })),
+        h("h3", {}, t("review-title", { store: model.labels.get(review.store) ?? review.store, date: t.utcDay(review.due - 1) })),
         h("p", { class: "muted" }, t(review.complete ? "review-complete" : "review-open")),
         table(
           [t("col-principal"), t("col-role"), t("col-decision")],

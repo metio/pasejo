@@ -31,7 +31,7 @@ export function clickInRow(tree, content, label) {
   return click(found[0], label);
 }
 
-/** Submits the `index`th form of the tree with the given control values. */
+/** Submits the `index`th form of the tree with the given control values; a boolean ticks or clears a checkbox. */
 export function submit(tree, values, index = 0) {
   const forms = findAll(tree, (node) => node.tag === "form");
   const form = forms[index];
@@ -39,7 +39,7 @@ export function submit(tree, values, index = 0) {
     throw new Error(`no form ${index}`);
   }
   let prevented = false;
-  const elements = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value }]));
+  const elements = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, typeof value === "boolean" ? { checked: value } : { value }]));
   const result = form.attributes.on.submit({ preventDefault: () => (prevented = true), target: { elements } });
   if (!prevented) {
     throw new Error("the form did not prevent the default submission");

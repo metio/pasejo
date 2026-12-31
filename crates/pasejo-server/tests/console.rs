@@ -129,6 +129,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     });
     let stdout = run_console(node, "e2e.js", &config).await;
     assert!(stdout.contains("signed out"), "{stdout}");
+    assert!(stdout.contains("opened an access review"), "{stdout}");
     assert!(
         stdout.contains("verified the account audit chain"),
         "{stdout}"

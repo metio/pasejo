@@ -177,8 +177,9 @@ export function heldAfter(operation) {
 }
 
 /**
- * When a grant whose last day is `text` (YYYY-MM-DD) expires: the end of
- * that UTC day, in milliseconds. Null for anything but a day that exists.
+ * When something whose last day is `text` (YYYY-MM-DD) ends, such as a grant
+ * or the time to decide a review: the end of that UTC day, in milliseconds.
+ * Null for anything but a day that exists.
  */
 export function dueDay(text) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
@@ -292,6 +293,11 @@ export function joinable(state, users, team) {
   return people([...state.members.keys()].filter((user) => !members.has(user)), users);
 }
 
+/** Everybody who may review access: the members of the organization. */
+export function reviewers(state, users) {
+  return people([...state.members.keys()], users);
+}
+
 /** How a grant's holder is named. */
 export function principalName(principal, state, names) {
   if (principal.user) {
@@ -328,6 +334,16 @@ export function storeRows(state, users, labels, now) {
         .sort((left, right) => storeRoleRank(right.role) - storeRoleRank(left.role) || left.name.localeCompare(right.name)),
     }))
     .sort((left, right) => Number(left.deleted) - Number(right.deleted) || (left.label ?? left.id).localeCompare(right.label ?? right.id));
+}
+
+/**
+ * The stores `user` may open an access review of, as the server decides it:
+ * an organization admin of every store, anybody else of those they
+ * administer, which `administered` holds.
+ */
+export function reviewableStores(state, user, administered) {
+  const admin = isAdmin(state, user);
+  return [...state.stores].filter(([id, store]) => !store.deleted && (admin || administered.has(id))).map(([id]) => id);
 }
 
 /** Stores whose current epoch gave this device a names-only wrapping. */
