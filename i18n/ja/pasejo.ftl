@@ -400,6 +400,7 @@ error-remote-session-rejected = サーバーはこのデバイスのセッショ
 error-remote-signing-key-unreadable = { $path } にあるデバイスの署名鍵を読み取れません。
 error-remote-signing-key-outdated = { $path } にあるデバイスの署名鍵は、この pasejo が必要とする ML-DSA-87 と ECDSA P-384 の複合鍵ではありません。デバイスを登録し直してください: 'pasejo server logout --forget' を実行してから 'pasejo server login' を実行します。
 error-remote-checkpoint-key-outdated = { $url } に固定されたチェックポイント鍵は、この pasejo が必要とする ML-DSA-87 と ECDSA P-384 の複合鍵ではありません。デバイスを登録し直してください: 'pasejo server logout --forget { $url }' を実行してから 'pasejo server login { $url }' を実行します。
+error-remote-device-keys-retired = 組織 { $org } はこのデバイスの登録を拒否しました。署名鍵または識別子が、取り消されたデバイスなど、組織が既に把握しているデバイスのものであり、取り消された鍵が再び有効になることはありません。新しいデバイス鍵を作成してください: 'pasejo server logout --forget { $url }' を実行してから 'pasejo server login { $url }' を実行し、もう一度参加します。
 error-remote-store-command-not-applicable = ストア '{ $store_name }' はリモートストアです。受信者、フック、マージは適用されません。
 error-remote-store-name-taken = '{ $name }' という名前のストアは既に存在します。
 error-remote-store-required = ストア '{ $store_name }' はリモートストアではありません。

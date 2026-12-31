@@ -400,6 +400,7 @@ error-remote-session-rejected = 서버가 더 이상 이 기기의 세션을 받
 error-remote-signing-key-unreadable = { $path }에 있는 기기 서명 키를 읽을 수 없습니다.
 error-remote-signing-key-outdated = { $path }에 있는 기기 서명 키는 이 pasejo가 요구하는 ML-DSA-87 및 ECDSA P-384 복합 키가 아닙니다. 기기를 다시 등록하세요: 'pasejo server logout --forget'을 실행한 다음 'pasejo server login'을 실행합니다.
 error-remote-checkpoint-key-outdated = { $url }에 고정된 체크포인트 키는 이 pasejo가 요구하는 ML-DSA-87 및 ECDSA P-384 복합 키가 아닙니다. 기기를 다시 등록하세요: 'pasejo server logout --forget { $url }'을 실행한 다음 'pasejo server login { $url }'을 실행합니다.
+error-remote-device-keys-retired = 조직 { $org }이(가) 이 기기의 등록을 거부했습니다. 서명 키 또는 식별자가 취소된 기기와 같이 조직이 이미 알고 있는 기기의 것이며, 취소된 키는 다시 유효해지지 않습니다. 새 기기 키를 만드세요: 'pasejo server logout --forget { $url }'을 실행한 다음 'pasejo server login { $url }'을 실행하고 다시 참여하세요.
 error-remote-store-command-not-applicable = 저장소 '{ $store_name }'은(는) 원격 저장소이므로 수신자, 훅, 병합이 적용되지 않습니다.
 error-remote-store-name-taken = '{ $name }'이라는 저장소가 이미 있습니다.
 error-remote-store-required = 저장소 '{ $store_name }'은(는) 원격 저장소가 아닙니다.

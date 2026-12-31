@@ -469,7 +469,11 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         .find(|registered| registered.id == org.to_string())
         .cloned();
     let log = if let Some(registration) = &registered {
-        remote.log(registration)?
+        let log = remote.log(registration)?;
+        if log.state().active_device(remote.client.device.id).is_none() {
+            enroll(&remote, org)?;
+        }
+        log
     } else {
         // Only members and enrolling devices may read the log, so the
         // device asks to join before it sees the fingerprint. An
@@ -505,7 +509,6 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         i18n::remote_device_active(&name);
         return Ok(());
     }
-    enroll(&remote, org)?;
     i18n::remote_device_pending(
         &name,
         &remote.client.device.id.to_string(),
@@ -540,13 +543,25 @@ fn redeem(remote: &Remote, org: Id, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Asks the server to enroll this device in `org`; an existing enrollment
-/// counts as success.
+/// Asks the server to enroll this device in `org`. A conflict counts as
+/// success only while the server holds this device as pending or active: any
+/// other conflict means the organization's log already holds the device's
+/// signing key or identifier, as it does for a revoked device, whose keys
+/// never come back.
 fn enroll(remote: &Remote, org: Id) -> Result<()> {
-    match remote.client.enroll(org) {
-        Ok(()) => Ok(()),
-        Err(error) if error.is(ErrorCode::Conflict) => Ok(()),
-        Err(error) => Err(error).localized(),
+    let conflict = match remote.client.enroll(org) {
+        Err(error) if error.is(ErrorCode::Conflict) => error,
+        answer => return answer.localized(),
+    };
+    match remote.client.enrollment_status(org) {
+        Ok(status) if status.pending || status.active => Ok(()),
+        Err(error) if !error.is(ErrorCode::NotFound) => Err(error).localized(),
+        _ => Err(
+            anyhow::Error::new(conflict).context(i18n::error_remote_device_keys_retired(
+                &org.to_string(),
+                &remote.server.url,
+            )),
+        ),
     }
 }
 
