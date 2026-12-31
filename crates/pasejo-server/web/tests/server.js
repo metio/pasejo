@@ -117,7 +117,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * sign-in is waiting), `user` (who signs in), `plan` (the organization's
  * plan view; while its phase is `disabled` the server refuses what the real
  * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
- * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `invitations` (as the server lists them, `null` answers their routes as the hosted Worker does), `passkeys`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `invitations` (as the server lists them, `null` answers their routes as the hosted Worker does), `redeemable` (what redeeming each token answers: the organization joined, `{id, name}`, or a refusal, `{status, code}`), `passkeys`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
  * device records before the next append, which then answers conflict),
  * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal),
@@ -166,6 +166,7 @@ export async function fakeServer(options = {}) {
     scimTokens: [],
     webhook: null,
     invitations: [],
+    redeemable: {},
     passkeys: false,
     trees: [],
     tamperProof: (proof) => proof,
@@ -301,6 +302,17 @@ export async function fakeServer(options = {}) {
     founding_request: state.foundingRequest,
     invite_only: state.foundingRequest !== undefined,
   }));
+  // Redeeming spends the token and leaves a join request, which lists the
+  // organization.
+  route("POST /v1/invitations/redeem", (request, { token }) => {
+    const answer = state.redeemable[token] ?? { status: 404, code: "not_found" };
+    if (answer.status) {
+      return errorResponse(answer.status, answer.code);
+    }
+    delete state.redeemable[token];
+    state.orgs = [...state.orgs, answer];
+    return { org: answer.id };
+  });
   // One waiting request per account, as the hosted Worker keeps it.
   route("POST /v1/founding/request", (request, body) => {
     if (state.foundingRequest === "pending" || state.foundingRequest === "granted") {

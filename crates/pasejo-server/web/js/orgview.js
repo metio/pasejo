@@ -669,6 +669,19 @@ export function ownPending(state, device, enrollments) {
   });
 }
 
+/** What the server's invitation tokens look like: a prefix and base64url. */
+const INVITATION_TOKEN = /^pasejo-invite-[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The invitation token in `text`, which is the token itself or holds a
+ * link carrying it as `invitation=` in its query or fragment; `null` when
+ * there is none.
+ */
+export function invitationToken(text) {
+  const token = text.match(/[?#&]invitation=([^&#\s]*)/)?.[1] ?? text.trim();
+  return INVITATION_TOKEN.test(token) ? token : null;
+}
+
 /** What an invitation is at `now`, decided in the server's order. */
 function invitationState(invitation, now) {
   if (invitation.used !== undefined && invitation.used !== null) {

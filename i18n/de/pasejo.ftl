@@ -550,7 +550,7 @@ remote-no-webhook = Die Organisation hat keinen Webhook.
 remote-webhook-removed = Webhook der Organisation entfernt; es werden keine weiteren Ereignisse an ihn gesendet.
 remote-webhook-rotated = Neues Signaturgeheimnis erzeugt und unten einmalig ausgegeben; das bisherige Geheimnis signiert keine Zustellungen mehr.
 remote-invitation-created = Einladung { $id } erstellt, gültig bis { $expires }. Ihr Token wird unten einmal ausgegeben und kann nicht erneut angezeigt werden.
-remote-invitation-usage = Gib das Token weiter. Neue Personen registrieren sich unter { $url }/auth/signup?invitation=TOKEN, danach führen alle Eingeladenen aus: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = Gib das Token mit dem Fingerabdruck { $fingerprint } weiter. Wer ein Konto hat, öffnet { $url }/console/#invitation=TOKEN oder führt aus: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN. Neue Personen registrieren sich unter { $url }/auth/signup?invitation=TOKEN, was das Token verbraucht, und öffnen die Organisation danach in der Konsole unter { $url }/console/ oder führen aus: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = Keine Einladungen.
 remote-invitation-revoked = Einladung { $id } widerrufen.

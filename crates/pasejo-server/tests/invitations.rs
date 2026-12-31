@@ -10,14 +10,11 @@
 mod common;
 
 use common::passkeys::{Algorithm, Authenticator};
-use common::{Harness, Member, Options, Reply, between, capitalize};
+use common::{Client, Harness, Member, Options, Reply};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Action, Actions, Appended, DeviceAuthorization, InvitationCreated, Invitations, Redeemed,
-    Stores, TokenResponse,
+    Action, Actions, Appended, InvitationCreated, Invitations, Me, Redeemed, Stores,
 };
-use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{Body, RoleChange, Settings};
 use pasejo_server_core::plans::DAY;
 use reqwest::{Method, StatusCode};
@@ -31,49 +28,6 @@ async fn start() -> Harness {
         ..Options::default()
     })
     .await
-}
-
-/// A member signed in at the identity provider through the passkey page's
-/// link to it.
-async fn oidc_member(harness: &Harness, subject: &str) -> Member {
-    let key = CompositeKey::generate();
-    let authorization: DeviceAuthorization = harness
-        .raw(
-            Method::POST,
-            "/v1/auth/device",
-            Some(json!({
-                "signing_key": key.public_key(),
-                "label": "laptop",
-            })),
-        )
-        .await
-        .ok();
-    harness.idp.set_user(
-        subject,
-        &format!("{subject}@example.com"),
-        &capitalize(subject),
-    );
-    let page = Reply::from(
-        harness
-            .http
-            .get(&authorization.verification_uri_complete)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    let oidc = between(&page.text(), "data-oidc=\"", "\"").expect("a link to the provider");
-    let reply = harness
-        .follow_to_callback(&format!("{}{oidc}", harness.url))
-        .await;
-    let approval =
-        between(&reply.text(), "name=\"approval\" value=\"", "\"").expect("approval token");
-    assert_eq!(
-        harness.approve(&approval, "approve").await.status,
-        StatusCode::OK
-    );
-    let response: TokenResponse = harness.poll(&key, &authorization.device_code).await.ok();
-    Member::new(harness.client(key, response))
 }
 
 async fn invite(admin: &Member, org: Id) -> InvitationCreated {
@@ -95,19 +49,10 @@ async fn sign_up_options(harness: &Harness, invitation: &str) -> Reply {
         .await
 }
 
-/// Signs up with a new passkey of `authenticator`, redeeming `invitation`.
-async fn sign_up(harness: &Harness, authenticator: &mut Authenticator, invitation: &str) -> Reply {
-    let options = sign_up_options(harness, invitation).await;
-    assert_eq!(options.status, StatusCode::OK, "{}", options.text());
-    let options: Value = options.json();
-    let credential = authenticator.create(&options["options"]);
-    harness
-        .passkey_post(
-            "/auth/passkey/sign-up",
-            &json!({"token": options["token"], "credential": credential}),
-            &[],
-        )
-        .await
+/// The organizations `GET /v1/me` lists for `client`'s account.
+async fn listed_orgs(client: &Client) -> Vec<Id> {
+    let me: Me = client.get("/v1/me").await.ok();
+    me.orgs.into_iter().map(|org| org.id).collect()
 }
 
 async fn actions(admin: &Member, org: Id) -> Vec<Action> {
@@ -122,7 +67,7 @@ async fn actions(admin: &Member, org: Id) -> Vec<Action> {
 #[tokio::test]
 async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
     let harness = start().await;
-    let alice = oidc_member(&harness, "alice").await;
+    let alice = harness.oidc_member("alice").await;
     let org = harness.org(&alice, Settings::default()).await;
     let invitation = invite(&alice, org).await;
     assert!(invitation.token.starts_with("pasejo-invite-"));
@@ -149,7 +94,8 @@ async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
         .expect(StatusCode::FORBIDDEN, "forbidden");
 
     let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
-    let finished: Value = sign_up(&harness, &mut authenticator, &invitation.token)
+    let finished: Value = harness
+        .passkey_sign_up_invited(&mut authenticator, "Dana", &invitation.token)
         .await
         .ok();
     assert_eq!(finished["recovery_codes"].as_array().unwrap().len(), 10);
@@ -179,6 +125,8 @@ async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
     // admin adds it.
     let dana = Member::new(harness.passkey_client(&mut authenticator, "Dana").await);
     assert_eq!(dana.user(), dana_id);
+    // The sign-up left a join request, which is enough to be listed.
+    assert_eq!(listed_orgs(&dana.client).await, [org]);
     dana.enroll(org).await.ok::<Value>();
     dana.client
         .get(&format!("/v1/orgs/{org}/stores"))
@@ -194,6 +142,8 @@ async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
         )
         .await
         .ok::<Appended>();
+    // The entry settled the join request; Dana is listed as a member.
+    assert_eq!(listed_orgs(&dana.client).await, [org]);
     alice
         .append(
             org,
@@ -212,7 +162,7 @@ async fn an_invited_person_signs_up_with_a_passkey_and_joins_once_approved() {
 #[tokio::test]
 async fn expired_and_revoked_invitations_redeem_nothing() {
     let harness = start().await;
-    let alice = oidc_member(&harness, "alice").await;
+    let alice = harness.oidc_member("alice").await;
     let org = harness.org(&alice, Settings::default()).await;
     let revoked = invite(&alice, org).await;
     let reply = alice
@@ -228,7 +178,7 @@ async fn expired_and_revoked_invitations_redeem_nothing() {
     sign_up_options(&harness, &revoked.token)
         .await
         .expect(StatusCode::NOT_FOUND, "not_found");
-    let bob = oidc_member(&harness, "bob").await;
+    let bob = harness.oidc_member("bob").await;
     bob.client
         .post("/v1/invitations/redeem", &json!({"token": revoked.token}))
         .await
@@ -260,10 +210,11 @@ async fn expired_and_revoked_invitations_redeem_nothing() {
 #[tokio::test]
 async fn a_signed_in_person_redeems_an_invitation_once() {
     let harness = start().await;
-    let alice = oidc_member(&harness, "alice").await;
+    let alice = harness.oidc_member("alice").await;
     let org = harness.org(&alice, Settings::default()).await;
     let invitation = invite(&alice, org).await;
-    let bob = oidc_member(&harness, "bob").await;
+    let bob = harness.oidc_member("bob").await;
+    assert!(listed_orgs(&bob.client).await.is_empty());
     let redeemed: Redeemed = bob
         .client
         .post(
@@ -273,13 +224,15 @@ async fn a_signed_in_person_redeems_an_invitation_once() {
         .await
         .ok();
     assert_eq!(redeemed.org, org);
+    assert_eq!(listed_orgs(&bob.client).await, [org]);
     assert!(
         actions(&alice, org)
             .await
             .iter()
             .any(|action| matches!(action, Action::JoinMember { user, .. } if *user == bob.user()))
     );
-    let carol = oidc_member(&harness, "carol").await;
+    let carol = harness.oidc_member("carol").await;
+    assert!(listed_orgs(&carol.client).await.is_empty());
     carol
         .client
         .post(
@@ -305,9 +258,9 @@ async fn a_signed_in_person_redeems_an_invitation_once() {
 #[tokio::test]
 async fn only_admins_create_list_and_revoke_invitations() {
     let harness = start().await;
-    let alice = oidc_member(&harness, "alice").await;
+    let alice = harness.oidc_member("alice").await;
     let org = harness.org(&alice, Settings::default()).await;
-    let bob = oidc_member(&harness, "bob").await;
+    let bob = harness.oidc_member("bob").await;
     harness.join(&alice, &bob, org, RoleChange::Member).await;
     let invitation = invite(&alice, org).await;
     bob.client

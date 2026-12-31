@@ -550,7 +550,7 @@ remote-no-webhook = 組織には Webhook がありません。
 remote-webhook-removed = 組織の Webhook を削除しました。今後イベントは送信されません。
 remote-webhook-rotated = 新しい署名シークレットを生成し、下に一度だけ表示します。以前のシークレットは配信に署名しなくなります。
 remote-invitation-created = 招待 { $id } を作成しました。有効期限は { $expires } です。トークンは下に一度だけ表示され、再表示できません。
-remote-invitation-usage = トークンを渡してください。新しい人は { $url }/auth/signup?invitation=TOKEN で登録し、その後招待された全員が次を実行します: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = トークンをフィンガープリント { $fingerprint } とともに渡してください。アカウントを持つ人は { $url }/console/#invitation=TOKEN を開くか、次を実行します: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN 。新しい人は { $url }/auth/signup?invitation=TOKEN で登録し (トークンは使用済みになります)、その後 { $url }/console/ のコンソールで組織を開くか、次を実行します: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 招待はありません。
 remote-invitation-revoked = 招待 { $id } を取り消しました。

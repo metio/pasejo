@@ -6,9 +6,10 @@ import { describe, test } from "node:test";
 import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
-import { LOG_REFUSALS, changeErrorText, errorText, pending } from "../js/views.js";
+import { LOG_REFUSALS, changeErrorText, errorText, organizations, pending, startOrganization } from "../js/views.js";
 import { Refused } from "../js/core.js";
-import { text } from "./tree.js";
+import { findAll } from "../js/view.js";
+import { alerts, submit, text } from "./tree.js";
 import "./helpers.js";
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
@@ -83,6 +84,36 @@ describe("pending", () => {
         assert.doesNotMatch(shown, /[{}]/, language);
       }
     }
+  });
+});
+
+describe("the form joining by invitation", () => {
+  const t = translator("en");
+  const me = { user: "u", name: "Ada", email: "", orgs: [], org_creation: "allowed" };
+  const formsOf = (tree) => findAll(tree, (node) => node.tag === "form");
+  const inputOf = (form) => findAll(form, (node) => node.tag === "input")[0].attributes;
+
+  test("comes last on the start screen, whether or not the account may found", async () => {
+    for (const [account, forms] of [
+      [me, 2],
+      [{ ...me, org_creation: "forbidden" }, 1],
+      [{ ...me, org_creation: "forbidden", founding_request: "none" }, 2],
+    ]) {
+      const joined = [];
+      const tree = startOrganization(t, account, null, { invitation: "pasejo-invite-x", join: (given) => joined.push(given) });
+      assert.equal(formsOf(tree).length, forms);
+      assert.equal(inputOf(formsOf(tree).at(-1)).name, "invitation");
+      assert.equal(inputOf(formsOf(tree).at(-1)).value, "pasejo-invite-x");
+      await submit(tree, { invitation: "typed" }, forms - 1);
+      assert.deepEqual(joined, ["typed"]);
+    }
+  });
+
+  test("stands below the organizations, with the notice", () => {
+    const tree = organizations(t, { ...me, orgs: [{ id: "1", name: "Acme" }] }, null, { text: "refused", error: true }, {});
+    assert.equal(inputOf(formsOf(tree)[0]).value, "");
+    assert.ok(text(tree).indexOf("Acme") < text(tree).indexOf(t("invite-title")));
+    assert.deepEqual(alerts(tree), ["refused"]);
   });
 });
 
