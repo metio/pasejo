@@ -107,3 +107,9 @@ path = "crates/pasejo-protocol/tests/spiffe/*.json"
 precedence = "override"
 SPDX-FileCopyrightText = "The pasejo Authors"
 SPDX-License-Identifier = "0BSD"
+
+[[annotations]]
+path = ["crates/pasejo-client/tests/fixtures/paper-v2.toml", "crates/pasejo-client/tests/fixtures/paper-v2-x25519.toml"]
+precedence = "override"
+SPDX-FileCopyrightText = "The pasejo Authors"
+SPDX-License-Identifier = "0BSD"

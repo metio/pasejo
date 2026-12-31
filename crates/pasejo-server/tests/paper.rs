@@ -562,3 +562,508 @@ async fn a_paper_session_reaches_no_other_organization() {
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
 }
+
+/// `pasejo_client::paper` against the real server.
+mod shared_session {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use axum::response::IntoResponse as _;
+    use common::Options;
+    use pasejo_client::keys::KeyRing;
+    use pasejo_client::paper::{PaperError, PaperKey, PaperSession};
+    use pasejo_client::tls::KeyExchange;
+    use pasejo_client::{Clock, DeviceIdentity, Error, Session, Unavailable};
+    use pasejo_protocol::api::{ClientKind, ErrorBody, ErrorCode};
+    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::{BootState, DeviceAttestation, hex};
+    use pasejo_protocol::device::agreement_key;
+    use pasejo_protocol::log::PolicySetting;
+    use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Scope};
+
+    use super::*;
+
+    fn sync<T>(work: impl FnOnce() -> T) -> T {
+        tokio::task::block_in_place(work)
+    }
+
+    fn clock(harness: &Harness) -> Clock {
+        let clock = Arc::clone(&harness.state.clock);
+        Arc::new(move || clock.now())
+    }
+
+    /// The blocking client of `member`'s device and session.
+    fn client_of(harness: &Harness, member: &Member) -> pasejo_client::Client {
+        let device = DeviceIdentity {
+            id: member.record.id,
+            signer: Arc::new(member.client.key.clone()),
+            kind: member.record.kind,
+            recipient: member.record.recipient.clone(),
+            label: member.record.label.clone(),
+            protection: member.record.protection,
+            attestation: member.record.attestation.clone(),
+        };
+        let mut client = pasejo_client::Client::new(
+            &harness.url,
+            device,
+            clock(harness),
+            Duration::from_secs(20),
+        );
+        client.set_session(Some(Session {
+            token: member.client.token.clone().into(),
+            expires: harness.now() + 3_600_000,
+            user: member.client.user,
+        }));
+        client
+    }
+
+    fn open(harness: &Harness, key: &PaperKey) -> Result<PaperSession, PaperError> {
+        sync(|| {
+            let key = PaperKey::parse(&key.to_text()?)?;
+            let client = key.client(
+                clock(harness),
+                Duration::from_secs(20),
+                &[],
+                &KeyExchange::Classic,
+                ClientKind::Cli,
+            );
+            PaperSession::open(key, client)
+        })
+    }
+
+    /// Alice's organization with one store, whose keys her paper device
+    /// holds.
+    struct Recovery {
+        harness: Harness,
+        alice: Member,
+        client: pasejo_client::Client,
+        log: OrgLog,
+        ring: KeyRing,
+        key: PaperKey,
+    }
+
+    impl Recovery {
+        async fn start(options: Options) -> Self {
+            let harness = Harness::start_with(options).await;
+            let mut alice = harness.member("alice").await;
+            alice.record.protection = Some(Protection::Hardware);
+            let org = harness.org(&alice, Settings::default()).await;
+            let client = client_of(&harness, &alice);
+            let (log, ring, key) = sync(|| {
+                let mut log = client.fetch_log(org, None, None).unwrap();
+                let facts = ClientFacts {
+                    kind: ClientKind::Cli,
+                    version: CalVer(9999, 1, 1),
+                    protection: Protection::Hardware,
+                    machine: false,
+                };
+                let (ring, _) = client
+                    .create_store(&mut log, &Policy::default(), facts, "team")
+                    .unwrap();
+                let (key, record) = PaperKey::generate(&harness.url, &log, alice.user(), "paper");
+                assert_eq!(client.paper_exclusion(&log, &record).unwrap(), None);
+                client
+                    .append_fresh(
+                        &mut log,
+                        Body::DeviceAdd {
+                            device: record.clone(),
+                        },
+                    )
+                    .unwrap();
+                let handover = client.hand_over(&log, alice.user(), record.id, &alice.identities());
+                assert_eq!(handover.wrapped, [ring.store]);
+                assert!(handover.missed.is_empty() && !handover.excluded);
+                (log, ring, key)
+            });
+            Self {
+                harness,
+                alice,
+                client,
+                log,
+                ring,
+                key,
+            }
+        }
+
+        fn org(&self) -> Id {
+            self.log.state().org
+        }
+
+        async fn set(&self, key: &str, scope: Scope, value: Value) {
+            self.alice
+                .append(self.org(), policy(key, scope, value))
+                .await
+                .ok::<Appended>();
+        }
+
+        /// A new device of alice's that waits for approval, changed by
+        /// `prepare` before it enrolls.
+        async fn waiting(&self, prepare: impl FnOnce(&Harness, &mut Member)) -> Member {
+            let mut phone = self.harness.member("alice").await;
+            phone.record.protection = Some(Protection::Hardware);
+            prepare(&self.harness, &mut phone);
+            phone.enroll(self.org()).await.ok::<Value>();
+            phone
+        }
+    }
+
+    fn policy(key: &str, scope: Scope, value: Value) -> Body {
+        Body::OrgPolicy {
+            set: [(key.to_owned(), PolicySetting { scope, value })].into(),
+            unset: Default::default(),
+        }
+    }
+
+    /// An attestation of `member`'s device keys, as `description` says.
+    fn attest(
+        authority: &Authority,
+        harness: &Harness,
+        member: &Member,
+        description: &Description,
+    ) -> DeviceAttestation {
+        const DAY: u64 = 86_400;
+        let now = harness.now() / 1000;
+        let signing = member.record.signing_key.ecdsa_half().unwrap();
+        let agreement = agreement_key(member.record.kind, &member.record.recipient).unwrap();
+        let chain = |key| authority.chain(key, description, now - DAY, now + DAY);
+        DeviceAttestation {
+            platform: "android".into(),
+            signing: chain(LeafKey::P384(signing.try_into().unwrap())),
+            agreement: chain(LeafKey::X25519(agreement)),
+        }
+    }
+
+    /// The policy key the server's `error` names.
+    fn policy_of(error: &PaperError) -> Option<&str> {
+        match error {
+            PaperError::Client(Error::Api {
+                code: Some(ErrorCode::Policy),
+                policy,
+                ..
+            }) => policy.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_approves_the_confirmed_device_and_revokes_the_lost_one() {
+        let recovery = Recovery::start(Options::default()).await;
+        let org = recovery.org();
+        let phone = recovery.waiting(|_, _| ()).await;
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        assert_eq!(session.key().device, recovery.key.device);
+        let pending = sync(|| session.pending()).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].device, phone.record);
+
+        let entries = recovery.alice.log(org).await.entries().len();
+        let error = sync(|| session.approve(phone.record.id, "0000-0000-0000-0000")).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                PaperError::Unconfirmed { device, fingerprint }
+                    if *device == phone.record.id && *fingerprint == phone.record.fingerprint()
+            ),
+            "{error}"
+        );
+        let absent = Id::random();
+        let error = sync(|| session.approve(absent, "")).unwrap_err();
+        assert!(matches!(error, PaperError::UnknownDevice(id) if id == absent));
+        assert_eq!(recovery.alice.log(org).await.entries().len(), entries);
+
+        let handover =
+            sync(|| session.approve(phone.record.id, &phone.record.approval_code())).unwrap();
+        assert_eq!(handover.wrapped, [recovery.ring.store]);
+        assert!(handover.missed.is_empty() && !handover.excluded);
+        let opened = sync(|| {
+            client_of(&recovery.harness, &phone).keys(
+                session.log(),
+                recovery.ring.store,
+                &phone.identities(),
+            )
+        })
+        .unwrap();
+        assert_eq!(opened.current(), recovery.ring.current());
+
+        sync(|| session.revoke(recovery.alice.record.id)).unwrap();
+        let error = sync(|| session.revoke(recovery.alice.record.id)).unwrap_err();
+        assert!(matches!(error, PaperError::UnknownDevice(_)), "{error}");
+        sync(|| session.close());
+        let log = phone.log(org).await;
+        assert!(log.state().active_device(phone.record.id).is_some());
+        assert!(
+            log.state()
+                .active_device(recovery.alice.record.id)
+                .is_none()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_leaves_other_peoples_devices_alone() {
+        let recovery = Recovery::start(Options::default()).await;
+        let org = recovery.org();
+        let bob = recovery.harness.member("bob").await;
+        recovery
+            .harness
+            .join(&recovery.alice, &bob, org, RoleChange::Member)
+            .await;
+        let laptop = recovery.harness.member("bob").await;
+        laptop.enroll(org).await.ok::<Value>();
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        assert!(sync(|| session.pending()).unwrap().is_empty());
+        let code = laptop.record.approval_code();
+        assert!(sync(|| session.approve(laptop.record.id, &code)).is_err());
+        let error = sync(|| session.revoke(bob.record.id)).unwrap_err();
+        assert!(matches!(error, PaperError::OtherUser(id) if id == bob.record.id));
+        let log = recovery.alice.log(org).await;
+        assert!(log.state().active_device(bob.record.id).is_some());
+        assert!(log.state().active_device(laptop.record.id).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_opens_only_for_the_active_device_the_key_describes() {
+        let mut recovery = Recovery::start(Options::default()).await;
+        let logouts = async |harness: &Harness| {
+            audit::events(
+                &harness.state,
+                &pasejo_server_core::audit::account_chain(recovery.alice.user()),
+                0,
+                1000,
+            )
+            .await
+            .unwrap()
+            .iter()
+            .filter(|event| event.action == "auth.logout")
+            .count()
+        };
+        // A key the log contradicts leaves no session behind.
+        let before = logouts(&recovery.harness).await;
+        let mut other = PaperKey::parse(&recovery.key.to_text().unwrap())
+            .ok()
+            .unwrap();
+        other.user = Id::random();
+        let error = open(&recovery.harness, &other).err().unwrap();
+        assert!(matches!(error, PaperError::Inactive { .. }), "{error}");
+        assert_eq!(logouts(&recovery.harness).await, before + 1);
+
+        let device = recovery.key.device;
+        sync(|| {
+            recovery
+                .client
+                .append_fresh(&mut recovery.log, Body::DeviceRevoke { device })
+        })
+        .unwrap();
+        let error = open(&recovery.harness, &recovery.key).err().unwrap();
+        assert!(
+            matches!(&error, PaperError::Client(error) if error.is(ErrorCode::Unauthorized)),
+            "{error}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_server_refuses_a_device_without_the_required_attestation() {
+        let recovery = Recovery::start(Options::default()).await;
+        let phone = recovery.waiting(|_, _| ()).await;
+        recovery
+            .set("attestation_required", Scope::Server, json!("hardware"))
+            .await;
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        let fingerprint = phone.record.fingerprint();
+        let error = sync(|| session.approve(phone.record.id, &fingerprint)).unwrap_err();
+        assert_eq!(policy_of(&error), Some("attestation_required"), "{error}");
+    }
+
+    /// The client knows neither the boot keys of the operator nor every
+    /// root the server trusts, so its own check would refuse this device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_device_only_the_server_can_judge_is_approved() {
+        let authority = Authority::new();
+        let boot_key = [9u8; 32];
+        let recovery = Recovery::start(Options {
+            attestation: Some(authority.anchors()),
+            extra: format!(
+                "[policy]\nattestation_boot_keys = [\"{}\"]\n",
+                hex(&boot_key)
+            ),
+            ..Options::default()
+        })
+        .await;
+        recovery
+            .set(
+                "attestation_required",
+                Scope::Server,
+                json!("verified_boot"),
+            )
+            .await;
+        let phone = recovery
+            .waiting(|harness, phone| {
+                let self_signed = Description {
+                    boot: Some((boot_key.to_vec(), true, BootState::SelfSigned)),
+                    ..Description::verified()
+                };
+                phone.record.attestation = Some(attest(&authority, harness, phone, &self_signed));
+            })
+            .await;
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        recovery
+            .client
+            .attestation_shortfall(session.log().state(), &phone.record)
+            .unwrap_err();
+        let fingerprint = phone.record.fingerprint();
+        let handover = sync(|| session.approve(phone.record.id, &fingerprint)).unwrap();
+        assert_eq!(handover.wrapped, [recovery.ring.store]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paper_device_a_policy_excludes_hands_over_keys_until_the_store_rotates() {
+        let mut recovery = Recovery::start(Options::default()).await;
+        let store = recovery.ring.store;
+        recovery
+            .set("key_protection", Scope::Client, json!("verified"))
+            .await;
+        let phone = recovery.waiting(|_, _| ()).await;
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        let fingerprint = phone.record.fingerprint();
+        let handover = sync(|| session.approve(phone.record.id, &fingerprint)).unwrap();
+        assert_eq!(handover.wrapped, [store]);
+        assert!(handover.missed.is_empty() && handover.excluded);
+
+        let org = recovery.org();
+        sync(|| {
+            recovery.log = recovery
+                .client
+                .fetch_log(org, Some(recovery.log.clone()), None)
+                .unwrap();
+            recovery
+                .client
+                .start_epoch(&mut recovery.log, store, Some(&recovery.ring))
+                .unwrap();
+        });
+        let tablet = recovery.waiting(|_, _| ()).await;
+        let fingerprint = tablet.record.fingerprint();
+        let handover = sync(|| session.approve(tablet.record.id, &fingerprint)).unwrap();
+        assert!(handover.wrapped.is_empty() && handover.excluded);
+        assert!(
+            matches!(
+                handover.missed.as_slice(),
+                [(missed, Error::Unavailable(Unavailable::NoWrapping))] if *missed == store
+            ),
+            "{:?}",
+            handover.missed
+        );
+        let log = recovery.alice.log(org).await;
+        assert!(log.state().active_device(tablet.record.id).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_needs_no_server_information_to_change_devices() {
+        let failing = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&failing);
+        let recovery = Recovery::start(Options {
+            wrap: Some(Arc::new(move |router: axum::Router| {
+                let flag = Arc::clone(&flag);
+                router.layer(axum::middleware::from_fn(
+                    move |request: axum::extract::Request, next: axum::middleware::Next| {
+                        let failing =
+                            flag.load(Ordering::SeqCst) && request.uri().path() == "/v1/server";
+                        async move {
+                            if failing {
+                                StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            } else {
+                                next.run(request).await
+                            }
+                        }
+                    },
+                ))
+            })),
+            ..Options::default()
+        })
+        .await;
+        let phone = recovery.waiting(|_, _| ()).await;
+        failing.store(true, Ordering::SeqCst);
+        let mut session = open(&recovery.harness, &recovery.key).unwrap();
+        sync(|| session.revoke(recovery.alice.record.id)).unwrap();
+        // Without the operator's policy no key may be wrapped, which leaves
+        // the approval standing.
+        let fingerprint = phone.record.fingerprint();
+        let handover = sync(|| session.approve(phone.record.id, &fingerprint)).unwrap();
+        assert!(handover.wrapped.is_empty() && !handover.excluded);
+        assert_eq!(handover.missed.len(), 1);
+        let log = phone.log(recovery.org()).await;
+        assert!(
+            log.state()
+                .active_device(recovery.alice.record.id)
+                .is_none()
+        );
+        assert!(log.state().active_device(phone.record.id).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exclusion_agrees_with_the_server_in_either_layer() {
+        let cases = [
+            (None, None),
+            (Some(("key_protection", Scope::Client, "any")), None),
+            (
+                Some(("key_protection", Scope::Client, "verified")),
+                Some("key_protection"),
+            ),
+            (
+                Some(("key_protection", Scope::Client, "hardware")),
+                Some("key_protection"),
+            ),
+            (Some(("attestation_required", Scope::Server, "none")), None),
+            (
+                Some(("attestation_required", Scope::Server, "hardware")),
+                Some("attestation_required"),
+            ),
+            (
+                Some(("attestation_required", Scope::Server, "verified_boot")),
+                Some("attestation_required"),
+            ),
+        ];
+        let authority = Authority::new();
+        for (setting, expected) in cases {
+            for by_operator in [false, true] {
+                let operator = setting
+                    .filter(|_| by_operator)
+                    .map(|(key, _, value)| format!("[policy]\n{key} = \"{value}\"\n"));
+                let harness = Harness::start_with(Options {
+                    attestation: Some(authority.anchors()),
+                    extra: operator.unwrap_or_default(),
+                    ..Options::default()
+                })
+                .await;
+                let mut alice = harness.member("alice").await;
+                alice.record.protection = Some(Protection::Hardware);
+                alice.record.attestation = Some(attest(
+                    &authority,
+                    &harness,
+                    &alice,
+                    &Description::verified(),
+                ));
+                let org = harness.org(&alice, Settings::default()).await;
+                if let Some((key, scope, value)) = setting.filter(|_| !by_operator) {
+                    alice
+                        .append(org, policy(key, scope, json!(value)))
+                        .await
+                        .ok::<Appended>();
+                }
+                let log = alice.log(org).await;
+                let (_, record) = PaperKey::generate(&harness.url, &log, alice.user(), "paper");
+                let client = client_of(&harness, &alice);
+                let excluded = sync(|| client.paper_exclusion(&log, &record)).unwrap();
+                let context = format!("{setting:?} by the operator: {by_operator}");
+                assert_eq!(excluded, expected, "{context}");
+                let reply = alice.append(org, Body::DeviceAdd { device: record }).await;
+                if let Some(key) = expected {
+                    reply.expect(StatusCode::FORBIDDEN, "policy");
+                    let body: ErrorBody = reply.json();
+                    assert_eq!(body.policy.as_deref(), Some(key), "{context}");
+                } else {
+                    reply.ok::<Appended>();
+                }
+            }
+        }
+    }
+}
