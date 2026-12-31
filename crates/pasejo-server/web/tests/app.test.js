@@ -20,6 +20,8 @@ import { alerts, buttons, click, dialog, fill, rowOf, saveDisabled, submit, text
 
 const t = translator("en");
 
+const ORIGIN = "https://pasejo.example";
+
 async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW } = {}) {
   const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
@@ -32,6 +34,7 @@ async function setup(options = {}, { kv = memoryStore(), device, schedule, serve
     kv,
     device: own,
     now,
+    origin: ORIGIN,
     ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
@@ -52,6 +55,12 @@ async function opened(options, extra) {
 }
 
 const LABEL = vectors.store.index_plain.label;
+
+const connectSection = (tree) => findAll(tree, (node) => node.attributes.class === "connect")[0];
+const connectToggle = (tree) => buttons(connectSection(tree))[0];
+/** The address, identifier and fingerprint the open section shows. */
+const connectValues = (tree) => findAll(connectSection(tree), (node) => node.tag === "dd").map((node) => text(node.children[0]));
+const connectCommands = (tree) => findAll(connectSection(tree), (node) => node.tag === "pre").map(text);
 
 const FACTS = consoleFacts("2026.12.20");
 
@@ -157,7 +166,24 @@ describe("founding an organization", () => {
     assert.equal(log.state.members.get(ADMIN), "admin");
     assert.ok(log.state.devices.get(device.id).active);
     assert.equal(await kv.get(`genesis:${log.state.org}`), log.genesisHash);
-    assert.match(text(view()), /Acme is ready\. Enroll the CLI or the app next/);
+    assert.match(text(view()), /Acme is ready\. Connect the CLI next: .* under Connect a device\./);
+  });
+
+  test("a founder sees what the next device needs on every tab, and again after reopening", async () => {
+    const { app, view } = await setup({ orgs: [] });
+    await app.start();
+    await submit(view(), { name: "Acme" });
+    const { log } = app.model;
+    const values = [ORIGIN, log.state.org, orgFingerprint(unb64(log.fingerprintHash))];
+    assert.deepEqual(connectValues(view()), values);
+    await click(view(), "Devices");
+    assert.deepEqual(connectValues(view()), values);
+    await app.openOrg(app.model.org);
+    assert.equal(connectToggle(view()).attributes["aria-expanded"], "false");
+    assert.deepEqual(connectValues(view()), []);
+    await click(view(), "Connect a device");
+    assert.equal(connectToggle(view()).attributes["aria-expanded"], "true");
+    assert.deepEqual(connectValues(view()), values);
   });
 
   test("a founded organization opens again without asking for its fingerprint", async () => {
@@ -1104,6 +1130,76 @@ describe("access reviews", () => {
     const { view } = await opened();
     await click(view(), "Access reviews");
     assert.ok(text(view()).includes("No access reviews."));
+  });
+});
+
+describe("connecting a device", () => {
+  const COMMANDS = (fingerprint) => `pasejo server login ${ORIGIN}\npasejo org join ${ORIGIN} ${ORG} --fingerprint "${fingerprint}"`;
+  const plan = (phase) => ({ ...NO_PLAN, plan: "team", status: "lapsed", phase, lapsed_at: NOW - 1, disabled_from: NOW, deletable_from: NOW + 1 });
+
+  test("each button copies exactly its value, and a refused clipboard leaves the values on screen", async () => {
+    const { app, view } = await opened();
+    await click(view(), "Connect a device");
+    const fingerprint = orgFingerprint(unb64(app.model.log.fingerprintHash));
+    const copied = [];
+    app.copy = async (value) => copied.push(value);
+    for (const label of ["Copy address", "Copy organization id", "Copy fingerprint", "Copy commands"]) {
+      await click(view(), label);
+      assert.ok(text(view()).includes(t("connect-copied")), label);
+    }
+    assert.deepEqual(copied, [ORIGIN, ORG, fingerprint, COMMANDS(fingerprint)]);
+
+    app.copy = () => Promise.reject(new Error("denied"));
+    await click(view(), "Copy commands");
+    assert.match(alerts(view()).join(), /did not allow copying\. Select the text/);
+    assert.deepEqual(connectValues(view()), [ORIGIN, ORG, fingerprint]);
+    assert.deepEqual(connectCommands(view()), [COMMANDS(fingerprint)]);
+  });
+
+  test("a member who is no admin sees the values and the commands", async () => {
+    const { view } = await opened({ user: READER });
+    await click(view(), "Connect a device");
+    assert.equal(connectValues(view()).length, 3);
+    assert.equal(connectCommands(view()).length, 1);
+  });
+
+  test("a member of a disabled organization sees the values without commands", async () => {
+    const { app, view } = await opened({ user: READER, plan: plan("disabled") });
+    assert.equal(app.model.plan, null);
+    await click(view(), "Connect a device");
+    assert.equal(connectValues(view()).length, 3);
+    assert.deepEqual(connectCommands(view()), []);
+    assert.ok(text(view()).includes(t("connect-plan")));
+  });
+
+  test("says what happens to the new device by the organization's approval setting", async () => {
+    const { app, view } = await opened();
+    await click(view(), "Connect a device");
+    const manual = t("connect-approval-manual", { tab: "Pending actions" });
+    assert.ok(text(view()).includes(manual));
+    assert.ok(!text(view()).includes(t("connect-approval-automatic")));
+    app.model.log.state.settings = { ...app.model.log.state.settings, device_approval: "automatic" };
+    app.set({});
+    assert.ok(!text(view()).includes(manual));
+    assert.ok(text(view()).includes(t("connect-approval-automatic")));
+  });
+
+  test("a lapsed or disabled organization shows the values without commands", async () => {
+    for (const phase of ["lapsed", "disabled"]) {
+      const { view } = await opened({ plan: plan(phase) });
+      await click(view(), "Connect a device");
+      assert.equal(connectValues(view()).length, 3, phase);
+      assert.deepEqual(connectCommands(view()), [], phase);
+      assert.ok(text(view()).includes(t("connect-plan")), phase);
+    }
+  });
+
+  test("the confirm screen names where to find the fingerprint to compare with", async () => {
+    const { app, view } = await setup();
+    await app.start();
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "confirm");
+    assert.match(text(view()), /under Connect a device in the console .* or with pasejo server status/);
   });
 });
 

@@ -18,7 +18,7 @@ use pasejo_protocol::Id;
 use pasejo_protocol::api::{Committed, LogPage};
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
-use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint};
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_protocol::envelope::{PublicKey, Signer};
 use pasejo_protocol::log::{
@@ -473,6 +473,12 @@ async fn the_console_founds_an_organization_approves_a_device_and_reads_its_plan
     let cli = harness.member("carol").await;
     let log = cli.log(org).await;
     assert_eq!(log.state().name, "Carolco");
+    let join = format!(
+        "pasejo org join {} {org} --fingerprint \"{}\"",
+        harness.url,
+        org_fingerprint(&log.fingerprint_hash())
+    );
+    assert!(stdout.lines().any(|line| line == join), "{join}\n{stdout}");
     assert_eq!(log.state().members.get(&cli.user()), Some(&Role::Admin));
     let founding = &log.state().devices.get(&browser).unwrap().record;
     assert_eq!(founding.kind, DeviceKind::Hpke);

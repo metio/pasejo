@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
-import { utf8 } from "../js/encoding.js";
+import { orgFingerprint } from "../js/device.js";
+import { unb64, utf8 } from "../js/encoding.js";
 import { parseEnvelope } from "../js/envelope.js";
 import { OrgLog, parseEntry } from "../js/log.js";
 import {
@@ -11,8 +12,10 @@ import {
   atDeviceLimit,
   auditRows,
   bringsClassic,
+  connection,
   describeAction,
   describeEntry,
+  deviceAdmission,
   deviceRows,
   directory,
   dueDay,
@@ -22,6 +25,7 @@ import {
   heldAfter,
   heldBefore,
   isAdmin,
+  joinCommand,
   lastDay,
   memberRows,
   newerThanServer,
@@ -43,7 +47,7 @@ import {
   userDisplay,
 } from "../js/orgview.js";
 import { RECIPIENTS, vectors } from "./helpers.js";
-import { ADMIN, NO_PLAN, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
+import { ADMIN, NO_PLAN, ORG, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
 
 let state;
 let teams;
@@ -54,6 +58,32 @@ const replay = async (scenario) =>
 before(async () => {
   state = (await OrgLog.replay(logEnvelopes().map(parseEnvelope))).state;
   teams = await replay(vectors.scenarios.find((scenario) => Object.keys(scenario.state.teams).length > 0));
+});
+
+describe("connecting a device", () => {
+  test("the join command quotes the grouped fingerprint", () => {
+    assert.equal(joinCommand("https://pasejo.example", "0a1b", "0011 2233"), 'pasejo org join https://pasejo.example 0a1b --fingerprint "0011 2233"');
+  });
+
+  test("the values come from the verified log and the page's origin", async () => {
+    const log = await OrgLog.replay(logEnvelopes().map(parseEnvelope));
+    const fingerprint = orgFingerprint(unb64(log.fingerprintHash));
+    assert.match(fingerprint, / /);
+    assert.deepEqual(connection(log, "https://pasejo.example"), {
+      url: "https://pasejo.example",
+      org: ORG,
+      fingerprint,
+      commands: `pasejo server login https://pasejo.example\npasejo org join https://pasejo.example ${ORG} --fingerprint "${fingerprint}"`,
+    });
+  });
+
+  test("a lapsed or disabled plan admits no device, and a refused user list shows a disabled one without the plan", () => {
+    const admission = (phase) => deviceAdmission({ plan: { ...NO_PLAN, phase }, usersError: null });
+    assert.deepEqual(["active", "past_due", "lapsed", "disabled"].map(admission), ["open", "open", "lapsed", "disabled"]);
+    assert.equal(deviceAdmission({ plan: null, usersError: null }), "open");
+    assert.equal(deviceAdmission({ plan: null, usersError: { code: "forbidden" } }), "open");
+    assert.equal(deviceAdmission({ plan: null, usersError: { code: "plan_disabled" } }), "disabled");
+  });
 });
 
 describe("approvalStanding", () => {
