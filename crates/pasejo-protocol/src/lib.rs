@@ -25,6 +25,7 @@ pub mod policy;
 pub mod request;
 pub mod rules;
 pub mod secret;
+pub mod spiffe;
 pub mod store;
 pub mod tree;
 pub mod wrapping;
