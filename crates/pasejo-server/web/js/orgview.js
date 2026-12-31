@@ -188,19 +188,51 @@ export function warningsOf(consequences) {
   return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
 }
 
-export function deviceRows(state, users, fingerprints, me) {
+/** The protections that set a device apart from the ones people work on. */
+const MARKS = new Set(["paper", "machine"]);
+
+/**
+ * The organization's devices as `user` sees them on device `me`. A row is
+ * `revocable` where the log lets `user` revoke the device: members their
+ * own, admins every one.
+ */
+export function deviceRows(state, users, fingerprints, me, user) {
   const names = directory(users);
+  const admin = isAdmin(state, user);
   return [...state.devices.values()]
     .map(({ record, active }) => ({
       id: record.id,
       label: record.label,
       kind: record.kind,
       user: nameOf(names, record.user),
+      userId: record.user,
+      mark: MARKS.has(record.protection) ? record.protection : null,
       active,
+      revocable: active && state.members.has(user) && (admin || record.user === user),
       fingerprint: fingerprints.get(record.id) ?? "",
       mine: record.id === me,
     }))
     .sort((left, right) => Number(right.active) - Number(left.active) || left.user.localeCompare(right.user));
+}
+
+/**
+ * What revoking `device` from the browser `me` costs beyond the device
+ * itself, most severe first: `locks-out` when no active device of an admin
+ * or approver remains, `last-device` when its owner keeps none but paper
+ * devices, `this-browser`, `paper` and `machine`. An admin's paper device
+ * approves a device of its owner, so it prevents a lockout.
+ */
+export function revocationWarnings(state, device, me) {
+  const { record } = state.devices.get(device);
+  const others = [...state.devices.values()].filter((held) => held.active && held.record.id !== device).map((held) => held.record);
+  const lockedOut = !others.some((other) => ["admin", "approver"].includes(state.members.get(other.user)));
+  const last = !others.some((other) => other.user === record.user && other.protection !== "paper");
+  return [
+    lockedOut ? "locks-out" : null,
+    last && !lockedOut ? "last-device" : null,
+    device === me ? "this-browser" : null,
+    MARKS.has(record.protection) ? record.protection : null,
+  ].filter((warning) => warning !== null);
 }
 
 export function teamRows(state, users) {
@@ -585,6 +617,53 @@ export function ownPending(state, device, enrollments) {
     }
     return record.user === current.user && record.id !== device && validRecord(record) ? [{ record, requested }] : [];
   });
+}
+
+/** What an invitation is at `now`, decided in the server's order. */
+function invitationState(invitation, now) {
+  if (invitation.used !== undefined && invitation.used !== null) {
+    return "used";
+  }
+  if (invitation.revoked) {
+    return "revoked";
+  }
+  return now >= invitation.expires ? "expired" : "open";
+}
+
+/** The invitations in the server's order, newest first, with their state at `now`. */
+export function invitationRows(invitations, users, now) {
+  const names = directory(users);
+  return invitations.map((invitation) => ({
+    id: invitation.id,
+    createdBy: nameOf(names, invitation.created_by),
+    created: invitation.created,
+    expires: invitation.expires,
+    state: invitationState(invitation, now),
+    usedBy: invitation.used_by ? nameOf(names, invitation.used_by) : null,
+  }));
+}
+
+/**
+ * What an admin passes on to the invited person: the organization, the
+ * fingerprint this browser verified, and the ways to use the token. A
+ * sign-up spends the token, so whoever signs up joins without it. The
+ * server does not publish whether it admits invited sign-ups, so that way
+ * is worded as a condition.
+ */
+export function invitationMessage(t, { origin, org, name, fingerprint, token, passkeys }) {
+  const join = joinCommand(origin, org, fingerprint);
+  return [
+    t("invitation-message-intro", { org: name }),
+    t("invitation-message-server", { url: origin }),
+    t("invitation-message-org", { id: org }),
+    t("invitation-message-fingerprint", { fingerprint }),
+    "",
+    t("invitation-message-account"),
+    `${join} --invitation ${token}`,
+    ...(passkeys
+      ? ["", t("invitation-message-sign-up"), `${origin}/auth/signup?invitation=${token}`, t("invitation-message-signed-up"), join]
+      : []),
+  ].join("\n");
 }
 
 /** A message key and arguments describing a pending action. */

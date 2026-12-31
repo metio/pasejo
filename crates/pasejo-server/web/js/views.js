@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -245,6 +245,25 @@ export function refused(t, org, onAskAgain, onBack) {
     h("h2", {}, t("pending-refused-title")),
     h("p", {}, t("pending-refused", { org: org.name })),
     h("p", { class: "actions" }, button(t("ask-again"), onAskAgain), " ", button(t("orgs-title"), onBack)),
+  );
+}
+
+/**
+ * Shown when the organization holds this browser's device as revoked or
+ * removed its owner. New keys cost an approval in every organization, so
+ * the screen says what they mean before offering them.
+ */
+export function revoked(t, org, { renew, back }) {
+  return h(
+    "main",
+    {},
+    h("h1", {}, t("title")),
+    h("h2", {}, t("revoked-title")),
+    h("p", {}, t("revoked-intro", { org: org.name })),
+    h("p", {}, t("revoked-everywhere")),
+    h("p", {}, t("revoked-old-device")),
+    h("p", {}, t("revoked-keep")),
+    h("p", { class: "actions" }, button(t("revoked-renew"), renew), " ", button(t("orgs-title"), back)),
   );
 }
 
@@ -576,22 +595,46 @@ function teamsTab(t, model) {
   );
 }
 
-function devicesTab(t, model) {
-  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device);
-  return table(
-    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint")],
+/** Asks before `row`'s device is revoked, naming it and what its loss means. */
+function revocation(t, model, row, handlers) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("revoke-title", { label: row.label, user: row.user })),
+    h("p", {}, code(row.fingerprint)),
+    model.revoking.warnings.map((warning) =>
+      h("p", { class: "notice error" }, t(`revoke-${warning}`, { user: row.user })),
+    ),
+    h("p", {}, t("revoke-fetched")),
+    h(
+      "p",
+      { class: "actions" },
+      button(t("revoke-button"), handlers.revokeDevice, { class: "danger", disabled: model.busy }),
+      " ",
+      button(t("cancel"), handlers.cancelRevoke, { disabled: model.busy }),
+    ),
+  );
+}
+
+function devicesTab(t, model, handlers) {
+  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device, model.user);
+  const revoking = rows.find((row) => row.id === model.revoking?.device && row.revocable);
+  const devices = table(
+    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint"), ""],
     rows.map((row) =>
       h(
         "tr",
         { class: row.active ? "" : "inactive" },
         h("td", {}, row.label, row.mine ? h("span", { class: "muted" }, ` (${t("this-device")})`) : null),
         h("td", {}, row.user),
-        h("td", {}, t(`kind-${row.kind}`)),
+        h("td", {}, t(`kind-${row.kind}`), row.mark ? ` (${t(`device-${row.mark}`)})` : ""),
         h("td", {}, t(row.active ? "device-active" : "device-revoked")),
         h("td", {}, code(row.fingerprint)),
+        h("td", {}, row.revocable ? button(t("revoke-open"), () => handlers.askRevoke(row.id), { class: "danger", disabled: model.busy }) : null),
       ),
     ),
   );
+  return h("div", {}, revoking ? revocation(t, model, revoking, handlers) : null, devices);
 }
 
 function rotationPanel(t, model, store, handlers) {
@@ -1389,9 +1432,60 @@ function revealedSecret(t, secret, handlers) {
   return h(
     "div",
     { class: "card", role: "status" },
-    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`)),
+    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`, secret.expires ? { date: t.date(secret.expires) } : {})),
     h("p", {}, code(secret.value)),
-    h("p", { class: "actions" }, button(t("secret-copy"), handlers.copySecret), " ", button(t("secret-hide"), handlers.hideSecret)),
+    secret.message ? [h("p", {}, t("invitation-pass-on")), h("pre", {}, secret.message)] : null,
+    h(
+      "p",
+      { class: "actions" },
+      button(t("secret-copy"), handlers.copySecret),
+      " ",
+      secret.message ? [button(t("invitation-copy-message"), handlers.copyMessage), " "] : null,
+      button(t("secret-hide"), handlers.hideSecret),
+    ),
+  );
+}
+
+const INVITATION_STATES = {
+  open: "invitation-open",
+  used: "invitation-used",
+  revoked: "invitation-revoked-state",
+  expired: "invitation-expired",
+};
+
+/** The organization's invitations, which only admins create, list and revoke. */
+function invitationSection(t, model, handlers) {
+  const { invitations, invitationsError, loaded, secret } = model.integrations;
+  if (invitationsError?.status === 503) {
+    return h("section", {}, h("h3", {}, t("invitation-title")), h("p", { class: "muted", role: "status" }, t("invitation-unavailable")));
+  }
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("invitation-title")),
+    h("p", { class: "muted" }, t("invitation-intro")),
+    secret?.kind === "invitation" ? revealedSecret(t, secret, handlers) : null,
+    sectionError(t, invitationsError),
+    invitations.length === 0
+      ? invitationsError
+        ? null
+        : h("p", {}, t("invitation-none"))
+      : table(
+          [t("col-invitation"), t("col-created-by"), t("col-created"), t("col-expires"), t("col-state"), ""],
+          invitationRows(invitations, model.users, loaded).map((row) =>
+            h(
+              "tr",
+              { class: row.state === "open" ? "" : "inactive" },
+              h("td", {}, code(row.id)),
+              h("td", {}, row.createdBy),
+              h("td", {}, t.date(row.created)),
+              h("td", {}, t.date(row.expires)),
+              h("td", {}, t(INVITATION_STATES[row.state], { user: row.usedBy ?? "" })),
+              h("td", {}, row.state === "open" ? button(t("invitation-revoke"), () => handlers.revokeInvitation(row.id), { class: "danger" }) : null),
+            ),
+          ),
+        ),
+    h("p", {}, button(t("invitation-create"), handlers.createInvitation, { class: "primary" })),
   );
 }
 
@@ -1469,7 +1563,7 @@ function integrationsTab(t, model, handlers) {
   if (integrations === null) {
     return h("p", { class: "muted" }, t("loading"));
   }
-  return h("div", {}, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
+  return h("div", {}, isAdmin(model.log.state, model.user) ? invitationSection(t, model, handlers) : null, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
 }
 
 const TAB_VIEWS = {

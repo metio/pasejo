@@ -145,6 +145,11 @@ export async function loadOrCreateDevice(store, label, name = "device") {
   if (existing?.ecdsaKey && existing.mlDsaSeed) {
     return existing;
   }
+  return replaceDevice(store, label, name);
+}
+
+/** Creates a device named `label` and keeps it in `store` in place of the one held there. */
+export async function replaceDevice(store, label, name = "device") {
   const device = await createDevice(label);
   await store.put(name, device);
   return device;

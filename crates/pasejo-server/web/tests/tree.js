@@ -22,6 +22,15 @@ export function click(tree, label) {
   return buttonNamed(tree, label).attributes.on.click();
 }
 
+/** Clicks `label` in the one table row that contains `content`. */
+export function clickInRow(tree, content, label) {
+  const found = rows(tree).filter((row) => textOf(row).includes(content));
+  if (found.length !== 1) {
+    throw new Error(`expected one row with "${content}", found ${found.length}`);
+  }
+  return click(found[0], label);
+}
+
 /** Submits the `index`th form of the tree with the given control values. */
 export function submit(tree, values, index = 0) {
   const forms = findAll(tree, (node) => node.tag === "form");

@@ -27,6 +27,7 @@ import {
   consoleFacts,
   cosignCheckpoint,
   cosignProposal,
+  enroll,
   eventPages,
   fetchLog,
   proposals,
@@ -227,6 +228,33 @@ describe("the server key", () => {
     await assert.rejects(serverKey(api, kv), /differs from the pinned one/);
     server.state.serverKey = { algorithm: "ed25519", key: b64(new Uint8Array(32)) };
     await assert.rejects(serverKey(api, kv), /checkpoint key/);
+  });
+});
+
+describe("enrolling", () => {
+  const status = `GET /v1/orgs/${ORG}/enrollments/`;
+  /** Enrolls the browser against a server refusing its keys, answering its status from `answers` in turn. */
+  async function refusedWith(answers) {
+    const server = await fakeServer();
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    server.on(`${status}${device.id}`, () => answers.shift());
+    server.on(`POST /v1/orgs/${ORG}/enrollments`, () => errorResponse(409, "conflict", "taken"));
+    const answer = await enroll(api, ORG, device);
+    assert.equal(answers.length, 0);
+    return answer;
+  }
+  const unknown = () => errorResponse(404, "not_found", "no such enrollment");
+
+  test("a request that raced with another is taken as the server holds it", async () => {
+    const pending = { pending: true, active: false };
+    const active = { pending: false, active: true };
+    assert.deepEqual(await refusedWith([unknown(), pending]), pending);
+    assert.deepEqual(await refusedWith([unknown(), active]), active);
+  });
+
+  test("keys the server refuses without holding a request of them are retired", async () => {
+    assert.deepEqual(await refusedWith([unknown(), unknown()]), { pending: false, active: false, retired: true });
   });
 });
 

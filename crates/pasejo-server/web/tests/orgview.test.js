@@ -24,6 +24,8 @@ import {
   grantable,
   heldAfter,
   heldBefore,
+  invitationMessage,
+  invitationRows,
   isAdmin,
   joinCommand,
   lastDay,
@@ -38,6 +40,7 @@ import {
   recoveryEffect,
   recoveryInput,
   removalOf,
+  revocationWarnings,
   settingRows,
   settingsChange,
   storeName,
@@ -46,6 +49,7 @@ import {
   typedPolicies,
   userDisplay,
 } from "../js/orgview.js";
+import { translator } from "../js/i18n.js";
 import { RECIPIENTS, vectors } from "./helpers.js";
 import { ADMIN, NO_PLAN, ORG, READER, STORE, USERS, WRITER, logEnvelopes } from "./server.js";
 
@@ -146,6 +150,87 @@ describe("names", () => {
   });
 });
 
+describe("invitations", () => {
+  const invitation = (fields) => ({ id: "1".repeat(32), created_by: ADMIN, created: 1, expires: 100, revoked: false, ...fields });
+  const stateOf = (fields, now) => invitationRows([invitation(fields)], USERS, now)[0].state;
+
+  test("are open until the millisecond they expire", () => {
+    assert.equal(stateOf({}, 99), "open");
+    assert.equal(stateOf({}, 100), "expired");
+  });
+
+  test("are used before revoked before expired, as the server decides", () => {
+    assert.equal(stateOf({ used: 5, used_by: WRITER, revoked: true }, 200), "used");
+    assert.equal(stateOf({ revoked: true }, 200), "revoked");
+    assert.equal(stateOf({ revoked: true }, 50), "revoked");
+  });
+
+  test("name who created and used them, in the server's order", () => {
+    const rows = invitationRows([invitation({ id: "b", used: 5, used_by: WRITER }), invitation({ id: "a", created_by: "gone" })], USERS, 50);
+    assert.deepEqual(rows.map(({ id, createdBy, usedBy }) => [id, createdBy, usedBy]), [
+      ["b", "Ada", "Grace"],
+      ["a", "gone", null],
+    ]);
+  });
+
+  test("the message quotes the fingerprint and names a sign-up only with passkeys", () => {
+    const facts = { origin: "https://pasejo.example", org: ORG, name: "Acme", fingerprint: "abcd ef01", token: "pasejo-invite-x" };
+    const join = `pasejo org join https://pasejo.example ${ORG} --fingerprint "abcd ef01"`;
+    const without = invitationMessage(translator("en"), { ...facts, passkeys: false }).split("\n");
+    assert.ok(without[0].includes("Acme"));
+    for (const line of ["Server: https://pasejo.example", `Organization: ${ORG}`, "Fingerprint: abcd ef01", `${join} --invitation pasejo-invite-x`]) {
+      assert.ok(without.includes(line), line);
+    }
+    assert.ok(!without.some((line) => line.includes("/auth/signup")));
+    const withPasskeys = invitationMessage(translator("en"), { ...facts, passkeys: true }).split("\n");
+    assert.deepEqual(withPasskeys.slice(0, without.length), without);
+    assert.ok(withPasskeys.includes("https://pasejo.example/auth/signup?invitation=pasejo-invite-x"));
+    assert.equal(withPasskeys.at(-1), join);
+  });
+});
+
+describe("what a revocation costs", () => {
+  const APPROVER = "e".repeat(32);
+  /** An organization of `members` (user to role) and `devices` as `[id, user, protection, active]`. */
+  const organization = (members, devices) => ({
+    members: new Map(Object.entries(members)),
+    devices: new Map(devices.map(([id, user, protection, active = true]) => [id, { record: { id, user, protection }, active }])),
+  });
+
+  test("nothing more while the owner and the admins keep other devices", () => {
+    const org = organization({ [ADMIN]: "admin" }, [["a", ADMIN], ["b", ADMIN]]);
+    assert.deepEqual(revocationWarnings(org, "a", "b"), []);
+  });
+
+  test("the only admin's last device locks everybody out", () => {
+    const org = organization({ [ADMIN]: "admin", [WRITER]: "member", [READER]: "auditor" }, [["a", ADMIN], ["w", WRITER], ["r", READER], ["old", ADMIN, undefined, false]]);
+    assert.deepEqual(revocationWarnings(org, "a", "w"), ["locks-out"]);
+    assert.deepEqual(revocationWarnings(org, "a", "a"), ["locks-out", "this-browser"]);
+  });
+
+  test("a paper device of the only admin or an approver prevents the lockout", () => {
+    const paper = organization({ [ADMIN]: "admin" }, [["a", ADMIN], ["p", ADMIN, "paper"]]);
+    assert.deepEqual(revocationWarnings(paper, "a", "x"), ["last-device"]);
+    const approver = organization({ [ADMIN]: "admin", [APPROVER]: "approver" }, [["a", ADMIN], ["e", APPROVER]]);
+    assert.deepEqual(revocationWarnings(approver, "a", "x"), ["last-device"]);
+  });
+
+  test("a member's last device, this browser, a paper device and a machine", () => {
+    const org = organization({ [ADMIN]: "admin", [WRITER]: "member", [READER]: "member" }, [
+      ["a", ADMIN],
+      ["b", ADMIN],
+      ["p", ADMIN, "paper"],
+      ["w", WRITER],
+      ["m", READER, "machine"],
+      ["n", READER, "machine"],
+    ]);
+    assert.deepEqual(revocationWarnings(org, "w", "a"), ["last-device"]);
+    assert.deepEqual(revocationWarnings(org, "a", "a"), ["this-browser"]);
+    assert.deepEqual(revocationWarnings(org, "p", "a"), ["paper"]);
+    assert.deepEqual(revocationWarnings(org, "m", "a"), ["machine"]);
+  });
+});
+
 describe("a grant's last day", () => {
   test("ends with the UTC day it names, and only days that exist count", () => {
     for (const [text, expected] of [
@@ -221,13 +306,48 @@ describe("rows", () => {
 
   test("devices list active ones first and mark this browser", () => {
     const browser = vectors.store.browser.id;
-    const rows = deviceRows(state, USERS, new Map([[browser, "abcd"]]), browser);
+    const rows = deviceRows(state, USERS, new Map([[browser, "abcd"]]), browser, ADMIN);
     assert.equal(rows.length, 4);
     const mine = rows.find((row) => row.mine);
     assert.equal(mine.id, browser);
     assert.equal(mine.kind, "hpke");
     assert.equal(mine.fingerprint, "abcd");
     assert.ok(rows.every((row) => row.active));
+  });
+
+  test("a device is revocable by its owner and by admins while it is active", () => {
+    const revocable = (from, user) =>
+      deviceRows(from, USERS, new Map(), "", user)
+        .filter((row) => row.revocable)
+        .map((row) => row.id)
+        .sort();
+    const all = [...state.devices.keys()].sort();
+    const own = [...state.devices.values()].filter(({ record }) => record.user === WRITER).map(({ record }) => record.id);
+    assert.deepEqual(revocable(state, ADMIN), all);
+    assert.ok(own.length > 0);
+    assert.deepEqual(revocable(state, WRITER), own);
+    assert.deepEqual(revocable(state, "f".repeat(32)), []);
+
+    const copy = structuredClone(state);
+    copy.devices.get(own[0]).active = false;
+    assert.deepEqual(revocable(copy, ADMIN), all.filter((id) => id !== own[0]));
+    copy.members.delete(WRITER);
+    copy.devices.get(own[0]).active = true;
+    assert.deepEqual(revocable(copy, WRITER), []);
+    assert.equal(isAdmin(state, ADMIN), true);
+    assert.equal(isAdmin(state, WRITER), false);
+  });
+
+  test("paper and machine devices are marked, others are not", () => {
+    const copy = structuredClone(state);
+    const [first, second, third] = copy.devices.values();
+    first.record.protection = "paper";
+    second.record.protection = "machine";
+    third.record.protection = "hardware";
+    const marks = new Map(deviceRows(copy, USERS, new Map(), "", ADMIN).map((row) => [row.id, row.mark]));
+    assert.equal(marks.get(first.record.id), "paper");
+    assert.equal(marks.get(second.record.id), "machine");
+    assert.equal(marks.get(third.record.id), null);
   });
 
   test("teams list their members by name", () => {
