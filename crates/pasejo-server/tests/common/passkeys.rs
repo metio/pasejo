@@ -3,8 +3,8 @@
 
 //! A software authenticator that answers WebAuthn creation and request
 //! options the way a browser's `PublicKeyCredential.toJSON()` does, with
-//! ES256 or EdDSA keys and attestation `none`, and the steps the passkey
-//! page's module takes against the server.
+//! ES256, EdDSA or ML-DSA keys and attestation `none`, and the steps the
+//! passkey page's module takes against the server.
 
 // Not every test target names the algorithm.
 #[allow(unused_imports)]

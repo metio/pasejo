@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use pasejo_server_core::passkeys::{RegistrationPolicy, RelyingParty};
+use pasejo_server_core::passkeys::{RegistrationPolicy, RelyingParty, RequirePostQuantum};
 use pasejo_server_core::plans::Limits as PlanLimits;
 use serde::Deserialize;
 use url::Url;
@@ -285,6 +285,13 @@ pub struct Passkeys {
     /// Who may create an account with a passkey.
     #[serde(default)]
     pub registration: RegistrationPolicy,
+    /// `"register"` lets sign-up, adding a passkey and account recovery
+    /// register ML-DSA passkeys only; stored classic passkeys keep signing
+    /// in. Off by default. A person whose authenticators cannot create
+    /// ML-DSA passkeys can then neither sign up nor recover an account, so
+    /// set it once the clients people use can create them.
+    #[serde(default)]
+    pub require_post_quantum: Option<RequirePostQuantum>,
 }
 
 const fn default_lapsed_replacements_per_day() -> u64 {
@@ -697,6 +704,29 @@ master_key_file = "k""#
             );
         }
         assert!(Config::parse(&format!("{MINIMAL}\n[passkeys]\nregistration = \"some\"")).is_err());
+    }
+
+    #[test]
+    fn post_quantum_passkeys_are_required_for_registration_only_when_set() {
+        let config = Config::parse(MINIMAL).unwrap();
+        assert_eq!(config.passkeys.require_post_quantum, None);
+        let config = Config::parse(&format!(
+            "{MINIMAL}\n[passkeys]\nenabled = true\nrequire_post_quantum = \"register\""
+        ))
+        .unwrap();
+        assert_eq!(
+            config.passkeys.require_post_quantum,
+            Some(RequirePostQuantum::Register)
+        );
+        for refused in ["\"sign-in\"", "\"\"", "true"] {
+            assert!(
+                Config::parse(&format!(
+                    "{MINIMAL}\n[passkeys]\nenabled = true\nrequire_post_quantum = {refused}"
+                ))
+                .is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

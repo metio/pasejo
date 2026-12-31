@@ -14,7 +14,8 @@ use pasejo_server_core::auth::token_account;
 use pasejo_server_core::flows::{FLOW_LIFETIME, key_fingerprint};
 use pasejo_server_core::pages::CONSOLE_CSP;
 use pasejo_server_core::passkeys::{
-    self as rules, AccountEventDraft, Purpose, RelyingParty, action, verify_chain,
+    self as rules, Accepted, AccountEventDraft, AccountRefusal, Authority, NewCredential, Purpose,
+    RelyingParty, action, verify_chain,
 };
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 use pasejo_server_core::storage::{AccountStorage, NewUser};
@@ -52,20 +53,47 @@ struct Setup {
     device_code: String,
 }
 
+/// The credential `authenticator` registers for `user`.
+fn register(party: &RelyingParty, user: Id, authenticator: &mut Authenticator) -> NewCredential {
+    let started = rules::start_registration(party, user, "Ada", &[], Accepted::Any, NOW).unwrap();
+    let response = authenticator.create(&started.options);
+    rules::finish_registration(
+        party,
+        &started.state,
+        &serde_json::to_vec(&response).unwrap(),
+        Accepted::Any,
+        NOW,
+    )
+    .unwrap()
+    .0
+}
+
+const fn stored(credential: &NewCredential, user: Id) -> NewPasskey<'_> {
+    NewPasskey {
+        id: credential.id.as_slice(),
+        user,
+        static_state: credential.static_state.as_slice(),
+        dynamic_state: credential.dynamic_state.as_slice(),
+        transports: credential.transports,
+        label: "phone",
+        created: NOW,
+    }
+}
+
+const fn event(action: &'static str) -> AccountEventDraft {
+    AccountEventDraft {
+        time: NOW,
+        action,
+        credential: None,
+    }
+}
+
 impl Setup {
     fn new() -> Self {
         let party = party();
         let user = Id::random();
         let mut authenticator = Authenticator::new(ORIGIN, Algorithm::Es256);
-        let started = rules::start_registration(&party, user, "Ada", &[], NOW).unwrap();
-        let response = authenticator.create(&started.options);
-        let (credential, _) = rules::finish_registration(
-            &party,
-            &started.state,
-            &serde_json::to_vec(&response).unwrap(),
-            NOW,
-        )
-        .unwrap();
+        let credential = register(&party, user, &mut authenticator);
         let account = AccountDatabase::open(Memory::new()).unwrap();
         let subject = user.to_string();
         ready(account.create_account(NewAccount {
@@ -78,21 +106,9 @@ impl Setup {
                 machine: false,
                 created: NOW,
             },
-            passkey: NewPasskey {
-                id: &credential.id,
-                user,
-                static_state: &credential.static_state,
-                dynamic_state: &credential.dynamic_state,
-                transports: credential.transports,
-                label: "phone",
-                created: NOW,
-            },
+            passkey: stored(&credential, user),
             recovery_codes: &[],
-            event: &AccountEventDraft {
-                time: NOW,
-                action: action::CREATE,
-                credential: None,
-            },
+            event: &event(action::CREATE),
         }))
         .unwrap();
         let grant = GrantDatabase::open(Memory::new()).unwrap();
@@ -415,6 +431,105 @@ fn an_assertion_verifies_once() {
     let replayed = setup.verify_at_account(&call, NOW + 1);
     assert_eq!(replayed.status, 401);
     assert_eq!(setup.actions(), [action::CREATE, action::SIGN_IN]);
+}
+
+#[test]
+fn an_account_that_refuses_classic_passkeys_turns_them_away_and_keeps_a_post_quantum_one() {
+    let mut setup = Setup::new();
+    let user = setup.user;
+    let phone = ready(setup.account.passkeys_of(user)).unwrap().remove(0).id;
+    let (phone_name, mut laptop) = (b64(&phone), Authenticator::new(ORIGIN, Algorithm::MlDsa65));
+    let laptop_key = register(&setup.party, user, &mut laptop);
+    let laptop_name = b64(&laptop_key.id);
+    let by = |credential| Authority::Passkey {
+        credential,
+        signed: true,
+    };
+    let set = |setup: &Setup, refuse, by| {
+        let action = if refuse {
+            action::REFUSE_CLASSIC
+        } else {
+            action::ACCEPT_CLASSIC
+        };
+        ready(
+            setup
+                .account
+                .set_classic_refusal(user, refuse, by, &event(action)),
+        )
+        .unwrap()
+        .map(|event| event.is_some())
+    };
+    ready(setup.account.add_passkey(
+        stored(&laptop_key, user),
+        by(&phone_name),
+        &event(action::PASSKEY_ADD),
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        set(&setup, true, by(&phone_name)),
+        Err(AccountRefusal::NeedsPostQuantumSignIn)
+    );
+    assert_eq!(set(&setup, true, by(&laptop_name)), Ok(true));
+    assert_eq!(set(&setup, true, by(&laptop_name)), Ok(false));
+    let keys = ready(setup.account.account_keys(user)).unwrap();
+    assert!(keys.refuses_classic);
+    assert_eq!(keys.held.len(), 2);
+
+    let flow = setup.flow();
+    let body = setup.answer(&flow, NOW);
+    let call = sign_in_call(setup.hosted(), &body, NOW).unwrap().call;
+    let reply = setup.verify_at_account(&call, NOW);
+    assert_eq!(reply.status, 403);
+    let body: Value = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(body["code"], "classic_passkey");
+    let summaries = ready(setup.account.passkeys_of(user)).unwrap();
+    assert!(summaries.iter().all(|passkey| passkey.last_used.is_none()));
+
+    let remove = |id: &[u8], by| {
+        ready(
+            setup
+                .account
+                .remove_passkey(user, id, by, &event(action::PASSKEY_REMOVE)),
+        )
+        .unwrap()
+        .map(|_| ())
+    };
+    assert_eq!(
+        remove(&laptop_key.id, by(&laptop_name)),
+        Err(AccountRefusal::LastPostQuantum)
+    );
+    assert_eq!(
+        remove(&laptop_key.id, by(&phone_name)),
+        Err(AccountRefusal::ClassicGrant)
+    );
+    assert_eq!(
+        remove(&laptop_key.id, by("Z29uZQ")),
+        Err(AccountRefusal::StaleGrant)
+    );
+    let mut fob = Authenticator::new(ORIGIN, Algorithm::EdDsa);
+    let fob_key = register(&setup.party, user, &mut fob);
+    assert_eq!(
+        ready(setup.account.add_passkey(
+            stored(&fob_key, user),
+            by(&laptop_name),
+            &event(action::PASSKEY_ADD),
+        ))
+        .unwrap(),
+        Err(AccountRefusal::ClassicKey)
+    );
+    assert_eq!(remove(&phone, by(&laptop_name)), Ok(()));
+    assert_eq!(set(&setup, false, Authority::Recovery), Ok(true));
+    assert_eq!(
+        setup.actions(),
+        [
+            action::CREATE,
+            action::PASSKEY_ADD,
+            action::REFUSE_CLASSIC,
+            action::PASSKEY_REMOVE,
+            action::ACCEPT_CLASSIC
+        ]
+    );
 }
 
 #[test]

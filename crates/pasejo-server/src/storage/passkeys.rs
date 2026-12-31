@@ -7,16 +7,79 @@ use pasejo_protocol::encoding::b64;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::passkeys::{
-    AccountEvent, AccountEventDraft, StoredCredential, cose_algorithm,
+    AccountEvent, AccountEventDraft, AccountKeys, AccountRefusal, Authority, HeldPasskey,
+    StoredCredential, cose_algorithm,
 };
 use pasejo_server_core::storage::StorageResult;
 use pasejo_server_core::storage::passkeys::{
-    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary, Removal,
+    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary,
 };
 use sqlx::any::AnyRow;
-use sqlx::{Any, Row, Transaction};
+use sqlx::{Any, AnyConnection, Row, Transaction};
 
 use crate::db::{self, Db, to_i64};
+
+/// Locks the account of `user` until `transaction` ends, so that concurrent
+/// changes of one account run one after the other. SQLite's transactions hold
+/// the whole database already.
+async fn lock_account(
+    db: &Db,
+    transaction: &mut Transaction<'static, Any>,
+    user: Id,
+) -> anyhow::Result<()> {
+    if !db.is_sqlite() {
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user.to_string())
+            .fetch_optional(&mut **transaction)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The passkeys of `user` and its refusal of classic ones, as `connection`
+/// sees them.
+async fn read_keys(
+    db: &Db,
+    connection: &mut AnyConnection,
+    user: Id,
+) -> anyhow::Result<AccountKeys> {
+    let refuses_classic = sqlx::query(db.sql("SELECT refuse_classic FROM users WHERE id = $1"))
+        .bind(user.to_string())
+        .fetch_optional(&mut *connection)
+        .await?
+        .map(|row| row.try_get::<i64, _>("refuse_classic"))
+        .transpose()?
+        .is_some_and(|refuses| refuses != 0);
+    let held = sqlx::query(db.sql(
+        "SELECT credential_id, static_state FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
+    ))
+    .bind(user.to_string())
+    .fetch_all(&mut *connection)
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(HeldPasskey {
+            id: row.try_get("credential_id")?,
+            algorithm: cose_algorithm(&row.try_get::<Vec<u8>, _>("static_state")?),
+        })
+    })
+    .collect::<anyhow::Result<_>>()?;
+    Ok(AccountKeys {
+        refuses_classic,
+        held,
+    })
+}
+
+/// Locks the account of `user` and reads its keys for a change that
+/// `transaction` makes.
+async fn locked_keys(
+    db: &Db,
+    transaction: &mut Transaction<'static, Any>,
+    user: Id,
+) -> anyhow::Result<AccountKeys> {
+    lock_account(db, transaction, user).await?;
+    read_keys(db, transaction, user).await
+}
 
 /// Appends `draft` to `user`'s chain inside `transaction`. The primary key
 /// `(user_id, seq)` refuses a second event at the same place.
@@ -26,14 +89,9 @@ async fn append(
     user: Id,
     draft: &AccountEventDraft,
 ) -> anyhow::Result<AccountEvent> {
-    if !db.is_sqlite() {
-        // Locks the account, so a concurrent append waits for this one
-        // instead of failing on the taken sequence number.
-        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-            .bind(user.to_string())
-            .fetch_optional(&mut **transaction)
-            .await?;
-    }
+    // A concurrent append waits for this one instead of failing on the taken
+    // sequence number.
+    lock_account(db, transaction, user).await?;
     let head = sqlx::query(
         db.sql("SELECT event FROM account_events WHERE user_id = $1 ORDER BY seq DESC LIMIT 1"),
     )
@@ -147,45 +205,33 @@ impl PasskeyStorage for Db {
     async fn add_passkey(
         &self,
         passkey: NewPasskey<'_>,
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Option<AccountEvent>> {
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
         let mut transaction = self.begin().await?;
+        let keys = locked_keys(self, &mut transaction, passkey.user).await?;
+        if let Err(refusal) = keys.may_add(by, cose_algorithm(passkey.static_state)) {
+            return Ok(Err(refusal));
+        }
         if !insert_passkey(self, &mut transaction, &passkey).await? {
-            return Ok(None);
+            return Ok(Err(AccountRefusal::Registered));
         }
         let event = append(self, &mut transaction, passkey.user, event).await?;
         transaction.commit().await?;
-        Ok(Some(event))
+        Ok(Ok(event))
     }
 
     async fn remove_passkey(
         &self,
         user: Id,
         id: &[u8],
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Removal> {
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
         let mut transaction = self.begin().await?;
-        if !self.is_sqlite() {
-            // Locks the account, so two removals cannot each see the
-            // other's passkey and leave the account with none.
-            sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
-                .bind(user.to_string())
-                .execute(&mut *transaction)
-                .await?;
-        }
-        let held: Vec<Vec<u8>> =
-            sqlx::query(self.sql("SELECT credential_id FROM passkeys WHERE user_id = $1"))
-                .bind(user.to_string())
-                .fetch_all(&mut *transaction)
-                .await?
-                .iter()
-                .map(|row| row.try_get("credential_id"))
-                .collect::<Result<_, _>>()?;
-        if !held.iter().any(|held| held == id) {
-            return Ok(Removal::Unknown);
-        }
-        if held.len() < 2 {
-            return Ok(Removal::Last);
+        let keys = locked_keys(self, &mut transaction, user).await?;
+        if let Err(refusal) = keys.may_remove(by, id) {
+            return Ok(Err(refusal));
         }
         sqlx::query(self.sql("DELETE FROM passkeys WHERE user_id = $1 AND credential_id = $2"))
             .bind(user.to_string())
@@ -194,7 +240,37 @@ impl PasskeyStorage for Db {
             .await?;
         let event = append(self, &mut transaction, user, event).await?;
         transaction.commit().await?;
-        Ok(Removal::Removed(event))
+        Ok(Ok(event))
+    }
+
+    async fn account_keys(&self, user: Id) -> StorageResult<AccountKeys> {
+        let mut connection = self.pool().acquire().await?;
+        Ok(read_keys(self, &mut connection, user).await?)
+    }
+
+    async fn set_classic_refusal(
+        &self,
+        user: Id,
+        refuse: bool,
+        by: Authority<'_>,
+        event: &AccountEventDraft,
+    ) -> StorageResult<Result<Option<AccountEvent>, AccountRefusal>> {
+        let mut transaction = self.begin().await?;
+        let keys = locked_keys(self, &mut transaction, user).await?;
+        if let Err(refusal) = keys.may_set_refusal(by, refuse) {
+            return Ok(Err(refusal));
+        }
+        if keys.refuses_classic == refuse {
+            return Ok(Ok(None));
+        }
+        sqlx::query(self.sql("UPDATE users SET refuse_classic = $1 WHERE id = $2"))
+            .bind(i64::from(refuse))
+            .bind(user.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        let event = append(self, &mut transaction, user, event).await?;
+        transaction.commit().await?;
+        Ok(Ok(Some(event)))
     }
 
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>> {
@@ -259,10 +335,15 @@ impl PasskeyStorage for Db {
         &self,
         user: Id,
         codes: &[[u8; 32]],
+        by: Authority<'_>,
         event: &AccountEventDraft,
         time: Millis,
-    ) -> StorageResult<AccountEvent> {
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
         let mut transaction = self.begin().await?;
+        let keys = locked_keys(self, &mut transaction, user).await?;
+        if let Err(refusal) = keys.may_replace_codes(by) {
+            return Ok(Err(refusal));
+        }
         sqlx::query(self.sql("DELETE FROM recovery_codes WHERE user_id = $1"))
             .bind(user.to_string())
             .execute(&mut *transaction)
@@ -270,7 +351,7 @@ impl PasskeyStorage for Db {
         insert_codes(self, &mut transaction, user, codes, time).await?;
         let event = append(self, &mut transaction, user, event).await?;
         transaction.commit().await?;
-        Ok(event)
+        Ok(Ok(event))
     }
 
     async fn spend_recovery_code(
@@ -290,6 +371,9 @@ impl PasskeyStorage for Db {
             return Ok(None);
         };
         let user = db::id(&row, "user_id")?;
+        // Before the code's row, the order a replacement of the codes takes the
+        // two in; the other order could deadlock with it.
+        lock_account(self, &mut transaction, user).await?;
         let spent = sqlx::query(
             self.sql("UPDATE recovery_codes SET spent = $1 WHERE code_hash = $2 AND spent IS NULL"),
         )

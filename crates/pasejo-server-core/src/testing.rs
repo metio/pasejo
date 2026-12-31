@@ -4,14 +4,15 @@
 //! A software authenticator for tests.
 //!
 //! It answers WebAuthn creation and request options the way a browser's
-//! `PublicKeyCredential.toJSON()` does, with ES256 or `EdDSA` keys and
-//! attestation `none`. The self-hosted server's and the Worker's suites
+//! `PublicKeyCredential.toJSON()` does, with ES256, `EdDSA` or ML-DSA keys
+//! and attestation `none`. The self-hosted server's and the Worker's suites
 //! both drive their ceremonies with it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::missing_panics_doc)]
 
 use ed25519_dalek::Signer as _;
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
+use pasejo_protocol::passkey::{EDDSA, ES256, ML_DSA_65, ML_DSA_87, Passkey};
 use rand_core::OsRng;
 use serde_json::{Value, json};
 
@@ -20,13 +21,17 @@ use serde_json::{Value, json};
 pub enum Algorithm {
     Es256,
     EdDsa,
+    MlDsa65,
+    MlDsa87,
 }
 
 impl Algorithm {
     const fn cose(self) -> i64 {
         match self {
-            Self::Es256 => -7,
-            Self::EdDsa => -8,
+            Self::Es256 => ES256,
+            Self::EdDsa => EDDSA,
+            Self::MlDsa65 => ML_DSA_65,
+            Self::MlDsa87 => ML_DSA_87,
         }
     }
 }
@@ -34,17 +39,22 @@ impl Algorithm {
 enum Key {
     Es256(p256::ecdsa::SigningKey),
     EdDsa(ed25519_dalek::SigningKey),
+    MlDsa(Box<Passkey>),
 }
 
 impl Key {
-    fn generate(algorithm: Algorithm) -> Self {
+    /// A new key for `user` at `rp_id`, which an ML-DSA passkey names.
+    fn generate(algorithm: Algorithm, rp_id: &str, user: &[u8]) -> Self {
         match algorithm {
             Algorithm::Es256 => Self::Es256(p256::ecdsa::SigningKey::random(&mut OsRng)),
             Algorithm::EdDsa => Self::EdDsa(ed25519_dalek::SigningKey::generate(&mut OsRng)),
+            Algorithm::MlDsa65 | Algorithm::MlDsa87 => Self::MlDsa(Box::new(
+                Passkey::generate(rp_id, &b64(user), "", "", algorithm.cose(), 0).unwrap(),
+            )),
         }
     }
 
-    fn cose_key(&self) -> Cbor {
+    fn cose_key(&self) -> Vec<u8> {
         match self {
             Self::Es256(key) => {
                 let point = key.verifying_key().to_encoded_point(false);
@@ -55,6 +65,7 @@ impl Key {
                     (Cbor::Int(-2), Cbor::Bytes(point.x().unwrap().to_vec())),
                     (Cbor::Int(-3), Cbor::Bytes(point.y().unwrap().to_vec())),
                 ])
+                .bytes()
             }
             Self::EdDsa(key) => Cbor::Map(vec![
                 (Cbor::Int(1), Cbor::Int(1)),
@@ -64,17 +75,27 @@ impl Key {
                     Cbor::Int(-2),
                     Cbor::Bytes(key.verifying_key().to_bytes().to_vec()),
                 ),
-            ]),
+            ])
+            .bytes(),
+            Self::MlDsa(passkey) => passkey.cose_public_key().unwrap(),
         }
     }
 
-    fn sign(&self, message: &[u8]) -> Vec<u8> {
+    /// Signs `auth_data` and the client data hash `client`.
+    fn sign(&self, auth_data: &[u8], client: &[u8; 32]) -> Vec<u8> {
+        let message = [auth_data, client].concat();
         match self {
             Self::Es256(key) => {
-                let signature: p256::ecdsa::Signature = key.sign(message);
+                let signature: p256::ecdsa::Signature = key.sign(&message);
                 signature.to_der().as_bytes().to_vec()
             }
-            Self::EdDsa(key) => key.sign(message).to_bytes().to_vec(),
+            Self::EdDsa(key) => key.sign(&message).to_bytes().to_vec(),
+            Self::MlDsa(passkey) => {
+                let verified = auth_data[32] & UV != 0;
+                let assertion = passkey.assert(client, verified).unwrap();
+                assert_eq!(assertion.authenticator_data, auth_data);
+                assertion.signature
+            }
         }
     }
 }
@@ -158,7 +179,8 @@ pub struct Authenticator {
     pub rp_id: Option<String>,
     /// Whether the authenticator verifies the user.
     pub uv: bool,
-    /// Whether signatures advance the sign count; synced passkeys keep 0.
+    /// Whether signatures advance the sign count; synced passkeys keep 0,
+    /// and so do ML-DSA ones always.
     pub counts: bool,
     credentials: Vec<Credential>,
 }
@@ -220,7 +242,7 @@ impl Authenticator {
             "{options}"
         );
         let user = unb64(options_key["user"]["id"].as_str().unwrap()).unwrap();
-        let key = Key::generate(self.algorithm);
+        let key = Key::generate(self.algorithm, &rp_id, &user);
         let id = random::<16>().to_vec();
         let mut auth_data = sha256(rp_id.as_bytes()).to_vec();
         auth_data.push(self.flags() | AT);
@@ -228,7 +250,7 @@ impl Authenticator {
         auth_data.extend([0; 16]);
         auth_data.extend(u16::try_from(id.len()).unwrap().to_be_bytes());
         auth_data.extend(&id);
-        auth_data.extend(key.cose_key().bytes());
+        auth_data.extend(key.cose_key());
         let attestation = Cbor::Map(vec![
             (Cbor::Text("fmt"), Cbor::Text("none")),
             (Cbor::Text("attStmt"), Cbor::Map(Vec::new())),
@@ -286,9 +308,7 @@ impl Authenticator {
         let mut auth_data = sha256(credential.rp_id.as_bytes()).to_vec();
         auth_data.push(flags);
         auth_data.extend(credential.count.to_be_bytes());
-        let mut message = auth_data.clone();
-        message.extend(sha256(&client_data));
-        let signature = credential.key.sign(&message);
+        let signature = credential.key.sign(&auth_data, &sha256(&client_data));
         json!({
             "id": b64(&credential.id),
             "rawId": b64(&credential.id),

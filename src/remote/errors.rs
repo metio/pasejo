@@ -23,7 +23,7 @@ pub fn message(error: &Error) -> String {
             ErrorCode::Unauthorized | ErrorCode::InvalidProof | ErrorCode::ExpiredToken => {
                 i18n::error_remote_session_rejected()
             }
-            ErrorCode::Forbidden => i18n::error_remote_forbidden(),
+            ErrorCode::Forbidden | ErrorCode::ClassicPasskey => i18n::error_remote_forbidden(),
             ErrorCode::PendingDevice => i18n::error_remote_pending_device(),
             ErrorCode::NotFound | ErrorCode::UnknownOrg | ErrorCode::UnknownStore => {
                 i18n::error_remote_not_found()
