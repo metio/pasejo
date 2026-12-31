@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
-import { LOG_REFUSALS, errorText, pending } from "../js/views.js";
+import { LOG_REFUSALS, changeErrorText, errorText, pending } from "../js/views.js";
 import { Refused } from "../js/core.js";
 import { text } from "./tree.js";
 import "./helpers.js";
@@ -134,12 +134,30 @@ describe("errorText", () => {
       const failed = t("verification-failed", { message: "" }).trim();
       const worded = (code) => errorText(t, new Refused("log", { code, detail: "" }, "detail"));
       const texts = [...LOG_REFUSALS.keys()].map(worded);
-      assert.equal(new Set(texts).size, 8);
+      assert.equal(new Set(texts).size, 9);
       assert.match(worded("NotNext"), /NotNext/);
       const others = ["meanwhile", "denied"].map((refusal) => errorText(t, new Refused(refusal, null, "detail")));
       for (const text of [...texts, ...others, worded("NotNext")]) {
         assert.ok(!text.startsWith(failed), text);
         assert.ok(!text.startsWith("change-refused"), text);
+      }
+    }
+  });
+
+  test("a person outside a team is told apart from one outside the organization", () => {
+    const refused = (code) => new Refused("log", { code, detail: "" }, "detail");
+    const membership = { operation: "set_team_member", team: "7", user: "1" };
+    for (const language of ["en", "de", "es", "fr", "it", "ja", "ko", "zh"]) {
+      const t = translator(language);
+      const removing = changeErrorText(t, refused("UnknownUser"), { ...membership, member: false });
+      assert.equal(removing, t("change-refused-not-in-team"));
+      assert.notEqual(removing, "change-refused-not-in-team");
+      assert.equal(changeErrorText(t, refused("UnknownUser"), { ...membership, member: true }), t("change-refused-unknown-user"));
+      assert.notEqual(removing, t("change-refused-unknown-user"));
+      for (const code of LOG_REFUSALS.keys()) {
+        for (const operation of ["set_role", "grant_store"]) {
+          assert.equal(changeErrorText(t, refused(code), { operation }), errorText(t, refused(code)), code);
+        }
       }
     }
   });

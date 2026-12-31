@@ -8,9 +8,9 @@
 
 import { ApiError } from "./api.js";
 import { ARCHIVE_LIMIT, checkArchive } from "./archive.js";
-import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
+import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName } from "./device.js";
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
-import { b64, unb64, utf8 } from "./encoding.js";
+import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
 import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
@@ -39,6 +39,9 @@ const MAX_ORG_NAME = 200;
 
 /** Sessions closer than this to their expiry are not reused. */
 const SESSION_MARGIN = 60_000;
+
+/** Words the errors that refuse `operation`. */
+const refusalOf = (operation) => (t, error) => views.changeErrorText(t, error, operation);
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
 
@@ -154,6 +157,12 @@ export class Console {
       editGrant: (store, principal) => this.editGrant(store, principal),
       saveGrant: (entered) => this.saveGrant(entered),
       removeGrant: (store, principal) => this.removeGrant(store, principal),
+      editTeam: () => this.editTeam(),
+      saveTeam: (name) => this.saveTeam(name),
+      editTeamMember: (team) => this.editTeamMember(team),
+      saveTeamMember: (user) => this.saveTeamMember(user),
+      removeTeamMember: (team, user) => this.removeTeamMember(team, user),
+      deleteTeam: (team) => this.deleteTeam(team),
       cancelEdit: () => this.set({ editing: null, notice: null }),
       confirmChange: () => this.confirmChange(),
       cancelChange: () => this.set({ confirming: null, notice: null }),
@@ -875,7 +884,7 @@ export class Console {
         this.set({ review: this.reviewOf(tab, operation, log, draft), notice: null });
         return null;
       },
-      (t, error) => views.changeErrorText(t, error, operation),
+      refusalOf(operation),
     );
   }
 
@@ -1028,7 +1037,7 @@ export class Console {
           model.busy = false;
         }
       },
-      (t, error) => views.changeErrorText(t, error, review.operation),
+      refusalOf(review.operation),
     );
   }
 
@@ -1180,10 +1189,69 @@ export class Console {
     return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
   }
 
+  /** Opens the form for a new team. */
+  editTeam() {
+    if (!this.model.busy) {
+      this.set({ editing: { kind: "team", entered: { name: "" } }, confirming: null, notice: null });
+    }
+  }
+
+  saveTeam(text) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "team") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered: { name: text } } });
+    const operation = { operation: "create_team", team: randomId(), name: text.trim() };
+    return this.attempt(() => {
+      if (!validName(operation.name)) {
+        throw new Refused("log", { code: "InvalidName" }, "the name is blank, too long or holds a control character");
+      }
+      return this.propose(operation, null, false);
+    }, refusalOf(operation));
+  }
+
+  /** Opens the form adding a member to `team`. */
+  editTeamMember(team) {
+    if (!this.model.busy) {
+      this.set({ editing: { kind: "team-member", team, entered: { user: "" } }, confirming: null, notice: null });
+    }
+  }
+
+  saveTeamMember(user) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "team-member") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered: { user } } });
+    const operation = { operation: "set_team_member", team: editing.team, user, member: true };
+    // The form offers only people outside the team.
+    return this.attempt(() => this.propose(operation, false, false), refusalOf(operation));
+  }
+
+  /** Asks to confirm taking `user` out of `team`. */
+  removeTeamMember(team, user) {
+    return this.askTeamChange({ operation: "set_team_member", team, user, member: false });
+  }
+
+  /** Asks to confirm the deletion of `team` with the members and grants it has now. */
+  deleteTeam(team) {
+    return this.askTeamChange({ operation: "delete_team", team });
+  }
+
+  askTeamChange(operation) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    this.set({ editing: null });
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true), refusalOf(operation));
+  }
+
   /**
    * Learns what `operation` brings about, then makes the change, or asks
    * first when `confirm` is set or a consequence calls for it. `seen` is
-   * the role or grant the person decided about. Returns the notice, if any.
+   * what `heldBefore` answered when the person decided. Returns the notice,
+   * if any.
    */
   propose(operation, seen, confirm) {
     if (same(heldAfter(operation), seen)) {
@@ -1204,13 +1272,13 @@ export class Console {
     if (busy || !confirming) {
       return Promise.resolve();
     }
-    return this.attempt(() => this.make(confirming));
+    return this.attempt(() => this.make(confirming), refusalOf(confirming.operation));
   }
 
   /**
    * Makes a change the person decided about, unless somebody else changed
-   * the same role or grant, or what the change brings about, since they saw
-   * it. Returns the notice, or null once another screen is open.
+   * the same role, grant or team, or what the change brings about, since
+   * they saw it. Returns the notice, or null once another screen is open.
    */
   async make({ operation, seen, warnings }) {
     const model = this.model;

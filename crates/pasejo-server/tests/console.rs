@@ -510,6 +510,92 @@ async fn the_console_changes_roles_and_grants() {
     );
 }
 
+#[tokio::test]
+async fn the_console_creates_a_team_manages_its_members_and_deletes_it() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let bob = harness.member("bob").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    harness.join(&alice, &bob, org, RoleChange::Member).await;
+    let device = add_browser(&alice, org).await;
+    let browser: Id = serde_json::from_value(device["id"].clone()).unwrap();
+    let hpke_public: [u8; 32] = unb64(device["hpke_public"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let store = named_store(
+        &alice,
+        org,
+        &[Target::Age(&alice), Target::Hpke(browser, &hpke_public)],
+        "Production — prod",
+    )
+    .await;
+    assert_eq!(bob.client.get("/v1/me").await.status, StatusCode::OK);
+    let before = alice.log(org).await.state().next_seq;
+
+    let cookie = console_cookie(&harness, "alice").await;
+    let stdout = run_console(
+        node,
+        "e2e-teams.js",
+        &json!({
+            "url": harness.url,
+            "cookie": cookie,
+            "label": "Production — prod",
+            "bob": bob.user(),
+            "device": device,
+        }),
+    )
+    .await;
+    assert!(stdout.contains("deleted the team"), "{stdout}");
+
+    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    let recorded: Vec<Body> = page
+        .entries
+        .iter()
+        .skip(usize::try_from(before).unwrap())
+        .map(|envelope| {
+            assert_eq!(envelope.signatures[0].device, browser);
+            open_entry(envelope).unwrap().body
+        })
+        .collect();
+    let Some(&Body::TeamCreate { team, .. }) = recorded.first() else {
+        panic!("the first entry creates no team: {recorded:?}");
+    };
+    let member = |member| Body::TeamMember {
+        team,
+        user: bob.user(),
+        member,
+    };
+    assert_eq!(
+        recorded,
+        [
+            Body::TeamCreate {
+                team,
+                name: "Operations".into(),
+            },
+            Body::StoreGrant {
+                store,
+                principal: Principal::Team(team),
+                role: StoreRoleChange::Writer,
+                expires: None,
+            },
+            member(true),
+            member(false),
+            Body::TeamDelete { team },
+        ]
+    );
+    let log = alice.log(org).await;
+    assert!(log.state().teams.is_empty());
+    assert!(
+        !log.state().stores[&store]
+            .grants
+            .contains_key(&Principal::Team(team))
+    );
+}
+
 /// A store of `member` named `label`, holding one secret, whose first epoch
 /// goes to `targets`.
 async fn named_store(member: &Member, org: Id, targets: &[Target<'_>], label: &str) -> Id {

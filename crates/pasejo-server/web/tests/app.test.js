@@ -1046,6 +1046,255 @@ describe("store grants", () => {
   });
 });
 
+describe("teams", () => {
+  const member = (user, joined = true) => ({ operation: "set_team_member", team: TEAM, user, member: joined });
+  const deleteTeam = { operation: "delete_team", team: TEAM };
+  const teamOf = (server) => server.state.log.state.teams.get(TEAM);
+  /** What every entry this browser posted since the organization was opened changes. */
+  const posted = (server) => appends(server).map((request) => postedEntry(request)).map(({ kind, body }) => ({ kind, body }));
+  const chosen = (tree) => findAll(tree, (node) => node.tag === "option").map((node) => node.attributes.value);
+
+  async function openedTeams(operations = [], options = {}) {
+    const context = await openedAfter(operations, options);
+    await click(context.view(), "Teams");
+    return context;
+  }
+
+  /** Expects the change to be refused with `message`, and only somebody else's entry in the log. */
+  async function refused({ app, server, view }, entries, message) {
+    assert.match(alerts(view()).join(), message);
+    assert.equal(appends(server).length, 1);
+    assert.equal(server.state.envelopes.length, entries + 1);
+    assert.equal(app.model.log.state.nextSeq, server.state.log.state.nextSeq);
+    assert.equal(app.model.editing, null);
+    assert.equal(app.model.confirming, null);
+    assert.equal(app.model.busy, false);
+  }
+
+  test("an admin creates a team, adds a member, removes them and deletes the team", async () => {
+    const { app, server, view } = await openedTeams();
+    assert.ok(text(view()).includes("No teams."));
+    assert.ok(text(view()).includes(t("team-provider")));
+
+    click(view(), "Create a team");
+    assert.equal(saveDisabled(view(), { name: "  " }), true);
+    assert.equal(saveDisabled(view(), { name: "é".repeat(101) }), true);
+    assert.equal(saveDisabled(view(), { name: "ops" }), false);
+    await submit(view(), { name: " ops " });
+    const [team] = app.model.log.state.teams.keys();
+    assert.match(team, /^[0-9a-f]{32}$/);
+    assert.equal(app.model.editing, null);
+    assert.match(text(view()), /Done\./);
+
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.match(text(view()), /Add a member to the team ops/);
+    assert.deepEqual(chosen(view()), [ADMIN, WRITER, READER]);
+    await submit(view(), { user: WRITER });
+    assert.ok(text(rowOf(view(), "ops")).includes("Grace"));
+
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.deepEqual(chosen(view()), [ADMIN, READER]);
+    click(view(), "Cancel");
+
+    await click(grantOf(view(), "Grace"), "Remove");
+    assert.match(text(dialog(view())), /Remove Grace from the team ops\?.*already fetched/);
+    await click(dialog(view()), "Remove");
+    await click(rowOf(view(), "ops"), "Delete");
+    await click(dialog(view()), "Delete");
+    assert.ok(text(view()).includes("No teams."));
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual(posted(server), [
+      { kind: "team.create", body: { team, name: "ops" } },
+      { kind: "team.member", body: { team, user: WRITER, member: true } },
+      { kind: "team.member", body: { team, user: WRITER, member: false } },
+      { kind: "team.delete", body: { team } },
+    ]);
+  });
+
+  test("a name that is no name or is taken is refused and stays in the form", async () => {
+    const { server, view } = await openedTeams([createTeam]);
+    click(view(), "Create a team");
+    for (const [name, message] of [
+      ["   ", /A name needs a visible character/],
+      ["é".repeat(101), /A name needs a visible character/],
+      ["a\u0007b", /A name needs a visible character/],
+      ["OPS", /A team named OPS already exists/],
+    ]) {
+      await submit(view(), { name });
+      assert.match(alerts(view()).join(), message);
+      const [field] = findAll(view(), (node) => node.tag === "input" && node.attributes.name === "name");
+      assert.equal(field.attributes.value, name);
+    }
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("nobody is offered once everybody is in the team", async () => {
+    const { server, view } = await openedTeams([createTeam, member(ADMIN), member(WRITER), member(READER)]);
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.ok(text(view()).includes(t("team-member-nobody")));
+    assert.deepEqual(chosen(view()), []);
+    click(view(), "Cancel");
+    assert.ok(!text(view()).includes(t("team-member-nobody")));
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a deletion is confirmed with what it ends, Cancel sends nothing and two clicks delete once", async () => {
+    const { server, view } = await openedTeams([createTeam, member(WRITER), member(READER), grantStore({ team: TEAM }, "reader")]);
+    await click(rowOf(view(), "ops"), "Delete");
+    const asked = text(dialog(view()));
+    assert.match(asked, /Delete the team ops\?/);
+    assert.match(asked, /Members: 2/);
+    assert.ok(asked.includes(`Stores on which its grants end: ${LABEL}`));
+    assert.ok(asked.includes(t("team-delete-provider")));
+    assert.ok(asked.includes(t("team-delete-known")));
+    click(dialog(view()), "Cancel");
+    assert.equal(dialog(view()), undefined);
+    assert.equal(appends(server).length, 0);
+
+    await click(rowOf(view(), "ops"), "Delete");
+    const card = dialog(view());
+    await Promise.all([click(card, "Delete"), click(card, "Delete")]);
+    assert.equal(appends(server).length, 1);
+    assert.equal(teamOf(server), undefined);
+    assert.equal(granted(server, `team:${TEAM}`), undefined);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("losing a store's only admins through a team is warned about", async () => {
+    const { server, view } = await openedTeams([createTeam, member(ADMIN), grantStore({ team: TEAM }, "admin"), grantStore({ user: ADMIN }, "none")]);
+    const warning = new RegExp(`Nobody administers ${LABEL} afterwards`);
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.match(text(dialog(view())), warning);
+    click(dialog(view()), "Cancel");
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.match(text(dialog(view())), warning);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Remove");
+    assert.equal(teamOf(server).members.size, 0);
+  });
+
+  test("adding the first member asks first when it leaves a store only lapsing admins", async () => {
+    const { server, view } = await openedTeams([
+      createTeam,
+      grantStore({ team: TEAM }, "admin", NOW + 10 * DAY),
+      grantStore({ user: ADMIN }, "none"),
+    ]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: WRITER });
+    assert.match(text(dialog(view())), /Add Grace to the team ops\?.*Once they lapse, nobody administers the store/);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Confirm");
+    assert.ok(teamOf(server).members.has(WRITER));
+  });
+
+  test("a member coming or going names the stores whose keys follow", async () => {
+    const { view } = await openedTeams([createTeam, grantStore({ team: TEAM }, "reader"), grantStore({ user: READER }, "none")]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    assert.ok(text(view()).includes(`can open ${LABEL} once a device with full keys`));
+    await click(grantOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("no keys follow a member whose own grant gives the same access", async () => {
+    const { view } = await openedTeams([createTeam, grantStore({ team: TEAM }, "reader")]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    assert.match(text(view()), /Done\./);
+    assert.ok(!text(view()).includes("once a device with full keys"));
+    await click(grantOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.match(text(view()), /Done\./);
+    assert.ok(!text(view()).includes("need new keys"));
+  });
+
+  test("a person somebody else removed first is named as outside the team", async () => {
+    for (const [language, message] of [
+      ["en", /This person is not in the team/],
+      ["de", /Diese Person ist nicht im Team/],
+    ]) {
+      const context = await openedTeams([createTeam, member(READER)], { compete: member(READER, false) });
+      const { app, server, view } = context;
+      const entries = server.state.envelopes.length;
+      await click(grantOf(view(), "linus"), "Remove");
+      const card = dialog(view());
+      app.t = translator(language);
+      await click(card, "Remove");
+      await refused(context, entries, message);
+      assert.ok(!text(rowOf(view(), "ops")).includes("linus"));
+    }
+  });
+
+  test("a person somebody else added first is not added again", async () => {
+    const context = await openedTeams([createTeam], { compete: member(READER) });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    await refused(context, entries, /Somebody changed this meanwhile/);
+    assert.ok(text(rowOf(view(), "ops")).includes("linus"));
+  });
+
+  test("a person who left the organization first is not added to the team", async () => {
+    const context = await openedTeams([createTeam], { compete: setRole(READER, "none") });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    await refused(context, entries, /no longer a member of the organization/);
+  });
+
+  test("a name somebody else took first is refused", async () => {
+    const context = await openedTeams([], { compete: createTeam });
+    const { app, server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(view(), "Create a team");
+    await submit(view(), { name: "Ops" });
+    await refused(context, entries, /A team named Ops already exists/);
+    assert.deepEqual([...app.model.log.state.teams.keys()], [TEAM]);
+  });
+
+  test("a team somebody else deleted first is neither deleted nor joined", async () => {
+    const deleting = await openedTeams([createTeam], { compete: deleteTeam });
+    let entries = deleting.server.state.envelopes.length;
+    await click(rowOf(deleting.view(), "ops"), "Delete");
+    await click(dialog(deleting.view()), "Delete");
+    await refused(deleting, entries, /The organization has no such team/);
+    assert.ok(text(deleting.view()).includes("No teams."));
+
+    const joining = await openedTeams([createTeam], { compete: deleteTeam });
+    entries = joining.server.state.envelopes.length;
+    click(rowOf(joining.view(), "ops"), "Add a member");
+    await submit(joining.view(), { user: READER });
+    await refused(joining, entries, /This team no longer exists/);
+    assert.ok(text(joining.view()).includes("No teams."));
+  });
+
+  test("a team that got a grant since its deletion was shown is kept", async () => {
+    const context = await openedTeams([createTeam], { compete: grantStore({ team: TEAM }, "writer") });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.ok(!text(dialog(view())).includes("grants end"));
+    await click(dialog(view()), "Delete");
+    await refused(context, entries, /Somebody changed this meanwhile/);
+    assert.ok(teamOf(server));
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.ok(text(dialog(view())).includes(`grants end: ${LABEL}`));
+  });
+
+  test("a member who is no admin sees the teams without controls", async () => {
+    const { view } = await openedTeams([createTeam, member(READER), member(WRITER)], { user: WRITER });
+    assert.ok(text(rowOf(view(), "ops")).includes("Grace, linus@example.com"));
+    assert.ok(!text(view()).includes(t("team-provider")));
+    const labels = buttons(view()).map(text);
+    for (const label of ["Create a team", "Add a member", "Remove", "Delete"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+  });
+});
+
 describe("pending devices of the same person", () => {
   const enrollment = (record) => ({ device: record, fingerprint: "", requested: NOW, user_name: "Ada", user_email: "ada@example.com" });
 
