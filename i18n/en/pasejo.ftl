@@ -713,3 +713,25 @@ git-credential-failed = Could not answer git from store '{ $store }': { $error }
 git-credential-several-matches = Several secrets in store '{ $store }' match '{ $host }': { $names }. Name the user in the remote's URL or in credential.<url>.username to choose one.
 git-credential-needs-confirmation = Secret '{ $name }' in store '{ $store }' asks for a confirmation before it is filled, which is not possible for git.
 git-credential-unsafe-value = Secret '{ $name }' in store '{ $store }' holds a line break or a NUL character in its username or password, which git cannot receive.
+
+# File-store integrity
+error-store-changed = The store '{ $store }' changed in ways this device did not make, so pasejo neither reads nor writes it:
+error-store-changed-in-merge = The other version of the store '{ $store }' changed in ways this device did not make, so the merge stops:
+error-store-changed-hint = If you trust the change, run 'pasejo store ack --store { $store }'. Otherwise restore the store file from its history, for example with 'git revert'.
+error-store-unconfirmed = The store '{ $store }' was added from an existing file and nobody confirmed its recipients on this device yet. Run 'pasejo store ack --store { $store }' to review them.
+store-changed-recipient-added = recipient added: { $recipient }
+store-changed-recipient-removed = recipient removed: { $recipient }
+store-changed-store-key-missing = its store key is missing: a pasejo release older than this one rewrote the store, or somebody wrote it from scratch
+store-changed-store-key-replaced = its store key was replaced: somebody who never read this store wrote it, or another device removed a recipient
+store-changed-rolled-back = it went back from generation { $pinned } to { $found }
+error-pin-unreadable = Could not read the pinned state of a store: { $path }
+error-pin-unwritable = Could not write the pinned state of a store: { $path }
+store-ack-recipients = The store '{ $store }' is encrypted to:
+store-ack-changes = The store '{ $store }' changed since this device last saw it:
+store-ack-other-version = A merge refused another version of the store '{ $store }', which changed:
+prompt-store-ack = Trust the store '{ $store }' as shown?
+store-ack-success = The store '{ $store }' is trusted as shown
+store-ack-nothing = The store '{ $store }' matches what this device saw last; nothing to acknowledge
+error-store-ack-declined = The store '{ $store }' stays untrusted
+error-store-ack-needs-yes = Without a terminal, pass --yes to trust the store '{ $store }'
+store-add-unconfirmed = The store file exists already: confirm its recipients with 'pasejo store ack --store { $store }' before using it

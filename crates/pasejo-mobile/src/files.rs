@@ -10,6 +10,13 @@
 //! encrypts the edited store to its recipients, which needs no private key.
 //! A file that changed meanwhile is decrypted and merged three ways against
 //! the base, which needs the device's key; conflicts write nothing.
+//!
+//! A store opened with [`FileStores::open_pinned`] or made by
+//! [`FileStores::create`] is checked against the pinned store state the app
+//! keeps for it ([`pasejo_store::integrity`]): a file whose recipients,
+//! store key or generation changed in ways no save of this device accounts
+//! for is neither opened, refreshed nor merged until the person
+//! acknowledges it ([`FileStores::acknowledge`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use pasejo_client::store::Kind;
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{ObjectPlain, StoreSettings};
+use pasejo_store::integrity::{self, Changes, Pin, StoreKeyChange};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
 use pasejo_store::recipient::{
     ParsedRecipient, Protection, RecipientError, encryption_recipients, mixed_protection,
@@ -65,6 +73,73 @@ pub enum SaveOutcome {
     /// The store lists a recipient this device cannot encrypt to, such as
     /// a plugin other than age-plugin-yubikey. Nothing is written.
     Unwritable { recipient: String },
+    /// The file of a pinned store changed in ways no save of this device
+    /// accounts for. Nothing is written; [`FileStores::acknowledge`] trusts
+    /// the file as it is.
+    StoreChanged { change: StoreChange },
+}
+
+/// How the file of a pinned store differs from its pin.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct StoreChange {
+    /// Recipients the file lists that the pin does not.
+    pub added: Vec<ChangedRecipient>,
+    /// Public keys the pin lists that the file does not.
+    pub removed: Vec<String>,
+    /// The file carries no store key although the pin names one.
+    pub store_key_missing: bool,
+    /// The file carries another store key than the pinned one.
+    pub store_key_replaced: bool,
+    /// The pinned generation, when the file is older than it.
+    pub rolled_back_from: Option<u64>,
+    /// The file's generation, when it is older than the pinned one.
+    pub rolled_back_to: Option<u64>,
+}
+
+/// A recipient a changed file added.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChangedRecipient {
+    pub name: String,
+    pub public_key: String,
+}
+
+fn parse_pin(pin: &str) -> Result<Pin, FileRefusal> {
+    serde_json::from_str(pin).map_err(|_| FileRefusal::PinUnreadable)
+}
+
+impl From<Changes> for StoreChange {
+    fn from(changes: Changes) -> Self {
+        Self {
+            added: changes
+                .added
+                .iter()
+                .map(|recipient| ChangedRecipient {
+                    name: recipient.name.clone(),
+                    public_key: recipient.public_key.clone(),
+                })
+                .collect(),
+            removed: changes.removed,
+            store_key_missing: changes.store_key == Some(StoreKeyChange::Missing),
+            store_key_replaced: changes.store_key == Some(StoreKeyChange::Replaced),
+            rolled_back_from: changes.rolled_back.map(|(pinned, _)| pinned),
+            rolled_back_to: changes.rolled_back.map(|(_, found)| found),
+        }
+    }
+}
+
+/// What [`FileStores::open_pinned`] found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PinnedOpen {
+    /// The file passed its pin and is open.
+    Opened { view: StoreView },
+    /// The app holds no pin for the file: show these recipients and call
+    /// [`FileStores::acknowledge`] once the person trusts them. Nothing is
+    /// open.
+    FirstContact { recipients: Vec<ChangedRecipient> },
+    /// The file changed against its pin: show the change and call
+    /// [`FileStores::acknowledge`] once the person trusts it. Nothing is
+    /// open.
+    Changed { change: StoreChange },
 }
 
 struct OpenFile {
@@ -86,6 +161,8 @@ struct OpenFile {
     /// This device's own recipient, which stays in the store so the device
     /// can read what it writes.
     device: String,
+    /// The pinned store state, for a store whose integrity is checked.
+    pin: Option<Pin>,
 }
 
 impl OpenFile {
@@ -187,6 +264,38 @@ pub struct FileStores {
 }
 
 impl FileStores {
+    /// Keeps store `id` open with `written` pending on top of `base`.
+    fn keep_pending(
+        &self,
+        id: String,
+        label: String,
+        base: Vec<u8>,
+        written: Vec<u8>,
+        identity: &Arc<DecryptionIdentity>,
+        pin: Option<Pin>,
+    ) -> Result<StoreView, MobileError> {
+        let base_store = decrypt(&base, identity)?;
+        let store = decrypt(&written, identity)?;
+        if let Some(pin) = &pin {
+            integrity::check(pin, &base_store).map_err(|_| FileRefusal::StoreChanged)?;
+        }
+        let opened = OpenFile {
+            label,
+            base_bytes: base,
+            pin: pin.map(|_| Pin::of(&base_store)),
+            base: base_store,
+            store: store.clone(),
+            edited: true,
+            pending: Some((written, store)),
+            held: BTreeMap::new(),
+            released: BTreeMap::new(),
+            device: identity.recipient(),
+        };
+        let view = opened.view(&id);
+        self.lock_files().insert(id, opened);
+        Ok(view)
+    }
+
     fn keep(
         &self,
         id: String,
@@ -194,6 +303,7 @@ impl FileStores {
         bytes: Vec<u8>,
         store: PasswordStore,
         device: String,
+        pin: Option<Pin>,
     ) -> StoreView {
         let opened = OpenFile {
             label,
@@ -205,6 +315,7 @@ impl FileStores {
             held: BTreeMap::new(),
             released: BTreeMap::new(),
             device,
+            pin,
         };
         let view = opened.view(&id);
         self.lock_files().insert(id, opened);
@@ -558,7 +669,89 @@ impl FileStores {
         self.require_allowed()?;
         let device = identity.recipient();
         let store = decrypt(&bytes, &identity)?;
-        Ok(self.keep(id, label, bytes, store, device))
+        Ok(self.keep(id, label, bytes, store, device, None))
+    }
+
+    /// [`Self::open`] for a store whose integrity is checked: `pin` is what
+    /// [`Self::pin`] returned when the app last saw the store, or none on
+    /// the first open. A file that passes is kept open and its pin moves to
+    /// the file's state; otherwise nothing is open and the answer says what
+    /// to show before [`Self::acknowledge`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::open`], and [`FileRefusal::PinUnreadable`] for
+    /// a pin that does not parse.
+    pub fn open_pinned(
+        &self,
+        id: String,
+        label: String,
+        bytes: Vec<u8>,
+        identity: Arc<DecryptionIdentity>,
+        pin: Option<String>,
+    ) -> Result<PinnedOpen, MobileError> {
+        self.require_allowed()?;
+        let device = identity.recipient();
+        let store = decrypt(&bytes, &identity)?;
+        let Some(pin) = pin else {
+            return Ok(PinnedOpen::FirstContact {
+                recipients: store
+                    .recipients
+                    .iter()
+                    .map(|recipient| ChangedRecipient {
+                        name: recipient.name.clone(),
+                        public_key: recipient.public_key.clone(),
+                    })
+                    .collect(),
+            });
+        };
+        let pin = parse_pin(&pin)?;
+        if let Err(changes) = integrity::check(&pin, &store) {
+            return Ok(PinnedOpen::Changed {
+                change: changes.into(),
+            });
+        }
+        let found = Pin::of(&store);
+        Ok(PinnedOpen::Opened {
+            view: self.keep(id, label, bytes, store, device, Some(found)),
+        })
+    }
+
+    /// Opens the file's `bytes` as store `id` and pins them as found, once
+    /// the person trusted what [`Self::open_pinned`] showed.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::open`].
+    pub fn acknowledge(
+        &self,
+        id: String,
+        label: String,
+        bytes: Vec<u8>,
+        identity: Arc<DecryptionIdentity>,
+    ) -> Result<StoreView, MobileError> {
+        self.require_allowed()?;
+        let device = identity.recipient();
+        let store = decrypt(&bytes, &identity)?;
+        let pin = Pin::of(&store);
+        Ok(self.keep(id, label, bytes, store, device, Some(pin)))
+    }
+
+    /// The pin of store `id` as JSON, for the app to keep and pass to
+    /// [`Self::open_pinned`] next time; none for a store whose integrity is
+    /// not checked. It changes when a file is opened, refreshed or reported
+    /// written, so the app reads it after each of those.
+    ///
+    /// # Errors
+    ///
+    /// Fails while locked and for an unknown store.
+    pub fn pin(&self, id: String) -> Result<Option<String>, MobileError> {
+        let mut files = self.lock_files();
+        let opened = file(&mut files, &id)?;
+        Ok(opened
+            .pin
+            .as_ref()
+            .map(|pin| serde_json::to_string(pin).unwrap_or_default()))
     }
 
     /// Creates an empty store encrypted to this device alone, named
@@ -583,11 +776,13 @@ impl FileStores {
             name: device_name,
             public_key: device.clone(),
         });
+        integrity::prepare_write(&mut store, 0);
         let recipients = encryption_recipients(&store.recipients)
             .map_err(|_| MobileError::key("the device's recipient does not parse"))?;
         let bytes = pasejo_store::encrypt_store(&store, &recipients)
             .map_err(|_| MobileError::from(FileRefusal::EncryptionFailed))?;
-        self.keep(id, label, bytes.clone(), store, device);
+        let pin = Pin::of(&store);
+        self.keep(id, label, bytes.clone(), store, device, Some(pin));
         Ok(bytes)
     }
 
@@ -695,10 +890,13 @@ impl FileStores {
         {
             return Err(MobileError::NotFound);
         }
-        opened
-            .edit()?
+        let store = opened.edit()?;
+        store
             .recipients
             .retain(|entry| entry.public_key != public_key);
+        // The removed recipient knows the current store key; the next
+        // version carries a fresh one.
+        integrity::rotate_store_key(store);
         Ok(())
     }
 
@@ -770,6 +968,8 @@ impl FileStores {
         {
             entry.public_key.clone_from(&public_key);
         }
+        // Whoever holds the old identity knows the current store key.
+        integrity::rotate_store_key(store);
         opened.device = public_key;
         Ok(())
     }
@@ -841,7 +1041,8 @@ impl FileStores {
     /// written, such as a commit that waits for a push: `base` is the file
     /// the save started from and `written` the save's bytes, which stay
     /// pending until [`Self::committed`]. A later save against a file that
-    /// moved on merges `written` as this device's edits.
+    /// moved on merges `written` as this device's edits. The store's
+    /// integrity is not checked; see [`Self::restore_pinned`].
     ///
     /// # Errors
     ///
@@ -854,23 +1055,27 @@ impl FileStores {
         written: Vec<u8>,
         identity: Arc<DecryptionIdentity>,
     ) -> Result<StoreView, MobileError> {
-        let device = identity.recipient();
-        let base_store = decrypt(&base, &identity)?;
-        let store = decrypt(&written, &identity)?;
-        let opened = OpenFile {
-            label,
-            base_bytes: base,
-            base: base_store,
-            store: store.clone(),
-            edited: true,
-            pending: Some((written, store)),
-            held: BTreeMap::new(),
-            released: BTreeMap::new(),
-            device,
-        };
-        let view = opened.view(&id);
-        self.lock_files().insert(id, opened);
-        Ok(view)
+        self.keep_pending(id, label, base, written, &identity, None)
+    }
+
+    /// [`Self::restore`] for a store whose integrity is checked: `pin` is
+    /// what [`Self::pin`] returned when the app last saw the store.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::restore`], [`FileRefusal::StoreChanged`] for a
+    /// base that changed against the pin, and
+    /// [`FileRefusal::PinUnreadable`] for a pin that does not parse.
+    pub fn restore_pinned(
+        &self,
+        id: String,
+        label: String,
+        base: Vec<u8>,
+        written: Vec<u8>,
+        identity: Arc<DecryptionIdentity>,
+        pin: String,
+    ) -> Result<StoreView, MobileError> {
+        self.keep_pending(id, label, base, written, &identity, Some(parse_pin(&pin)?))
     }
 
     /// Reads `current` as store `id`'s file when the store holds no edits
@@ -891,6 +1096,10 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         if !opened.edited && opened.pending.is_none() && opened.base_bytes != current {
             let store = decrypt(&current, &identity)?;
+            if let Some(pin) = &opened.pin {
+                integrity::check(pin, &store).map_err(|_| FileRefusal::StoreChanged)?;
+                opened.pin = Some(Pin::of(&store));
+            }
             opened.base_bytes = current;
             opened.base = store.clone();
             opened.store = store;
@@ -1077,13 +1286,20 @@ impl FileStores {
         if !opened.edited {
             return Ok(SaveOutcome::Unchanged);
         }
-        let target = if current == opened.base_bytes {
+        let mut target = if current == opened.base_bytes {
             opened.store.clone()
         } else {
             let Some(identity) = identity else {
                 return Ok(SaveOutcome::NeedsIdentity);
             };
             let theirs = decrypt(&current, &identity)?;
+            if let Some(pin) = &opened.pin
+                && let Err(changes) = integrity::check(pin, &theirs)
+            {
+                return Ok(SaveOutcome::StoreChanged {
+                    change: changes.into(),
+                });
+            }
             match merge_stores(&opened.base, &opened.store, &theirs) {
                 Ok(merged) => {
                     // A held code belongs to the counter below the edits'.
@@ -1124,6 +1340,13 @@ impl FileStores {
                 });
             }
         };
+        // Every save carries the store key and the next generation, so the
+        // other devices recognise it, also one of a store this app does not
+        // check itself.
+        integrity::prepare_write(
+            &mut target,
+            opened.pin.as_ref().map_or(0, |pin| pin.generation),
+        );
         let bytes = pasejo_store::encrypt_store(&target, &recipients)
             .map_err(|_| MobileError::from(FileRefusal::EncryptionFailed))?;
         opened.pending = Some((bytes.clone(), target));
@@ -1142,6 +1365,9 @@ impl FileStores {
         let opened = file(&mut files, &id)?;
         match opened.pending.take() {
             Some((written, store)) if written == bytes => {
+                if opened.pin.is_some() {
+                    opened.pin = Some(Pin::of(&store));
+                }
                 opened.released.append(&mut opened.held);
                 opened.base_bytes = written;
                 opened.base = store.clone();
@@ -1524,7 +1750,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_keep_the_store_key_and_the_generation() {
+    fn saves_keep_the_store_key_and_advance_the_generation() {
         let phone = phone();
         let base = with_integrity_fields(store(&[&phone.recipient], &[("mail", "x")]), 1, 4);
         let (files, bytes) = opened(&phone, &base);
@@ -1536,7 +1762,7 @@ mod tests {
             &written(files.save("f".into(), bytes, None).unwrap()),
         );
         assert_eq!(next.store_key, base.store_key);
-        assert_eq!(next.generation, 4);
+        assert_eq!(next.generation, 5);
 
         let mut theirs = base.clone();
         theirs
@@ -1552,11 +1778,237 @@ mod tests {
             ),
         );
         assert_eq!(merged.store_key, base.store_key);
-        assert_eq!(merged.generation, 6);
+        assert_eq!(merged.generation, 7);
         assert_eq!(
             merged.secrets.keys().collect::<Vec<_>>(),
             vec!["bank", "mail", "shop"]
         );
+    }
+
+    /// A store this phone pinned: opened once, trusted, and its pin read
+    /// back, as the app does on first contact.
+    fn pinned(phone: &Phone, store: &PasswordStore) -> (Arc<FileStores>, Vec<u8>, String) {
+        let files = FileStores::new();
+        let bytes = encrypt(store);
+        let first = files
+            .open_pinned(
+                "f".into(),
+                "personal".into(),
+                bytes.clone(),
+                Arc::clone(&phone.key),
+                None,
+            )
+            .unwrap();
+        assert!(
+            matches!(first, PinnedOpen::FirstContact { ref recipients } if recipients.len() == store.recipients.len())
+        );
+        assert!(files.stores().is_empty());
+        files
+            .acknowledge(
+                "f".into(),
+                "personal".into(),
+                bytes.clone(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let pin = files.pin("f".into()).unwrap().unwrap();
+        (files, bytes, pin)
+    }
+
+    #[test]
+    fn a_save_of_a_pinned_store_refuses_a_file_with_an_injected_recipient() {
+        let phone = phone();
+        let (files, _, _) = pinned(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        let (_, mallory_key) = laptop();
+        let forged = encrypt(&store(&[&phone.recipient, &mallory_key], &[]));
+        files
+            .set_secret("f".into(), "new".into(), "s3cret".into())
+            .unwrap();
+        let outcome = files
+            .save("f".into(), forged, Some(Arc::clone(&phone.key)))
+            .unwrap();
+        let SaveOutcome::StoreChanged { change } = outcome else {
+            panic!("expected a refusal, got {outcome:?}");
+        };
+        assert_eq!(change.added[0].public_key, mallory_key);
+        assert!(!change.store_key_missing, "the pin predates any store key");
+        assert!(files.pending("f".into()).unwrap().is_none());
+    }
+
+    #[test]
+    fn saves_of_a_pinned_store_create_the_store_key_and_advance_the_generation() {
+        let phone = phone();
+        let (files, bytes, _) = pinned(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        files
+            .set_secret("f".into(), "new".into(), "1".into())
+            .unwrap();
+        let first = written(files.save("f".into(), bytes, None).unwrap());
+        files.committed("f".into(), first.clone()).unwrap();
+        let written_store = decrypted(&phone, &first);
+        assert!(written_store.store_key.is_some());
+        assert_eq!(written_store.generation, 1);
+        let pin: Pin = serde_json::from_str(&files.pin("f".into()).unwrap().unwrap()).unwrap();
+        assert_eq!(pin, Pin::of(&written_store));
+
+        // The same recipients without the store key: somebody wrote the file
+        // from public keys alone.
+        let forged = encrypt(&store(&[&phone.recipient], &[("mail", "forged")]));
+        files
+            .set_secret("f".into(), "other".into(), "2".into())
+            .unwrap();
+        let outcome = files
+            .save("f".into(), forged, Some(Arc::clone(&phone.key)))
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SaveOutcome::StoreChanged { ref change } if change.store_key_missing
+        ));
+    }
+
+    #[test]
+    fn a_pinned_store_whose_file_changed_opens_only_after_acknowledgement() {
+        let phone = phone();
+        let (files, _, pin) = pinned(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        let (_, other) = laptop();
+        let changed = encrypt(&store(&[&phone.recipient, &other], &[("mail", "x")]));
+        let reopened = files
+            .open_pinned(
+                "f".into(),
+                "personal".into(),
+                changed.clone(),
+                Arc::clone(&phone.key),
+                Some(pin),
+            )
+            .unwrap();
+        assert!(matches!(
+            reopened,
+            PinnedOpen::Changed { ref change } if change.added.len() == 1
+        ));
+        files
+            .acknowledge(
+                "f".into(),
+                "personal".into(),
+                changed,
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        assert_eq!(files.recipients("f".into()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn refreshing_an_unedited_pinned_store_refuses_a_changed_file() {
+        let phone = phone();
+        let (files, _, _) = pinned(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        let (_, other) = laptop();
+        let changed = encrypt(&store(&[&phone.recipient, &other], &[("mail", "x")]));
+        assert_eq!(
+            files
+                .refresh("f".into(), changed, Arc::clone(&phone.key))
+                .map(|_| ()),
+            Err(FileRefusal::StoreChanged.into())
+        );
+    }
+
+    #[test]
+    fn removing_a_recipient_of_a_pinned_store_rotates_its_store_key() {
+        let phone = phone();
+        let (_, other) = laptop();
+        let (files, bytes, _) = pinned(&phone, &store(&[&phone.recipient, &other], &[]));
+        files
+            .set_secret("f".into(), "new".into(), "1".into())
+            .unwrap();
+        let first = written(files.save("f".into(), bytes, None).unwrap());
+        files.committed("f".into(), first.clone()).unwrap();
+        let key = decrypted(&phone, &first).store_key.clone();
+        files.remove_recipient("f".into(), other).unwrap();
+        let second = written(files.save("f".into(), first, None).unwrap());
+        let rotated = decrypted(&phone, &second);
+        assert!(rotated.store_key.is_some());
+        assert_ne!(rotated.store_key, key);
+        assert_eq!(rotated.generation, 2);
+    }
+
+    #[test]
+    fn a_restored_save_keeps_checking_a_pinned_store() {
+        let phone = phone();
+        let (files, base, pin) = pinned(&phone, &store(&[&phone.recipient], &[("mail", "x")]));
+        files
+            .set_secret("f".into(), "new".into(), "1".into())
+            .unwrap();
+        let pending = written(files.save("f".into(), base.clone(), None).unwrap());
+
+        // The app ends before the save is written.
+        let restored = FileStores::new();
+        let restore = |base: Vec<u8>, pin: String| {
+            restored.restore_pinned(
+                "f".into(),
+                "personal".into(),
+                base,
+                pending.clone(),
+                Arc::clone(&phone.key),
+                pin,
+            )
+        };
+        restore(base.clone(), pin.clone()).unwrap();
+        let (_, mallory_key) = laptop();
+        let forged = encrypt(&store(&[&phone.recipient, &mallory_key], &[("mail", "x")]));
+        assert!(matches!(
+            restored
+                .save("f".into(), forged.clone(), Some(Arc::clone(&phone.key)))
+                .unwrap(),
+            SaveOutcome::StoreChanged { .. }
+        ));
+        assert_eq!(
+            restore(forged, pin).map(|_| ()),
+            Err(FileRefusal::StoreChanged.into())
+        );
+        assert_eq!(
+            restore(base, "{".into()).map(|_| ()),
+            Err(FileRefusal::PinUnreadable.into())
+        );
+    }
+
+    #[test]
+    fn moving_the_device_rotates_the_store_key() {
+        let old = phone();
+        let new = phone();
+        let (files, bytes, _) = pinned(&old, &store(&[&old.recipient], &[("mail", "x")]));
+        files
+            .set_secret("f".into(), "new".into(), "1".into())
+            .unwrap();
+        let first = written(files.save("f".into(), bytes, None).unwrap());
+        files.committed("f".into(), first.clone()).unwrap();
+        let key = decrypted(&old, &first).store_key.clone();
+        files.move_device("f".into(), Arc::clone(&new.key)).unwrap();
+        let moved = written(files.save("f".into(), first, None).unwrap());
+        let rotated = decrypted(&new, &moved);
+        assert!(rotated.store_key.is_some());
+        assert_ne!(rotated.store_key, key);
+    }
+
+    #[test]
+    fn a_created_store_is_pinned_with_a_store_key() {
+        let phone = phone();
+        let files = FileStores::new();
+        let bytes = files
+            .create(
+                "f".into(),
+                "personal".into(),
+                "phone".into(),
+                Arc::clone(&phone.key),
+            )
+            .unwrap();
+        let created = decrypted(&phone, &bytes);
+        assert!(created.store_key.is_some());
+        let pin: Pin = serde_json::from_str(&files.pin("f".into()).unwrap().unwrap()).unwrap();
+        assert_eq!(pin, Pin::of(&created));
+    }
+
+    #[test]
+    fn stores_opened_without_a_pin_are_not_checked() {
+        let phone = phone();
+        let (files, _) = opened(&phone, &store(&[&phone.recipient], &[]));
+        assert_eq!(files.pin("f".into()).unwrap(), None);
     }
 
     #[test]

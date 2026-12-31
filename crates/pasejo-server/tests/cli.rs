@@ -1851,6 +1851,7 @@ async fn the_recovery_identity_decrypts_every_store() {
         "--file",
         recovery_file.to_str().unwrap(),
     ]);
+    rescuer.ok(&["store", "ack", "--yes"]);
     assert_eq!(rescuer.ok(&["secret", "show", "root"]).stdout, "toor\n\n");
 }
 

@@ -25,6 +25,7 @@ use crate::browser::verification::{self, Platform, Refusal, Requirement, UserVer
 use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::hooks::executor::HookExecutor;
+use crate::integrity::{self, PinFile};
 use crate::models::cli::HostArgs;
 use crate::models::configuration::{
     Configuration, StoreRegistration, decrypt_store_bytes, encrypt_store,
@@ -562,8 +563,8 @@ fn create_in_file_store(
     hooks
         .execute_pull_commands()
         .map_err(|err| fail(ErrorKind::HookFailed, &err))?;
-    let encrypted = read_store_file(registration).map_err(|(kind, err)| fail(kind, &err))?;
-    let mut store = decrypt_with_host_identities(configuration, registration, &encrypted)
+    let file = read_store_file(registration).map_err(|(kind, err)| fail(kind, &err))?;
+    let mut store = decrypt_with_host_identities(configuration, registration, &file)
         .map_err(|(kind, err)| fail(kind, &err))?;
     let stored: Vec<(String, String)> = store
         .passkeys
@@ -769,17 +770,24 @@ fn open_store_for_read(
     // A plugin identity may wait for a touch or a PIN for as long as its
     // dialog stays open, so only the read happens under the lock: CLI edits
     // and other requests for this store need not wait for the user.
-    let encrypted = read_store_file(registration)?;
+    let file = read_store_file(registration)?;
     drop(lock);
 
-    decrypt_with_host_identities(configuration, registration, &encrypted)
+    decrypt_with_host_identities(configuration, registration, &file)
+}
+
+/// A store file as it was read under the store lock, with this device's pin
+/// at that time.
+struct StoreFile {
+    encrypted: Vec<u8>,
+    pin: Option<PinFile>,
 }
 
 /// The encrypted store file. A missing file is unreachable: the host never
 /// creates stores.
 fn read_store_file(
     registration: &StoreRegistration,
-) -> std::result::Result<Vec<u8>, (ErrorKind, anyhow::Error)> {
+) -> std::result::Result<StoreFile, (ErrorKind, anyhow::Error)> {
     if !registration.path().exists() {
         return Err((
             ErrorKind::StoreUnreachable,
@@ -788,19 +796,33 @@ fn read_store_file(
             )),
         ));
     }
-    secrets::read_encrypted(registration.path()).map_err(|err| (ErrorKind::StoreUnreachable, err))
+    let unreachable = |err| (ErrorKind::StoreUnreachable, err);
+    Ok(StoreFile {
+        pin: integrity::load(registration.path()).map_err(unreachable)?,
+        encrypted: secrets::read_encrypted(registration.path()).map_err(unreachable)?,
+    })
 }
 
 fn decrypt_with_host_identities(
     configuration: &Configuration,
     registration: &StoreRegistration,
-    encrypted: &[u8],
+    file: &StoreFile,
 ) -> std::result::Result<PasswordStore, (ErrorKind, anyhow::Error)> {
     let (identities, protected) = host_identities(configuration, registration)?;
-    decrypt_store_bytes(encrypted, &identities).map_err(|err| {
+    let store = decrypt_store_bytes(&file.encrypted, &identities).map_err(|err| {
         let kind = decrypt_error_kind(&err);
         with_passphrase_hint(kind, err, protected)
-    })
+    })?;
+    // A store that changed against this device's pin is neither read nor
+    // filled from until its person acknowledges the change in the CLI.
+    integrity::verify_seen(
+        &registration.name,
+        registration.path(),
+        file.pin.as_ref(),
+        &store,
+    )
+    .map_err(|err| (ErrorKind::StoreUnreachable, err))?;
+    Ok(store)
 }
 
 /// Names the passphrase-protected identities the host left out when no
@@ -2494,8 +2516,10 @@ mod tests {
     }
 
     fn read_back(cfg: &Configuration) -> PasswordStore {
-        let encrypted = secrets::read_encrypted(cfg.stores[0].path()).unwrap();
-        decrypt_with_host_identities(cfg, &cfg.stores[0], &encrypted).unwrap()
+        let Ok(file) = read_store_file(&cfg.stores[0]) else {
+            panic!("the store file does not read");
+        };
+        decrypt_with_host_identities(cfg, &cfg.stores[0], &file).unwrap()
     }
 
     fn passkey_get(name: &str, origin: &str, rp_id: &str) -> Request {

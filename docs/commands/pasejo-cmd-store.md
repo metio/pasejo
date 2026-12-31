@@ -9,6 +9,7 @@ Manage stores
 Usage: pasejo store [OPTIONS] <COMMAND>
 
 Commands:
+  ack            Trust a store that changed in ways this device did not make, or whose recipients this device has not confirmed yet
   add            Adds a new store
   decrypt        Decrypt a store and print its content
   exec           Executes a command inside the directory of a store

@@ -713,3 +713,25 @@ git-credential-failed = 저장소 '{ $store }'에서 git에 응답할 수 없습
 git-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 '{ $host }'와(과) 일치합니다: { $names }. 원격 URL 또는 credential.<url>.username에 사용자 이름을 지정하여 하나를 선택하세요.
 git-credential-needs-confirmation = 저장소 '{ $store }'의 비밀 '{ $name }'은(는) 채우기 전에 확인을 요구하지만 git에서는 확인할 수 없습니다.
 git-credential-unsafe-value = 저장소 '{ $store }'의 비밀 '{ $name }'의 사용자 이름 또는 비밀번호에 git이 받을 수 없는 줄바꿈이나 NUL 문자가 있습니다.
+
+# File-store integrity
+error-store-changed = 저장소 '{ $store }'이(가) 이 장치가 하지 않은 방식으로 변경되어 pasejo가 읽거나 쓰지 않습니다:
+error-store-changed-in-merge = 저장소 '{ $store }'의 다른 버전이 이 장치가 하지 않은 방식으로 변경되어 병합을 중단합니다:
+error-store-changed-hint = 변경을 신뢰한다면 'pasejo store ack --store { $store }'을(를) 실행하세요. 그렇지 않으면 예를 들어 'git revert'로 저장소 파일을 기록에서 복원하세요.
+error-store-unconfirmed = 저장소 '{ $store }'은(는) 기존 파일에서 추가되었고 이 장치에서 아직 아무도 수신자를 확인하지 않았습니다. 'pasejo store ack --store { $store }'을(를) 실행하여 확인하세요.
+store-changed-recipient-added = 추가된 수신자: { $recipient }
+store-changed-recipient-removed = 제거된 수신자: { $recipient }
+store-changed-store-key-missing = 저장소 키가 없습니다: 이보다 오래된 pasejo 릴리스가 저장소를 다시 썼거나 누군가 처음부터 작성했습니다
+store-changed-store-key-replaced = 저장소 키가 교체되었습니다: 이 저장소를 읽은 적이 없는 누군가가 작성했거나 다른 장치가 수신자를 제거했습니다
+store-changed-rolled-back = 세대 { $pinned }에서 { $found }(으)로 되돌아갔습니다
+error-pin-unreadable = 저장소의 고정된 상태를 읽을 수 없습니다: { $path }
+error-pin-unwritable = 저장소의 고정된 상태를 쓸 수 없습니다: { $path }
+store-ack-recipients = 저장소 '{ $store }'의 암호화 대상:
+store-ack-changes = 이 장치가 마지막으로 본 이후 저장소 '{ $store }'이(가) 변경되었습니다:
+store-ack-other-version = 병합이 저장소 '{ $store }'의 다른 버전을 거부했습니다. 변경 사항:
+prompt-store-ack = 표시된 대로 저장소 '{ $store }'을(를) 신뢰하시겠습니까?
+store-ack-success = 저장소 '{ $store }'을(를) 표시된 대로 신뢰합니다
+store-ack-nothing = 저장소 '{ $store }'이(가) 이 장치가 마지막으로 본 것과 일치합니다. 확인할 것이 없습니다
+error-store-ack-declined = 저장소 '{ $store }'은(는) 계속 신뢰하지 않습니다
+error-store-ack-needs-yes = 터미널 없이 저장소 '{ $store }'을(를) 신뢰하려면 --yes를 전달하세요
+store-add-unconfirmed = 저장소 파일이 이미 있습니다: 사용하기 전에 'pasejo store ack --store { $store }'(으)로 수신자를 확인하세요

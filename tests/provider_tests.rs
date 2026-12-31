@@ -71,6 +71,7 @@ impl Session {
         let mut child = Command::new(assert_cmd::cargo::cargo_bin("pasejo"))
             .arg("provider")
             .env("PASEJO_CONFIG", &scaffold.config)
+            .env("PASEJO_DATA_DIR", common::data_dir(&scaffold.config))
             .env("PASEJO_DISABLE_HOOK_THROTTLING", "1")
             .env_remove("LANGUAGE")
             .env("LANG", "en")
