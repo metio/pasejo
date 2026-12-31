@@ -2107,6 +2107,10 @@ pub struct SecretShowArgs {
 
 #[derive(Subcommand)]
 pub enum StoreCommands {
+    /// Trust a store that changed in ways this device did not make, or whose
+    /// recipients this device has not confirmed yet
+    Ack(StoreAckArgs),
+
     /// Adds a new store
     Add(StoreAddArgs),
 
@@ -2299,6 +2303,16 @@ pub struct StoreDecryptArgs {
     /// Acknowledge that every secret will be printed in plaintext to stdout
     #[arg(long)]
     pub yes_i_know: bool,
+}
+
+#[derive(Args)]
+pub struct StoreAckArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// Trust the store as shown without asking
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Args)]

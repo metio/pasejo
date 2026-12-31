@@ -74,6 +74,7 @@ same-file = { version = "1.0.6" }
 secretspec-ipc = { version = "0.21.1" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
+sha2 = { version = "0.10.9" }
 shlex = { version = "2.0.1" }
 termtree = { version = "1.0.0" }
 tokio = { version = "1.54.1", features = ["io-std", "rt"] }

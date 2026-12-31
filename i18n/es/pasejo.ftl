@@ -711,3 +711,25 @@ git-credential-failed = No se pudo responder a git desde el almacén '{ $store }
 git-credential-several-matches = Varios secretos del almacén '{ $store }' coinciden con '{ $host }': { $names }. Indique el usuario en la URL del remoto o en credential.<url>.username para elegir uno.
 git-credential-needs-confirmation = El secreto '{ $name }' del almacén '{ $store }' pide una confirmación antes de rellenarse, lo que no es posible para git.
 git-credential-unsafe-value = El secreto '{ $name }' del almacén '{ $store }' contiene un salto de línea o un carácter NUL en el usuario o la contraseña, que git no puede recibir.
+
+# File-store integrity
+error-store-changed = El almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que pasejo no lo lee ni lo escribe:
+error-store-changed-in-merge = La otra versión del almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que la fusión se detiene:
+error-store-changed-hint = Si confía en el cambio, ejecute 'pasejo store ack --store { $store }'. Si no, restaure el archivo del almacén desde su historial, por ejemplo con 'git revert'.
+error-store-unconfirmed = El almacén '{ $store }' se añadió desde un archivo existente y nadie ha confirmado todavía sus destinatarios en este dispositivo. Ejecute 'pasejo store ack --store { $store }' para revisarlos.
+store-changed-recipient-added = destinatario añadido: { $recipient }
+store-changed-recipient-removed = destinatario eliminado: { $recipient }
+store-changed-store-key-missing = falta su clave de almacén: una versión de pasejo anterior a esta reescribió el almacén, o alguien lo escribió desde cero
+store-changed-store-key-replaced = su clave de almacén fue reemplazada: alguien que nunca leyó este almacén lo escribió, u otro dispositivo eliminó un destinatario
+store-changed-rolled-back = volvió de la generación { $pinned } a la { $found }
+error-pin-unreadable = No se pudo leer el estado fijado de un almacén: { $path }
+error-pin-unwritable = No se pudo escribir el estado fijado de un almacén: { $path }
+store-ack-recipients = El almacén '{ $store }' está cifrado para:
+store-ack-changes = El almacén '{ $store }' cambió desde la última vez que este dispositivo lo vio:
+store-ack-other-version = Una fusión rechazó otra versión del almacén '{ $store }', que cambió:
+prompt-store-ack = ¿Confiar en el almacén '{ $store }' tal como se muestra?
+store-ack-success = Se confía en el almacén '{ $store }' tal como se muestra
+store-ack-nothing = El almacén '{ $store }' coincide con lo que este dispositivo vio por última vez; nada que confirmar
+error-store-ack-declined = El almacén '{ $store }' sigue sin ser de confianza
+error-store-ack-needs-yes = Sin terminal, pase --yes para confiar en el almacén '{ $store }'
+store-add-unconfirmed = El archivo del almacén ya existe: confirme sus destinatarios con 'pasejo store ack --store { $store }' antes de usarlo

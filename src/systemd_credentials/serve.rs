@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::identities;
+use crate::integrity;
 use crate::models::configuration::{Configuration, SystemdCredential, decrypt_store_bytes};
 use crate::secrets;
 use crate::systemd_credentials::address::{self, AddressError, Request};
@@ -181,6 +182,7 @@ fn read_secret(
         ));
     }
     let lock = try_acquire_store_lock(registration.path(), STORE_LOCK_WAIT)?;
+    let pin = integrity::load(registration.path())?;
     let encrypted = secrets::read_encrypted(registration.path())?;
     drop(lock);
 
@@ -193,6 +195,12 @@ fn read_secret(
     }
     let identities = configuration.read_identity_files_without_terminal(usable)?;
     let store = decrypt_store_bytes(&encrypted, &identities)?;
+    integrity::verify_seen(
+        &registration.name,
+        registration.path(),
+        pin.as_ref(),
+        &store,
+    )?;
     let Some(secret) = store.secrets.get(&entry.secret) else {
         bail!(i18n::error_no_secret_found(&entry.secret))
     };

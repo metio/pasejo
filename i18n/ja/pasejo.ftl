@@ -711,3 +711,25 @@ git-credential-failed = ストア '{ $store }' から git に応答できませ�
 git-credential-several-matches = ストア '{ $store }' の複数のシークレットが '{ $host }' に一致します: { $names }。リモートの URL または credential.<url>.username でユーザー名を指定して 1 つを選んでください。
 git-credential-needs-confirmation = ストア '{ $store }' のシークレット '{ $name }' は入力前の確認を求めていますが、git では確認できません。
 git-credential-unsafe-value = ストア '{ $store }' のシークレット '{ $name }' のユーザー名またはパスワードに、git が受け取れない改行または NUL 文字が含まれています。
+
+# File-store integrity
+error-store-changed = ストア '{ $store }' はこのデバイスが行っていない方法で変更されたため、pasejo は読み書きしません:
+error-store-changed-in-merge = ストア '{ $store }' のもう一方のバージョンはこのデバイスが行っていない方法で変更されたため、マージを中止します:
+error-store-changed-hint = この変更を信頼する場合は 'pasejo store ack --store { $store }' を実行してください。そうでない場合は、たとえば 'git revert' でストアファイルを履歴から復元してください。
+error-store-unconfirmed = ストア '{ $store }' は既存のファイルから追加され、このデバイスではまだ受信者が確認されていません。'pasejo store ack --store { $store }' を実行して確認してください。
+store-changed-recipient-added = 追加された受信者: { $recipient }
+store-changed-recipient-removed = 削除された受信者: { $recipient }
+store-changed-store-key-missing = ストアキーがありません: これより古い pasejo のリリースがストアを書き直したか、誰かが一から書きました
+store-changed-store-key-replaced = ストアキーが置き換えられました: このストアを読んだことのない誰かが書いたか、別のデバイスが受信者を削除しました
+store-changed-rolled-back = 世代 { $pinned } から { $found } に戻りました
+error-pin-unreadable = ストアの固定された状態を読み込めませんでした: { $path }
+error-pin-unwritable = ストアの固定された状態を書き込めませんでした: { $path }
+store-ack-recipients = ストア '{ $store }' の暗号化先:
+store-ack-changes = このデバイスが最後に見てから、ストア '{ $store }' は変更されました:
+store-ack-other-version = マージがストア '{ $store }' の別のバージョンを拒否しました。その変更点:
+prompt-store-ack = 表示されたとおりにストア '{ $store }' を信頼しますか?
+store-ack-success = ストア '{ $store }' を表示されたとおりに信頼しました
+store-ack-nothing = ストア '{ $store }' はこのデバイスが最後に見た状態と一致しています。確認するものはありません
+error-store-ack-declined = ストア '{ $store }' は信頼されないままです
+error-store-ack-needs-yes = 端末がない場合は、ストア '{ $store }' を信頼するために --yes を指定してください
+store-add-unconfirmed = ストアファイルはすでに存在します: 使用する前に 'pasejo store ack --store { $store }' で受信者を確認してください
