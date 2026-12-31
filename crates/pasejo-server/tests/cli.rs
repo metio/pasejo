@@ -221,8 +221,8 @@ impl Installation {
     }
 
     /// Signs in through the device grant, approving it in the browser as
-    /// `subject`.
-    async fn login(&self, harness: &Harness, subject: &str) {
+    /// `subject`, and returns what the CLI printed.
+    async fn login(&self, harness: &Harness, subject: &str) -> String {
         self.login_with(subject, async |url: String| {
             harness.idp.set_user(
                 subject,
@@ -237,7 +237,7 @@ impl Installation {
                 StatusCode::OK
             );
         })
-        .await;
+        .await
     }
 
     /// Signs in through the device grant labelled `label`, with `approve`
@@ -1699,12 +1699,15 @@ async fn a_server_requiring_post_quantum_wrappings_refuses_classic_ones() {
     .await;
     let alice = Installation::new(&harness);
     alice.login(&harness, "alice").await;
-    alice.create_org("acme");
+    let (org, _) = alice.create_org("acme");
     let refused = alice.fails(&["store", "create-remote", "team"]);
     assert!(
         refused.contains("post-quantum wrappings are required"),
         "{refused}"
     );
+    // The epoch upload failed after the log took the store and its epoch.
+    assert!(refused.contains("nothing of it is left"), "{refused}");
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4101,4 +4104,400 @@ async fn an_excluded_paper_device_names_the_recovery_identity_as_the_last_way() 
             run.stderr
         );
     }
+}
+
+/// The stores of `org` the server's log holds as live.
+async fn live_stores(harness: &Harness, org: &str) -> Vec<Id> {
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    log.state()
+        .stores
+        .iter()
+        .filter(|(_, store)| !store.deleted)
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The words of the command that ends the line of `text` containing
+/// `marker`, without the leading `pasejo`.
+fn next_command(text: &str, marker: &str) -> Vec<String> {
+    let line = text
+        .lines()
+        .find(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("no line with {marker:?}:\n{text}"));
+    let start = line.rfind(": pasejo ").unwrap() + ": pasejo ".len();
+    line[start..].split(' ').map(str::to_owned).collect()
+}
+
+/// `command` with its upper-case placeholders filled in.
+fn fill<'a>(command: &'a [String], values: &[(&str, &'a str)]) -> Vec<&'a str> {
+    command
+        .iter()
+        .map(|word| {
+            values
+                .iter()
+                .find(|(placeholder, _)| placeholder == word)
+                .map_or(word.as_str(), |(_, value)| *value)
+        })
+        .collect()
+}
+
+fn words(command: &[String]) -> Vec<&str> {
+    fill(command, &[])
+}
+
+/// What a front does to a request instead of passing it through.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// The server never sees the request.
+    Refuse,
+    /// The server carries the request out, and its answer is lost.
+    LoseAnswer,
+}
+
+/// A front that answers a request with a gateway error when `fault` names
+/// one for its method and path.
+fn faulty(fault: impl Fn(&str, &str) -> Option<Fault> + Send + Sync + 'static) -> Options {
+    use axum::response::IntoResponse as _;
+
+    let fault = Arc::new(fault);
+    Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let fault = Arc::clone(&fault);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let fault = fault(request.method().as_str(), request.uri().path());
+                    async move {
+                        if matches!(fault, Some(Fault::Refuse)) {
+                            return StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        let answer = next.run(request).await;
+                        if fault.is_some() {
+                            return StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        answer
+                    }
+                },
+            ))
+        })),
+        ..Options::default()
+    }
+}
+
+/// Whether a request uploads the keys of a store's epoch.
+fn uploads_epoch(method: &str, path: &str) -> bool {
+    method == "PUT" && path.contains("/epochs/")
+}
+
+/// Whether a request appends to an organization's log.
+fn appends(method: &str, path: &str) -> bool {
+    method == "POST" && path.ends_with("/log")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sign_in_names_commands_that_found_or_join_an_organization() {
+    let harness = Harness::start().await;
+    let other = Harness::start().await;
+    let alice = Installation::new(&harness);
+    let first = alice.login(&harness, "alice").await;
+    // A second registered server leaves only the URL to tell them apart.
+    let elsewhere = Installation {
+        dir: alice.dir,
+        url: other.url.clone(),
+        recipient: alice.recipient,
+    };
+    elsewhere.login(&other, "alice").await;
+    let alice = Installation {
+        url: harness.url.clone(),
+        ..elsewhere
+    };
+
+    let create = next_command(&first, "To create your own with its first store");
+    alice.ok(&fill(&create, &[("NAME", "acme"), ("LABEL", "team")]));
+    alice.ok(&["secret", "list", "--store", "team"]);
+    let again = alice.login(&harness, "alice").await;
+    assert!(again.contains("Signed in to"), "{again}");
+    assert!(!again.contains("pasejo org"), "{again}");
+
+    let status = alice.ok(&["server", "status"]).all();
+    let line = status
+        .lines()
+        .find(|line| line.contains("organization acme"))
+        .unwrap();
+    let org = between(line, "acme (", ")").unwrap();
+    let fingerprint = line.rsplit("fingerprint ").next().unwrap().trim();
+    let bob = Installation::new(&harness);
+    let invited = bob.login(&harness, "bob").await;
+    assert!(invited.contains("--invitation TOKEN"), "{invited}");
+    let join = next_command(&invited, "somebody invited you");
+    let mut join = fill(&join, &[("ORG", &org)]);
+    join.extend(["--fingerprint", fingerprint]);
+    let joined = bob.ok(&join).all();
+    assert!(joined.contains("waits for approval"), "{joined}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_reads_neither_next_steps_nor_the_paper_device_reminder() {
+    let harness = Harness::start().await;
+    let machine = Installation::new(&harness);
+    let token = machine.path().join("token");
+    std::fs::write(
+        &token,
+        harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
+    )
+    .unwrap();
+    let signed_in = machine
+        .ok(&[
+            "server",
+            "login",
+            &harness.url,
+            "--allow-classic",
+            "--workload-token",
+            token.to_str().unwrap(),
+        ])
+        .all();
+    assert!(signed_in.contains("Signed in to"), "{signed_in}");
+    assert!(!signed_in.contains("pasejo org"), "{signed_in}");
+    let founded = machine
+        .ok(&["org", "create", "machines", "--pq-wrappings", "false"])
+        .all();
+    assert!(founded.contains("Created organization"), "{founded}");
+    assert!(!founded.contains("paper-device"), "{founded}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosted_service_names_the_console_until_founding_is_granted() {
+    let front = Arc::new(common::hosted::Front::default());
+    let harness = Harness::start_with(Options {
+        wrap: Some(front.wrap()),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    let console = format!("in the console: {}/console/", harness.url);
+    let ask = async || {
+        let reply = harness
+            .raw(
+                reqwest::Method::POST,
+                "/v1/founding/request",
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    };
+
+    let undecided = alice.login(&harness, "alice").await;
+    assert!(
+        undecided.contains(&format!("Request early access {console}")),
+        "{undecided}"
+    );
+    assert!(!undecided.contains("--invitation"), "{undecided}");
+    ask().await;
+    let pending = alice.login(&harness, "alice").await;
+    assert!(
+        pending.contains("waits for the server's operator"),
+        "{pending}"
+    );
+    front.decide(false);
+    let declined = alice.login(&harness, "alice").await;
+    assert!(
+        declined.contains("was declined")
+            && declined.contains(&format!("You can ask again {console}")),
+        "{declined}"
+    );
+    ask().await;
+    front.decide(true);
+    let granted = alice.login(&harness, "alice").await;
+    assert!(!granted.contains("--store"), "{granted}");
+    let create = next_command(&granted, "To create your own");
+    alice.ok(&fill(&create, &[("NAME", "acme")]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_organization_is_founded_with_its_first_store() {
+    let harness = Harness::start().await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    alice.create_org_with("other", &[]);
+    let founded = alice
+        .ok(&["org", "create", "acme", "--store", "team"])
+        .all();
+    let org = between(&founded, "with identifier ", " and fingerprint").unwrap();
+    assert_eq!(
+        live_stores(&harness, &org).await,
+        [alice.store_id("team").parse::<Id>().unwrap()]
+    );
+    alice.add_secret("db", "hunter2\n");
+    assert_eq!(alice.ok(&["secret", "show", "db"]).stdout, "hunter2\n\n");
+
+    let paper = next_command(&founded, "the organization's only one");
+    alice.ok(&fill(&paper, &[("FILE", "paper.toml")]));
+    assert!(alice.path().join("paper.toml").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_taken_store_name_founds_nothing() {
+    use pasejo_server_core::storage::Directory;
+
+    let harness = Harness::start().await;
+    let (alice, ..) = founder(&harness).await;
+    let refused = alice.fails(&[
+        "org",
+        "create",
+        "second",
+        "--pq-wrappings",
+        "false",
+        "--store",
+        "team",
+    ]);
+    assert!(
+        refused.contains("A store named 'team' already exists."),
+        "{refused}"
+    );
+    let orgs = harness.state.db.orgs().await.unwrap();
+    assert_eq!(orgs.len(), 1, "{orgs:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_first_store_is_deleted_and_the_printed_command_creates_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let failures = Arc::new(AtomicU32::new(2));
+    let left = Arc::clone(&failures);
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"solo\"\n[plans.catalog.solo]\nstores = 1\n".into(),
+        ..faulty(move |method, path| {
+            (uploads_epoch(method, path)
+                && left
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok())
+            .then_some(Fault::Refuse)
+        })
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let run = german(&alice, &["org", "create", "erste", "--store", "team"]);
+    assert!(!run.success, "{}", run.all());
+    assert!(
+        run.stderr
+            .contains("Die Organisation erste wurde erstellt und ist hier registriert")
+            && run.stderr.contains("nichts davon ist übrig"),
+        "{}",
+        run.stderr
+    );
+
+    let failed = alice.fails(&["org", "create", "acme", "--store", "team"]);
+    assert!(
+        failed.contains("Do not run 'pasejo org create' again"),
+        "{failed}"
+    );
+    let org = between(&failed, "with identifier ", " and fingerprint").unwrap();
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+    assert_eq!(failures.load(Ordering::SeqCst), 0);
+    // The plan holds one store, so the deleted one no longer counts.
+    let create = next_command(&failed, "nothing of it is left");
+    alice.ok(&words(&create));
+    alice.ok(&["secret", "list", "--store", "team"]);
+    assert_eq!(live_stores(&harness, &org).await.len(), 1);
+
+    let full = alice.fails(&["store", "create-remote", "more", "--org", &org]);
+    assert!(
+        full.contains("plan allows no more") && full.contains("nothing of it is left"),
+        "{full}"
+    );
+    assert_eq!(live_stores(&harness, &org).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_whose_creation_lost_its_answer_is_found_and_deleted() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let losing = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&losing);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (appends(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::LoseAnswer)
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    losing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    assert!(failed.contains("nothing of it is left"), "{failed}");
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    assert_eq!(log.state().stores.len(), 1, "the server took the store");
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfinished_store_that_cannot_be_deleted_is_named() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let broken = AtomicBool::new(false);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        if uploads_epoch(method, path) {
+            broken.store(true, Ordering::SeqCst);
+            return Some(Fault::Refuse);
+        }
+        (appends(method, path) && broken.load(Ordering::SeqCst)).then_some(Fault::Refuse)
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    let live = live_stores(&harness, &org).await;
+    assert_eq!(live.len(), 1);
+    assert!(
+        failed.contains(&format!("may still hold what is left of it, {}", live[0])),
+        "{failed}"
+    );
+    let listed = alice.ok(&["org", "stores", "--org", &org]).stdout;
+    assert!(listed.contains(&live[0].to_string()), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_an_unfinished_store_waits_for_a_second_admin_under_two_admin() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let failing = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&failing);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (uploads_epoch(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::Refuse)
+    }))
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["org", "role", "bob@example.com", "admin"]);
+    let proposed = alice.ok(&["org", "settings", "--two-admin", "true"]).all();
+    bob.ok(&[
+        "org",
+        "cosign",
+        &between(&proposed, "Proposal ", " waits").unwrap(),
+    ]);
+
+    failing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "ops"]);
+    let store = between(&failed, "What is left of it, ", ",").unwrap();
+    let store: Id = store.parse().unwrap();
+    assert!(live_stores(&harness, &org).await.contains(&store));
+    let proposal = between(&failed, "and proposal ", " to delete it").unwrap();
+    bob.ok(&["org", "cosign", &proposal]);
+    assert!(!live_stores(&harness, &org).await.contains(&store));
+    let create = next_command(&failed, "What is left of it");
+    alice.ok(&words(&create));
 }

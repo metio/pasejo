@@ -26,6 +26,7 @@ use crate::remote::connect::{
 };
 use crate::remote::device::DeviceFiles;
 use crate::remote::errors::Localize;
+use crate::remote::onboarding;
 
 pub fn dispatch(command: &ServerCommands, configuration: &Configuration) -> Result<()> {
     match command {
@@ -250,6 +251,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     let me = remote.client.me().localized()?;
     configuration.save_configuration()?;
     i18n::remote_logged_in(&url, &account_label(&me));
+    onboarding::print(&onboarding::steps(
+        &me,
+        info.checkout,
+        &configuration.servers[index],
+    ));
     Ok(())
 }
 

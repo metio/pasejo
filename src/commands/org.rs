@@ -6,7 +6,7 @@
 
 use std::io::IsTerminal;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::Error;
 use pasejo_client::actions::Outcome;
@@ -445,6 +445,11 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         !args.pq_wrappings,
         i18n::error_founder_classic_recipient_needs_pq_wrappings_false,
     )?;
+    if let Some(label) = &args.store
+        && configuration.canonical_store_name(label).is_some()
+    {
+        anyhow::bail!(i18n::error_remote_store_name_taken(label));
+    }
     let mut remote = Remote::connect(server)?;
     remote.client.device.protection = Some(policy::device_protection(configuration));
     let id = Id::random();
@@ -460,6 +465,7 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         )
         .localized()?;
     remote.files.save_log(id, &log)?;
+    let org = OrgRegistration::for_log(&id.to_string(), &args.name, &log);
     let mut configuration = configuration.clone();
     let server_url = server.url.clone();
     if let Some(registration) = configuration
@@ -467,9 +473,7 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         .iter_mut()
         .find(|registered| registered.url == server_url)
     {
-        registration
-            .orgs
-            .push(OrgRegistration::for_log(&id.to_string(), &args.name, &log));
+        registration.orgs.push(org.clone());
     }
     configuration.save_configuration()?;
     i18n::remote_org_created(
@@ -477,6 +481,24 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         &id.to_string(),
         &org_fingerprint(&log.fingerprint_hash()),
     );
+    // Paper devices belong to people, and only a paper device brings a
+    // person back in: the recovery export needs an active admin device.
+    if !server.is_machine() {
+        i18n::remote_org_only_device(&format!(
+            "pasejo org paper-device create --output FILE --org {id}"
+        ));
+    }
+    if let Some(label) = &args.store {
+        let mut context = OrgContext { remote, org, log };
+        crate::commands::remote_stores::create_in(
+            &configuration,
+            &mut context,
+            label,
+            label,
+            false,
+        )
+        .with_context(|| i18n::error_remote_org_created_without_store(&args.name))?;
+    }
     Ok(())
 }
 
