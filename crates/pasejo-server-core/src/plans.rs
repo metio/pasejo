@@ -530,6 +530,54 @@ pub fn view(
     }
 }
 
+/// A limit of a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limited {
+    Seats,
+    DevicesPerPerson,
+    Stores,
+    StorageBytes,
+}
+
+/// A limit an organization uses more of than its plan allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Excess {
+    pub limited: Limited,
+    /// What is used; for devices, what the person with the most holds.
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// The limits `view`'s organization is above. Usage at a limit is no
+/// excess.
+#[must_use]
+pub fn excess(view: &PlanView) -> Vec<Excess> {
+    let PlanView { limits, usage, .. } = view;
+    [
+        (Limited::Seats, usage.seats, limits.seats),
+        (
+            Limited::DevicesPerPerson,
+            usage.devices_per_person.most,
+            limits.devices_per_person,
+        ),
+        (Limited::Stores, usage.stores, limits.stores),
+        (
+            Limited::StorageBytes,
+            usage.storage_bytes,
+            limits.storage_bytes,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(limited, used, limit)| {
+        limit.filter(|limit| used > *limit).map(|limit| Excess {
+            limited,
+            used,
+            limit,
+        })
+    })
+    .collect()
+}
+
 /// Refuses taking another seat when `used` seats fill the plan.
 pub fn require_free_seat(limits: &Limits, used: u64) -> ApiResult<()> {
     match limits.seats {
@@ -729,6 +777,76 @@ mod tests {
         );
         assert_eq!(record.limits(None), Limits::none());
         assert_eq!(record.with_status(Status::Lapsed, NOW + 1).seats, Some(12));
+    }
+
+    #[test]
+    fn an_excess_is_usage_above_a_limit_and_never_at_it() {
+        let (state, _) = state();
+        let used = |limits: Limits| {
+            let mut view = view(
+                Some(&PlanRecord::active("team", NOW)),
+                Some(limits),
+                &state,
+                &BTreeSet::new(),
+                40,
+                NOW,
+            );
+            view.usage.seats = 10;
+            view.usage.devices_per_person.most = 20;
+            view.usage.stores = 30;
+            excess(&view)
+        };
+        let at = Limits {
+            seats: Some(10),
+            devices_per_person: Some(20),
+            stores: Some(30),
+            storage_bytes: Some(40),
+        };
+        assert_eq!(used(Limits::default()), []);
+        assert_eq!(used(at), []);
+        for (limits, limited, used_now) in [
+            (
+                Limits {
+                    seats: Some(9),
+                    ..at
+                },
+                Limited::Seats,
+                10,
+            ),
+            (
+                Limits {
+                    devices_per_person: Some(19),
+                    ..at
+                },
+                Limited::DevicesPerPerson,
+                20,
+            ),
+            (
+                Limits {
+                    stores: Some(29),
+                    ..at
+                },
+                Limited::Stores,
+                30,
+            ),
+            (
+                Limits {
+                    storage_bytes: Some(39),
+                    ..at
+                },
+                Limited::StorageBytes,
+                40,
+            ),
+        ] {
+            assert_eq!(
+                used(limits),
+                [Excess {
+                    limited,
+                    used: used_now,
+                    limit: used_now - 1,
+                }]
+            );
+        }
     }
 
     #[test]

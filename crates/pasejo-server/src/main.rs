@@ -68,6 +68,10 @@ enum Command {
         /// key did not sign.
         #[arg(long)]
         source_key: String,
+        /// The organization's plan, one of `plans.catalog`. Defaults to
+        /// `plans.default`; with neither, the organization is unlimited.
+        #[arg(long)]
+        plan: Option<String>,
     },
     /// Manages organizations' plans.
     #[command(subcommand)]
@@ -311,14 +315,19 @@ async fn run_founding(state: &AppState, command: FoundingCommand) -> anyhow::Res
     Ok(())
 }
 
-async fn run_import(config: &Path, file: &Path, source_key: &str) -> anyhow::Result<()> {
+async fn run_import(
+    config: &Path,
+    file: &Path,
+    source_key: &str,
+    plan: Option<&str>,
+) -> anyhow::Result<()> {
     let source_key = unb64(source_key.trim())
         .ok()
         .and_then(|key| PublicKey::from_parts(composite::ALGORITHM, &key).ok())
         .context("--source-key must be a base64 composite ML-DSA-87 and P-384 public key")?;
     let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let state = open(config).await?;
-    let imported = import::import(&state, &bytes, &source_key).await?;
+    let imported = import::import(&state, &bytes, &source_key, plan).await?;
     println!("imported organization {} ({})", imported.org, imported.name);
     println!("genesis: {}", b64(&imported.genesis.0));
     println!(
@@ -326,6 +335,9 @@ async fn run_import(config: &Path, file: &Path, source_key: &str) -> anyhow::Res
         imported.stores, imported.events
     );
     println!("checkpoint key: {}", b64(imported.checkpoint_key.bytes()));
+    for line in import::plan_lines(imported.org, &imported.plan) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -382,7 +394,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::BreakGlass(command) => run_break_glass(&open(&cli.config).await?, command).await?,
         Command::Founding(command) => run_founding(&open(&cli.config).await?, command).await?,
-        Command::Import { file, source_key } => run_import(&cli.config, &file, &source_key).await?,
+        Command::Import {
+            file,
+            source_key,
+            plan,
+        } => run_import(&cli.config, &file, &source_key, plan.as_deref()).await?,
         Command::Plan(command) => run_plan(&open(&cli.config).await?, command).await?,
     }
     Ok(())

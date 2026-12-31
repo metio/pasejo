@@ -302,8 +302,9 @@ const fn default_lapsed_replacements_per_day() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plans {
-    /// The plan a new organization gets. Unset, a new organization gets no
-    /// plan record and nothing limits it.
+    /// The plan a new organization gets, and an imported one unless the
+    /// import names another. Unset, they get no plan record and nothing
+    /// limits them.
     #[serde(default)]
     pub default: Option<String>,
     /// How many organizations one account may found; unlimited when unset.

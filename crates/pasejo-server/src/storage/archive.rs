@@ -162,6 +162,9 @@ impl Db {
         }
         self.import_audit(&mut transaction, &chain, plan).await?;
         self.import_org_records(&mut transaction, archive).await?;
+        if let Some(record) = plan.record {
+            super::plans::write_plan(self, &mut transaction, org, record).await?;
+        }
         transaction.commit().await?;
         Ok(ImportOutcome::Imported)
     }

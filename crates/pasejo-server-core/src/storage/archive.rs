@@ -10,6 +10,7 @@ use pasejo_protocol::{Id, Millis};
 
 use super::StorageResult;
 use crate::export::OrgArchive;
+use crate::plans::PlanRecord;
 
 /// A checkpoint of an imported chain, signed again by the importing
 /// server. The payload and the co-signatures stay as exported.
@@ -30,6 +31,9 @@ pub struct ImportPlan<'a> {
     /// The archive's checkpoints, oldest first, signed with this server's
     /// checkpoint key.
     pub checkpoints: &'a [ImportedCheckpoint],
+    /// The plan record the organization starts with; without one it is
+    /// unlimited.
+    pub record: Option<&'a PlanRecord>,
 }
 
 /// How an import ended. Only `Imported` wrote anything.

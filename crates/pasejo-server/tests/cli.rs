@@ -3592,7 +3592,7 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
         &unb64(run.stdout.trim()).unwrap(),
     )
     .unwrap();
-    let imported = pasejo_server::import::import(&target.state, &bytes, &printed)
+    let imported = pasejo_server::import::import(&target.state, &bytes, &printed, None)
         .await
         .unwrap();
     assert_eq!(imported.org.to_string(), org);

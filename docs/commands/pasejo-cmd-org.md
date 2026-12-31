@@ -174,6 +174,10 @@ key=$(pasejo org export --output acme.json)
 pasejo-server import acme.json --source-key "$key"
 ```
 
+The organization starts under a plan of the new server: the one the operator names with `--plan NAME`, otherwise that server's `plans.default`. Without either it is unlimited. Neither the old server's plan nor its subscription moves along, and an organization whose subscription had lapsed there starts active. Open invitations stay behind too, so create new ones after the move.
+
+An organization that already uses more than its plan allows is imported all the same, and the import prints every limit it is above. It keeps what it brought, but cannot grow beyond a limit it exceeds. Above the storage limit no value can be added or changed, which includes the counters of HOTP codes, until the operator gives it a larger plan with `pasejo-server plan set ORG --plan NAME`; reading and removing still work.
+
 The server records every export, and every refused one, as `org.export` in the organization's audit log.
 
 ## Stores
