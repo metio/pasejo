@@ -4,8 +4,10 @@
 #![allow(clippy::unwrap_used)]
 
 use pasejo_server_core::flows::GrantStatus;
-use pasejo_server_core::passkeys::{AccountEventDraft, action, verify_chain};
-use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
+use pasejo_server_core::passkeys::{
+    AccountEventDraft, AccountRefusal, Authority, action, verify_chain,
+};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 
 use super::*;
 use crate::memory::{Memory, ready, test_key};
@@ -35,6 +37,13 @@ fn draft(action: &'static str, time: Millis) -> AccountEventDraft {
         credential: None,
     }
 }
+
+/// A signed-in grant; while the account accepts classic passkeys, no rule
+/// looks at the passkey it names.
+const BY: Authority<'_> = Authority::Passkey {
+    credential: "a2V5LTE",
+    signed: true,
+};
 
 fn passkey(id: &[u8], user: Id, created: Millis) -> NewPasskey<'_> {
     NewPasskey {
@@ -400,13 +409,14 @@ fn an_account_with_a_taken_passkey_writes_nothing() {
 #[test]
 fn a_second_passkey_is_added_once_and_recorded_in_the_chain() {
     let (db, id) = account();
-    let event = ready(db.add_passkey(passkey(b"key-2", id, 5), &draft(action::PASSKEY_ADD, 5)))
+    let event = ready(db.add_passkey(passkey(b"key-2", id, 5), BY, &draft(action::PASSKEY_ADD, 5)))
         .unwrap()
         .unwrap();
     assert_eq!(event.seq, 2);
     assert_eq!(
-        ready(db.add_passkey(passkey(b"key-2", id, 6), &draft(action::PASSKEY_ADD, 6),)).unwrap(),
-        None
+        ready(db.add_passkey(passkey(b"key-2", id, 6), BY, &draft(action::PASSKEY_ADD, 6),))
+            .unwrap(),
+        Err(AccountRefusal::Registered)
     );
     assert_eq!(ready(db.account_events(id)).unwrap().len(), 2);
     ready(db.record_passkey_use(b"key-2", Some(b"moved"), 7)).unwrap();
@@ -456,9 +466,11 @@ fn recovery_codes_are_replaced_as_a_whole() {
     let event = ready(db.replace_recovery_codes(
         id,
         &[[4; 32], [5; 32], [6; 32]],
+        BY,
         &draft(action::RECOVERY_CODES, 5),
         5,
     ))
+    .unwrap()
     .unwrap();
     assert_eq!(event.seq, 2);
     assert_eq!(ready(db.recovery_codes_left(id)).unwrap(), 3);
@@ -497,29 +509,54 @@ fn account_events_chain_onto_each_other() {
 fn a_passkey_is_removed_unless_it_is_the_last_or_unknown() {
     let (db, id) = account();
     assert_eq!(
-        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 3))).unwrap(),
-        Removal::Last
+        ready(db.remove_passkey(id, b"key-1", BY, &draft(action::PASSKEY_REMOVE, 3))).unwrap(),
+        Err(AccountRefusal::LastPasskey)
     );
-    ready(db.add_passkey(passkey(b"key-2", id, 4), &draft(action::PASSKEY_ADD, 4)))
+    ready(db.add_passkey(passkey(b"key-2", id, 4), BY, &draft(action::PASSKEY_ADD, 4)))
         .unwrap()
         .unwrap();
     assert_eq!(
-        ready(db.remove_passkey(id, b"key-3", &draft(action::PASSKEY_REMOVE, 5))).unwrap(),
-        Removal::Unknown
+        ready(db.remove_passkey(id, b"key-3", BY, &draft(action::PASSKEY_REMOVE, 5))).unwrap(),
+        Err(AccountRefusal::UnknownPasskey)
     );
     assert_eq!(
-        ready(db.remove_passkey(Id::random(), b"key-1", &draft(action::PASSKEY_REMOVE, 5)))
-            .unwrap(),
-        Removal::Unknown
+        ready(db.remove_passkey(
+            Id::random(),
+            b"key-1",
+            BY,
+            &draft(action::PASSKEY_REMOVE, 5)
+        ))
+        .unwrap(),
+        Err(AccountRefusal::UnknownPasskey)
     );
-    let Removal::Removed(event) =
-        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 6))).unwrap()
-    else {
-        panic!("the passkey stays");
-    };
+    let event = ready(db.remove_passkey(id, b"key-1", BY, &draft(action::PASSKEY_REMOVE, 6)))
+        .unwrap()
+        .unwrap();
     assert_eq!(event.seq, 3);
     assert_eq!(ready(db.passkey(b"key-1")).unwrap(), None);
     let summaries = ready(db.passkeys_of(id)).unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].algorithm, None);
+}
+
+#[test]
+fn accounts_from_before_the_refusal_accept_classic_passkeys() {
+    let db = Database::new(Memory::new());
+    let before = schema::ACCOUNT.len() - 1;
+    assert_eq!(schema::ACCOUNT[before].0, 12);
+    schema::apply(&db, &schema::ACCOUNT[..before]).unwrap();
+    let id = Id::random();
+    db.run(
+        "INSERT INTO users (id, issuer, subject, email, name, active, machine, created) VALUES ($1, 'i', 's', '', 'Ada', 1, 0, 1)",
+        params![id],
+    )
+    .unwrap();
+    schema::apply(&db, schema::ACCOUNT).unwrap();
+    let row = db
+        .query(
+            "SELECT refuse_classic FROM users WHERE id = $1",
+            params![id],
+        )
+        .unwrap();
+    assert!(!row[0].flag("refuse_classic").unwrap());
 }

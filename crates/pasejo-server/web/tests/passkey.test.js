@@ -290,4 +290,86 @@ describe("the passkey page", () => {
     assert.doesNotMatch(text(view.tree()), /Phone/);
     assert.doesNotMatch(text(view.tree()), /Remove/);
   });
+
+  test("the account refuses classic passkeys and accepts them again", async () => {
+    const passkey = (id, algorithm, current) => ({ id, label: id, created: 0, algorithm, post_quantum: algorithm < -40, current });
+    const passkeys = [passkey("Laptop", -50, true), passkey("Phone", -7, false)];
+    const accepting = { name: "Ada", passkeys, recovery_codes_left: 7, refuses_classic: false, can_change_classic: true };
+    const refusing = { ...accepting, refuses_classic: true };
+    const view = page({
+      data: { mode: "account", flow: undefined },
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: {}, token: "t" })],
+        "/auth/passkey/sign-in": [reply(200, { next: { account: accepting } })],
+        "/auth/passkey/classic": [reply(200, { next: { account: refusing } }), reply(200, { next: { account: accepting } })],
+      },
+    });
+    await click(view.tree(), "Sign in with a passkey");
+    assert.match(text(view.tree()), /This account accepts classic passkeys\./);
+    assert.match(text(view.tree()), /up to ten minutes/);
+    await click(view.tree(), "Refuse classic passkeys");
+    assert.deepEqual(view.requests.at(-1).body, { refuse: true });
+    assert.match(text(view.tree()), /This account refuses classic passkeys\./);
+    await click(view.tree(), "Accept classic passkeys again");
+    assert.deepEqual(view.requests.at(-1).body, { refuse: false });
+    assert.match(text(view.tree()), /This account accepts classic passkeys\./);
+  });
+
+  test("a sign-in that cannot change the refusal is told what can", async () => {
+    const phone = { id: "p", label: "Phone", created: 0, algorithm: -7, post_quantum: false, current: true };
+    const account = { name: "Ada", passkeys: [phone], recovery_codes_left: 7, refuses_classic: false, can_change_classic: false };
+    const view = page({
+      data: { mode: "account", flow: undefined },
+      routes: {
+        "/auth/passkey/sign-in/options": [reply(200, { options: {}, token: "t" })],
+        "/auth/passkey/sign-in": [reply(200, { next: { account } })],
+      },
+    });
+    await click(view.tree(), "Sign in with a passkey");
+    assert.match(text(view.tree()), /sign in here with a post-quantum passkey first/);
+    assert.doesNotMatch(text(view.tree()), /Refuse classic passkeys/);
+  });
+
+  test("an account that refuses classic passkeys keeps its last post-quantum one", () => {
+    const passkey = (id, post_quantum, current) => ({ id, post_quantum, current });
+    const view = page({ routes: {} });
+    const removable = (refuses_classic, ...passkeys) => {
+      view.instance.next = { account: { passkeys, refuses_classic } };
+      return passkeys.filter((each) => view.instance.removable(each)).map(({ id }) => id);
+    };
+    const [phone, laptop, fob] = [passkey("phone", false, true), passkey("laptop", true, false), passkey("fob", false, false)];
+    assert.deepEqual(removable(false, phone, laptop, fob), ["laptop", "fob"]);
+    assert.deepEqual(removable(true, phone, laptop, fob), ["fob"]);
+    assert.deepEqual(removable(true, phone, laptop, fob, passkey("key", true, false)), ["laptop", "fob", "key"]);
+    assert.deepEqual(removable(false, laptop), []);
+  });
+
+  test("a recovery can accept classic passkeys again and registers with the new options", async () => {
+    const recovered = { options: { challenge: "old" }, token: "t-old", refuses_classic: true };
+    const accepted = { options: { challenge: "new" }, token: "t-new", refuses_classic: false };
+    const recover = async (data) => {
+      const view = page({
+        data,
+        routes: {
+          "/auth/passkey/recover": [reply(200, { next: { "new-passkey": recovered } })],
+          "/auth/passkey/classic": [reply(200, { next: { "new-passkey": accepted } })],
+          "/auth/passkey/add": [reply(200, approve)],
+        },
+      });
+      click(view.tree(), "Use a recovery code");
+      await submit(view.tree(), { code: "aaaa-bbbb" });
+      return view;
+    };
+    const view = await recover({});
+    assert.match(text(view.tree()), /the new passkey has to be post-quantum/);
+    await click(view.tree(), "Accept classic passkeys again");
+    assert.deepEqual(view.requests[1].body, { refuse: false });
+    assert.doesNotMatch(text(view.tree()), /Accept classic passkeys again/);
+    await click(view.tree(), "Register a passkey");
+    assert.deepEqual(view.credentials.calls, [["create", { challenge: "new" }]]);
+    assert.equal(view.requests[2].body.token, "t-new");
+    const strict = await recover({ postQuantum: "true" });
+    assert.match(text(strict.tree()), /registers post-quantum passkeys only/);
+    assert.doesNotMatch(text(strict.tree()), /Accept classic passkeys again/);
+  });
 });

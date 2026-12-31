@@ -263,6 +263,18 @@ export class PasskeyPage {
     });
   }
 
+  /**
+   * Makes the account refuse classic passkeys or accept them again. After a
+   * recovery the answer carries new options, which replace the ones offered
+   * before.
+   */
+  refuseClassic(refuse) {
+    return this.run(async () => {
+      this.added = false;
+      this.proceed((await post(this.fetch, "/auth/passkey/classic", { refuse })).next);
+    });
+  }
+
   replaceCodes() {
     return this.run(async () => {
       this.finish(await post(this.fetch, "/auth/passkey/recovery-codes", {}));
@@ -392,6 +404,7 @@ export class PasskeyPage {
           {},
           h("p", {}, t("pk-new-passkey-intro")),
           this.postQuantumNotice(),
+          this.recoveryRefusal(),
           h("button", { type: "button", disabled, on: { click: () => this.registerAfterRecovery(t("pk-default-label")) } }, t("pk-register")),
         );
       case "leaving":
@@ -399,6 +412,30 @@ export class PasskeyPage {
       default:
         return this.startScreen();
     }
+  }
+
+  /**
+   * The way out for a person whose account refuses classic passkeys and who
+   * cannot create a post-quantum one. A server that registers no classic
+   * passkey leaves nothing to gain from it.
+   */
+  recoveryRefusal() {
+    if (!this.next["new-passkey"].refuses_classic || this.settings.postQuantum) {
+      return null;
+    }
+    return h("div", {}, h("p", { role: "note" }, this.t("pk-classic-recovery")), this.classicButton(false));
+  }
+
+  classicButton(refuse) {
+    const click = () => this.refuseClassic(refuse);
+    return h("button", { type: "button", disabled: this.busy, on: { click } }, this.t(refuse ? "pk-refuse-classic" : "pk-accept-classic"));
+  }
+
+  /** Whether the account can do without `passkey`, as the server decides it. */
+  removable(passkey) {
+    const { passkeys, refuses_classic: refuses } = this.next.account;
+    const others = passkeys.filter((other) => other !== passkey);
+    return !passkey.current && others.some((other) => !refuses || other.post_quantum);
   }
 
   continueAfterCodes() {
@@ -449,7 +486,7 @@ export class PasskeyPage {
 
   account() {
     const t = this.t;
-    const { name, passkeys, recovery_codes_left: left } = this.next.account;
+    const { name, passkeys, recovery_codes_left: left, refuses_classic: refuses, can_change_classic: changeable } = this.next.account;
     return h(
       "div",
       {},
@@ -470,13 +507,17 @@ export class PasskeyPage {
             " · ",
             t(passkey.post_quantum ? "pk-post-quantum" : "pk-classic"),
             passkey.current ? [" · ", t("pk-current")] : null,
-            !passkey.current && passkeys.length > 1
+            this.removable(passkey)
               ? [" ", h("button", { type: "button", disabled: this.busy, on: { click: () => this.removePasskey(passkey.id) } }, t("pk-remove"))]
               : null,
           ),
         ),
       ),
       h("button", { type: "button", disabled: this.busy, on: { click: () => this.addPasskey(t("pk-second-label")) } }, t("pk-add")),
+      h("h2", {}, t("pk-classic-title")),
+      h("p", {}, t(refuses ? "pk-classic-refusing" : "pk-classic-accepted")),
+      h("p", {}, t("pk-classic-about")),
+      changeable ? this.classicButton(!refuses) : h("p", {}, t("pk-classic-needs-sign-in")),
       h("h2", {}, t("pk-recovery-codes")),
       h("p", {}, t("pk-codes-left", { count: left })),
       h("button", { type: "button", disabled: this.busy, on: { click: () => this.replaceCodes() } }, t("pk-replace-codes")),

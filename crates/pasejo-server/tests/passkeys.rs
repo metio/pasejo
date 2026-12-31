@@ -16,9 +16,11 @@ use pasejo_protocol::api::{Me, ServerInfo, TokenRequest, TokenResponse};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::Signer as _;
-use pasejo_server_core::passkeys::{self as rules, Accepted, AccountEventDraft, verify_chain};
-use pasejo_server_core::storage::NewUser;
+use pasejo_server_core::passkeys::{
+    self as rules, Accepted, AccountEventDraft, AccountRefusal, Authority, verify_chain,
+};
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::storage::{AuditStorage, NewUser};
 use pasejo_server_core::users::PASSKEY;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -927,4 +929,433 @@ async fn a_server_without_the_requirement_does_not_announce_it() {
     let harness = start().await;
     let page = harness.raw(Method::GET, "/auth/signup", None).await;
     assert!(!page.text().contains("data-post-quantum"));
+}
+
+/// Options to add a passkey under the grant in `cookies`.
+async fn add_options(harness: &Harness, cookies: &[String]) -> Reply {
+    harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), cookies)
+        .await
+}
+
+/// Finishes registering a passkey of `authenticator` with `options`.
+async fn finish_add(
+    harness: &Harness,
+    authenticator: &mut Authenticator,
+    options: &Value,
+    cookies: &[String],
+) -> Reply {
+    let credential = authenticator.create(&options["options"]);
+    harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": options["token"], "credential": credential}),
+            cookies,
+        )
+        .await
+}
+
+/// Adds a passkey of `authenticator` and answers its credential identifier.
+async fn add(harness: &Harness, authenticator: &mut Authenticator, cookies: &[String]) -> String {
+    let options: Value = add_options(harness, cookies).await.ok();
+    let held = |account: &Value| -> Vec<String> {
+        account["passkeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|passkey| passkey["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let excluded: Vec<String> = options["options"]["excludeCredentials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|credential| credential["id"].as_str().unwrap().to_owned())
+        .collect();
+    let added: Value = finish_add(harness, authenticator, &options, cookies)
+        .await
+        .ok();
+    held(&added["next"]["account"])
+        .into_iter()
+        .find(|id| !excluded.contains(id))
+        .unwrap()
+}
+
+async fn set_classic(harness: &Harness, refuse: bool, cookies: &[String]) -> Reply {
+    harness
+        .passkey_post("/auth/passkey/classic", &json!({"refuse": refuse}), cookies)
+        .await
+}
+
+async fn remove(harness: &Harness, credential: &str, cookies: &[String]) -> Reply {
+    harness
+        .passkey_post(
+            "/auth/passkey/remove",
+            &json!({"credential": credential}),
+            cookies,
+        )
+        .await
+}
+
+async fn signed_in(harness: &Harness, authenticator: &mut Authenticator) -> Vec<String> {
+    let reply = harness.passkey_sign_in(authenticator, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    reply.cookies()
+}
+
+/// An account holding a classic passkey on `phone` and an ML-DSA one on
+/// `laptop`.
+struct Mixed {
+    harness: Harness,
+    user: Id,
+    codes: Vec<String>,
+    phone: Authenticator,
+    laptop: Authenticator,
+    laptop_id: String,
+}
+
+async fn mixed(options: Options) -> Mixed {
+    let harness = Harness::start_with(options).await;
+    let mut phone = Authenticator::new(&harness.url, Algorithm::Es256);
+    let mut laptop = Authenticator::new(&harness.url, Algorithm::MlDsa87);
+    let (user, code) = stored_account(&harness, &mut phone).await;
+    let cookies = signed_in(&harness, &mut phone).await;
+    let laptop_id = add(&harness, &mut laptop, &cookies).await;
+    Mixed {
+        harness,
+        user,
+        codes: vec![code],
+        phone,
+        laptop,
+        laptop_id,
+    }
+}
+
+async fn actions(harness: &Harness, user: Id) -> Vec<String> {
+    let events = harness.state.db.account_events(user).await.unwrap();
+    assert!(verify_chain(user, &events));
+    events.into_iter().map(|event| event.action).collect()
+}
+
+#[tokio::test]
+async fn only_a_post_quantum_sign_in_makes_an_account_refuse_classic_passkeys() {
+    let Mixed {
+        harness,
+        user,
+        codes,
+        mut phone,
+        mut laptop,
+        ..
+    } = mixed(passkeys::options()).await;
+    set_classic(&harness, true, &[])
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let classic = signed_in(&harness, &mut phone).await;
+    set_classic(&harness, true, &classic)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    // A passkey that was only registered has signed nothing.
+    let mut fresh = Authenticator::new(&harness.url, Algorithm::MlDsa65);
+    let signed_up = harness.passkey_sign_up(&mut fresh, None, "Bob").await;
+    let cookies = signed_up.cookies();
+    let finished: Value = signed_up.ok();
+    assert_eq!(finished["next"]["account"]["can_change_classic"], false);
+    set_classic(&harness, true, &cookies)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    let recovered = harness
+        .passkey_post("/auth/passkey/recover", &json!({"code": codes[0]}), &[])
+        .await;
+    let cookies = recovered.cookies();
+    let recovered: Value = recovered.ok();
+    set_classic(&harness, true, &cookies)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    let mut spare = Authenticator::new(&harness.url, Algorithm::MlDsa87);
+    let added = finish_add(
+        &harness,
+        &mut spare,
+        &recovered["next"]["new-passkey"],
+        &cookies,
+    )
+    .await;
+    let cookies = added.cookies();
+    let added: Value = added.ok();
+    assert_eq!(added["next"]["account"]["can_change_classic"], false);
+    set_classic(&harness, true, &cookies)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    let reply = harness.passkey_sign_in(&mut laptop, None).await;
+    let cookies = reply.cookies();
+    let account = &reply.ok::<Value>()["next"]["account"];
+    assert_eq!(account["refuses_classic"], false);
+    assert_eq!(account["can_change_classic"], true);
+    let before = actions(&harness, user).await.len();
+    for _ in 0..2 {
+        let set: Value = set_classic(&harness, true, &cookies).await.ok();
+        assert_eq!(set["next"]["account"]["refuses_classic"], true);
+        assert_eq!(
+            set["next"]["account"]["passkeys"].as_array().unwrap().len(),
+            3
+        );
+    }
+    for _ in 0..2 {
+        let set: Value = set_classic(&harness, false, &cookies).await.ok();
+        assert_eq!(set["next"]["account"]["refuses_classic"], false);
+    }
+    assert_eq!(
+        actions(&harness, user).await[before..],
+        [
+            "account.passkey.refuse-classic",
+            "account.passkey.accept-classic"
+        ]
+    );
+    signed_in(&harness, &mut phone).await;
+}
+
+#[tokio::test]
+async fn an_account_that_refuses_classic_passkeys_opens_for_none() {
+    let Mixed {
+        harness,
+        user,
+        mut phone,
+        mut laptop,
+        laptop_id,
+        ..
+    } = mixed(passkeys::options()).await;
+    let phone_grant = signed_in(&harness, &mut phone).await;
+    let laptop_grant = signed_in(&harness, &mut laptop).await;
+    let begun: Value = add_options(&harness, &laptop_grant).await.ok();
+    assert!(offered(&begun).contains(&-7));
+    set_classic(&harness, true, &laptop_grant)
+        .await
+        .ok::<Value>();
+
+    let used = |passkeys: Vec<pasejo_server_core::storage::passkeys::PasskeySummary>| {
+        passkeys
+            .into_iter()
+            .map(|passkey| passkey.last_used)
+            .collect::<Vec<_>>()
+    };
+    let before = used(harness.state.db.passkeys_of(user).await.unwrap());
+    harness.advance(1_000);
+    harness
+        .passkey_sign_in(&mut phone, None)
+        .await
+        .expect(StatusCode::FORBIDDEN, "classic_passkey");
+    assert_eq!(
+        used(harness.state.db.passkeys_of(user).await.unwrap()),
+        before
+    );
+    let events = harness
+        .state
+        .db
+        .audit_events("server", 0, 1000)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|event| {
+        event.action == "auth.passkey"
+            && event.outcome == "denied"
+            && event.detail.as_deref() == Some("this account refuses classic passkeys")
+    }));
+
+    // The grant of an earlier classic sign-in opens nothing any more.
+    for reply in [
+        add_options(&harness, &phone_grant).await,
+        remove(&harness, &laptop_id, &phone_grant).await,
+        set_classic(&harness, false, &phone_grant).await,
+        harness
+            .passkey_post("/auth/passkey/recovery-codes", &json!({}), &phone_grant)
+            .await,
+    ] {
+        reply.expect(StatusCode::FORBIDDEN, "classic_passkey");
+    }
+
+    // A ceremony from before the refusal cannot bring in a classic passkey.
+    let mut fob = Authenticator::new(&harness.url, Algorithm::EdDsa);
+    finish_add(&harness, &mut fob, &begun, &laptop_grant)
+        .await
+        .expect(StatusCode::FORBIDDEN, "classic_passkey");
+    let options: Value = add_options(&harness, &laptop_grant).await.ok();
+    assert_eq!(offered(&options), [-50, -49]);
+    assert_eq!(options["refuses_classic"], true);
+
+    let mut tablet = Authenticator::new(&harness.url, Algorithm::MlDsa65);
+    let tablet_id = add(&harness, &mut tablet, &laptop_grant).await;
+    let tablet_grant = signed_in(&harness, &mut tablet).await;
+    remove(&harness, &laptop_id, &tablet_grant)
+        .await
+        .ok::<Value>();
+    // The passkey behind this grant is gone.
+    for reply in [
+        add_options(&harness, &laptop_grant).await,
+        remove(&harness, &tablet_id, &laptop_grant).await,
+        set_classic(&harness, false, &laptop_grant).await,
+        harness
+            .passkey_post("/auth/passkey/recovery-codes", &json!({}), &laptop_grant)
+            .await,
+    ] {
+        reply.expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    remove(&harness, &tablet_id, &tablet_grant)
+        .await
+        .expect(StatusCode::CONFLICT, "conflict");
+    signed_in(&harness, &mut tablet).await;
+    assert!(actions(&harness, user).await.len() > 5);
+}
+
+#[tokio::test]
+async fn a_recovery_accepts_classic_passkeys_again_and_registers_one() {
+    for (required, algorithms) in [
+        (false, vec![-50, -49, -8, -7, -257]),
+        (true, vec![-50, -49]),
+    ] {
+        let mut options = passkeys::options();
+        if required {
+            options
+                .extra
+                .push_str("require_post_quantum = \"register\"\n");
+        }
+        let Mixed {
+            harness,
+            user,
+            codes,
+            mut laptop,
+            ..
+        } = mixed(options).await;
+        let grant = signed_in(&harness, &mut laptop).await;
+        set_classic(&harness, true, &grant).await.ok::<Value>();
+        let recovered = harness
+            .passkey_post("/auth/passkey/recover", &json!({"code": codes[0]}), &[])
+            .await;
+        let cookies = recovered.cookies();
+        let recovered: Value = recovered.ok();
+        let options = &recovered["next"]["new-passkey"];
+        assert_eq!(offered(options), [-50, -49]);
+        assert_eq!(options["refuses_classic"], true);
+
+        // Accepting renews the grant once; a repetition renews nothing.
+        harness.advance(200_000);
+        let accepted = set_classic(&harness, false, &cookies).await;
+        let renewed = accepted.cookies();
+        let accepted: Value = accepted.ok();
+        let options = &accepted["next"]["new-passkey"];
+        assert_eq!(offered(options), algorithms);
+        assert_eq!(options["refuses_classic"], false);
+        harness.advance(200_000);
+        let repeated = set_classic(&harness, false, &renewed).await;
+        let same = repeated.cookies();
+        let options: Value = repeated.ok();
+        let options = &options["next"]["new-passkey"];
+
+        let algorithm = if required {
+            Algorithm::MlDsa65
+        } else {
+            Algorithm::Es256
+        };
+        let mut spare = Authenticator::new(&harness.url, algorithm);
+        finish_add(&harness, &mut spare, options, &same)
+            .await
+            .ok::<Value>();
+        signed_in(&harness, &mut spare).await;
+        harness.advance(200_000);
+        add_options(&harness, &same)
+            .await
+            .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+        let actions = actions(&harness, user).await;
+        let accepts = |action: &&String| *action == "account.passkey.accept-classic";
+        assert_eq!(actions.iter().filter(accepts).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_device_approval_a_classic_passkey_began_survives_the_refusal() {
+    let Mixed {
+        harness,
+        mut phone,
+        mut laptop,
+        ..
+    } = mixed(passkeys::options()).await;
+    let key = key();
+    let authorization: pasejo_protocol::api::DeviceAuthorization = harness
+        .raw(
+            Method::POST,
+            "/v1/auth/device",
+            Some(json!({"signing_key": key.public_key(), "label": "laptop"})),
+        )
+        .await
+        .ok();
+    let approval = harness
+        .passkey_approval(
+            &mut phone,
+            &authorization.verification_uri_complete,
+            "Alice",
+        )
+        .await;
+    let grant = signed_in(&harness, &mut laptop).await;
+    set_classic(&harness, true, &grant).await.ok::<Value>();
+    assert_eq!(
+        harness.approve(&approval, "approve").await.status,
+        StatusCode::OK
+    );
+    harness
+        .poll(&key, &authorization.device_code)
+        .await
+        .ok::<TokenResponse>();
+}
+
+#[tokio::test]
+async fn concurrent_removals_leave_a_post_quantum_passkey() {
+    let Mixed {
+        harness,
+        user,
+        mut laptop,
+        laptop_id,
+        ..
+    } = mixed(passkeys::options()).await;
+    let grant = signed_in(&harness, &mut laptop).await;
+    let mut tablet = Authenticator::new(&harness.url, Algorithm::MlDsa65);
+    let tablet_id = add(&harness, &mut tablet, &grant).await;
+    let tablet_grant = signed_in(&harness, &mut tablet).await;
+    set_classic(&harness, true, &grant).await.ok::<Value>();
+    let (one, other) = tokio::join!(
+        remove(&harness, &tablet_id, &grant),
+        remove(&harness, &laptop_id, &tablet_grant)
+    );
+    let mut statuses = [one.status, other.status];
+    statuses.sort();
+    // The later one finds the passkey behind its own grant gone.
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
+    let keys = harness.state.db.account_keys(user).await.unwrap();
+    assert_eq!(keys.held.len(), 2);
+
+    // Under a grant whose passkey stays, the last one is held back.
+    let left = keys
+        .held
+        .iter()
+        .find(|held| held.algorithm != Some(-7))
+        .unwrap();
+    let name = b64(&left.id);
+    let removal = harness
+        .state
+        .db
+        .remove_passkey(
+            user,
+            &left.id,
+            Authority::Passkey {
+                credential: &name,
+                signed: true,
+            },
+            &AccountEventDraft {
+                time: harness.state.now(),
+                action: rules::action::PASSKEY_REMOVE,
+                credential: Some(name.clone()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(removal, Err(AccountRefusal::LastPostQuantum));
 }

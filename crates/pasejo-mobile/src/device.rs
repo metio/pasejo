@@ -1623,7 +1623,9 @@ impl Device {
     ///
     /// `Passkey` when the origin is no app origin, the server's relying
     /// party does not cover its host or is not the passkey's, or the server
-    /// does not accept the assertion; `NotFound` for an unknown passkey.
+    /// does not accept the assertion, because no account holds the passkey or
+    /// its account refuses classic passkeys and this one is classic;
+    /// `NotFound` for an unknown passkey.
     pub fn sign_in_with_passkey(
         &self,
         client: PasskeyClient,

@@ -207,12 +207,16 @@ pub enum PasskeyRefusal {
     OtherRelyingParty,
     /// The server does not accept the passkey or the app's origin. After
     /// [`crate::Device::finish_passkey_sign_up`] this also means that no
-    /// account holds the passkey.
+    /// account holds the passkey. After
+    /// [`crate::Device::sign_in_with_passkey`] either no account holds it, or
+    /// the account holding it refuses classic passkeys and this one is
+    /// classic; such an account always holds a post-quantum passkey as well.
     NotAccepted,
     /// The server refused the registration of a sign-up whose earlier
     /// answer may have been lost, or that continued in a restored state:
     /// the account may exist. Signing in with the passkey tells; when that
-    /// is refused too, no account holds it.
+    /// answers `NotAccepted`, no account holds it or its account refuses
+    /// this classic passkey, and removing it locks nobody out.
     Unconfirmed,
     /// No passkey sign-up is in progress.
     NoSignUp,

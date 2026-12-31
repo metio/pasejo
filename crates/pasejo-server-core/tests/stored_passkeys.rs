@@ -310,9 +310,10 @@ fn offered(accepted: Accepted) -> Vec<i64> {
 
 #[test]
 fn a_registration_offers_and_admits_what_the_server_accepts() {
-    let register = Accepted::under(Some(RequirePostQuantum::Register));
+    let register = Accepted::under(Some(RequirePostQuantum::Register), false);
     assert_eq!(register, Accepted::PostQuantum);
-    assert_eq!(Accepted::under(None), Accepted::Any);
+    assert_eq!(Accepted::under(None, false), Accepted::Any);
+    assert_eq!(Accepted::under(None, true), Accepted::PostQuantum);
     assert_eq!(offered(register), [ML_DSA_87, ML_DSA_65]);
     assert_eq!(
         offered(Accepted::Any),

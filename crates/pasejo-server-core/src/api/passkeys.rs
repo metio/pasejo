@@ -18,10 +18,15 @@ use crate::storage::passkeys::PasskeyStorage;
 /// challenge is spent, so the answer verifies once, and the passkey's use
 /// and new sign count are recorded. Answers the account it signed in.
 ///
+/// A classic passkey of an account that refuses them is turned away only
+/// after its answer verified and the challenge is spent, so nobody but the
+/// holder of its key learns of the refusal, and its use is not recorded.
+///
 /// # Errors
 ///
 /// Fails with `unauthorized` for an unknown passkey, an answer that does
-/// not verify and a challenge answered before.
+/// not verify and a challenge answered before, and with `classic_passkey`
+/// for a classic passkey the account refuses.
 pub async fn verify_sign_in<S: PasskeyStorage>(
     storage: &S,
     party: &RelyingParty,
@@ -42,6 +47,10 @@ pub async fn verify_sign_in<S: PasskeyStorage>(
     {
         return Err(ApiError::unauthorized("the challenge was answered before"));
     }
+    storage
+        .account_keys(stored.user)
+        .await?
+        .admit_sign_in(passkeys::cose_algorithm(&stored.static_state))?;
     storage
         .record_passkey_use(&credential_id, changed.as_deref(), now)
         .await?;
