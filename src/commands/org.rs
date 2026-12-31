@@ -241,14 +241,7 @@ impl OrgContext {
             .unwrap_or_default();
         enrolling
             .iter()
-            .find(|enrollment| {
-                user_matches(
-                    name,
-                    &enrollment.user_email,
-                    &enrollment.user_name,
-                    enrollment.user_email.is_empty(),
-                )
-            })
+            .find(|enrollment| enrollment_matches(name, enrollment))
             .map(|enrollment| enrollment.device.user)
             .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_user(name)))
     }
@@ -281,7 +274,7 @@ impl OrgContext {
         }
     }
 
-    /// A member's email address, or team's name, for display.
+    /// A member's label, or team's name, for display.
     pub fn describe(&self, principal: &Principal, users: &[UserSummary]) -> String {
         match principal {
             Principal::User(id) => users
@@ -346,22 +339,52 @@ fn user_matches(name: &str, email: &str, display: &str, machine: bool) -> bool {
     !email.is_empty() && email.eq_ignore_ascii_case(name)
 }
 
-/// A user as the CLI names them: the email address, or `machine:NAME`.
-pub fn user_display(user: &UserSummary) -> String {
-    if user.machine {
-        format!("{MACHINE_PREFIX}{}", user.name)
+/// Whether `name` names the owner of an enrolling device.
+fn enrollment_matches(name: &str, enrollment: &Enrollment) -> bool {
+    user_matches(
+        name,
+        &enrollment.user_email,
+        &enrollment.user_name,
+        enrollment.user_machine,
+    )
+}
+
+/// How many hexadecimal digits of a user's identifier tell people without
+/// an email address apart. The server draws identifiers at random, so
+/// nobody chooses theirs to look like somebody else's.
+const SHORT_ID_LEN: usize = 8;
+
+/// A user as the CLI names them: `machine:NAME`, the email address, or for
+/// a person without one their name with the start of their identifier.
+///
+/// People choose their display name freely, so it may read like an email
+/// address or a machine and is not unique. It therefore never stands alone.
+pub fn user_label(id: Id, name: &str, email: &str, machine: bool) -> String {
+    if machine {
+        format!("{MACHINE_PREFIX}{name}")
+    } else if !email.is_empty() {
+        email.to_owned()
+    } else if name.is_empty() {
+        id.to_string()
     } else {
-        user.email.clone()
+        let short: String = id.to_string().chars().take(SHORT_ID_LEN).collect();
+        i18n::remote_user_without_email(name, &short)
     }
 }
 
-/// The owner of an enrolling device as the CLI names them.
+/// The label of a user the server lists.
+pub fn user_display(user: &UserSummary) -> String {
+    user_label(user.id, &user.name, &user.email, user.machine)
+}
+
+/// The label of the owner of an enrolling device.
 fn enrollment_display(enrollment: &Enrollment) -> String {
-    if enrollment.user_email.is_empty() {
-        format!("{MACHINE_PREFIX}{}", enrollment.user_name)
-    } else {
-        enrollment.user_email.clone()
-    }
+    user_label(
+        enrollment.device.user,
+        &enrollment.user_name,
+        &enrollment.user_email,
+        enrollment.user_machine,
+    )
 }
 
 /// Compares the keys of `record` with what the user confirms: the
@@ -568,7 +591,7 @@ fn enroll(remote: &Remote, org: Id) -> Result<()> {
 fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     let context = OrgContext::open(configuration, org)?;
     let users = context.remote.client.users(context.id()).localized()?;
-    let email = |user: Id| {
+    let owner = |user: Id| {
         users
             .iter()
             .find(|summary| summary.id == user)
@@ -579,7 +602,7 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             i18n::remote_device_line(
                 &id.to_string(),
                 &device.record.label,
-                &email(device.record.user),
+                &owner(device.record.user),
                 &device.record.fingerprint(),
                 &i18n::remote_device_state_active(),
             );
@@ -951,7 +974,16 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
             &enrollment_display(enrollment),
             &enrollment.device.fingerprint(),
         ),
-        Action::JoinMember { email, .. } => i18n::remote_action_join_member(email),
+        Action::JoinMember {
+            user: id,
+            name,
+            email,
+        } => i18n::remote_action_join_member(
+            &users
+                .iter()
+                .find(|user| user.id == *id)
+                .map_or_else(|| user_label(*id, name, email, false), user_display),
+        ),
         Action::RemoveMember { user: id } => i18n::remote_action_remove_member(&user(id)),
         Action::SyncTeam { name, .. } => i18n::remote_action_sync_team(name),
         Action::RotateEpoch { store, .. } => i18n::remote_action_rotate_epoch(&store.to_string()),
@@ -1353,6 +1385,9 @@ pub fn server_key(remote: &Remote) -> Result<PublicKey> {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::device::DeviceKind;
+    use pasejo_protocol::envelope::Signer;
+
     use super::*;
     use crate::cli::parser::utc_date;
     use crate::models::configuration::{RemoteLocation, StoreRegistration};
@@ -1432,6 +1467,62 @@ mod tests {
             ..machine
         };
         assert_eq!(user_display(&person), "alice@example.com");
+    }
+
+    #[test]
+    fn people_without_email_are_named_with_the_start_of_their_identifier() {
+        crate::cli::i18n::init_for_tests();
+        let id = Id([0xab; 16]);
+        assert_eq!(user_label(id, "ci", "", true), "machine:ci");
+        assert_eq!(
+            user_label(id, "ci", "ci@example.com", true),
+            "machine:ci",
+            "a machine is named as one even with an email address"
+        );
+        assert_eq!(
+            user_label(id, "Alice", "alice@example.com", false),
+            "alice@example.com"
+        );
+        for name in ["Alice", "a@b", "machine:ci"] {
+            assert_eq!(
+                user_label(id, name, "", false),
+                format!("{name} (account abababab)")
+            );
+        }
+        assert_ne!(
+            user_label(id, "Alice", "", false),
+            user_label(Id([0xcd; 16]), "Alice", "", false)
+        );
+        assert_eq!(user_label(id, "", "", false), id.to_string());
+    }
+
+    #[test]
+    fn a_pending_person_without_email_is_not_taken_for_a_machine() {
+        crate::cli::i18n::init_for_tests();
+        let mut enrollment = Enrollment {
+            device: DeviceRecord {
+                id: Id::random(),
+                user: Id([0xab; 16]),
+                kind: DeviceKind::Age,
+                recipient: "age1".into(),
+                signing_key: Signer::public_key(
+                    &pasejo_protocol::composite::CompositeKey::generate(),
+                ),
+                label: "laptop".into(),
+                protection: None,
+                attestation: None,
+            },
+            fingerprint: String::new(),
+            requested: 0,
+            user_name: "ci".into(),
+            user_email: String::new(),
+            user_machine: false,
+        };
+        assert_eq!(enrollment_display(&enrollment), "ci (account abababab)");
+        assert!(!enrollment_matches("machine:ci", &enrollment));
+        enrollment.user_machine = true;
+        assert_eq!(enrollment_display(&enrollment), "machine:ci");
+        assert!(enrollment_matches("machine:ci", &enrollment));
     }
 
     #[test]

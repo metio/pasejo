@@ -40,13 +40,14 @@ fn enrollment(row: &AnyRow) -> anyhow::Result<StoredEnrollment> {
         requested: db::uint(row, "requested")?,
         user_name: row.try_get("name")?,
         user_email: row.try_get("email")?,
+        user_machine: db::uint(row, "machine")? != 0,
         user_active: db::uint(row, "active")? != 0,
     })
 }
 
 impl MemberStorage for Db {
     async fn enrollments(&self, org: Id) -> StorageResult<Vec<StoredEnrollment>> {
-        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
+        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.machine, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
             .bind(org.to_string())
             .fetch_all(self.pool())
             .await?;

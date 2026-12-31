@@ -380,8 +380,37 @@ fn enrollments_carry_the_copy_of_their_user() {
     assert_eq!(enrollments.len(), 1);
     assert_eq!(enrollments[0].record, record);
     assert_eq!(enrollments[0].user_name, "Ada");
+    assert!(!enrollments[0].user_machine);
     assert!(enrollments[0].user_active);
     assert!(ready(db.has_enrollment(org, user)).unwrap());
+    let machine = Id::random();
+    db.remember_user(
+        NewUser {
+            id: machine,
+            issuer: "urn:pasejo:machine",
+            subject: "ci",
+            email: "",
+            name: "ci",
+            machine: true,
+            created: 2,
+        },
+        true,
+    )
+    .unwrap();
+    let runner = pasejo_protocol::device::DeviceRecord {
+        id: Id::random(),
+        user: machine,
+        signing_key: crate::memory::test_key(8),
+        label: "runner".into(),
+        ..record.clone()
+    };
+    assert!(ready(db.put_enrollment(org, &runner, 6)).unwrap());
+    let flags: Vec<bool> = ready(db.enrollments(org))
+        .unwrap()
+        .iter()
+        .map(|enrollment| enrollment.user_machine)
+        .collect();
+    assert_eq!(flags, [false, true]);
     ready(db.delete_enrollment(org, record.id)).unwrap();
     assert!(!ready(db.has_enrollment(org, user)).unwrap());
 }

@@ -324,6 +324,7 @@ async fn members_join_through_enrollment_and_an_admin() {
     let enrollment: Enrollment = bob.enroll(org).await.ok();
     assert_eq!(enrollment.fingerprint, bob.record.fingerprint());
     assert_eq!(enrollment.user_email, "bob@example.com");
+    assert!(!enrollment.user_machine);
     // Enrolling lets bob read the log to verify it before he is added.
     bob.client
         .get(&format!("/v1/orgs/{org}/log"))

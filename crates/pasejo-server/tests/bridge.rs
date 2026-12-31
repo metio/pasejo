@@ -227,6 +227,7 @@ impl World {
         assert_eq!(enrollment.device.label, "cluster-1");
         assert!(enrollment.user_email.is_empty());
         assert_eq!(enrollment.user_name, "ci");
+        assert!(enrollment.user_machine);
         let machine = enrollment.device.user;
         self.alice
             .client

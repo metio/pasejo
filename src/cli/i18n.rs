@@ -1989,7 +1989,7 @@ fl_string!(
     remote_action_approve_device,
     "remote-action-approve-device",
     label,
-    email,
+    user,
     fingerprint
 );
 fl_string!(
@@ -1997,10 +1997,12 @@ fl_string!(
     "remote-action-cosign-checkpoint",
     seq
 );
+fl_string!(remote_action_join_member, "remote-action-join-member", user);
 fl_string!(
-    remote_action_join_member,
-    "remote-action-join-member",
-    email
+    remote_user_without_email,
+    "remote-user-without-email",
+    name,
+    id
 );
 fl_string!(
     remote_action_remove_member,
@@ -2059,7 +2061,7 @@ fl_println!(
     "remote-device-line",
     id,
     label,
-    email,
+    user,
     fingerprint,
     state
 );
@@ -2178,7 +2180,7 @@ fl_log!(
     "remote-own-devices-unchecked",
     error
 );
-fl_log!(info, remote_logged_in, "remote-logged-in", url, email);
+fl_log!(info, remote_logged_in, "remote-logged-in", url, user);
 fl_log!(info, remote_logged_out, "remote-logged-out", url);
 fl_log!(
     info,
@@ -2478,7 +2480,7 @@ fl_log!(
     remote_emergency_logged_in,
     "remote-emergency-logged-in",
     url,
-    email,
+    user,
     expires
 );
 fl_log!(
