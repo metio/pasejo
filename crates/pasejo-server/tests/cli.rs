@@ -3785,3 +3785,179 @@ async fn a_server_without_the_plan_route_is_not_taken_for_an_unlimited_plan() {
         run.stderr
     );
 }
+
+/// The arguments that create a paper device in `key`.
+fn create_paper(key: &str) -> [&str; 5] {
+    ["org", "paper-device", "create", "--output", key]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_that_excludes_paper_devices_stops_their_creation_before_the_file() {
+    let harness = Harness::start().await;
+    let (alice, ..) = founder(&harness).await;
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    let devices = alice.ok(&["org", "devices"]).stdout.lines().count();
+    for (policy, set) in [
+        ("key_protection", &["key_protection=verified"][..]),
+        (
+            "attestation_required",
+            &["--server", "attestation_required=\"hardware\""],
+        ),
+    ] {
+        alice.ok(&[&["org", "policy", "set"], set].concat());
+        let refused = alice.fails(&create_paper(key_arg));
+        assert!(
+            refused.contains(&format!("policy {policy} forbids")),
+            "{refused}"
+        );
+        assert!(!key.exists());
+        assert_eq!(
+            alice.ok(&["org", "devices"]).stdout.lines().count(),
+            devices
+        );
+        alice.ok(&["org", "policy", "unset", policy]);
+    }
+    alice.ok(&create_paper(key_arg));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paper_key_outlives_a_lost_answer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::response::IntoResponse as _;
+
+    // A front that carries out appends and loses the server's answer.
+    let losing = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&losing);
+    let harness = Harness::start_with(Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let flag = Arc::clone(&flag);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let lost = flag.load(Ordering::SeqCst)
+                        && request.method() == axum::http::Method::POST
+                        && request.uri().path().ends_with("/log");
+                    async move {
+                        let answer = next.run(request).await;
+                        if lost {
+                            StatusCode::BAD_GATEWAY.into_response()
+                        } else {
+                            answer
+                        }
+                    }
+                },
+            ))
+        })),
+        ..Options::default()
+    })
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let english = alice.path().join("english.toml");
+    let other = alice.path().join("german.toml");
+    let (english, other) = (english.to_str().unwrap(), other.to_str().unwrap());
+    losing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&create_paper(english));
+    let run = german(&alice, &create_paper(other));
+    losing.store(false, Ordering::SeqCst);
+    assert!(
+        failed.contains("It is not known whether the paper device")
+            && failed.contains(&format!("{english} was kept")),
+        "{failed}"
+    );
+    assert!(!run.success);
+    assert!(
+        run.stderr
+            .contains("Es ist nicht bekannt, ob das Papiergerät")
+            && run.stderr.contains(&format!("{other} wurde behalten")),
+        "{}",
+        run.stderr
+    );
+
+    let phone = Installation::new(&harness);
+    phone.login(&harness, "alice").await;
+    let (device, device_fingerprint) = phone.join(&org, &fingerprint);
+    alice.ok(&[
+        "org",
+        "paper-device",
+        "approve",
+        "--key",
+        english,
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ]);
+    phone.ok(&["org", "members"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_excluded_paper_device_names_the_recovery_identity_as_the_last_way() {
+    use pasejo_protocol::policy::Protection;
+
+    let harness = Harness::start().await;
+    let (alice, org, _) = founder(&harness).await;
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    alice.ok(&create_paper(key_arg));
+    let org: Id = org.parse().unwrap();
+    // Bob and Carol read the store on devices the coming policy admits.
+    for name in ["bob", "carol"] {
+        let mut reader = harness.member(name).await;
+        reader.record.protection = Some(Protection::Hardware);
+        reader.enroll(org).await.ok::<Value>();
+        let (address, device) = (format!("{name}@example.com"), reader.record.id.to_string());
+        alice.ok(&["org", "role", &address, "member"]);
+        alice.ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &reader.record.fingerprint(),
+        ]);
+        alice.ok(&["store", "grant", &address, "reader"]);
+    }
+    alice.ok(&["org", "policy", "set", "key_protection=verified"]);
+    let rotated = alice
+        .ok(&["store", "grant", "carol@example.com", "none"])
+        .all();
+    assert!(
+        rotated.contains("done: rotate the keys of store"),
+        "{rotated}"
+    );
+
+    let store = alice.store_id("team");
+    for language in ["en", "de"] {
+        let mut phone = harness.member("alice").await;
+        phone.record.protection = Some(Protection::Hardware);
+        phone.enroll(org).await.ok::<Value>();
+        let device = phone.record.id.to_string();
+        let code = phone.record.approval_code();
+        let args = [
+            "org",
+            "paper-device",
+            "approve",
+            "--key",
+            key_arg,
+            &device,
+            "--fingerprint",
+            &code,
+        ];
+        let (run, expected) = if language == "de" {
+            (
+                german(&alice, &args),
+                format!("hält keine aktuellen Schlüssel des Speichers {store}"),
+            )
+        } else {
+            (
+                alice.run(&args),
+                format!("holds no current keys of store {store}"),
+            )
+        };
+        assert!(run.success, "{}", run.all());
+        assert!(
+            run.stderr.contains(&expected) && run.stderr.contains("'pasejo org recover'"),
+            "{}",
+            run.stderr
+        );
+    }
+}

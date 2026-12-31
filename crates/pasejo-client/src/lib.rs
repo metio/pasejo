@@ -20,6 +20,7 @@ pub mod error;
 mod fixtures;
 pub mod keys;
 pub mod org;
+pub mod paper;
 pub mod passkey;
 pub mod recipient;
 pub mod reviews;

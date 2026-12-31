@@ -2335,6 +2335,13 @@ fl_log!(
     store,
     device
 );
+fl_log!(
+    warn,
+    remote_paper_keys_excluded,
+    "remote-paper-keys-excluded",
+    store,
+    device
+);
 fl_string!(
     error_remote_paper_key_exists,
     "error-remote-paper-key-exists",
@@ -2370,6 +2377,12 @@ fl_string!(
     error_remote_paper_other_user,
     "error-remote-paper-other-user",
     device
+);
+fl_string!(
+    error_remote_paper_outcome_unknown,
+    "error-remote-paper-outcome-unknown",
+    device,
+    path
 );
 fl_string!(
     error_org_export_output_exists,

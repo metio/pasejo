@@ -22,3 +22,6 @@
 *.html          text
 *.xml           text
 *.rc            text
+
+# Tests compare the text of a paper key byte for byte with these files.
+crates/pasejo-client/tests/fixtures/*.toml text eol=lf

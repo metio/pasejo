@@ -72,6 +72,18 @@ impl Error {
         self.code() == Some(code)
     }
 
+    /// Whether the server may have carried out the change although the call
+    /// failed: no usable answer arrived, a proxy answered in its place, or
+    /// the server failed, which it can do after storing the change.
+    #[must_use]
+    pub const fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::Verification(_) => true,
+            Self::Api { status, code, .. } => *status >= 500 || code.is_none(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn verification(message: impl Into<String>) -> Self {
         Self::Verification(message.into())
     }
@@ -163,4 +175,48 @@ pub enum Unavailable {
     /// classic.
     #[error("the organization requires post-quantum wrappings")]
     ClassicWrapping,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_or_failed_answer_leaves_the_outcome_unknown() {
+        let api = |status, code| Error::Api {
+            status,
+            code,
+            message: "detail".into(),
+            current_version: None,
+            policy: None,
+        };
+        for error in [
+            Error::Transport("reset".into()),
+            Error::Verification("no JSON".into()),
+            api(502, None),
+            api(413, None),
+            api(500, Some(ErrorCode::Internal)),
+            api(503, Some(ErrorCode::Unavailable)),
+        ] {
+            assert!(error.outcome_unknown(), "{error}");
+        }
+        for error in [
+            api(403, Some(ErrorCode::Policy)),
+            api(409, Some(ErrorCode::Conflict)),
+            Error::Audit(pasejo_protocol::audit::Failure {
+                kind: pasejo_protocol::audit::FailureKind::Chain,
+                message: "broken".into(),
+            }),
+            Error::Protocol(pasejo_protocol::Error::Encoding("hash")),
+            Error::NoSession,
+            Error::Unavailable(Unavailable::NoWrapping),
+            Error::Outdated("org.future".into()),
+            Error::NeedsSecondAdmin,
+            Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
+            Error::Declined(pasejo_admin::Refusal::Unchanged),
+            Error::PurgePending("older entries".into()),
+        ] {
+            assert!(!error.outcome_unknown(), "{error}");
+        }
+    }
 }
