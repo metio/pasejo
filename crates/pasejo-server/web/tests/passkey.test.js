@@ -66,9 +66,11 @@ describe("settings", () => {
       signUp: false,
       oidc: "/auth/oidc?flow=x",
       invitation: null,
+      postQuantum: false,
     });
-    assert.deepEqual(settings({}), { mode: "sign-in", flow: null, signUp: false, oidc: null, invitation: null });
+    assert.deepEqual(settings({}), { mode: "sign-in", flow: null, signUp: false, oidc: null, invitation: null, postQuantum: false });
     assert.equal(settings({ invitation: "pasejo-invite-x" }).invitation, "pasejo-invite-x");
+    assert.equal(settings({ postQuantum: "true" }).postQuantum, true);
   });
 });
 
@@ -89,6 +91,7 @@ describe("error messages", () => {
     assert.equal(errorKey({ name: "NotAllowedError" }), "pk-cancelled");
     assert.equal(errorKey({ name: "InvalidStateError" }), "pk-registered");
     assert.equal(errorKey(new PasskeyError("unauthorized", "")), "pk-refused");
+    assert.equal(errorKey(new PasskeyError("classic_passkey", "")), "pk-classic-refused");
     assert.equal(errorKey(new PasskeyError("rate_limited", "")), "pk-rate-limited");
     assert.equal(errorKey(new PasskeyError("not_found", "")), "pk-invitation-closed");
     assert.equal(errorKey(new PasskeyError("plan_limit", "")), "plan-limit");
@@ -183,6 +186,39 @@ describe("the passkey page", () => {
     assert.deepEqual(view.credentials.calls, [["create", { challenge: "r" }]]);
     assert.equal(view.requests[1].body.token, "t3");
     assert.match(text(view.tree()), /Approve this device\?/);
+  });
+
+  test("a server for post-quantum passkeys says so before a sign-up or a recovery code is spent", () => {
+    const notice = /registers post-quantum passkeys only/;
+    const view = page({ routes: {}, data: { postQuantum: "true" } });
+    assert.doesNotMatch(text(view.tree()), notice);
+    click(view.tree(), "Create an account");
+    assert.match(text(view.tree()), notice);
+    click(view.tree(), "I have a passkey");
+    click(view.tree(), "Use a recovery code");
+    assert.match(text(view.tree()), notice);
+    const other = page({ routes: {} });
+    click(other.tree(), "Use a recovery code");
+    assert.doesNotMatch(text(other.tree()), notice);
+  });
+
+  test("an authenticator without post-quantum passkeys is named as the reason", async () => {
+    const attempt = async (algorithms) => {
+      const credentials = authenticator();
+      credentials.create = async () => {
+        throw Object.assign(new Error("none supported"), { name: "NotSupportedError" });
+      };
+      const options = { pubKeyCredParams: algorithms.map((alg) => ({ type: "public-key", alg })) };
+      const view = page({
+        data: { mode: "sign-up" },
+        credentials,
+        routes: { "/auth/passkey/sign-up/options": [reply(200, { options, token: "t" })] },
+      });
+      await submit(view.tree(), { name: "Ada" });
+      return alerts(view.tree());
+    };
+    assert.deepEqual(await attempt([-50, -49]), ["This device or security key cannot create a post-quantum passkey. Try another one."]);
+    assert.deepEqual(await attempt([-50, -7]), ["Something went wrong. Reload the page and try again."]);
   });
 
   test("shows refusals localized and stays usable", async () => {

@@ -5,12 +5,13 @@
 //! that verifies them with `webauthn_rp`, a WebAuthn library written
 //! independently of the authenticator code in `pasejo_protocol::passkey`.
 
+use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::passkey::{EDDSA, ES256, ML_DSA_65, ML_DSA_87, Passkey};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::passkeys::{
-    Assertion, RelyingParty, StoredCredential, cose_algorithm, finish_assertion,
-    finish_registration, post_quantum, start_assertion, start_registration,
+    Accepted, Assertion, RelyingParty, RequirePostQuantum, StoredCredential, cose_algorithm,
+    finish_assertion, finish_registration, post_quantum, start_assertion, start_registration,
 };
 use serde_json::{Value, json};
 
@@ -61,7 +62,7 @@ fn try_register(
     passkey: &Passkey,
     origin: &str,
 ) -> Option<StoredCredential> {
-    let started = start_registration(party, user, "alice", &[], NOW).unwrap();
+    let started = start_registration(party, user, "alice", &[], Accepted::Any, NOW).unwrap();
     let response = json!({
         "id": passkey.credential_id,
         "rawId": passkey.credential_id,
@@ -73,8 +74,14 @@ fn try_register(
         },
         "clientExtensionResults": {},
     });
-    let (credential, _) =
-        finish_registration(party, &started.state, response.to_string().as_bytes(), NOW).ok()?;
+    let (credential, _) = finish_registration(
+        party,
+        &started.state,
+        response.to_string().as_bytes(),
+        Accepted::Any,
+        NOW,
+    )
+    .ok()?;
     assert_eq!(b64(&credential.id), passkey.credential_id);
     assert_eq!(credential.user, user);
     Some(StoredCredential {
@@ -246,7 +253,8 @@ fn ml_dsa_registrations_carrying_the_public_key_and_its_algorithm_verify() {
         let user = Id::random();
         let passkey = generated(user, algorithm);
         let registration = |public_key_algorithm: i64| {
-            let started = start_registration(&party, user, "alice", &[], NOW).unwrap();
+            let started =
+                start_registration(&party, user, "alice", &[], Accepted::Any, NOW).unwrap();
             let response = json!({
                 "id": passkey.credential_id,
                 "rawId": passkey.credential_id,
@@ -261,7 +269,13 @@ fn ml_dsa_registrations_carrying_the_public_key_and_its_algorithm_verify() {
                 },
                 "clientExtensionResults": {},
             });
-            finish_registration(&party, &started.state, response.to_string().as_bytes(), NOW)
+            finish_registration(
+                &party,
+                &started.state,
+                response.to_string().as_bytes(),
+                Accepted::Any,
+                NOW,
+            )
         };
         assert!(registration(algorithm).is_ok(), "{algorithm}");
         assert!(registration(ES256).is_err(), "{algorithm}");
@@ -270,7 +284,8 @@ fn ml_dsa_registrations_carrying_the_public_key_and_its_algorithm_verify() {
 
 #[test]
 fn the_server_offers_ml_dsa_before_the_classic_algorithms() {
-    let started = start_registration(&party(), Id::random(), "alice", &[], NOW).unwrap();
+    let started =
+        start_registration(&party(), Id::random(), "alice", &[], Accepted::Any, NOW).unwrap();
     let options = started.options.get("publicKey").unwrap_or(&started.options);
     let offered: Vec<i64> = options["pubKeyCredParams"]
         .as_array()
@@ -280,4 +295,68 @@ fn the_server_offers_ml_dsa_before_the_classic_algorithms() {
         .collect();
     assert_eq!(offered, [ML_DSA_87, ML_DSA_65, EDDSA, ES256, -257]);
     assert_eq!(pasejo_protocol::passkey::select(&offered), Some(ML_DSA_87));
+}
+
+fn offered(accepted: Accepted) -> Vec<i64> {
+    let started = start_registration(&party(), Id::random(), "alice", &[], accepted, NOW).unwrap();
+    let options = started.options.get("publicKey").unwrap_or(&started.options);
+    options["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param["alg"].as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_registration_offers_and_admits_what_the_server_accepts() {
+    let register = Accepted::under(Some(RequirePostQuantum::Register));
+    assert_eq!(register, Accepted::PostQuantum);
+    assert_eq!(Accepted::under(None), Accepted::Any);
+    assert_eq!(offered(register), [ML_DSA_87, ML_DSA_65]);
+    assert_eq!(
+        offered(Accepted::Any),
+        [ML_DSA_87, ML_DSA_65, EDDSA, ES256, -257]
+    );
+    for algorithm in [Some(EDDSA), Some(ES256), Some(-257), None] {
+        assert!(Accepted::Any.admits(algorithm));
+        assert!(!Accepted::PostQuantum.admits(algorithm), "{algorithm:?}");
+    }
+    assert!(Accepted::PostQuantum.admits(Some(ML_DSA_87)));
+    assert!(Accepted::PostQuantum.admits(Some(ML_DSA_65)));
+}
+
+/// The sealed ceremony state holds the algorithms offered at the start, so a
+/// rule that came into force meanwhile is checked at the finish.
+#[test]
+fn a_registration_started_under_a_looser_rule_is_held_to_the_current_one() {
+    let party = party();
+    for (algorithm, admitted) in [(ES256, false), (ML_DSA_65, true)] {
+        let user = Id::random();
+        let passkey = generated(user, algorithm);
+        let started = start_registration(&party, user, "alice", &[], Accepted::Any, NOW).unwrap();
+        let response = json!({
+            "id": passkey.credential_id,
+            "rawId": passkey.credential_id,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": b64(&client_data("webauthn.create", &started.options, ORIGIN)),
+                "attestationObject": b64(&passkey.attestation_object(true).unwrap()),
+                "transports": ["internal", "hybrid"],
+            },
+            "clientExtensionResults": {},
+        })
+        .to_string();
+        let finish = |accepted| {
+            finish_registration(&party, &started.state, response.as_bytes(), accepted, NOW)
+        };
+        assert!(finish(Accepted::Any).is_ok());
+        match finish(Accepted::PostQuantum) {
+            Ok(_) => assert!(admitted, "{algorithm}"),
+            Err(error) => {
+                assert!(!admitted, "{algorithm}");
+                assert_eq!(error.code, ErrorCode::ClassicPasskey);
+            }
+        }
+    }
 }

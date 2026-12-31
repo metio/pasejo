@@ -41,8 +41,9 @@ use pasejo_server_core::passkeys::page::{
     AccountView, Finished, Options, OptionsView, PasskeyView, Step,
 };
 use pasejo_server_core::passkeys::{
-    self as rules, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME, Ceremony,
-    CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash, recovery_codes,
+    self as rules, Accepted, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME,
+    Ceremony, CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash,
+    recovery_codes,
 };
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
 use pasejo_server_core::storage::{AccountStorage, AppReturn, NewUser, SignInFlow};
@@ -71,6 +72,11 @@ fn party(state: &AppState) -> ApiResult<&RelyingParty> {
 /// invitation when `invited` is set.
 fn sign_up_open(state: &AppState, invited: bool) -> bool {
     state.config.passkeys.registration.admits(invited)
+}
+
+/// The passkeys the server registers.
+fn accepted(state: &AppState) -> Accepted {
+    Accepted::under(state.config.passkeys.require_post_quantum)
 }
 
 /// Refuses a sign-up the registration policy does not admit. A sign-up
@@ -103,6 +109,9 @@ fn render_invited(
     let mut attributes = passkey_attributes(mode, sign_up_open(state, invitation.is_some()), flow);
     if let Some(invitation) = invitation {
         attributes.push(("data-invitation", invitation.to_owned()));
+    }
+    if accepted(state) == Accepted::PostQuantum {
+        attributes.push(("data-post-quantum", "true".to_owned()));
     }
     if let Some(flow) = flow
         && state.oidc.is_some()
@@ -527,7 +536,8 @@ pub async fn sign_up_options(
         .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
     let flow = ceremony_flow(&state, request.flow, request.app).await?;
     let user = Id::random();
-    let started = rules::start_registration(party, user, &name, &[], state.now())?;
+    let started =
+        rules::start_registration(party, user, &name, &[], accepted(&state), state.now())?;
     let token = seal_ceremony(
         &state,
         &Ceremony {
@@ -561,8 +571,13 @@ pub async fn sign_up(
     let server_state = ceremony.state(CeremonyKind::SignUp, now)?;
     let user = ceremony.user.ok_or_else(ApiError::internal)?;
     let name = ceremony.name.clone().ok_or_else(ApiError::internal)?;
-    let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
+    let (credential, challenge) = rules::finish_registration(
+        party,
+        &server_state,
+        &credential_bytes(&request)?,
+        accepted(&state),
+        now,
+    )?;
     if credential.user != user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",
@@ -672,6 +687,7 @@ async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiRes
         user,
         clean_name(&name).as_deref().unwrap_or(DEFAULT_LABEL),
         &exclude,
+        accepted(state),
         state.now(),
     )?;
     Ok(OptionsView {
@@ -785,8 +801,13 @@ pub async fn add_passkey(
             "the ceremony is for another account",
         ));
     }
-    let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
+    let (credential, challenge) = rules::finish_registration(
+        party,
+        &server_state,
+        &credential_bytes(&request)?,
+        accepted(&state),
+        now,
+    )?;
     if credential.user != grant.user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",

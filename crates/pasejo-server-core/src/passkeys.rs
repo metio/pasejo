@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use hmac::{Hmac, Mac};
+use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::passkey::AppOrigin;
 use pasejo_protocol::{Hash, Id, Millis};
@@ -73,6 +74,58 @@ impl RegistrationPolicy {
             Self::Nobody => false,
         }
     }
+}
+
+/// How far a server requires post-quantum passkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequirePostQuantum {
+    /// New passkeys must be post-quantum; stored classic ones keep signing
+    /// in.
+    Register,
+}
+
+/// The algorithms a registration offers and accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// Every algorithm the server verifies.
+    Any,
+    /// ML-DSA-87 and ML-DSA-65.
+    PostQuantum,
+}
+
+impl Accepted {
+    /// What a server set to `required` accepts.
+    #[must_use]
+    pub const fn under(required: Option<RequirePostQuantum>) -> Self {
+        match required {
+            Some(RequirePostQuantum::Register) => Self::PostQuantum,
+            None => Self::Any,
+        }
+    }
+
+    /// The algorithms creation options offer.
+    const fn offered(self) -> CoseAlgorithmIdentifiers {
+        let any = CoseAlgorithmIdentifiers::ALL.remove(CoseAlgorithmIdentifier::Es384);
+        match self {
+            Self::Any => any,
+            Self::PostQuantum => any
+                .remove(CoseAlgorithmIdentifier::Eddsa)
+                .remove(CoseAlgorithmIdentifier::Es256)
+                .remove(CoseAlgorithmIdentifier::Rs256),
+        }
+    }
+
+    /// Whether a key of COSE `algorithm` may be registered. A key whose
+    /// algorithm is unknown counts as classic.
+    #[must_use]
+    pub fn admits(self, algorithm: Option<i64>) -> bool {
+        self == Self::Any || algorithm.is_some_and(post_quantum)
+    }
+}
+
+fn classic_passkey(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::ClassicPasskey, message)
 }
 
 /// The relying party: the domain passkeys are scoped to, the origins whose
@@ -166,8 +219,8 @@ pub struct Started {
 /// Starts registering a passkey for `user`, named `name`.
 ///
 /// The passkey must be none of `exclude`. The options require a discoverable
-/// credential and user verification, offer Ed25519, P-256 and RSA keys, and ask
-/// for no attestation.
+/// credential and user verification, offer the algorithms of `accepted`, and
+/// ask for no attestation.
 ///
 /// # Errors
 ///
@@ -177,6 +230,7 @@ pub fn start_registration(
     user: Id,
     name: &str,
     exclude: &[Vec<u8>],
+    accepted: Accepted,
     now: Millis,
 ) -> ApiResult<Started> {
     let user_handle = handle(user);
@@ -203,8 +257,7 @@ pub fn start_registration(
         },
         exclude,
     );
-    options.pub_key_cred_params =
-        CoseAlgorithmIdentifiers::ALL.remove(CoseAlgorithmIdentifier::Es384);
+    options.pub_key_cred_params = accepted.offered();
     let (server, client) = options.start_ceremony(at(now)).map_err(|error| {
         tracing::error!(%error, "passkey creation options");
         ApiError::internal()
@@ -239,17 +292,21 @@ fn registration_challenge(response: &Registration) -> ApiResult<Vec<u8>> {
 ///
 /// The registration was started with `state`. This checks origin, relying
 /// party, challenge, user presence and verification, and the algorithm. Fields
-/// a newer client adds are ignored. Answers the credential and the challenge it
-/// answered, which the caller spends.
+/// a newer client adds are ignored. `state` carries the algorithms offered at
+/// the start, so the key is also checked against `accepted`, the rule in force
+/// now. Answers the credential and the challenge it answered, which the caller
+/// spends.
 ///
 /// # Errors
 ///
-/// Fails with `bad_request` for an answer that does not parse and
-/// `unauthorized` for one that does not verify.
+/// Fails with `bad_request` for an answer that does not parse, `unauthorized`
+/// for one that does not verify and `classic_passkey` for a key `accepted` does
+/// not admit.
 pub fn finish_registration(
     party: &RelyingParty,
     state: &[u8],
     response: &[u8],
+    accepted: Accepted,
     now: Millis,
 ) -> ApiResult<(NewCredential, Vec<u8>)> {
     let server = RegistrationServerState::<16>::decode(state)
@@ -274,6 +331,11 @@ pub fn finish_registration(
         .static_state()
         .encode()
         .map_err(|_| ApiError::internal())?;
+    if !accepted.admits(cose_algorithm(&static_state)) {
+        return Err(classic_passkey(
+            "only post-quantum passkeys are registered here",
+        ));
+    }
     let dynamic_state = credential
         .dynamic_state()
         .encode()
@@ -640,7 +702,7 @@ impl AccountGrant {
     pub fn check(&self, now: Millis) -> ApiResult<()> {
         if self.expires <= now {
             Err(ApiError::new(
-                pasejo_protocol::api::ErrorCode::Unauthorized,
+                ErrorCode::Unauthorized,
                 "the account sign-in expired",
             ))
         } else {

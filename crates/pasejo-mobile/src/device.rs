@@ -363,7 +363,7 @@ fn server_host(url: &str) -> String {
 /// origin it does not accept as `unauthorized`, which elsewhere means an
 /// ended session.
 fn passkey_error(error: pasejo_client::Error) -> MobileError {
-    if error.is(ErrorCode::Unauthorized) {
+    if error.is(ErrorCode::Unauthorized) || error.is(ErrorCode::ClassicPasskey) {
         PasskeyRefusal::NotAccepted.into()
     } else {
         error.into()
@@ -2712,6 +2712,23 @@ mod tests {
             let info = ServerInfo::new(serde_json::from_str(&info).unwrap(), key.clone());
             assert_eq!(info.emergency_until, until);
         }
+    }
+
+    #[test]
+    fn a_refused_classic_passkey_is_not_accepted() {
+        let refused = |status, code| {
+            passkey_error(pasejo_client::Error::Api {
+                status,
+                code: Some(code),
+                message: String::new(),
+                current_version: None,
+                policy: None,
+            })
+        };
+        let not_accepted = MobileError::from(PasskeyRefusal::NotAccepted);
+        assert_eq!(refused(403, ErrorCode::ClassicPasskey), not_accepted);
+        assert_eq!(refused(401, ErrorCode::Unauthorized), not_accepted);
+        assert_ne!(refused(403, ErrorCode::Forbidden), not_accepted);
     }
 
     #[test]

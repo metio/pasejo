@@ -14,7 +14,7 @@ use pasejo_server_core::auth::token_account;
 use pasejo_server_core::flows::{FLOW_LIFETIME, key_fingerprint};
 use pasejo_server_core::pages::CONSOLE_CSP;
 use pasejo_server_core::passkeys::{
-    self as rules, AccountEventDraft, Purpose, RelyingParty, action, verify_chain,
+    self as rules, Accepted, AccountEventDraft, Purpose, RelyingParty, action, verify_chain,
 };
 use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 use pasejo_server_core::storage::{AccountStorage, NewUser};
@@ -57,12 +57,14 @@ impl Setup {
         let party = party();
         let user = Id::random();
         let mut authenticator = Authenticator::new(ORIGIN, Algorithm::Es256);
-        let started = rules::start_registration(&party, user, "Ada", &[], NOW).unwrap();
+        let started =
+            rules::start_registration(&party, user, "Ada", &[], Accepted::Any, NOW).unwrap();
         let response = authenticator.create(&started.options);
         let (credential, _) = rules::finish_registration(
             &party,
             &started.state,
             &serde_json::to_vec(&response).unwrap(),
+            Accepted::Any,
             NOW,
         )
         .unwrap();

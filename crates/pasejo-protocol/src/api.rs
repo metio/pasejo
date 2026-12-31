@@ -90,6 +90,9 @@ pub enum ErrorCode {
     /// The organization's subscription lapsed and it replaced as many
     /// existing objects today as a lapsed organization may.
     PlanLapsedLimit,
+    /// Only post-quantum account passkeys are accepted here, and this one's
+    /// key is classic.
+    ClassicPasskey,
 }
 
 impl ErrorCode {
@@ -103,7 +106,7 @@ impl ErrorCode {
             | Self::ExpiredToken
             | Self::AccessDenied => 400,
             Self::Unauthorized | Self::InvalidProof => 401,
-            Self::Forbidden | Self::PendingDevice | Self::Policy => 403,
+            Self::Forbidden | Self::PendingDevice | Self::Policy | Self::ClassicPasskey => 403,
             Self::NotFound | Self::UnknownOrg | Self::UnknownStore => 404,
             Self::PlanLimit | Self::PlanLapsed | Self::PlanDisabled | Self::PlanLapsedLimit => 402,
             Self::Conflict => 409,
@@ -966,6 +969,11 @@ mod tests {
         assert_eq!(ErrorCode::InvalidProof.status(), 401);
         assert_eq!(ErrorCode::PendingDevice.status(), 403);
         assert_eq!(ErrorCode::RateLimited.status(), 429);
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::ClassicPasskey).unwrap(),
+            "\"classic_passkey\""
+        );
+        assert_eq!(ErrorCode::ClassicPasskey.status(), 403);
     }
 
     #[test]

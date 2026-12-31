@@ -16,8 +16,10 @@ use pasejo_protocol::api::{Me, ServerInfo, TokenRequest, TokenResponse};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::Signer as _;
-use pasejo_server_core::passkeys::verify_chain;
-use pasejo_server_core::storage::passkeys::PasskeyStorage;
+use pasejo_server_core::passkeys::{self as rules, Accepted, AccountEventDraft, verify_chain};
+use pasejo_server_core::storage::NewUser;
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
+use pasejo_server_core::users::PASSKEY;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -53,6 +55,11 @@ async fn the_device_grant_signs_up_and_in_with_an_es256_passkey() {
 #[tokio::test]
 async fn the_device_grant_signs_up_and_in_with_an_eddsa_passkey() {
     device_grant_signs_up_and_in(Algorithm::EdDsa).await;
+}
+
+#[tokio::test]
+async fn the_device_grant_signs_up_and_in_with_an_ml_dsa_passkey() {
+    device_grant_signs_up_and_in(Algorithm::MlDsa87).await;
 }
 
 #[tokio::test]
@@ -771,4 +778,153 @@ async fn an_account_removes_a_passkey_but_never_the_signing_or_last_one() {
     let events = harness.state.db.account_events(user).await.unwrap();
     assert!(verify_chain(user, &events));
     assert_eq!(events.last().unwrap().action, "account.passkey.remove");
+}
+
+/// The COSE algorithms creation options offer.
+fn offered(options: &Value) -> Vec<i64> {
+    options["options"]["pubKeyCredParams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param["alg"].as_i64().unwrap())
+        .collect()
+}
+
+/// Stores an account whose passkey `authenticator` creates, as a server
+/// without a post-quantum requirement did, and answers it with its one
+/// recovery code.
+async fn stored_account(harness: &Harness, authenticator: &mut Authenticator) -> (Id, String) {
+    let party = harness.state.passkeys.as_ref().unwrap();
+    let now = harness.state.now();
+    let user = Id::random();
+    let started = rules::start_registration(party, user, "Alice", &[], Accepted::Any, now).unwrap();
+    let answer = authenticator.create(&started.options).to_string();
+    let (credential, _) =
+        rules::finish_registration(party, &started.state, answer.as_bytes(), Accepted::Any, now)
+            .unwrap();
+    let code = rules::recovery_codes().remove(0);
+    harness
+        .state
+        .db
+        .create_account(NewAccount {
+            user: NewUser {
+                id: user,
+                issuer: PASSKEY,
+                subject: &user.to_string(),
+                email: "",
+                name: "Alice",
+                machine: false,
+                created: now,
+            },
+            passkey: NewPasskey {
+                id: &credential.id,
+                user,
+                static_state: &credential.static_state,
+                dynamic_state: &credential.dynamic_state,
+                transports: credential.transports,
+                label: "Passkey",
+                created: now,
+            },
+            recovery_codes: &[rules::recovery_code_hash(&code).unwrap()],
+            event: &AccountEventDraft {
+                time: now,
+                action: rules::action::CREATE,
+                credential: None,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    (user, code)
+}
+
+/// A server that registers post-quantum passkeys only.
+async fn start_post_quantum() -> Harness {
+    let mut options = passkeys::options();
+    options
+        .extra
+        .push_str("require_post_quantum = \"register\"\n");
+    Harness::start_with(options).await
+}
+
+#[tokio::test]
+async fn a_server_requiring_post_quantum_passkeys_registers_no_classic_one() {
+    let harness = start_post_quantum().await;
+    let page = harness.raw(Method::GET, "/auth/signup", None).await;
+    assert!(page.text().contains("data-post-quantum=\"true\""));
+    let sign_up: Value = harness
+        .passkey_post(
+            "/auth/passkey/sign-up/options",
+            &json!({"name": "Bob"}),
+            &[],
+        )
+        .await
+        .ok();
+    assert_eq!(offered(&sign_up), [-50, -49]);
+    let mut bob = Authenticator::new(&harness.url, Algorithm::MlDsa65);
+    harness
+        .passkey_sign_up(&mut bob, None, "Bob")
+        .await
+        .ok::<Value>();
+    harness.passkey_sign_in(&mut bob, None).await.ok::<Value>();
+
+    let mut phone = Authenticator::new(&harness.url, Algorithm::Es256);
+    let (user, code) = stored_account(&harness, &mut phone).await;
+    let signed_in = harness.passkey_sign_in(&mut phone, None).await;
+    let cookies = signed_in.cookies();
+    signed_in.ok::<Value>();
+    let options: Value = harness
+        .passkey_post("/auth/passkey/add/options", &json!({}), &cookies)
+        .await
+        .ok();
+    assert_eq!(offered(&options), [-50, -49]);
+    let mut fob = Authenticator::new(&harness.url, Algorithm::MlDsa87);
+    let added: Value = harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": options["token"], "credential": fob.create(&options["options"])}),
+            &cookies,
+        )
+        .await
+        .ok();
+    let algorithms: Vec<(i64, bool)> = added["next"]["account"]["passkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|passkey| {
+            (
+                passkey["algorithm"].as_i64().unwrap(),
+                passkey["post_quantum"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(algorithms.len(), 2);
+    assert!(algorithms.contains(&(-50, true)) && algorithms.contains(&(-7, false)));
+    harness.passkey_sign_in(&mut fob, None).await.ok::<Value>();
+
+    let recovered = harness
+        .passkey_post("/auth/passkey/recover", &json!({"code": code}), &[])
+        .await;
+    let cookies = recovered.cookies();
+    let recovered: Value = recovered.ok();
+    let options = &recovered["next"]["new-passkey"];
+    assert_eq!(offered(options), [-50, -49]);
+    let mut spare = Authenticator::new(&harness.url, Algorithm::MlDsa87);
+    harness
+        .passkey_post(
+            "/auth/passkey/add",
+            &json!({"token": options["token"], "credential": spare.create(&options["options"])}),
+            &cookies,
+        )
+        .await
+        .ok::<Value>();
+    let events = harness.state.db.account_events(user).await.unwrap();
+    assert!(verify_chain(user, &events));
+}
+
+#[tokio::test]
+async fn a_server_without_the_requirement_does_not_announce_it() {
+    let harness = start().await;
+    let page = harness.raw(Method::GET, "/auth/signup", None).await;
+    assert!(!page.text().contains("data-post-quantum"));
 }
