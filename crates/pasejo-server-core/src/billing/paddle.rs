@@ -566,15 +566,32 @@ mod tests {
         serde_json::to_vec(&fixture["notification"]).unwrap()
     }
 
-    fn paddle() -> Paddle {
+    /// The value at `pointer` of fixture `name`'s notification.
+    fn field(name: &str, pointer: &str) -> serde_json::Value {
+        let notification: serde_json::Value = serde_json::from_slice(&fixture(name)).unwrap();
+        notification.pointer(pointer).unwrap().clone()
+    }
+
+    fn text(name: &str, pointer: &str) -> String {
+        field(name, pointer).as_str().unwrap().to_owned()
+    }
+
+    /// The price of the first item fixture `name` lists.
+    fn price(name: &str) -> String {
+        text(name, "/data/items/0/price/id")
+    }
+
+    /// A provider mapping the price of fixture `name` to the plan `team`.
+    fn paddle_selling(name: &str) -> Paddle {
         Paddle::new(
             SECRET.to_vec(),
             DEFAULT_TOLERANCE,
-            BTreeMap::from([(
-                "pri_01gsz8x8sawmvhz1pv30nge1ke".to_owned(),
-                "team".to_owned(),
-            )]),
+            BTreeMap::from([(price(name), "team".to_owned())]),
         )
+    }
+
+    fn paddle() -> Paddle {
+        paddle_selling("subscription.created")
     }
 
     fn subscription(notification: Notification) -> SubscriptionEvent {
@@ -727,8 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn the_documented_subscription_events_read_as_subscriptions() {
-        let paddle = paddle();
+    fn the_subscription_events_read_as_subscriptions() {
         for (name, status) in [
             ("subscription.created", SubscriptionStatus::Active),
             ("subscription.imported", SubscriptionStatus::Active),
@@ -740,22 +756,35 @@ mod tests {
             ("subscription.canceled", SubscriptionStatus::Canceled),
             ("subscription.trialing", SubscriptionStatus::Trialing),
         ] {
-            let event = subscription(paddle.parse(&fixture(name)).unwrap());
+            let event = subscription(paddle_selling(name).parse(&fixture(name)).unwrap());
             assert_eq!(event.status, status, "{name}");
-            assert_eq!(
-                event.subscription, "sub_01hv8x29kz0t586xy6zn1a62ny",
-                "{name}"
-            );
-            assert_eq!(event.customer, "ctm_01hv6y1jedq4p1n0yqn5ba3ky4", "{name}");
+            assert_eq!(event.subscription, text(name, "/data/id"), "{name}");
+            assert_eq!(event.customer, text(name, "/data/customer_id"), "{name}");
+            assert_eq!(event.stamp.event, text(name, "/event_id"), "{name}");
             assert!(event.stamp.event.starts_with("evt_"), "{name}");
-            assert_eq!(event.account, None, "{name}");
+            let account = field(name, "/data/custom_data")
+                .get(ACCOUNT_KEY)
+                .map(|account| account.as_str().unwrap().parse().unwrap());
+            assert_eq!(event.account, account, "{name}");
+            assert_eq!(event.plan, "team", "{name}");
+            let seats = field(name, "/data/items/0/quantity").as_u64();
+            assert!(seats.is_some(), "{name}");
+            assert_eq!(event.seats, seats, "{name}");
         }
-        let created = subscription(paddle.parse(&fixture("subscription.created")).unwrap());
-        assert_eq!(created.plan, "team");
-        assert_eq!(created.seats, Some(10));
-        assert_eq!(created.stamp.occurred_at, 1_712_917_129_621_022);
-        let updated = subscription(paddle.parse(&fixture("subscription.updated")).unwrap());
-        assert_eq!(updated.seats, Some(20));
+        let updated = field("subscription.updated", "/data/items/0/quantity");
+        assert_ne!(
+            updated,
+            field("subscription.created", "/data/items/0/quantity")
+        );
+    }
+
+    #[test]
+    fn an_event_is_stamped_in_microseconds() {
+        let body = edited("subscription.created", |notification| {
+            notification["occurred_at"] = "2024-04-12T10:18:49.621022Z".into();
+        });
+        let event = subscription(paddle().parse(&body).unwrap());
+        assert_eq!(event.stamp.occurred_at, 1_712_917_129_621_022);
     }
 
     #[test]
@@ -799,19 +828,28 @@ mod tests {
             });
             assert_eq!(subscription(paddle().parse(&body).unwrap()).account, None);
         }
+        let body = edited("subscription.created", |notification| {
+            notification["data"]["custom_data"] = serde_json::Value::Null;
+        });
+        assert_eq!(subscription(paddle().parse(&body).unwrap()).account, None);
     }
 
     #[test]
     fn an_unmapped_price_keeps_its_identifier_and_inactive_items_do_not_count() {
         let paddle = Paddle::new(SECRET.to_vec(), DEFAULT_TOLERANCE, BTreeMap::new());
         let event = subscription(paddle.parse(&fixture("subscription.created")).unwrap());
-        assert_eq!(event.plan, "pri_01gsz8x8sawmvhz1pv30nge1ke");
+        assert_eq!(event.plan, price("subscription.created"));
         let body = edited("subscription.created", |notification| {
-            notification["data"]["items"][0]["status"] = "inactive".into();
+            let items = &mut notification["data"]["items"];
+            let mut unmapped = items[0].clone();
+            unmapped["price"]["id"] = "pri_01unmapped".into();
+            unmapped["quantity"] = 3.into();
+            items[0]["status"] = "inactive".into();
+            *items = serde_json::json!([items[0], unmapped]);
         });
         let event = subscription(self::paddle().parse(&body).unwrap());
-        assert_eq!(event.plan, "pri_01h1vjfevh5etwq3rb416a23h2");
-        assert_eq!(event.seats, Some(1));
+        assert_eq!(event.plan, "pri_01unmapped");
+        assert_eq!(event.seats, Some(3));
         let body = edited("subscription.created", |notification| {
             notification["data"]["items"] = serde_json::json!([]);
         });
@@ -849,8 +887,12 @@ mod tests {
         let answer = serde_json::to_vec(&recorded["answer"]).unwrap();
         let event = paddle().entity(&answer).unwrap();
         let notified = subscription(paddle().parse(&fixture("subscription.updated")).unwrap());
-        assert_eq!(event.stamp.event, "api:2024-04-12T10:49:38.771Z");
-        assert_eq!(event.stamp.occurred_at, 1_712_918_978_771_000);
+        let updated_at = recorded["answer"]["data"]["updated_at"].as_str().unwrap();
+        assert_eq!(event.stamp.event, format!("api:{updated_at}"));
+        assert_eq!(
+            Some(event.stamp.occurred_at),
+            parse_rfc3339_micros(updated_at)
+        );
         assert!(event.stamp < notified.stamp);
         assert_eq!(
             SubscriptionEvent {
@@ -871,29 +913,41 @@ mod tests {
         }
     }
 
-    fn portal_answer() -> Vec<u8> {
+    fn portal_answer() -> serde_json::Value {
         let text = include_str!("../../tests/fixtures/paddle/api.portal-session.json");
-        let recorded: serde_json::Value = serde_json::from_str(text).unwrap();
-        serde_json::to_vec(&recorded["answer"]).unwrap()
+        let fixture: serde_json::Value = serde_json::from_str(text).unwrap();
+        fixture["answer"].clone()
+    }
+
+    /// Reads `answer` for the subscription its first links belong to.
+    fn read_portal(answer: &serde_json::Value) -> ApiResult<BillingPortal> {
+        let subscription = portal_answer()["data"]["urls"]["subscriptions"][0]["id"].clone();
+        portal(
+            &serde_json::to_vec(answer).unwrap(),
+            subscription.as_str().unwrap(),
+        )
     }
 
     #[test]
     fn a_portal_session_answers_the_overview_and_the_subscriptions_links() {
-        let portal = portal(&portal_answer(), "sub_01hv8x29kz0t586xy6zn1a62ny").unwrap();
-        assert!(portal.overview.contains("action=overview"));
+        let answer = portal_answer();
+        let portal = read_portal(&answer).unwrap();
+        let urls = &answer["data"]["urls"];
+        assert_eq!(portal.overview, urls["general"]["overview"]);
         let links = portal.subscription.unwrap();
-        assert!(links.view.contains("action=view_subscription"));
-        assert!(
-            links
-                .update_payment_method
-                .contains("action=update_subscription_payment_method")
+        let expected = &urls["subscriptions"][0];
+        assert_eq!(links.view, expected["view_subscription"]);
+        assert_eq!(
+            links.update_payment_method,
+            expected["update_subscription_payment_method"]
         );
-        assert!(links.cancel.contains("action=cancel_subscription"));
+        assert_eq!(links.cancel, expected["cancel_subscription"]);
     }
 
     #[test]
     fn a_portal_session_without_the_subscription_answers_the_overview_only() {
-        let portal = portal(&portal_answer(), "sub_01other").unwrap();
+        let answer = serde_json::to_vec(&portal_answer()).unwrap();
+        let portal = portal(&answer, "sub_01other").unwrap();
         assert!(portal.subscription.is_none());
         let bare = br#"{"data":{"urls":{"general":{"overview":"https://customer-portal.paddle.com/cpl_1"}}}}"#;
         assert_eq!(
@@ -907,29 +961,30 @@ mod tests {
 
     #[test]
     fn a_portal_link_that_is_not_https_or_an_answer_without_links_is_refused() {
-        let text = String::from_utf8(portal_answer()).unwrap();
+        let with = |pointer: &str, link: &str| {
+            let mut answer = portal_answer();
+            *answer.pointer_mut(pointer).unwrap() = link.into();
+            answer
+        };
         for broken in [
-            text.replacen(
-                "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=overview",
-                "javascript:alert(1)//?action=overview",
-                1,
+            with("/data/urls/general/overview", "javascript:alert(1)//"),
+            with(
+                "/data/urls/subscriptions/0/cancel_subscription",
+                "http://customer-portal.paddle.com/cpl_1?action=cancel_subscription",
             ),
-            text.replacen(
-                "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=cancel",
-                "http://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=cancel",
-                1,
-            ),
-            r#"{"data":{}}"#.to_owned(),
-            "not json".to_owned(),
+            serde_json::json!({"data": {}}),
+            serde_json::json!("not a portal session"),
         ] {
             assert_eq!(
-                portal(broken.as_bytes(), "sub_01hv8x29kz0t586xy6zn1a62ny")
-                    .unwrap_err()
-                    .code,
+                read_portal(&broken).unwrap_err().code,
                 ErrorCode::Unavailable,
                 "{broken}"
             );
         }
+        assert_eq!(
+            portal(b"not json", "sub_1").unwrap_err().code,
+            ErrorCode::Unavailable
+        );
     }
 
     #[test]

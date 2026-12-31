@@ -2,22 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Paddle notifications against the real router: the signature check, the
-//! subscription .all(|event|
-//! !event.detail.as_deref().unwrap_or_default().contains("customer-portal"))s
-//! from Paddle's documentation samples folded into subscriptions and plan
-//! records in any order, attaching a subscription to an organization, and an
-//! organization on an operator-set plan that no subscription pays for.
+//! subscription events folded into subscriptions and plan records in any
+//! order, attaching a subscription to an organization, and an organization
+//! on an operator-set plan that no subscription pays for.
 //!
-//! The samples under `crates/pasejo-server-core/tests/fixtures/paddle` are
-//! reduced from the example payloads in Paddle's developer documentation,
-//! not recordings of notifications a Paddle account sent.
+//! The payloads are the fixtures under
+//! `crates/pasejo-server-core/tests/fixtures/paddle`, signed here with a
+//! secret of the tests. Identifiers, seats and links are read from them, and
+//! a payload no single subscription produces is edited where it is used.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use common::{Harness, Options, Reply};
 use pasejo_protocol::Id;
@@ -31,12 +30,19 @@ use pasejo_server_core::plans::{Limits, Phase, Status};
 use pasejo_server_core::storage::Directory;
 use pasejo_server_core::storage::billing::BillingStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
-use pasejo_server_core::time::parse_rfc3339_micros;
+use pasejo_server_core::time::{parse_rfc3339_micros, rfc3339};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 const SECRET: &str = "pdl_ntfset_01testtesttesttesttesttestte_secretfortests";
-const SUBSCRIPTION: &str = "sub_01hv8x29kz0t586xy6zn1a62ny";
+static SUBSCRIPTION: LazyLock<String> =
+    LazyLock::new(|| text(&notification("subscription.created"), "/data/id"));
+static PRICE: LazyLock<String> = LazyLock::new(|| {
+    text(
+        &notification("subscription.created"),
+        "/data/items/0/price/id",
+    )
+});
 const PATH: &str = "/v1/billing/paddle";
 
 const CATALOG: &str = "[plans.catalog.team]
@@ -79,8 +85,9 @@ async fn start_with_billing(plans: &str, billing: &str) -> Harness {
     std::fs::write(&secret_file, format!("{SECRET}\n")).unwrap();
     let harness = Harness::start_with(Options {
         extra: format!(
-            "{plans}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\npri_01gsz8x8sawmvhz1pv30nge1ke = \"team\"\n{billing}",
-            secret_file.display()
+            "{plans}[billing.paddle]\nsecret_file = \"{}\"\n[billing.paddle.prices]\n{} = \"team\"\n{billing}",
+            secret_file.display(),
+            *PRICE
         ),
         ..Options::default()
     })
@@ -90,20 +97,44 @@ async fn start_with_billing(plans: &str, billing: &str) -> Harness {
     harness
 }
 
-/// The notification of a documentation sample.
-fn sample(name: &str) -> Value {
+fn fixture(name: &str) -> Value {
     let path = format!(
         "{}/../pasejo-server-core/tests/fixtures/paddle/{name}.json",
         env!("CARGO_MANIFEST_DIR")
     );
-    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    fixture["notification"].clone()
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The sample `name` with the checkout naming `account`.
+/// The notification of fixture `name`.
+fn notification(name: &str) -> Value {
+    fixture(name)["notification"].clone()
+}
+
+fn text(value: &Value, pointer: &str) -> String {
+    value.pointer(pointer).unwrap().as_str().unwrap().to_owned()
+}
+
+/// The seats the subscription has in fixture `name`.
+fn seats(name: &str) -> Option<u64> {
+    let seats = notification(name)["data"]["items"][0]["quantity"].as_u64();
+    assert!(seats.is_some(), "{name} names no quantity");
+    seats
+}
+
+/// The notification `name` with the checkout naming `account`.
 fn bought_by(name: &str, account: Id) -> Value {
-    let mut notification = sample(name);
+    let mut notification = notification(name);
     notification["data"]["custom_data"] = json!({ ACCOUNT_KEY: account.to_string() });
+    notification
+}
+
+/// The notification `name` edited to be about [`SUBSCRIPTION`], bought with
+/// [`PRICE`], and to occur a second after `previous`.
+fn following(previous: &Value, name: &str) -> Value {
+    let mut notification = notification(name);
+    notification["data"]["id"] = json!(*SUBSCRIPTION);
+    notification["data"]["items"][0]["price"]["id"] = json!(*PRICE);
+    notification["occurred_at"] = rfc3339(millis_of(previous) + 1_000).into();
     notification
 }
 
@@ -139,7 +170,7 @@ fn millis_of(notification: &Value) -> u64 {
 #[tokio::test]
 async fn a_server_without_billing_serves_no_billing_endpoint() {
     let harness = Harness::start().await;
-    let body = serde_json::to_vec(&sample("subscription.created")).unwrap();
+    let body = serde_json::to_vec(&notification("subscription.created")).unwrap();
     let signature = sign(SECRET.as_bytes(), harness.now() / 1_000, &body);
     post(&harness, PATH, Some(&signature), &body)
         .await
@@ -149,7 +180,7 @@ async fn a_server_without_billing_serves_no_billing_endpoint() {
 #[tokio::test]
 async fn unsigned_stale_and_forged_notifications_are_refused() {
     let harness = start().await;
-    let body = serde_json::to_vec(&sample("subscription.created")).unwrap();
+    let body = serde_json::to_vec(&notification("subscription.created")).unwrap();
     let seconds = harness.now() / 1_000;
     post(&harness, PATH, None, &body)
         .await
@@ -171,7 +202,7 @@ async fn unsigned_stale_and_forged_notifications_are_refused() {
         harness
             .state
             .db
-            .subscription("paddle", SUBSCRIPTION)
+            .subscription("paddle", &SUBSCRIPTION)
             .await
             .unwrap(),
         None
@@ -188,7 +219,7 @@ async fn unsigned_stale_and_forged_notifications_are_refused() {
 #[tokio::test]
 async fn a_signed_body_that_is_no_paddle_notification_is_a_bad_request() {
     let harness = start().await;
-    let mut notification = sample("subscription.created");
+    let mut notification = notification("subscription.created");
     notification["data"]["status"] = "expired".into();
     deliver(&harness, &notification)
         .await
@@ -208,14 +239,14 @@ async fn transaction_events_are_acknowledged_without_storing_anything() {
         "transaction.past_due",
         "transaction.payment_failed",
     ] {
-        let reply = deliver(&harness, &sample(name)).await;
+        let reply = deliver(&harness, &notification(name)).await;
         assert_eq!(reply.status, StatusCode::OK, "{name}: {}", reply.text());
     }
     assert_eq!(
         harness
             .state
             .db
-            .subscription("paddle", SUBSCRIPTION)
+            .subscription("paddle", &SUBSCRIPTION)
             .await
             .unwrap(),
         None
@@ -235,28 +266,28 @@ async fn a_checkout_entitles_its_account_until_the_subscription_pays_for_an_orga
     assert_eq!(bought.len(), 1);
     assert!(bought[0].may_found());
     assert_eq!(bought[0].plan, "team");
-    assert_eq!(bought[0].seats, Some(10));
+    assert_eq!(bought[0].seats, seats("subscription.created"));
 
     // Founding claims the subscription for the new organization.
     let org = harness.org(&alice, Settings::default()).await;
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.plan, "team");
     assert_eq!(record.status, Status::Active);
-    assert_eq!(record.seats, Some(10));
+    assert_eq!(record.seats, seats("subscription.created"));
     assert_eq!(harness.state.db.plan(org).await.unwrap(), Some(record));
     let bought = harness.state.db.subscriptions_of(account).await.unwrap();
     assert!(!bought[0].may_found());
     assert_eq!(bought[0].org, Some(org));
     // The bought seats replace the catalog's two.
     let limits = standing(&harness.state, org).await.unwrap().limits;
-    assert_eq!(limits.seats, Some(10));
+    assert_eq!(limits.seats, seats("subscription.created"));
 
     // A subscription pays for one organization only.
     let other = harness
         .org(&harness.member("bob").await, Settings::default())
         .await;
     assert!(
-        attach(&harness.state, other, "paddle", SUBSCRIPTION)
+        attach(&harness.state, other, "paddle", &SUBSCRIPTION)
             .await
             .is_err()
     );
@@ -274,13 +305,15 @@ async fn notifications_in_any_order_and_repeated_end_in_the_newest_state() {
     let account = alice.user();
     delivered(&harness, &bought_by("subscription.created", account)).await;
     let org = harness.org(&alice, Settings::default()).await;
-    attach(&harness.state, org, "paddle", SUBSCRIPTION)
+    attach(&harness.state, org, "paddle", &SUBSCRIPTION)
         .await
         .unwrap();
 
-    let canceled = sample("subscription.canceled");
-    let updated = sample("subscription.updated");
-    let activated = sample("subscription.activated");
+    let canceled = notification("subscription.canceled");
+    let updated = notification("subscription.updated");
+    let mut activated = notification("subscription.activated");
+    // An event without custom data keeps the account the checkout named.
+    activated["data"]["custom_data"] = Value::Null;
     assert!(millis_of(&activated) < millis_of(&updated));
     assert!(millis_of(&updated) < millis_of(&canceled));
     // The cancellation arrives first, twice, then the older events.
@@ -291,7 +324,7 @@ async fn notifications_in_any_order_and_repeated_end_in_the_newest_state() {
     let stored = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
@@ -301,17 +334,17 @@ async fn notifications_in_any_order_and_repeated_end_in_the_newest_state() {
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Lapsed);
     assert_eq!(record.lapsed_at, Some(millis_of(&canceled)));
-    // The cancelled subscription still lists the 20 seats of the update.
-    assert_eq!(record.seats, Some(20));
+    // The cancelled subscription still lists the seats of the update.
+    assert_eq!(record.seats, seats("subscription.updated"));
+    assert_ne!(record.seats, seats("subscription.created"));
 
-    // The past_due sample occurred a month later and supersedes them all.
-    let past_due = sample("subscription.past_due");
-    assert!(millis_of(&past_due) > millis_of(&canceled));
+    // A later past_due supersedes them all.
+    let past_due = following(&canceled, "subscription.past_due");
     delivered(&harness, &past_due).await;
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::PastDue);
     assert_eq!(record.lapsed_at, None);
-    assert_eq!(record.seats, Some(10));
+    assert_eq!(record.seats, seats("subscription.past_due"));
 }
 
 #[tokio::test]
@@ -320,15 +353,15 @@ async fn a_paused_subscription_lapses_its_organization_and_resuming_restores_it(
     let alice = harness.member("alice").await;
     delivered(&harness, &bought_by("subscription.created", alice.user())).await;
     let org = harness.org(&alice, Settings::default()).await;
-    attach(&harness.state, org, "paddle", SUBSCRIPTION)
+    attach(&harness.state, org, "paddle", &SUBSCRIPTION)
         .await
         .unwrap();
-    let paused = sample("subscription.paused");
+    let paused = notification("subscription.paused");
     delivered(&harness, &paused).await;
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Lapsed);
     assert_eq!(record.lapsed_at, Some(millis_of(&paused)));
-    delivered(&harness, &sample("subscription.resumed")).await;
+    delivered(&harness, &notification("subscription.resumed")).await;
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Active);
     assert_eq!(record.lapsed_at, None);
@@ -375,7 +408,8 @@ async fn notifications_about_unattached_subscriptions_leave_a_manual_organizatio
 
     // Its founder buys a subscription that pays for no organization, and
     // the subscription runs through every state, cancellation included.
-    delivered(&harness, &bought_by("subscription.created", alice.user())).await;
+    let mut last = bought_by("subscription.created", alice.user());
+    delivered(&harness, &last).await;
     for name in [
         "subscription.activated",
         "subscription.updated",
@@ -383,16 +417,18 @@ async fn notifications_about_unattached_subscriptions_leave_a_manual_organizatio
         "subscription.paused",
         "subscription.canceled",
     ] {
-        delivered(&harness, &sample(name)).await;
+        last = following(&last, name);
+        delivered(&harness, &last).await;
     }
     let stored = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(stored.org, None);
+    assert_eq!(stored.status, SubscriptionStatus::Canceled);
     assert_eq!(harness.state.db.plan(org).await.unwrap(), record);
     let now = standing(&harness.state, org).await.unwrap();
     assert_eq!(now.phase, Phase::Active);
@@ -410,13 +446,13 @@ async fn attaching_a_subscription_is_the_only_way_billing_changes_a_manual_organ
         "manual"
     );
 
-    let record = attach(&harness.state, org, "paddle", SUBSCRIPTION)
+    let record = attach(&harness.state, org, "paddle", &SUBSCRIPTION)
         .await
         .unwrap();
     assert_eq!(record.plan, "team");
-    assert_eq!(record.seats, Some(10));
+    assert_eq!(record.seats, seats("subscription.created"));
     // From now on the subscription decides, a cancellation included.
-    let canceled = sample("subscription.canceled");
+    let canceled = notification("subscription.canceled");
     delivered(&harness, &canceled).await;
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.status, Status::Lapsed);
@@ -482,7 +518,7 @@ async fn a_paid_subscription_founds_one_organization_and_pays_for_it() {
     let stored = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
@@ -490,7 +526,7 @@ async fn a_paid_subscription_founds_one_organization_and_pays_for_it() {
     let record = harness.state.db.plan(org).await.unwrap().unwrap();
     assert_eq!(record.plan, "team");
     assert_eq!(record.status, Status::Active);
-    assert_eq!(record.seats, Some(10));
+    assert_eq!(record.seats, seats("subscription.created"));
     let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
         .await
         .unwrap();
@@ -541,7 +577,7 @@ async fn a_refused_founding_releases_the_subscription_it_claimed() {
     let stored = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
@@ -558,7 +594,7 @@ async fn a_notification_never_detaches_a_claimed_subscription() {
     let unclaimed = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
@@ -593,7 +629,7 @@ async fn a_notification_never_detaches_a_claimed_subscription() {
     let stored = harness
         .state
         .db
-        .subscription("paddle", SUBSCRIPTION)
+        .subscription("paddle", &SUBSCRIPTION)
         .await
         .unwrap()
         .unwrap();
@@ -610,7 +646,7 @@ async fn a_notification_never_detaches_a_claimed_subscription() {
         harness
             .state
             .db
-            .subscription("paddle", SUBSCRIPTION)
+            .subscription("paddle", &SUBSCRIPTION)
             .await
             .unwrap()
             .unwrap()
@@ -618,10 +654,12 @@ async fn a_notification_never_detaches_a_claimed_subscription() {
     );
 }
 
-const CHECKOUT: &str = "[billing.paddle.checkout]
-client_token = \"test_not_a_real_client_token\"
-price = \"pri_01gsz8x8sawmvhz1pv30nge1ke\"
-";
+fn checkout() -> String {
+    format!(
+        "[billing.paddle.checkout]\nclient_token = \"test_not_a_real_client_token\"\nprice = \"{}\"\n",
+        *PRICE
+    )
+}
 
 async fn get_page(harness: &Harness, path: &str) -> reqwest::Response {
     harness
@@ -634,7 +672,7 @@ async fn get_page(harness: &Harness, path: &str) -> reqwest::Response {
 
 #[tokio::test]
 async fn the_checkout_page_opens_paddle_for_a_known_account() {
-    let harness = start_with_billing(CLOSED, CHECKOUT).await;
+    let harness = start_with_billing(CLOSED, &checkout()).await;
     let info: pasejo_protocol::api::ServerInfo =
         get_page(&harness, "/v1/server").await.json().await.unwrap();
     assert!(info.checkout);
@@ -654,7 +692,7 @@ async fn the_checkout_page_opens_paddle_for_a_known_account() {
         "data-provider=\"paddle\"".to_owned(),
         "data-token=\"test_not_a_real_client_token\"".to_owned(),
         "data-sandbox=\"true\"".to_owned(),
-        "data-price=\"pri_01gsz8x8sawmvhz1pv30nge1ke\"".to_owned(),
+        format!("data-price=\"{}\"", *PRICE),
         format!("data-account=\"{}\"", alice.user()),
         format!("data-custom-key=\"{ACCOUNT_KEY}\""),
     ] {
@@ -688,14 +726,13 @@ async fn a_server_without_a_checkout_sells_nothing() {
 }
 
 const API_KEY: &str = "pdl_sdbx_apikey_01testtesttesttesttesttestte_portalkeyfortests";
-const CUSTOMER: &str = "ctm_01hv6y1jedq4p1n0yqn5ba3ky4";
 
 /// A request the Paddle stand-in received: path, `Authorization` header and
 /// body.
 type Received = (String, Option<String>, Value);
 
 /// A stand-in for Paddle's API that answers portal session requests with
-/// the documentation sample, or with `status` when it is not `201`.
+/// the fixture, or with `status` when it is not `201`.
 struct PaddleApi {
     url: String,
     received: Arc<Mutex<Vec<Received>>>,
@@ -706,12 +743,7 @@ impl PaddleApi {
     async fn start() -> Self {
         let received = Arc::new(Mutex::new(Vec::new()));
         let status = Arc::new(AtomicU16::new(201));
-        let path = format!(
-            "{}/../pasejo-server-core/tests/fixtures/paddle/api.portal-session.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let answer = fixture["answer"].clone();
+        let answer = fixture("api.portal-session")["answer"].clone();
         let app = axum::Router::new().route(
             "/customers/{customer}/portal-sessions",
             axum::routing::post({
@@ -773,11 +805,11 @@ async fn start_with_portal(plans: &str, api: &PaddleApi) -> Harness {
     harness
 }
 
-/// An organization `founder` founded and the sample subscription pays for.
+/// An organization `founder` founded and the fixtures' subscription pays for.
 async fn billed_org(harness: &Harness, founder: &common::Member) -> Id {
     delivered(harness, &bought_by("subscription.created", founder.user())).await;
     let org = harness.org(founder, Settings::default()).await;
-    attach(&harness.state, org, "paddle", SUBSCRIPTION)
+    attach(&harness.state, org, "paddle", &SUBSCRIPTION)
         .await
         .unwrap();
     org
@@ -798,27 +830,24 @@ async fn an_admin_opens_the_customer_portal_of_the_subscription_paying_for_the_o
     let org = billed_org(&harness, &alice).await;
 
     let portal: BillingPortal = alice.client.post_empty(&portal_path(org)).await.ok();
-    assert!(
-        portal
-            .overview
-            .starts_with("https://customer-portal.paddle.com/")
-    );
-    assert!(portal.overview.contains("action=overview"));
+    let urls = &fixture("api.portal-session")["answer"]["data"]["urls"];
+    assert_eq!(portal.overview, text(urls, "/general/overview"));
     let links = portal.subscription.unwrap();
-    assert!(links.cancel.contains("action=cancel_subscription"));
-    assert!(
-        links
-            .update_payment_method
-            .contains("action=update_subscription_payment_method")
+    let expected = &urls["subscriptions"][0];
+    assert_eq!(links.cancel, text(expected, "/cancel_subscription"));
+    assert_eq!(
+        links.update_payment_method,
+        text(expected, "/update_subscription_payment_method")
     );
-    assert!(links.view.contains("action=view_subscription"));
+    assert_eq!(links.view, text(expected, "/view_subscription"));
 
+    let customer = text(&notification("subscription.created"), "/data/customer_id");
     assert_eq!(
         api.received(),
         vec![(
-            format!("/customers/{CUSTOMER}/portal-sessions"),
+            format!("/customers/{customer}/portal-sessions"),
             Some(format!("Bearer {API_KEY}")),
-            json!({ "subscription_ids": [SUBSCRIPTION] }),
+            json!({ "subscription_ids": [*SUBSCRIPTION] }),
         )]
     );
     let events = pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 100)
@@ -828,15 +857,13 @@ async fn an_admin_opens_the_customer_portal_of_the_subscription_paying_for_the_o
         .iter()
         .find(|event| event.action == "billing.portal")
         .unwrap();
-    assert_eq!(event.detail, Some(format!("paddle {SUBSCRIPTION}")));
+    assert_eq!(event.detail, Some(format!("paddle {}", *SUBSCRIPTION)));
     // The links sign the customer in, so the chain never holds them.
-    assert!(events.iter().all(|event| {
-        !event
-            .detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains("customer-portal")
-    }));
+    assert!(
+        events
+            .iter()
+            .all(|event| { !event.detail.as_deref().unwrap_or_default().contains("://") })
+    );
 }
 
 #[tokio::test]
@@ -846,6 +873,8 @@ async fn only_admins_open_the_customer_portal() {
     let alice = harness.member("alice").await;
     let bob = harness.member("bob").await;
     let org = billed_org(&harness, &alice).await;
+    // One bought seat would admit nobody besides the founder.
+    delivered(&harness, &bought_by("subscription.updated", alice.user())).await;
     harness.join(&alice, &bob, org, RoleChange::Member).await;
 
     bob.client

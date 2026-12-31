@@ -8,14 +8,14 @@
       "customer_id": "ctm_01hv6y1jedq4p1n0yqn5ba3ky4",
       "urls": {
         "general": {
-          "overview": "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=overview&token=pga_placeholder"
+          "overview": "https://customer-portal.paddle.com/cpl_placeholder?action=overview&token=pga_placeholder"
         },
         "subscriptions": [
           {
             "id": "sub_01hv8x29kz0t586xy6zn1a62ny",
-            "cancel_subscription": "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=cancel_subscription&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder",
-            "update_subscription_payment_method": "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=update_subscription_payment_method&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder",
-            "view_subscription": "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action=view_subscription&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder"
+            "cancel_subscription": "https://customer-portal.paddle.com/cpl_placeholder?action=cancel_subscription&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder",
+            "update_subscription_payment_method": "https://customer-portal.paddle.com/cpl_placeholder?action=update_subscription_payment_method&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder",
+            "view_subscription": "https://customer-portal.paddle.com/cpl_placeholder?action=view_subscription&subscription_id=sub_01hv8x29kz0t586xy6zn1a62ny&token=pga_placeholder"
           }
         ]
       },

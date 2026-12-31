@@ -4,9 +4,11 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
 use pasejo_server_core::plans::Status;
+use pasejo_server_core::time::{parse_rfc3339_micros, rfc3339};
 
 use super::*;
 use crate::directory::tests::{migrated, open};
@@ -14,17 +16,27 @@ use crate::memory::{Memory, ready};
 use crate::sql::{Connection, Row, Value};
 
 const SECRET: &str = "pdl_ntfset_test_secret";
-const PRICE: &str = "pri_01gsz8x8sawmvhz1pv30nge1ke";
-const SUBSCRIPTION: &str = "sub_01hv8x29kz0t586xy6zn1a62ny";
+/// The subscription the fixtures are about, as its creation reports it.
+static CREATED: LazyLock<serde_json::Value> =
+    LazyLock::new(|| fixture("subscription.created")["notification"].clone());
+static SUBSCRIPTION: LazyLock<String> = LazyLock::new(|| created("/data/id"));
 /// When the notifications below are signed and received: within the
 /// tolerance of the signatures, and later than every fixture's event.
-const SECONDS: u64 = 1_800_000_000;
+const SECONDS: u64 = 1_900_000_000;
 const NOW: Millis = SECONDS * 1_000;
+
+fn created(pointer: &str) -> String {
+    let value = CREATED.pointer(pointer).unwrap();
+    value.as_str().unwrap().to_owned()
+}
 
 fn config(api: bool) -> PaddleConfig {
     PaddleConfig::from_values(
         Some(SECRET.to_owned()),
-        Some(&format!(r#"{{"{PRICE}":"team"}}"#)),
+        Some(&format!(
+            r#"{{"{}":"team"}}"#,
+            created("/data/items/0/price/id")
+        )),
         api.then(|| "https://paddle.invalid/".to_owned()),
         api.then(|| "pdl_apikey_test".to_owned()),
     )
@@ -211,7 +223,7 @@ fn billing_needs_a_secret_and_well_formed_settings() {
     for path in ["/v1/billing/", "/v1/billing/paddle/x", "/v1/orgs"] {
         assert_eq!(provider_of(path), None, "{path}");
     }
-    assert!(api_safe(SUBSCRIPTION));
+    assert!(api_safe(&SUBSCRIPTION));
     for id in ["", "sub/../x", "sub_1?x=1", "sub 1"] {
         assert!(!api_safe(id), "{id}");
     }
@@ -235,7 +247,7 @@ fn a_notification_without_a_valid_signature_stores_nothing() {
     let late = read(&config, Some(&signed(&body)), &body, NOW + 60_000);
     assert_eq!(late.unwrap_err().code, ErrorCode::Unauthorized);
     assert_eq!(
-        ready(directory.subscription("paddle", SUBSCRIPTION)).unwrap(),
+        ready(directory.subscription("paddle", &SUBSCRIPTION)).unwrap(),
         None
     );
 }
@@ -274,7 +286,11 @@ fn a_buyer_founds_with_its_subscription_and_the_plan_follows_the_notifications()
     let plan = found(&directory, &pushes, account, org).unwrap().unwrap();
     assert_eq!(
         (plan.plan.as_str(), plan.status, plan.seats),
-        ("team", Status::Active, Some(10))
+        (
+            "team",
+            Status::Active,
+            CREATED["data"]["items"][0]["quantity"].as_u64()
+        )
     );
     assert_eq!(*pushes.pushed.borrow(), vec![(org, plan.clone())]);
     assert_eq!(ready(directory.org_plan(org)).unwrap(), Some(plan));
@@ -291,7 +307,7 @@ fn a_buyer_founds_with_its_subscription_and_the_plan_follows_the_notifications()
     let (pushed_org, lapsed) = pushes.pushed.borrow().last().cloned().unwrap();
     assert_eq!((pushed_org, lapsed.status), (org, Status::Lapsed));
     assert_eq!(ready(directory.org_plan(org)).unwrap(), Some(lapsed));
-    let kept = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let kept = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     assert_eq!((kept.account, kept.org), (Some(account), Some(org)));
@@ -322,14 +338,15 @@ fn the_reconciliation_folds_in_what_paddle_answers_and_pushes_every_plan_daily()
     let (directory, _) = attached(account, org);
     let config = config(true);
     let pushes = Pushes::default();
-    let api = Api::answering("past_due", "2024-05-12T10:19:26.014Z");
+    let occurred_at = parse_rfc3339_micros(&created("/occurred_at")).unwrap() / 1_000;
+    let api = Api::answering("past_due", &rfc3339(occurred_at + 86_400_000));
     let run =
         |api: &Api, now| ready(reconcile_due(&directory, &config, api, &pushes, now, 10)).unwrap();
 
     let report = run(&api, NOW);
     assert_eq!((report.checked, report.changed), (1, 1), "{report:?}");
     assert!(report.failed.is_empty());
-    assert_eq!(*api.asked.borrow(), vec![SUBSCRIPTION.to_owned()]);
+    assert_eq!(*api.asked.borrow(), vec![SUBSCRIPTION.clone()]);
     let (pushed_org, record) = pushes.pushed.borrow().last().cloned().unwrap();
     assert_eq!((pushed_org, record.status), (org, Status::PastDue));
     assert_eq!(
@@ -356,7 +373,7 @@ fn the_reconciliation_folds_in_what_paddle_answers_and_pushes_every_plan_daily()
 fn the_reconciliation_rewrites_a_plan_record_older_than_its_subscription() {
     let (account, org) = (Id::random(), Id::random());
     let (directory, _) = attached(account, org);
-    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let stored = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     let canceled = Subscription {
@@ -375,7 +392,7 @@ fn the_reconciliation_rewrites_a_plan_record_older_than_its_subscription() {
         Status::Active
     );
     let pushes = Pushes::default();
-    let api = Api::answering("canceled", "2024-04-12T10:18:48.831Z");
+    let api = Api::answering("canceled", &created("/data/updated_at"));
     let report = ready(reconcile_due(
         &directory,
         &config(true),
@@ -412,7 +429,7 @@ fn of_two_concurrent_foundings_on_one_subscription_only_one_claims_it() {
         other => panic!("both or neither foundings claimed the subscription: {other:?}"),
     };
     assert_eq!(loser.code, ErrorCode::Forbidden);
-    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let stored = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     assert_eq!(stored.org, Some(winner));
@@ -432,7 +449,7 @@ fn a_notification_racing_a_claim_keeps_the_subscription_attached() {
             receive(&directory, &pushes, "paddle", notification).await
         },
     ));
-    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let stored = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     assert!(matches!(received.unwrap(), Received::Stored(_)));
@@ -461,7 +478,7 @@ fn a_stale_update_never_detaches_a_claimed_subscription() {
         &notification("subscription.created", Some(account)),
     )
     .unwrap();
-    let unclaimed = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let unclaimed = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     assert!(ready(directory.claim_subscription(&unclaimed, Id::random())).unwrap());
@@ -521,7 +538,7 @@ fn a_refused_founding_releases_its_claim_and_a_repeated_one_keeps_it() {
         .unwrap()
         .unwrap();
     assert_eq!(ready(directory.org_plan(org)).unwrap(), Some(plan));
-    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+    let stored = ready(directory.subscription("paddle", &SUBSCRIPTION))
         .unwrap()
         .unwrap();
     assert_eq!(stored.org, Some(org));

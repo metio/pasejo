@@ -22,7 +22,7 @@ pub const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsaf
 /// The page is a document of its own, so Paddle.js never runs in the
 /// console's document, which holds the session and the device keys in
 /// memory. It still runs on the server's origin.
-pub const CHECKOUT_CSP: &str = "default-src 'none'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.paddle.com; img-src 'self' data: https://*.paddle.com; font-src https://cdn.paddle.com; connect-src 'self' https://*.paddle.com; frame-src https://*.paddle.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+pub const CHECKOUT_CSP: &str = "default-src 'none'; script-src 'self' https://cdn.paddle.com; style-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com; img-src 'self' data: https://*.paddle.com; font-src https://cdn.paddle.com https://sandbox-cdn.paddle.com; connect-src 'self' https://*.paddle.com; frame-src https://*.paddle.com; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// The policy of a page without script.
 pub const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
