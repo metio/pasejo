@@ -5,7 +5,7 @@
 // outcome of every search is fixed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,8 +15,11 @@ const SEEDS = [0, 1, 2, 3, 4].map((n) => `0x${(SEED + n * 2 ** 32).toString(16)}
 
 // The target of a call is its witness, `allInvariants` or `test`. Its answers
 // are taken in order, the last one repeating; a witness without a plan is
-// reached and everything else passes. `ok` and `violation` are quint's two
-// verdicts, `error` leaves a trace of another status and `crash` leaves none.
+// reached and everything else passes. Each answer writes what quint writes:
+// `ok` and `violation` are its two verdicts, `error` is a run-time error of
+// the model, whose trace has the status of a violation and only whose outcome
+// (--out) names the error, `traceless` is a violation without a trace, and
+// `crash` writes nothing.
 const QUINT = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
@@ -32,8 +35,15 @@ const answers = JSON.parse(fs.readFileSync(path.join(root, "plan.json"), "utf8")
 const answer = answers[Math.min(calls.filter((call) => call.target === target).length, answers.length - 1)];
 calls.push({ target, seed: args.includes("--seed") ? option("--seed") : null });
 fs.writeFileSync(log, JSON.stringify(calls));
-if (answer !== "crash") {
-  fs.writeFileSync(option("--out-itf"), JSON.stringify({ "#meta": { status: answer }, states: [] }));
+if (answer !== "crash" && answer !== "traceless") {
+  const status = answer === "ok" ? "ok" : "violation";
+  fs.writeFileSync(option("--out-itf"), JSON.stringify({ "#meta": { status }, states: [] }));
+}
+if (answer !== "crash" && args.includes("--out")) {
+  const outcome = answer === "error"
+    ? { status: "error", errors: [{ explanation: "a run-time error", locs: [{ source: "device.qnt", start: { line: 6 } }] }] }
+    : { status: answer === "ok" ? "ok" : "violation" };
+  fs.writeFileSync(option("--out"), JSON.stringify(outcome));
 }
 process.exit(answer === "ok" ? 0 : 1);
 `;
@@ -59,21 +69,28 @@ function traces(t, model, plan, { samples = 0, stale } = {}) {
     ...run,
     seeds: (target) => calls.filter((call) => call.target === target).map((call) => call.seed),
     hasTrace: (witness) => existsSync(trace(witness)),
+    files: readdirSync(dir),
   };
 }
 
-for (const [model, witness, other] of [
-  ["device", "readOfPurgedVersion", "offlineUnlock"],
-  ["files", "conflicted", "releasedCode"],
+// The last witness misses too, since no later search resets the seed before the
+// random runs.
+for (const [model, witness, next, last] of [
+  ["device", "readOfPurgedVersion", "deletedStoreDropped", "revokedCopyOpens"],
+  ["files", "conflicted", "neededIdentity", "refreshed"],
 ]) {
   test(`${model}: a witness the seed misses is searched with the next one`, (t) => {
-    const run = traces(t, model, { [witness]: ["ok", "violation"] }, { samples: 5 });
+    const miss = ["ok", "violation"];
+    const run = traces(t, model, { [witness]: miss, [last]: miss }, { samples: 5 });
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.seeds(witness), SEEDS.slice(0, 2));
-    assert.ok(run.hasTrace(witness));
-    assert.match(run.stdout, new RegExp(`^${witness}: seed ${SEEDS[1]}$`, "m"));
-    assert.match(run.stdout, new RegExp(`^${other}: seed ${SEEDS[0]}$`, "m"));
+    for (const missed of [witness, last]) {
+      assert.deepEqual(run.seeds(missed), SEEDS.slice(0, 2));
+      assert.ok(run.hasTrace(missed));
+      assert.match(run.stdout, new RegExp(`^${missed}: seed ${SEEDS[1]}$`, "m"));
+    }
+    assert.match(run.stdout, new RegExp(`^${next}: seed ${SEEDS[0]}$`, "m"));
     assert.deepEqual(run.seeds("allInvariants"), SEEDS.slice(0, 1));
+    assert.deepEqual(run.files.filter((file) => !file.endsWith(".itf.json")), []);
   });
 
   test(`${model}: a witness no seed reaches fails the run`, (t) => {
@@ -93,13 +110,14 @@ test("a witness only the last seed reaches passes", (t) => {
   assert.ok(run.hasTrace("offlineRead"));
 });
 
-for (const answer of ["error", "crash"]) {
-  test(`a quint ${answer} fails the run without another seed`, (t) => {
+for (const answer of ["error", "crash", "traceless"]) {
+  test(`a quint ${answer} answer fails the run without another seed`, (t) => {
     const run = traces(t, "device", { offlineRead: [answer, "violation"] }, { stale: "offlineRead" });
     assert.equal(run.status, 1);
     assert.deepEqual(run.seeds("offlineRead"), SEEDS.slice(0, 1));
     assert.ok(!run.hasTrace("offlineRead"));
     assert.ok(run.stderr.includes(`quint failed while searching for offlineRead with seed ${SEEDS[0]}\n`), run.stderr);
+    assert.equal(run.stderr.includes("a run-time error device.qnt:7\n"), answer === "error", run.stderr);
   });
 }
 

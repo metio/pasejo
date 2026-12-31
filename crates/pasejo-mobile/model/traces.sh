@@ -47,30 +47,42 @@ attempts=5
 # stay far below this distance.
 stride=4294967296
 
-# Whether the trace FILE ends in a violation.
-violated() {
-  [ -f "$1" ] && node -e '
-    const trace = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    process.exit(trace["#meta"].status === "violation" ? 0 : 1);
-  ' "$1"
+# The outcome of the last search, outside DIR so that no replay reads it.
+outcome=$(mktemp)
+trap 'rm -f "${outcome}"' EXIT
+
+# Prints the status of the outcome quint wrote, and its errors to stderr, since
+# quint prints nothing itself when it writes an outcome.
+verdict() {
+  node -e '
+    const { status, errors = [] } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    for (const { explanation, locs = [] } of errors) {
+      console.error([explanation, ...locs.map((loc) => loc.source + ":" + (loc.start.line + 1))].join(" "));
+    }
+    console.log(status);
+  ' "${outcome}"
 }
 
 # search WITNESS SEED FILE leaves a trace in FILE only when a run reached the
-# witness. Reaching it is a violation of its negation, for which quint exits 1,
-# as it does for its own errors; only the trace tells them apart. A search
-# without a hit exits 0 and writes an ordinary run.
+# witness, which is a violation of its negation. Only the outcome tells that
+# from a run-time error: quint exits 1 for both and gives the trace of either
+# the status of a violation.
 search() {
+  rm -f "$3" "${outcome}"
+  "${quint}" run "${here}/${model}.qnt" --main "${model}" --max-steps "${steps}" --max-samples 20000 \
+    --seed "$2" --verbosity 0 --invariant "not($1)" --out "${outcome}" --out-itf "$3" || true
+  if [ -f "${outcome}" ]; then
+    case "$(verdict)" in
+      violation) [ -f "$3" ] && return 0 ;;
+      ok)
+        rm -f "$3"
+        return 1
+        ;;
+    esac
+  fi
   rm -f "$3"
-  if "${quint}" run "${here}/${model}.qnt" --main "${model}" --max-steps "${steps}" --max-samples 20000 \
-    --seed "$2" --verbosity 0 --invariant "not($1)" --out-itf "$3"; then
-    rm -f "$3"
-    return 1
-  fi
-  if ! violated "$3"; then
-    rm -f "$3"
-    echo "quint failed while searching for $1 with seed $2" >&2
-    exit 1
-  fi
+  echo "quint failed while searching for $1 with seed $2" >&2
+  exit 1
 }
 
 for witness in ${witnesses}; do
