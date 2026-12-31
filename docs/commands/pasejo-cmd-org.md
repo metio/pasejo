@@ -75,6 +75,8 @@ A server that does not report plans makes the command fail.
 
 `org devices` lists active devices and pending enrollments with their fingerprints. Admins and approvers see every pending enrollment, other people their own.
 
+Every command names a person by email address and a machine as `machine:NAME`. An account without an email address, such as one that signs in with a passkey, shows as its name followed by the start of its identifier: `Alice (account 3f9c02d1)`. People choose that name themselves, so compare the fingerprint before you approve a device.
+
 `org role EMAIL ROLE` gives a person a role (`admin`, `approver`, `auditor` or `member`), or removes them with `none`. A person waiting for approval can be found by email address already, so the usual order is `org role bob@example.com member` followed by `org approve`.
 
 `org approve --fingerprint F` admits a pending device. `F` is the approval code or the fingerprint that the new device shows, read from its screen or told over a channel other than the server; pasejo approves the pending device whose keys it stands for and refuses a part of either. `org approve DEVICE` names the device instead and asks on a terminal whether fingerprint and code match, and with both, the code or fingerprint must be that device's. The device's owner must already be a member, and every member may approve further devices of their own. `org revoke DEVICE` removes a device. A revoked device never returns; enrolling again creates a new one.

@@ -127,6 +127,7 @@ fn own_pending_devices_are_the_same_persons_others() {
         requested: TIME,
         user_name: String::new(),
         user_email: String::new(),
+        user_machine: false,
     };
     let phone = Device::new(Org::user(&org.c));
     let stranger = Device::new(Id::random());
@@ -1517,6 +1518,7 @@ mod stores {
                     requested: TIME,
                     user_name: String::new(),
                     user_email: String::new(),
+                    user_machine: false,
                 }),
             },
             Action::JoinMember {
@@ -1678,6 +1680,7 @@ fn enrollment(device: &Device) -> Action {
             requested: TIME,
             user_name: String::new(),
             user_email: String::new(),
+            user_machine: false,
         }),
     }
 }

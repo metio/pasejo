@@ -241,8 +241,9 @@ impl Installation {
     }
 
     /// Signs in through the device grant labelled `label`, with `approve`
-    /// following the link the CLI prints and approving the device there.
-    async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) {
+    /// following the link the CLI prints and approving the device there,
+    /// and returns what the CLI logged.
+    async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) -> String {
         let mut child = self
             .command(&[
                 "server",
@@ -283,8 +284,13 @@ impl Installation {
         });
         approve(url).await;
         let status = sync(|| wait(&mut child, Duration::from_secs(60)));
-        let rest: Vec<String> = received.try_iter().collect();
-        assert!(status, "sign-in failed:\n{transcript}{}", rest.join("\n"));
+        // Ends once the child closed its standard error.
+        for line in received {
+            transcript.push_str(&line);
+            transcript.push('\n');
+        }
+        assert!(status, "sign-in failed:\n{transcript}");
+        transcript
     }
 
     /// Creates an organization admitting the classic devices most tests use
@@ -436,7 +442,7 @@ async fn server_login_signs_up_and_in_with_a_passkey() {
     let alice = Installation::new(&harness);
     for _ in 0..2 {
         let authenticator = &mut authenticator;
-        alice
+        let transcript = alice
             .login_with("Alice", async |url: String| {
                 let approval = harness.passkey_approval(authenticator, &url, "Alice").await;
                 assert_eq!(
@@ -445,6 +451,10 @@ async fn server_login_signs_up_and_in_with_a_passkey() {
                 );
             })
             .await;
+        assert!(
+            transcript.contains(&format!("Signed in to {} as Alice (account ", harness.url)),
+            "{transcript}"
+        );
     }
     let status = alice.ok(&["server", "status"]).all();
     assert!(status.contains(", signed in"), "{status}");
@@ -1967,16 +1977,19 @@ async fn a_machine_signs_in_with_a_workload_token() {
         harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
     )
     .unwrap();
-    machine.ok(&[
-        "server",
-        "login",
-        &harness.url,
-        "--allow-classic",
-        "--workload-token",
-        token.to_str().unwrap(),
-        "--label",
-        "ci",
-    ]);
+    let login = machine
+        .ok(&[
+            "server",
+            "login",
+            &harness.url,
+            "--allow-classic",
+            "--workload-token",
+            token.to_str().unwrap(),
+            "--label",
+            "ci",
+        ])
+        .all();
+    assert!(login.contains("as machine:ci."), "{login}");
     machine.create_org("machines");
     machine.ok(&["store", "create-remote", "deploy"]);
     machine.add_secret("token", "abc\n");
@@ -2695,6 +2708,65 @@ async fn machines_are_named_with_their_rule_name() {
     );
     let log = alice.ok(&["audit", "log"]).stdout;
     assert!(log.contains("machine:ci"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_named_like_a_machine_is_not_shown_as_one() {
+    let harness = Harness::start_with(common::passkeys::options()).await;
+    let sign_in = async |installation: &Installation, name: &str| {
+        let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
+        installation
+            .login_with("laptop", async |url: String| {
+                let approval = harness
+                    .passkey_approval(&mut authenticator, &url, name)
+                    .await;
+                assert_eq!(
+                    harness.approve(&approval, "approve").await.status,
+                    StatusCode::OK
+                );
+            })
+            .await
+    };
+    let alice = Installation::new(&harness);
+    sign_in(&alice, "Alice").await;
+    let (org, fingerprint) = alice.create_org("acme");
+    let mallory = Installation::new(&harness);
+    let login = sign_in(&mallory, "machine:ci").await;
+    assert!(login.contains(" as machine:ci (account "), "{login}");
+    let token = alice.ok(&["org", "invitation", "create"]).stdout;
+    let joined = mallory
+        .ok(&[
+            "org",
+            "join",
+            &harness.url,
+            &org,
+            "--fingerprint",
+            &fingerprint,
+            "--invitation",
+            token.trim(),
+        ])
+        .all();
+    let device = between(&joined, "its identifier ", " and fingerprint").unwrap();
+
+    let devices = alice.ok(&["org", "devices"]).stdout;
+    let line = devices
+        .lines()
+        .find(|line| line.contains(&device))
+        .unwrap_or_else(|| panic!("no line for {device}:\n{devices}"));
+    assert!(line.contains("  machine:ci (account "), "{line}");
+    assert!(devices.contains("  Alice (account "), "{devices}");
+    let actions = alice.ok(&["org", "actions"]).stdout;
+    assert!(
+        actions.contains("add machine:ci (account "),
+        "the person asks to join:\n{actions}"
+    );
+    assert_eq!(
+        actions.matches("machine:ci").count(),
+        actions.matches("machine:ci (account ").count(),
+        "{actions}"
+    );
+    let unknown = alice.fails(&["org", "role", "machine:ci", "member"]);
+    assert!(unknown.contains("machine:ci"), "{unknown}");
 }
 
 fn exchange(installation: &Installation, message: &Value) -> Value {

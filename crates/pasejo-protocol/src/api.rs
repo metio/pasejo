@@ -347,6 +347,10 @@ pub struct Enrollment {
     pub requested: Millis,
     pub user_name: String,
     pub user_email: String,
+    /// Whether the enrolling user is a machine. A server that does not say
+    /// so leaves it out, which reads as a person.
+    #[serde(default)]
+    pub user_machine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -974,6 +978,32 @@ mod tests {
             "\"classic_passkey\""
         );
         assert_eq!(ErrorCode::ClassicPasskey.status(), 403);
+    }
+
+    #[test]
+    fn an_enrollment_without_the_machine_flag_is_a_persons() {
+        let mut enrollment = serde_json::json!({
+            "device": {
+                "id": Id([1; 16]),
+                "user": Id([2; 16]),
+                "kind": "age",
+                "recipient": "age1",
+                "signing_key": crate::envelope::Signer::public_key(
+                    &crate::composite::CompositeKey::generate(),
+                ),
+                "label": "laptop",
+            },
+            "fingerprint": "",
+            "requested": 0,
+            "user_name": "Alice",
+            "user_email": "",
+        });
+        let read = |value: &serde_json::Value| {
+            serde_json::from_value::<Enrollment>(value.clone()).unwrap()
+        };
+        assert!(!read(&enrollment).user_machine);
+        enrollment["user_machine"] = true.into();
+        assert!(read(&enrollment).user_machine);
     }
 
     #[test]

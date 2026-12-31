@@ -1336,6 +1336,7 @@ mod tests {
             requested: TIME,
             user_name: "Carol".into(),
             user_email: "carol@example.com".into(),
+            user_machine: false,
         }
     }
 

@@ -111,6 +111,7 @@ pub async fn pending_enrollments<B: Backend>(backend: &B, org: Id) -> ApiResult<
             requested: stored.requested,
             user_name: stored.user_name,
             user_email: stored.user_email,
+            user_machine: stored.user_machine,
         });
     }
     Ok(enrollments)

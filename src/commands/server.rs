@@ -12,10 +12,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use pasejo_client::session::{Poll, session_valid};
 use pasejo_protocol::Id;
+use pasejo_protocol::api::Me;
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::org_fingerprint;
 
 use crate::cli::i18n;
+use crate::commands::org::user_label;
 use crate::models::cli::{ServerCommands, ServerKeysArgs, ServerLoginArgs, ServerLogoutArgs};
 use crate::models::configuration::{CheckpointPin, Configuration, ServerRegistration};
 use crate::recipients::protection;
@@ -247,8 +249,13 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     }
     let me = remote.client.me().localized()?;
     configuration.save_configuration()?;
-    i18n::remote_logged_in(&url, &me.email);
+    i18n::remote_logged_in(&url, &account_label(&me));
     Ok(())
+}
+
+/// The signed-in account as the CLI names it.
+pub fn account_label(me: &Me) -> String {
+    user_label(me.user, &me.name, &me.email, me.machine)
 }
 
 /// Signs an already registered device in while the server's emergency
@@ -271,7 +278,7 @@ fn emergency_login(configuration: &Configuration, url: &str) -> Result<()> {
     let me = remote.client.me().localized()?;
     i18n::remote_emergency_logged_in(
         &url,
-        &me.email,
+        &account_label(&me),
         &crate::commands::audit::rfc3339(session.expires),
     );
     Ok(())
