@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Check the workspace

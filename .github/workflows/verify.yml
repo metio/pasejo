@@ -162,7 +162,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
           name: ci-local
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Install clippy
@@ -202,7 +202,7 @@ jobs:
           name: server
       # Node from the @lint group runs the console's tests and its end-to-end
       # test in tests/console.rs, which fails without Node because CI is set.
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Test the console
@@ -264,7 +264,7 @@ jobs:
         uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
         with:
           name: model
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Install Quint
@@ -302,7 +302,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Check the workspace
@@ -332,7 +332,7 @@ jobs:
           name: git
           target-dir: crates/pasejo-git/target
           lockfiles: crates/pasejo-git/Cargo.lock
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           registries: github:metio/toolchains
       - name: Install clippy
@@ -528,7 +528,7 @@ jobs:
           path: web-extension
           persist-credentials: false
       # The extension's .breto.edn names the node version its suite runs on.
-      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+      - uses: metio/ci/breto@565374227e048644b1c83074c7ea61aa69b8185a # 2026.12.31133503
         with:
           project: web-extension
           registries: github:metio/toolchains
