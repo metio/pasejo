@@ -133,6 +133,7 @@ export async function fakeServer(options = {}) {
     plan: NO_PLAN,
     actions: [],
     reviews: [],
+    openedReviews: [],
     proposals: [],
     rotation: { user: WRITER, ended: NOW - 1000, items: [] },
     events: [],
@@ -487,6 +488,16 @@ export async function fakeServer(options = {}) {
     return undefined;
   });
   route(`GET /v1/orgs/${ORG}/reviews`, () => ({ reviews: state.reviews }));
+  route(`POST /v1/orgs/${ORG}/reviews`, (request, body) => {
+    state.openedReviews.push(body);
+    const items = [...state.log.state.stores.get(body.store).grants].map(([key, grant]) => {
+      const [kind, id] = key.split(":");
+      return { principal: { [kind]: id }, role: grant.role, decision: null, decided_by: null };
+    });
+    const review = { ...body, id: "8".repeat(32), created: NOW, created_by: state.user, items, complete: items.length === 0 };
+    state.reviews = [...state.reviews, review];
+    return json(201, review);
+  });
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/rotation`, () => state.rotation);
   const auditPage = (all, request) => {
     const params = new URLSearchParams(request.query);

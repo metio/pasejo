@@ -75,6 +75,15 @@ await submit(tree, { user: config.bob });
 assert.equal(app.model.rotation.error, null, String(app.model.rotation.error?.message));
 step("read a rotation list");
 
+await click(tree, "Access reviews");
+const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+await submit(tree, { store: config.store, [`reviewer:${config.bob}`]: true, due: tomorrow });
+assert.deepEqual(alerts(tree), []);
+assert.ok(text(tree).includes(app.t("review-title", { store: config.label, date: app.t.utcDay(Date.parse(tomorrow)) })));
+const [opened] = app.model.reviews;
+assert.deepEqual([opened.store, opened.reviewers, opened.due], [config.store, [config.bob], Date.parse(tomorrow) + 86_400_000]);
+step("opened an access review");
+
 await click(tree, "Audit log");
 await click(tree, "Load and verify");
 assert.equal(app.model.audit.state, "done", alerts(tree).join());

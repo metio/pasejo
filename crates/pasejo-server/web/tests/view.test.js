@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { fieldValue, findAll, h, mount, render, textOf } from "../js/view.js";
+import { fieldChecked, fieldValue, findAll, h, mount, render, textOf } from "../js/view.js";
 
 /** Just enough of a DOM to observe what render does. */
 function fakeDocument() {
@@ -91,5 +91,12 @@ describe("rendering", () => {
     const event = { target: { elements: { user: { value: "a" } } } };
     assert.equal(fieldValue(event, "user"), "a");
     assert.equal(fieldValue(event, "missing"), "");
+  });
+
+  test("reads checkboxes by name", () => {
+    const event = { target: { elements: { on: { checked: true }, off: { checked: false } } } };
+    assert.equal(fieldChecked(event, "on"), true);
+    assert.equal(fieldChecked(event, "off"), false);
+    assert.equal(fieldChecked(event, "missing"), false);
   });
 });

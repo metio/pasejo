@@ -42,6 +42,8 @@ import {
   recoveryEffect,
   recoveryInput,
   removalOf,
+  reviewableStores,
+  reviewers,
   revocationWarnings,
   settingRows,
   settingsChange,
@@ -250,6 +252,22 @@ describe("what a revocation costs", () => {
     assert.deepEqual(revocationWarnings(org, "a", "a"), ["this-browser"]);
     assert.deepEqual(revocationWarnings(org, "p", "a"), ["paper"]);
     assert.deepEqual(revocationWarnings(org, "m", "a"), ["machine"]);
+  });
+});
+
+describe("who reviews access", () => {
+  const OTHER = "5".repeat(32);
+  const withStores = () => ({ ...state, stores: new Map([...state.stores, [OTHER, { ...state.stores.get(STORE), deleted: true }]]) });
+
+  test("admins open reviews of every live store, others of those they administer", () => {
+    assert.deepEqual(reviewableStores(withStores(), ADMIN, new Set()), [STORE]);
+    assert.deepEqual(reviewableStores(withStores(), WRITER, new Set([STORE, OTHER])), [STORE]);
+    assert.deepEqual(reviewableStores(withStores(), WRITER, new Set()), []);
+  });
+
+  test("every member may review, sorted by name", () => {
+    assert.deepEqual(reviewers(state, USERS).map(({ name }) => name), ["Ada", "Grace", "linus@example.com"]);
+    assert.ok(reviewers(state, []).some(({ id, name }) => id === WRITER && name === WRITER));
   });
 });
 

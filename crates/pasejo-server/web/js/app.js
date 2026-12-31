@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName }
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -123,6 +123,7 @@ export class Console {
       selectTab: (tab) => this.selectTab(tab),
       runAction: (index, typed) => this.runAction(index, typed),
       cosign: (id) => this.cosign(id),
+      openReview: (entered) => this.openReview(entered),
       decide: (review, principal, decision) => this.decide(review, principal, decision),
       showRotation: (store, user) => this.showRotation(store, user),
       loadAudit: () => this.loadAudit(),
@@ -628,6 +629,8 @@ export class Console {
       proposals: [],
       reviews: null,
       reviewsError: null,
+      // What the form opening a review holds after a refusal.
+      openingReview: null,
       rotation: null,
       audit: { state: "idle" },
       integrations: null,
@@ -891,8 +894,8 @@ export class Console {
   }
 
   selectTab(tab) {
-    const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
-    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, revoking: null, grantStores });
+    const grantStores = tab === "stores" || tab === "reviews" ? this.grantStores(this.model.log) : new Set();
+    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, revoking: null, openingReview: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();
@@ -1498,6 +1501,38 @@ export class Console {
         this.set({ reviews: [], reviewsError: error });
       }
     });
+  }
+
+  /**
+   * Opens an access review of `store` that `reviewers` decide by the end of
+   * the UTC day `day`. The form keeps what was entered until the server
+   * opened the review.
+   */
+  openReview({ store, reviewers, day }) {
+    const model = this.model;
+    if (model.busy) {
+      return Promise.resolve();
+    }
+    const due = dueDay(day);
+    const problem =
+      reviewers.length === 0 ? "review-reviewers-required" : due === null ? "review-due-invalid" : due <= this.now() ? "review-due-past" : null;
+    this.set({ openingReview: { store, reviewers, day }, notice: problem && { text: this.t(problem), error: true }, busy: problem === null });
+    if (problem) {
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      try {
+        await this.api.post(`/v1/orgs/${model.org.id}/reviews`, { store, reviewers, due });
+      } finally {
+        model.busy = false;
+      }
+      model.openingReview = null;
+      if (this.model !== model) {
+        return null;
+      }
+      await this.loadReviews();
+      return this.t("review-opened", { store: storeName(store, model.labels), date: this.t.utcDay(due - 1) });
+    }, views.reviewErrorText);
   }
 
   decide(review, principal, decision) {
