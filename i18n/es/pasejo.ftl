@@ -550,7 +550,7 @@ remote-no-webhook = La organización no tiene webhook.
 remote-webhook-removed = Webhook de la organización eliminado; no se le envían más eventos.
 remote-webhook-rotated = Se generó un nuevo secreto de firma, mostrado abajo una sola vez; el secreto anterior ya no firma entregas.
 remote-invitation-created = Se creó la invitación { $id }, válida hasta { $expires }. Su token se muestra abajo una sola vez y no se puede volver a mostrar.
-remote-invitation-usage = Entrega el token. Quien sea nuevo se registra en { $url }/auth/signup?invitation=TOKEN y después cada persona invitada ejecuta: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = Entrega el token con la huella { $fingerprint }. Quien tenga una cuenta abre { $url }/console/#invitation=TOKEN o ejecuta: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN. Quien sea nuevo se registra en { $url }/auth/signup?invitation=TOKEN, lo que consume el token, y después abre la organización en la consola en { $url }/console/ o ejecuta: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = No hay invitaciones.
 remote-invitation-revoked = Se revocó la invitación { $id }.

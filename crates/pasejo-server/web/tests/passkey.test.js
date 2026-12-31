@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { translator } from "../js/i18n.js";
 import { PasskeyError, PasskeyPage, errorKey, post, settings } from "../js/passkey.js";
+import { findAll } from "../js/view.js";
 import { alerts, click, submit, text } from "./tree.js";
 
 const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -263,6 +264,8 @@ describe("the passkey page", () => {
     await click(view.tree(), "Sign in with a passkey");
     assert.match(text(view.tree()), /Phone/);
     assert.match(text(view.tree()), /Unused recovery codes: 7/);
+    const links = findAll(view.tree(), (node) => node.tag === "a").map((node) => [text(node), node.attributes.href]);
+    assert.deepEqual(links, [["Open the console", "/console/"]]);
     await click(view.tree(), "Replace the recovery codes");
     assert.match(text(view.tree()), /n-1/);
     click(view.tree(), "Continue");

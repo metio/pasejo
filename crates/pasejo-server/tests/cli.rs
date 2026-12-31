@@ -3370,7 +3370,7 @@ async fn invitations_bring_people_in_until_the_plan_is_full_or_lapsed() {
     let id = between(&created.stderr, "Created invitation ", ",").unwrap();
     assert!(
         created.stderr.contains(&format!(
-            "pasejo org join {} {org} --fingerprint {fingerprint} --invitation TOKEN",
+            "pasejo org join {} {org} --fingerprint \"{fingerprint}\" --invitation TOKEN",
             harness.url
         )),
         "{}",

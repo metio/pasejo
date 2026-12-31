@@ -521,6 +521,7 @@ export class PasskeyPage {
       h("h2", {}, t("pk-recovery-codes")),
       h("p", {}, t("pk-codes-left", { count: left })),
       h("button", { type: "button", disabled: this.busy, on: { click: () => this.replaceCodes() } }, t("pk-replace-codes")),
+      h("p", {}, h("a", { href: "/console/" }, t("pk-open-console"))),
     );
   }
 }

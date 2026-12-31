@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName }
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -69,6 +69,9 @@ const planDisabled = (error) => error instanceof ApiError && error.code === "pla
 const unoffered = (error) =>
   error instanceof ApiError && (error.status === 404 || (error.status === 503 && error.code === "unavailable"));
 
+/** The store's key of an invitation token brought by a link and not redeemed yet. */
+const INVITATION = "invitation";
+
 /** An error whose text is the message `key` in the person's language. */
 const localized = (t, key) => Object.assign(new Error(t(key)), { localized: true });
 
@@ -88,6 +91,8 @@ export class Console {
     },
     navigate = (location) => globalThis.location.assign(location),
     origin = globalThis.location?.origin ?? "",
+    fragment = "",
+    clearFragment = () => {},
   }) {
     this.t = t;
     this.api = api;
@@ -101,6 +106,8 @@ export class Console {
     this.save = save;
     this.navigate = navigate;
     this.origin = origin;
+    this.fragment = fragment;
+    this.clearFragment = clearFragment;
     this.passkeys = false;
     this.checkout = false;
     this.billingPortal = false;
@@ -184,10 +191,17 @@ export class Console {
       case "sign-in":
         return views.signIn(t, model.reason);
       case "orgs":
-        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount());
+        return views.organizations(t, model.me, model.invitation, model.notice, {
+          open: (org) => this.openOrg(org),
+          join: (text) => this.joinByInvitation(text),
+          signOut: () => this.signOut(),
+          account: () => this.openAccount(),
+        });
       case "start":
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
+          invitation: model.invitation,
+          join: (text) => this.joinByInvitation(text),
           copyAccount: () => this.copyAccount(),
           requestFounding: (note) => this.requestFounding(note),
           checkout: this.checkout && !model.me.invite_only ? () => this.openCheckout() : null,
@@ -252,6 +266,7 @@ export class Console {
   start() {
     this.set({ screen: "loading" });
     return this.guard(async () => {
+      await this.keepInvitation();
       const pinned = await serverKey(this.api, this.kv);
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
@@ -264,13 +279,93 @@ export class Console {
     });
   }
 
+  /**
+   * Keeps the invitation token of the page's fragment across the sign-in,
+   * which leaves the page, and takes it out of the address. A fragment
+   * never reaches the server, so the token stays out of its logs.
+   */
+  async keepInvitation() {
+    const token = invitationToken(this.fragment);
+    this.fragment = "";
+    if (token !== null) {
+      await this.kv.put(INVITATION, token);
+      this.clearFragment();
+    }
+  }
+
   organizations() {
     return this.guard(async () => {
       const me = await this.api.get("/v1/me");
       this.me = me;
-      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, notice: null };
+      const invitation = (await this.kv.get(INVITATION)) ?? null;
+      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, invitation, notice: null };
       this.set({});
     });
+  }
+
+  /**
+   * Redeems the invitation `text` holds, which asks an admin to add this
+   * account, and opens its organization. The token alone named that
+   * organization, so opening it still has the person compare the
+   * fingerprint before this browser pins anything.
+   */
+  joinByInvitation(text) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    // Every notice draws the form again; it keeps what the person entered.
+    this.model.invitation = text;
+    const token = invitationToken(text);
+    if (token === null) {
+      this.set({ notice: { text: this.t("invite-token-invalid"), error: true } });
+      return Promise.resolve();
+    }
+    const { model } = this;
+    model.busy = true;
+    return this.attempt(async () => {
+      try {
+        const org = await this.redeemInvitation(token);
+        if (org === null) {
+          await this.organizations();
+          return this.t("invite-member-already");
+        }
+        this.me = await this.api.get("/v1/me");
+        await this.openOrg(this.me.orgs.find((listed) => listed.id === org) ?? { id: org, name: org });
+        return null;
+      } finally {
+        model.busy = false;
+      }
+    });
+  }
+
+  /**
+   * The organization `token` asked to join, or `null` for a member of it,
+   * whom the server refuses without naming it. A token that is of no more
+   * use to this account is forgotten.
+   */
+  async redeemInvitation(token) {
+    const forget = async () => {
+      this.model.invitation = null;
+      await this.kv.delete(INVITATION);
+    };
+    try {
+      const { org } = await this.api.post("/v1/invitations/redeem", { token });
+      await forget();
+      return org;
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        throw error;
+      }
+      if (error.code === "bad_request") {
+        await forget();
+        return null;
+      }
+      if (error.code === "not_found") {
+        await forget();
+        throw localized(this.t, "invite-not-working");
+      }
+      throw unoffered(error) ? localized(this.t, "invite-unavailable") : error;
+    }
   }
 
   /**
@@ -388,6 +483,8 @@ export class Console {
         await signOut(this.api);
       } finally {
         await this.dropSession();
+        // The next account of this browser is not the one invited.
+        await this.kv.delete(INVITATION);
       }
       this.model = { screen: "sign-in" };
       this.set({});

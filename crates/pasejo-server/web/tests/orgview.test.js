@@ -26,6 +26,7 @@ import {
   heldBefore,
   invitationMessage,
   invitationRows,
+  invitationToken,
   joinable,
   isAdmin,
   joinCommand,
@@ -172,6 +173,26 @@ describe("invitations", () => {
       ["b", "Ada", "Grace"],
       ["a", "gone", null],
     ]);
+  });
+
+  test("a token is read alone or out of a link", () => {
+    const token = "pasejo-invite-Ab_9-z";
+    for (const given of [
+      token,
+      `  ${token}\n`,
+      `https://pasejo.example/auth/signup?invitation=${token}`,
+      `https://pasejo.example/console/#invitation=${token}`,
+      `#invitation=${token}&x=1`,
+      `https://pasejo.example/auth/signup?x=1&invitation=${token}`,
+    ]) {
+      assert.equal(invitationToken(given), token, given);
+    }
+  });
+
+  test("anything else is no token", () => {
+    for (const given of ["", "pasejo-invite-", "other-T", "pasejo-invite-a/b", "pasejo-invite-a%20", `pasejo-invite-${"a".repeat(200)}`, "#invitation=", "https://pasejo.example/#invitation=other-T"]) {
+      assert.equal(invitationToken(given), null, given);
+    }
   });
 
   test("the message quotes the fingerprint and names a sign-up only with passkeys", () => {

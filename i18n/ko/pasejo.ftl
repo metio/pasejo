@@ -550,7 +550,7 @@ remote-no-webhook = 조직에 웹훅이 없습니다.
 remote-webhook-removed = 조직의 웹훅을 제거했습니다. 더 이상 이벤트를 보내지 않습니다.
 remote-webhook-rotated = 새 서명 비밀을 생성했으며 아래에 한 번만 출력합니다. 이전 비밀은 더 이상 전송에 서명하지 않습니다.
 remote-invitation-created = 초대 { $id }를 만들었습니다. { $expires }까지 유효합니다. 토큰은 아래에 한 번만 표시되며 다시 표시할 수 없습니다.
-remote-invitation-usage = 토큰을 전달하세요. 새로운 사람은 { $url }/auth/signup?invitation=TOKEN 에서 가입하고, 이후 초대받은 모든 사람이 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = 토큰을 지문 { $fingerprint } 와 함께 전달하세요. 계정이 있는 사람은 { $url }/console/#invitation=TOKEN 을 열거나 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN . 새로운 사람은 { $url }/auth/signup?invitation=TOKEN 에서 가입하고(이때 토큰이 사용됩니다), 이후 { $url }/console/ 의 콘솔에서 조직을 열거나 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 초대가 없습니다.
 remote-invitation-revoked = 초대 { $id }를 취소했습니다.

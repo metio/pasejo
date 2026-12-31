@@ -12,11 +12,14 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use common::passkeys::{Algorithm, Authenticator};
 use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{Committed, Enrollments, LogPage, Redeemed};
+use pasejo_protocol::api::{
+    Action, Actions, Committed, Enrollments, InvitationCreated, LogPage, Redeemed,
+};
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint};
@@ -378,6 +381,129 @@ async fn the_console_creates_lists_and_revokes_invitations() {
         stdout.contains("listed the redeemed invitation as used"),
         "{stdout}"
     );
+}
+
+/// The keys of a browser no organization knows yet, as the scripts rebuild
+/// its device.
+fn new_browser() -> (Id, Value) {
+    let (_, seed, hpke_private, hpke_public) = browser_keys();
+    let id = Id::random();
+    let device = json!({
+        "id": id,
+        "signing_seed": seed,
+        "hpke_private": b64(&hpke_private),
+        "hpke_public": b64(&hpke_public),
+    });
+    (id, device)
+}
+
+#[tokio::test]
+async fn an_invited_person_joins_through_the_console() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start_with(Options {
+        extra: "[passkeys]\nenabled = true\nregistration = \"invited\"\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = harness.oidc_member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let fingerprint = org_fingerprint(&alice.log(org).await.fingerprint_hash());
+    let mut invitations = Vec::new();
+    for _ in 0..2 {
+        let created: InvitationCreated = alice
+            .client
+            .post_empty(&format!("/v1/orgs/{org}/invitations"))
+            .await
+            .ok();
+        invitations.push(created.token);
+    }
+    let web_start = format!("{}/auth/web/start", harness.url);
+
+    // Dana has an account at the identity provider and redeems the token in
+    // the console.
+    let (dana_browser, device) = new_browser();
+    let cookies = harness
+        .oidc_through_page(&web_start, "dana")
+        .await
+        .cookies();
+    let stdout = run_console(
+        node.clone(),
+        "e2e-invite.js",
+        &json!({
+            "phase": "redeem",
+            "url": harness.url,
+            "cookie": cookies.join("; "),
+            "org": org,
+            "fingerprint": fingerprint,
+            "invitation": invitations[0],
+            "device": device,
+        }),
+    )
+    .await;
+    assert!(stdout.contains("joined by invitation"), "{stdout}");
+
+    // Erin signs up with the invitation, which spends it, and finds the
+    // organization listed in the console.
+    let mut authenticator = Authenticator::new(&harness.url, Algorithm::Es256);
+    harness
+        .passkey_sign_up_invited(&mut authenticator, "Erin", &invitations[1])
+        .await
+        .ok::<Value>();
+    let flow = harness.passkey_flow(&web_start).await;
+    let signed_in = harness
+        .passkey_sign_in(&mut authenticator, Some(&flow))
+        .await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.text());
+    let (erin_browser, device) = new_browser();
+    let stdout = run_console(
+        node,
+        "e2e-invite.js",
+        &json!({
+            "phase": "signed-up",
+            "url": harness.url,
+            "cookie": signed_in.cookies().join("; "),
+            "org": org,
+            "fingerprint": fingerprint,
+            "device": device,
+        }),
+    )
+    .await;
+    assert!(
+        stdout.contains("opened the organization of the sign-up"),
+        "{stdout}"
+    );
+
+    let Actions { actions } = alice
+        .client
+        .get(&format!("/v1/orgs/{org}/actions"))
+        .await
+        .ok();
+    for browser in [dana_browser, erin_browser] {
+        let owner = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::ApproveDevice { enrollment, .. } if enrollment.device.id == browser => {
+                    Some(enrollment.device.user)
+                }
+                _ => None,
+            })
+            .expect("the browser asks for approval");
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::JoinMember { user, .. } if *user == owner))
+        );
+    }
+    let carol = harness.oidc_member("carol").await;
+    for token in invitations {
+        carol
+            .client
+            .post("/v1/invitations/redeem", &json!({ "token": token }))
+            .await
+            .expect(StatusCode::NOT_FOUND, "not_found");
+    }
 }
 
 /// Waits for a device to ask to join `org`, adds it as `approver` and

@@ -22,7 +22,7 @@ const t = translator("en");
 
 const ORIGIN = "https://pasejo.example";
 
-async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW } = {}) {
+async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW, fragment, clearFragment } = {}) {
   const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
@@ -35,6 +35,8 @@ async function setup(options = {}, { kv = memoryStore(), device, schedule, serve
     device: own,
     now,
     origin: ORIGIN,
+    fragment,
+    clearFragment,
     ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
@@ -63,6 +65,13 @@ const connectValues = (tree) => findAll(connectSection(tree), (node) => node.tag
 const connectCommands = (tree) => findAll(connectSection(tree), (node) => node.tag === "pre").map(text);
 
 const FACTS = consoleFacts("2026.12.20");
+
+/** The forms that found an organization or ask to, without the one for an invitation. */
+const foundingForms = (tree) =>
+  findAll(
+    tree,
+    (node) => node.tag === "form" && findAll(node, (field) => field.attributes?.name === "invitation").length === 0,
+  );
 
 describe("signing in", () => {
   test("exchanges the console cookie for a session bound to the device key", async () => {
@@ -204,7 +213,7 @@ describe("founding an organization", () => {
     await app.start();
     assert.equal(app.model.screen, "start");
     assert.match(text(view()), /does not let your account create organizations/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
   });
 
   test("an account that may not found an organization copies its identifier for the operator", async () => {
@@ -234,7 +243,7 @@ describe("founding an organization", () => {
     assert.deepEqual(server.state.foundingNotes, ["a team of five"]);
     assert.match(text(view()), /Requested early access/);
     assert.match(text(view()), /waiting for the operator/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
     assert.ok(findAll(view(), (node) => node.tag === "code" && text(node) === ADMIN).length === 1);
   });
 
@@ -253,14 +262,14 @@ describe("founding an organization", () => {
     const { app, view } = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "pending" });
     await app.start();
     assert.match(text(view()), /waiting for the operator/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
   });
 
   test("a granted request leads to the form founding an organization", async () => {
     const { app, view } = await setup({ orgs: [], foundingRequest: "granted" });
     await app.start();
     assert.match(text(view()), /was granted/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 1);
+    assert.equal(foundingForms(view()).length, 1);
     assert.match(text(view()), /Create organization/);
   });
 
@@ -277,7 +286,7 @@ describe("founding an organization", () => {
     // Once the payment is recorded, looking again leads to the form.
     context.server.state.orgCreation = "allowed";
     await click(context.view(), "Check again");
-    assert.equal(findAll(context.view(), (node) => node.tag === "form").length, 1);
+    assert.equal(foundingForms(context.view()).length, 1);
     assert.doesNotMatch(text(context.view()), /Buy an organization/);
   });
 
@@ -310,6 +319,126 @@ describe("founding an organization", () => {
     assert.equal(postedGenesis(server), null);
     await submit(view(), { name: "é".repeat(100) });
     assert.equal(app.model.screen, "org", alerts(view()).join());
+  });
+});
+
+describe("joining by invitation", () => {
+  const TOKEN = "pasejo-invite-Ab_9-z";
+  const NEWCOMER = "b7".repeat(16);
+  const redemptions = (server) =>
+    server.requests.filter((request) => request.path === "/v1/invitations/redeem").map((request) => JSON.parse(request.body));
+
+  /** A console signed in as an account that belongs to no organization. */
+  async function newcomer(options = {}, extra = {}) {
+    const { device } = await strangerDevice(40, NEWCOMER);
+    const context = await setup({ user: NEWCOMER, orgs: [], redeemable: { [TOKEN]: { id: ORG, name: "Acme" } }, ...options }, { device, ...extra });
+    await context.app.start();
+    return context;
+  }
+  const join = (view, invitation) => submit(view(), { invitation }, findAll(view(), (node) => node.tag === "form").length - 1);
+  const shownToken = (view) => findAll(view(), (node) => node.attributes.name === "invitation")[0].attributes.value;
+
+  test("a token enrolls this browser, and only the confirmed fingerprint is pinned", async () => {
+    const { app, server, kv, device, view } = await newcomer();
+    assert.equal(app.model.screen, "start");
+    await join(view, ` ${TOKEN} `);
+    assert.deepEqual(redemptions(server), [{ token: TOKEN }]);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+    assert.match(text(view()), /Acme/);
+    assert.deepEqual(server.state.enrolled.map(({ id }) => id), [device.id]);
+    assert.equal(await kv.get(`genesis:${ORG}`), undefined);
+    await click(view(), "The fingerprints match");
+    assert.equal(await kv.get(`genesis:${ORG}`), server.state.log.genesisHash);
+    assert.equal(app.model.screen, "pending");
+    assert.ok(text(view()).includes(t("pending-newcomer")));
+  });
+
+  test("a pasted link joins as its token does, also next to other organizations", async () => {
+    const { app, server, view } = await newcomer({ orgs: [{ id: "c".repeat(32), name: "Other" }] });
+    assert.equal(app.model.screen, "orgs");
+    await join(view, `${ORIGIN}/auth/signup?invitation=${TOKEN}`);
+    assert.deepEqual(redemptions(server), [{ token: TOKEN }]);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+  });
+
+  test("an organization the server does not list opens by its identifier", async () => {
+    const { app, server, view } = await newcomer();
+    server.on("POST /v1/invitations/redeem", () => ({ org: ORG }));
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+    assert.deepEqual(app.model.org, { id: ORG, name: ORG });
+  });
+
+  test("a second submission waits for the first", async () => {
+    const { app, server, view } = await newcomer();
+    await Promise.all([join(view, TOKEN), join(view, TOKEN)]);
+    assert.equal(redemptions(server).length, 1);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+  });
+
+  test("text without a token is refused without a request and stays in the form", async () => {
+    const { server, view } = await newcomer();
+    await join(view, "hello");
+    assert.deepEqual(alerts(view()), [t("invite-token-invalid")]);
+    assert.equal(shownToken(view), "hello");
+    assert.deepEqual(redemptions(server), []);
+  });
+
+  test("a spent token is forgotten", async () => {
+    const kv = memoryStore();
+    const { app, view } = await newcomer({ redeemable: {} }, { kv, fragment: `#invitation=${TOKEN}` });
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "start");
+    assert.deepEqual(alerts(view()), [t("invite-not-working")]);
+    assert.equal(await kv.get("invitation"), undefined);
+    assert.equal(shownToken(view), "");
+  });
+
+  test("a member is sent to the list without an error", async () => {
+    const kv = memoryStore();
+    const { app, server, view } = await newcomer({ redeemable: { [TOKEN]: { status: 400, code: "bad_request" } } }, { kv, fragment: `#invitation=${TOKEN}` });
+    server.state.orgs = [{ id: ORG, name: "Acme" }];
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "orgs");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(t("invite-member-already")));
+    assert.equal(await kv.get("invitation"), undefined);
+  });
+
+  test("refusals that may pass keep the token", async () => {
+    for (const [refusal, message] of [
+      [{ status: 503, code: "unavailable" }, "invite-unavailable"],
+      [{ status: 402, code: "plan_limit" }, "plan-limit"],
+    ]) {
+      const kv = memoryStore();
+      const { view } = await newcomer({ redeemable: { [TOKEN]: refusal } }, { kv, fragment: `#invitation=${TOKEN}` });
+      await join(view, TOKEN);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(await kv.get("invitation"), TOKEN);
+      assert.equal(shownToken(view), TOKEN);
+    }
+  });
+
+  test("a link's token survives the sign-in, waits in the form and leaves with the account", async () => {
+    const kv = memoryStore();
+    let cleared = 0;
+    const link = { fragment: `#invitation=${TOKEN}`, clearFragment: () => (cleared += 1) };
+    const before = await newcomer({ cookie: false }, { kv, ...link });
+    assert.equal(before.app.model.screen, "sign-in");
+    assert.equal(cleared, 1);
+    const { app, server, view } = await newcomer({}, { kv });
+    assert.equal(app.model.screen, "start");
+    assert.equal(shownToken(view), TOKEN);
+    assert.deepEqual(redemptions(server), []);
+    await click(view(), "Sign out");
+    assert.equal(await kv.get("invitation"), undefined);
+  });
+
+  test("a fragment without a token stays where it is", async () => {
+    let cleared = 0;
+    const { kv } = await newcomer({}, { fragment: "#other", clearFragment: () => (cleared += 1) });
+    assert.equal(cleared, 0);
+    assert.equal(await kv.get("invitation"), undefined);
   });
 });
 

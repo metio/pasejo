@@ -15,12 +15,16 @@ use crate::db::{self, Db, to_i64};
 const EMERGENCY_UNTIL: &str = "emergency_until";
 
 impl Db {
-    /// The organizations `user` asked to join and is not yet decided on.
+    /// The organizations `user` asked to join and is not yet decided on:
+    /// those a device of theirs is enrolling in, and those a redeemed
+    /// invitation asked for before any device did.
     pub async fn orgs_enrolling(&self, user: Id) -> StorageResult<BTreeSet<Id>> {
-        let rows = sqlx::query(self.sql("SELECT org FROM enrollments WHERE user_id = $1"))
-            .bind(user.to_string())
-            .fetch_all(self.pool())
-            .await?;
+        let rows = sqlx::query(self.sql(
+            "SELECT org FROM enrollments WHERE user_id = $1 UNION SELECT org FROM join_requests WHERE user_id = $1",
+        ))
+        .bind(user.to_string())
+        .fetch_all(self.pool())
+        .await?;
         Ok(rows
             .iter()
             .map(|row| db::id(row, "org"))

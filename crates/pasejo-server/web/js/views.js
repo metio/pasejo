@@ -78,25 +78,55 @@ export function signIn(t, reason = null) {
   );
 }
 
-export function organizations(t, me, onOpen, onSignOut, onAccount) {
+/**
+ * The form that joins an organization with an invitation's token or link,
+ * filled in with `invitation`. Only the person submits it, so a link
+ * somebody planted joins nothing by itself.
+ */
+function invitationForm(t, invitation, onJoin) {
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("invite-title")),
+    h("p", { class: "muted" }, t("invite-intro")),
+    h(
+      "form",
+      {
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            return onJoin(fieldValue(event, "invitation"));
+          },
+        },
+      },
+      h("label", {}, t("invite-token"), " ", h("input", { name: "invitation", required: true, autocomplete: "off", spellcheck: "false", value: invitation ?? "" })),
+      " ",
+      h("button", { type: "submit" }, t("invite-join")),
+    ),
+  );
+}
+
+export function organizations(t, me, invitation, status, handlers) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, onSignOut, onAccount),
+    header(t, me.name || me.email, handlers.signOut, handlers.account),
     h("h2", {}, t("orgs-title")),
     me.orgs.length === 0
       ? h("p", {}, t("no-orgs"))
       : h(
           "ul",
           { class: "list" },
-          me.orgs.map((org) => h("li", {}, h("span", {}, org.name), " ", button(t("org-open"), () => onOpen(org)))),
+          me.orgs.map((org) => h("li", {}, h("span", {}, org.name), " ", button(t("org-open"), () => handlers.open(org)))),
         ),
+    invitationForm(t, invitation, handlers.join),
+    notice({ notice: status }),
   );
 }
 
 /**
  * The first screen of an account without organization: a form founding
- * one, or why this account may not.
+ * one, or why this account may not, and a form joining one by invitation.
  */
 export function startOrganization(t, me, status, handlers) {
   const forbidden = me.org_creation === "forbidden";
@@ -132,6 +162,7 @@ export function startOrganization(t, me, status, handlers) {
           ),
           h("p", { class: "muted" }, t("start-browser")),
         ],
+    invitationForm(t, handlers.invitation, handlers.join),
     notice({ notice: status }),
   );
 }

@@ -550,7 +550,7 @@ remote-no-webhook = 该组织没有 Webhook。
 remote-webhook-removed = 已移除组织的 Webhook；不会再向其发送事件。
 remote-webhook-rotated = 已生成新的签名密钥，并在下方仅打印一次；之前的密钥不再为投递签名。
 remote-invitation-created = 已创建邀请 { $id }，有效期至 { $expires }。其令牌仅在下方显示一次，之后无法再次显示。
-remote-invitation-usage = 请转交令牌。新用户在 { $url }/auth/signup?invitation=TOKEN 注册，之后每位受邀者运行：pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = 请将令牌连同指纹 { $fingerprint } 一起转交。已有账户的人打开 { $url }/console/#invitation=TOKEN 或运行：pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN 。新用户在 { $url }/auth/signup?invitation=TOKEN 注册（这会用掉令牌），之后在 { $url }/console/ 的控制台中打开组织或运行：pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 没有邀请。
 remote-invitation-revoked = 已撤销邀请 { $id }。
