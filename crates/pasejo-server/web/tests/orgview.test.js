@@ -10,6 +10,7 @@ import { OrgLog, parseEntry } from "../js/log.js";
 import {
   approvalStanding,
   atDeviceLimit,
+  attestationRows,
   auditRows,
   bringsClassic,
   connection,
@@ -552,5 +553,52 @@ describe("descriptions", () => {
     assert.deepEqual(keys[1].args, { name: "e@example.com", email: "e@example.com" });
     assert.deepEqual(keys[5].args, { count: 2, store: "prod" });
     assert.equal(describeAction({ action: "future" }, state, names, labels).key, "action-unknown");
+  });
+});
+
+describe("attestation rows", () => {
+  const boot = (keys, standing, locked, key = "09".repeat(32)) => ({ keys, standing, state: "verified", locked, boot_key: key });
+  const keysOf = (report) => attestationRows(report).map(({ subject, key }) => (subject ? `${subject} ${key}` : key));
+
+  test("a report without a phone is one line, an error when the attestation proves nothing", () => {
+    for (const [report, key, tone] of [
+      [{ evidence: "none" }, "attestation-none", null],
+      [{ evidence: "exempt" }, "attestation-exempt", null],
+      [{ evidence: "yubikey" }, "attestation-yubikey", null],
+      [{ evidence: "foreign" }, "attestation-foreign", "error"],
+      [{ evidence: "unbound" }, "attestation-unbound", "error"],
+      [{ evidence: "invalid", reason: "expired" }, "attestation-expired", "error"],
+      [{ evidence: "invalid", reason: "unknown-root" }, "attestation-unknown-root", "error"],
+    ]) {
+      assert.deepEqual(attestationRows(report), [{ key, args: {}, tone }]);
+    }
+  });
+
+  test("a phone names its level, its boot with the key and the limit", () => {
+    const rows = attestationRows({ evidence: "phone", security: "trusted_environment", boots: [boot("both", "listed", true)] });
+    assert.deepEqual(rows.map(({ key }) => key), ["attestation-trusted-environment", "attestation-boot-listed", "attestation-limit"]);
+    assert.equal(rows[1].args.key, "09".repeat(32));
+  });
+
+  test("an untrusted boot tells an unlocked bootloader from a failed verification", () => {
+    const rowOfBoot = (locked) => attestationRows({ evidence: "phone", security: "software", boots: [boot("both", "untrusted", locked)] })[1];
+    assert.deepEqual([rowOfBoot(false).key, rowOfBoot(false).tone], ["attestation-boot-unlocked", "error"]);
+    assert.equal(rowOfBoot(true).key, "attestation-boot-unverified");
+  });
+
+  test("a boot nobody reports is not called unlocked", () => {
+    const report = { evidence: "phone", security: "strong_box", boots: [{ keys: "both", standing: "unreported", state: null, locked: null, boot_key: null }] };
+    assert.deepEqual(keysOf(report), ["attestation-strong-box", "attestation-boot-of-both attestation-boot-unreported", "attestation-limit"]);
+  });
+
+  test("two boots are shown per key with a warning", () => {
+    const report = { evidence: "phone", security: "strong_box", boots: [boot("signing", "manufacturer", true), boot("agreement", "unlisted", true)] };
+    assert.deepEqual(keysOf(report), [
+      "attestation-strong-box",
+      "attestation-boots-differ",
+      "attestation-boot-of-signing attestation-boot-manufacturer",
+      "attestation-boot-of-agreement attestation-boot-unlisted",
+      "attestation-limit",
+    ]);
   });
 });

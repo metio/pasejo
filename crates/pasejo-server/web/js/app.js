@@ -702,12 +702,23 @@ export class Console {
       this.set({
         actions:
           listed.status === "fulfilled"
-            ? listed.value.actions.map((action) => ({ action, plan: this.model.log.plan(action) }))
+            ? listed.value.actions.map((action) => this.pendingAction(action))
             : [],
         actionsError: listed.status === "rejected" ? listed.reason : null,
         proposals: pendingProposals.status === "fulfilled" ? pendingProposals.value : [],
       });
     });
+  }
+
+  /**
+   * A listed action with its plan and, for a device to approve, the report
+   * on its attestation, whether a person compares its fingerprint or the
+   * organization approves it automatically.
+   */
+  pendingAction(action) {
+    const { log } = this.model;
+    const attestation = action.action === "approve-device" ? log.attestation(action.enrollment.device, this.now()) : null;
+    return { action, plan: log.plan(action), attestation };
   }
 
   /**

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
 import { change, consoleFacts, cosignProposal, proposals } from "../js/session.js";
@@ -636,6 +637,36 @@ describe("pending actions", () => {
     await submit(view(), { fingerprint });
     assert.ok(text(view()).includes("Done."));
     assert.ok(!text(view()).includes("gets its store keys"));
+  });
+
+  test("shows what a device's attestation proves before anyone approves it", async () => {
+    const pem = readFileSync(new URL("../../../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem", import.meta.url), "utf8");
+    const chain = [...pem.matchAll(/-----BEGIN CERTIFICATE-----([^-]+)-----END/g)].map(([, body]) => body.replace(/\s/g, ""));
+    const yubikey = {
+      ...(await strangerDevice(45, WRITER)).record,
+      kind: "age",
+      recipient: RECIPIENTS.plugin,
+      attestation: { platform: "yubikey-piv", signing: [], agreement: chain },
+    };
+    const bare = (await strangerDevice(46, WRITER)).record;
+    const foreign = { ...bare, attestation: yubikey.attestation };
+    for (const [record, expected] of [
+      [yubikey, t("attestation-yubikey")],
+      [bare, t("attestation-none")],
+      [foreign, t("attestation-foreign")],
+    ]) {
+      const enrollment = { device: record, fingerprint: "server supplied", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+      const actions = [{ action: "approve-device", enrollment }];
+      const automatic = [{ operation: "change_settings", settings: { device_approval: "automatic" } }];
+      for (const [operations, control] of [[[], t("approve-button")], [automatic, t("action-run")]]) {
+        const { view } = await openedAfter(operations, { actions });
+        await click(view(), "Pending actions");
+        const shown = text(view());
+        assert.ok(shown.includes(expected), shown);
+        assert.ok(shown.lastIndexOf(control) > shown.indexOf(expected), shown);
+        assert.ok(buttons(view()).some((node) => text(node) === control), control);
+      }
+    }
   });
 
   test("refuses to approve a device short of the attestation the organization requires", async () => {

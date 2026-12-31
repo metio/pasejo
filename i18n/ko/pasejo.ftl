@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] 지문 { $fingerprint }(승인 코드 { $code })이(가) 상대편에 표시된 지문과 일치합니까?
     }
 prompt-remote-delete-store = 서버에서 모든 기기의 저장소 '{ $name }'을(를) 삭제하시겠습니까?
+remote-attestation = { $evidence ->
+        [none] 증명: 없음. 이 기기가 키를 어디에 보관하는지 입증하는 것이 없습니다.
+        [exempt] 증명: 없음. 이것은 머신의 기기로, 키를 증명할 수 없으며 그럴 필요도 없습니다.
+        [expired] 증명: 검증되지 않음. 인증서 중 하나가 현재 시점에 유효하지 않습니다.
+        [revoked] 증명: 검증되지 않음. 인증서 중 하나가 해지되었습니다.
+        [unknown-root] 증명: 검증되지 않음. 인증서가 pasejo가 아는 루트로 이어지지 않습니다.
+       *[broken] 증명: 검증되지 않음. 기기에서 생성된 키에 대한 올바른 형식과 서명을 갖춘 증명이 아닙니다.
+        [foreign] 증명: 이 기기의 키가 아닌 다른 키를 가리키므로 이 기기에 대해 아무것도 입증하지 않습니다.
+        [unbound] 증명: 이 기기의 X-Wing 키의 ML-KEM 절반을 결속하지 않으므로 그 절반에 대해 아무것도 입증하지 않습니다.
+        [software] 증명: P-384 서명 키와 X25519 키 중 적어도 하나가 보안 하드웨어 밖에서 소프트웨어로 생성되었습니다.
+        [trusted-environment] 증명: P-384 서명 키와 X25519 키가 보안 하드웨어, 최소한 신뢰 실행 환경에서 생성되었습니다.
+        [strong-box] 증명: P-384 서명 키와 X25519 키가 StrongBox에서 생성되었습니다.
+        [yubikey] 증명: 저장소 키를 여는 P-256 키가 YubiKey에서 생성되었습니다. 서명 키는 파일에 있으며 YubiKey는 부팅 상태를 보고하지 않습니다.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] 부팅:
+        [signing] 서명 키가 보고한 부팅:
+        [agreement] X25519 키가 보고한 부팅:
+    } { $boot ->
+        [manufacturer] 부트로더가 잠겨 있고 제조업체가 서명한 시스템을 검증했습니다. 부팅 키: { $boot_key }
+        [listed] 부트로더가 잠겨 있고 자체 서명된 시스템을 검증했습니다. 조직이 그 부팅 키를 attestation_boot_keys에 등록했습니다: { $boot_key }
+        [unlisted] 부트로더가 잠겨 있고 자체 서명된 시스템을 검증했습니다. 조직이 그 부팅 키를 attestation_boot_keys에 등록하지 않았습니다: { $boot_key }
+        [unlocked] 부트로더가 잠금 해제되어 있어 시작된 시스템을 보증하는 것이 없습니다. 부팅 키: { $boot_key }
+        [unverified] 부트로더가 잠겨 있지만 시스템이 검증을 통과하지 못했습니다. 부팅 키: { $boot_key }
+       *[unreported] 증명이 부팅 상태를 보고하지 않습니다.
+    }
+remote-attestation-boots-differ = 두 키가 보고한 부팅이 서로 다르므로 두 대의 휴대전화에서 왔을 수 있습니다.
+remote-attestation-limit = 증명은 이 키들이 생성된 시점의 휴대전화를 설명하며, 지금 실행 중인 것을 설명하지 않습니다.
 remote-action-approve-device = { $email }의 기기 '{ $label }' 승인 (지문 { $fingerprint })
 remote-action-cosign-checkpoint = 감사 체크포인트 { $seq }에 공동 서명
 remote-action-join-member = { $email }을(를) 구성원으로 추가

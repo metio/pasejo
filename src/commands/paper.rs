@@ -21,6 +21,7 @@ use crate::models::cli::{
 use crate::models::configuration::Configuration;
 use crate::remote::connect::parse_id;
 use crate::remote::errors::Localize;
+use crate::remote::evidence;
 use crate::remote::paper::PaperKey;
 
 pub fn dispatch(command: &OrgPaperDeviceCommands, configuration: &Configuration) -> Result<()> {
@@ -146,6 +147,7 @@ fn approve(args: &OrgPaperDeviceApproveArgs) -> Result<()> {
         if enrollment.device.user != session.key.user {
             anyhow::bail!(i18n::error_remote_paper_other_user(&args.device));
         }
+        evidence::print(&session.log, &enrollment.device, "");
         confirm_device(&enrollment.device, Some(&args.fingerprint))?;
         session
             .client

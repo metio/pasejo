@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 
 use pasejo_admin::{ChangeWarning, Consequence, Draft, Refusal, Route};
-use pasejo_protocol::attestation::requirement::Shortfall;
+use pasejo_protocol::attestation::Anchors;
+use pasejo_protocol::attestation::evidence::Report;
+use pasejo_protocol::attestation::requirement::{Requirement, Shortfall};
 use pasejo_protocol::device::{DeviceRecord, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
 use pasejo_protocol::log::{
@@ -391,4 +393,12 @@ pub fn refusal(refusal: &Refusal) -> Value {
         Refusal::BadSignature => ("bad_signature", Value::Null),
     };
     json!({"kind": "refusal", "refusal": name, "data": data, "message": message})
+}
+
+/// What the attestation of `device`, which waits for approval, proves at
+/// `now` (seconds since the Unix epoch), with the boot keys the organization
+/// lists.
+#[must_use]
+pub fn attestation(state: &OrgState, device: &DeviceRecord, anchors: &Anchors, now: u64) -> Report {
+    Report::of(device, &Requirement::of_organization(state), anchors, now)
 }

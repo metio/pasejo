@@ -28,7 +28,7 @@ use crate::models::cli::{
 use crate::models::configuration::{Configuration, OrgRegistration};
 use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
-use crate::remote::policy;
+use crate::remote::{evidence, policy};
 
 pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<()> {
     match command {
@@ -600,6 +600,7 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             &enrollment.device.fingerprint(),
             &i18n::remote_device_state_pending(),
         );
+        evidence::print(&context.log, &enrollment.device, "    ");
     }
     Ok(())
 }
@@ -662,11 +663,10 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
         .client
         .enrollments(context.id())
         .localized()?;
-    let enrollment = select_enrollment(
-        enrollments,
-        args.device.as_deref(),
-        args.fingerprint.as_deref(),
-    )?;
+    let typed = args.fingerprint.as_deref();
+    let enrollment = select_enrollment(enrollments, args.device.as_deref(), typed)?;
+    evidence::print(&context.log, &enrollment.device, "");
+    confirm_device(&enrollment.device, typed)?;
     let owner = enrollment_display(&enrollment);
     let device = enrollment.device.id;
     context.change_with(
@@ -695,8 +695,8 @@ fn approve(configuration: &Configuration, args: &OrgApproveArgs) -> Result<()> {
     hand_over_keys(configuration, &mut context, device)
 }
 
-/// The pending enrollment of `device`, once `typed` or a person confirms
-/// its keys; without `device`, the one whose keys `typed` confirms.
+/// The pending enrollment of `device`; without `device`, the one whose keys
+/// `typed` confirms.
 fn select_enrollment(
     enrollments: Vec<Enrollment>,
     device: Option<&str>,
@@ -709,12 +709,10 @@ fn select_enrollment(
             .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_approval_no_match()));
     };
     let id = parse_id(name)?;
-    let enrollment = enrollments
+    enrollments
         .into_iter()
         .find(|enrollment| enrollment.device.id == id)
-        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(name)))?;
-    confirm_device(&enrollment.device, typed)?;
-    Ok(enrollment)
+        .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(name)))
 }
 
 /// Takes the enrollment of a pending device back, so nobody approves it.
@@ -1032,6 +1030,9 @@ fn actions(configuration: &Configuration, args: &OrgActionsArgs) -> Result<()> {
     }
     for action in &pending {
         i18n::remote_action_pending(&describe_action(&context, action, &users));
+        if let Action::ApproveDevice { enrollment } = action {
+            evidence::print(&context.log, &enrollment.device, "    ");
+        }
     }
     Ok(())
 }

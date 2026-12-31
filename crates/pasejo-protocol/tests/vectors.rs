@@ -2935,9 +2935,9 @@ fn generate() -> Value {
 const ATTESTATION_NOW: u64 = 1_795_910_400;
 
 /// Devices against attestation requirements, with the shortfall each
-/// meets: Android chains of the right and of other keys, software keys,
-/// boots, X-Wing keys with and without their binding, YubiKey PIV chains, a
-/// machine and an expired chain.
+/// meets and the report an approver reads: Android chains of the right and of
+/// other keys, software keys, boots, X-Wing keys with and without their
+/// binding, YubiKey PIV chains, a machine and an expired chain.
 fn attestation_vectors() -> Value {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
     use pasejo_protocol::attestation::requirement::xwing_challenge;
@@ -2997,16 +2997,37 @@ fn attestation_vectors() -> Value {
         ..Description::verified()
     };
     let mut cases = Vec::new();
-    let mut case =
-        |name: &str, record: &DeviceRecord, required: &str, boot_keys: Value, expected: Value| {
-            cases.push(json!({
-                "name": name,
-                "record": record,
-                "attestation_required": required,
-                "attestation_boot_keys": boot_keys,
-                "expected": expected,
-            }));
-        };
+    let mut case = |name: &str,
+                    record: &DeviceRecord,
+                    required: &str,
+                    boot_keys: Value,
+                    expected: Value,
+                    report: Value| {
+        cases.push(json!({
+            "name": name,
+            "record": record,
+            "attestation_required": required,
+            "attestation_boot_keys": boot_keys,
+            "expected": expected,
+            "report": report,
+        }));
+    };
+    let boot = |keys: &str, standing: &str, root: Option<(u8, bool, &str)>| {
+        json!({
+            "keys": keys,
+            "standing": standing,
+            "state": root.map(|(_, _, state)| state),
+            "locked": root.map(|(_, locked, _)| locked),
+            "boot_key": root.map(|(key, _, _)| hex(&[key; 32])),
+        })
+    };
+    let phone_report = |keys: &str, standing: &str, root: Option<(u8, bool, &str)>| {
+        json!({
+            "evidence": "phone",
+            "security": "trusted_environment",
+            "boots": [boot(keys, standing, root)],
+        })
+    };
 
     let mut phone = person(Some(Protection::Hardware));
     phone.attestation = Some(android(
@@ -3021,6 +3042,7 @@ fn attestation_vectors() -> Value {
         "none",
         Value::Null,
         Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
     );
     case(
         "a verified phone under hardware",
@@ -3028,6 +3050,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
     );
     case(
         "a verified phone under verified_boot",
@@ -3035,6 +3058,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         Value::Null,
         Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
     );
 
     let mut graphene = person(Some(Protection::Hardware));
@@ -3045,6 +3069,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         json!(["0".repeat(64)]),
         json!("boot"),
+        phone_report("both", "unlisted", Some((9, true, "self_signed"))),
     );
     case(
         "a self-signed boot with its key",
@@ -3052,6 +3077,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         json!([hex(&grapheneos)]),
         Value::Null,
+        phone_report("both", "listed", Some((9, true, "self_signed"))),
     );
     case(
         "a self-signed boot under hardware",
@@ -3059,6 +3085,64 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        phone_report("both", "unlisted", Some((9, true, "self_signed"))),
+    );
+
+    case(
+        "a verified phone while a boot key is listed",
+        &phone,
+        "verified_boot",
+        json!([hex(&grapheneos)]),
+        Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
+    );
+    let unlocked = Description {
+        boot: Some((grapheneos.clone(), false, BootState::Unverified)),
+        ..Description::verified()
+    };
+    let mut open = person(Some(Protection::Hardware));
+    open.attestation = Some(android(&open, &unlocked, now - DAY, now + DAY));
+    case(
+        "an unlocked phone whose boot key is listed",
+        &open,
+        "verified_boot",
+        json!([hex(&grapheneos)]),
+        json!("boot"),
+        phone_report("both", "untrusted", Some((9, false, "unverified"))),
+    );
+    let silent = Description {
+        boot: None,
+        ..Description::verified()
+    };
+    let mut rootless = person(Some(Protection::Hardware));
+    rootless.attestation = Some(android(&rootless, &silent, now - DAY, now + DAY));
+    case(
+        "a phone reporting no root of trust",
+        &rootless,
+        "verified_boot",
+        Value::Null,
+        json!("boot"),
+        phone_report("both", "unreported", None),
+    );
+    let mut pair = person(Some(Protection::Hardware));
+    pair.attestation = Some(DeviceAttestation {
+        agreement: android(&pair, &unlocked, now - DAY, now + DAY).agreement,
+        ..android(&pair, &Description::verified(), now - DAY, now + DAY)
+    });
+    case(
+        "keys attested by phones with different boots",
+        &pair,
+        "verified_boot",
+        json!([hex(&grapheneos)]),
+        json!("boot"),
+        json!({
+            "evidence": "phone",
+            "security": "trusted_environment",
+            "boots": [
+                boot("signing", "manufacturer", Some((7, true, "verified"))),
+                boot("agreement", "untrusted", Some((9, false, "unverified"))),
+            ],
+        }),
     );
 
     let mut soft = person(Some(Protection::Hardware));
@@ -3069,6 +3153,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("software"),
+        json!({"evidence": "phone", "security": "software", "boots": [boot("both", "unreported", None)]}),
     );
 
     let other = person(None);
@@ -3085,6 +3170,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("foreign"),
+        json!({"evidence": "foreign"}),
     );
 
     let bare = person(Some(Protection::Hardware));
@@ -3094,6 +3180,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("missing"),
+        json!({"evidence": "none"}),
     );
     let machine = person(Some(Protection::Machine));
     case(
@@ -3102,6 +3189,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         Value::Null,
         Value::Null,
+        json!({"evidence": "exempt"}),
     );
 
     let mut expired = person(Some(Protection::Hardware));
@@ -3117,6 +3205,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("invalid"),
+        json!({"evidence": "invalid", "reason": "expired"}),
     );
 
     let bound = |record: &DeviceRecord| Description {
@@ -3136,6 +3225,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
     );
     xwing.attestation = Some(android(
         &xwing,
@@ -3149,6 +3239,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("unbound"),
+        json!({"evidence": "unbound"}),
     );
     xwing.attestation = Some(android(&other, &challenge, now - DAY, now + DAY));
     case(
@@ -3157,6 +3248,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("foreign"),
+        json!({"evidence": "foreign"}),
     );
     let mut hpke = person(Some(Protection::Hardware));
     hpke.kind = DeviceKind::Hpke;
@@ -3168,6 +3260,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        phone_report("both", "manufacturer", Some((7, true, "verified"))),
     );
 
     let yubikey_key = |seed: u8| {
@@ -3196,6 +3289,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        json!({"evidence": "yubikey"}),
     );
     case(
         "a YubiKey under verified_boot",
@@ -3203,6 +3297,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         Value::Null,
         json!("boot"),
+        json!({"evidence": "yubikey"}),
     );
     cli.attestation = Some(piv(&yubikey_key(8)));
     case(
@@ -3211,6 +3306,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("foreign"),
+        json!({"evidence": "foreign"}),
     );
 
     let mut tagged = person(None);
@@ -3226,6 +3322,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        json!({"evidence": "yubikey"}),
     );
 
     let mut hybrid = person(None);
@@ -3237,6 +3334,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         Value::Null,
+        json!({"evidence": "yubikey"}),
     );
     case(
         "a post-quantum YubiKey under verified_boot",
@@ -3244,6 +3342,7 @@ fn attestation_vectors() -> Value {
         "verified_boot",
         Value::Null,
         json!("boot"),
+        json!({"evidence": "yubikey"}),
     );
     hybrid.attestation = Some(piv(&yubikey_key(8)));
     case(
@@ -3252,6 +3351,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("foreign"),
+        json!({"evidence": "foreign"}),
     );
     let chain = |leaf| authority.chain(leaf, &Description::verified(), now - DAY, now + DAY);
     hybrid.attestation = Some(DeviceAttestation {
@@ -3269,6 +3369,7 @@ fn attestation_vectors() -> Value {
         "hardware",
         Value::Null,
         json!("foreign"),
+        json!({"evidence": "foreign"}),
     );
 
     json!({
@@ -3635,6 +3736,7 @@ fn verify_fingerprints(vectors: &Value) {
 
 fn verify_attestation(vectors: &Value) {
     use pasejo_protocol::attestation::Anchors;
+    use pasejo_protocol::attestation::evidence::Report;
     use pasejo_protocol::attestation::requirement::{Requirement, Shortfall, check};
 
     let certificates = |name: &str| -> Vec<Vec<u8>> {
@@ -3664,6 +3766,13 @@ fn verify_attestation(vectors: &Value) {
                 Shortfall::Boot => "boot",
             });
         assert_eq!(found, case["expected"].as_str(), "{}", case["name"]);
+        let report = Report::of(&record, &requirement, &anchors, now);
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            case["report"],
+            "{}",
+            case["name"]
+        );
     }
 }
 

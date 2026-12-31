@@ -9,6 +9,7 @@ pub mod attestation;
 pub mod connect;
 pub mod device;
 pub mod errors;
+pub mod evidence;
 pub mod funnel;
 pub mod notice;
 pub mod paper;

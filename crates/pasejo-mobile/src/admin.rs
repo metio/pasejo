@@ -20,7 +20,8 @@ use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
-use pasejo_protocol::attestation::DeviceAttestation;
+use pasejo_protocol::attestation::Anchors;
+use pasejo_protocol::attestation::requirement::Requirement;
 use pasejo_protocol::device::{ApprovalLink, DeviceRecord};
 use pasejo_protocol::log::{
     Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
@@ -828,11 +829,18 @@ fn confirms(org: Id, record: &DeviceRecord, typed: &str) -> bool {
     )
 }
 
-fn report(attestation: &DeviceAttestation, now: u64) -> AttestationReport {
-    report_of(attestation, now / 1000)
+/// What the attestation of `record` proves at `now` in milliseconds, with
+/// the boot keys the organization lists.
+fn report(state: &OrgState, record: &DeviceRecord, now: u64) -> Option<AttestationReport> {
+    report_of(
+        record,
+        &Requirement::of_organization(state),
+        &Anchors::bundled(),
+        now / 1000,
+    )
 }
 
-fn device_view(record: &DeviceRecord, now: u64) -> DeviceView {
+fn device_view(state: &OrgState, record: &DeviceRecord, now: u64) -> DeviceView {
     DeviceView {
         device: record.id.to_string(),
         user: record.user.to_string(),
@@ -840,10 +848,7 @@ fn device_view(record: &DeviceRecord, now: u64) -> DeviceView {
         fingerprint: record.fingerprint(),
         post_quantum: record.post_quantum(),
         paper: record.is_paper(),
-        attestation: record
-            .attestation
-            .as_ref()
-            .map(|attestation| report(attestation, now)),
+        attestation: report(state, record, now),
     }
 }
 
@@ -860,10 +865,7 @@ pub fn pending_device(state: &OrgState, enrollment: &Enrollment, now: u64) -> Pe
         approval_code: device.approval_code(),
         member: state.members.contains_key(&device.user),
         requested: enrollment.requested,
-        attestation: device
-            .attestation
-            .as_ref()
-            .map(|attestation| report(attestation, now)),
+        attestation: report(state, device, now),
         automatic: state.settings.device_approval == Approval::Automatic,
     }
 }
@@ -913,7 +915,7 @@ pub fn view(
         .devices
         .values()
         .filter(|device| device.active)
-        .map(|device| device_view(&device.record, now))
+        .map(|device| device_view(state, &device.record, now))
         .collect();
     let pending = enrollments
         .iter()

@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] L'impronta { $fingerprint } (codice di approvazione { $code }) corrisponde a quella mostrata dall'altra parte?
     }
 prompt-remote-delete-store = Eliminare l'archivio '{ $name }' sul server per tutti i dispositivi?
+remote-attestation = { $evidence ->
+        [none] Attestazione: nessuna. Nulla dimostra dove questo dispositivo conserva le sue chiavi.
+        [exempt] Attestazione: nessuna. È il dispositivo di una macchina, che non può attestare le sue chiavi e non ne ha bisogno.
+        [expired] Attestazione: non verificata, perché uno dei suoi certificati non è valido in questo momento.
+        [revoked] Attestazione: non verificata, perché uno dei suoi certificati è revocato.
+        [unknown-root] Attestazione: non verificata, perché i suoi certificati non portano ad alcuna radice nota a pasejo.
+       *[broken] Attestazione: non verificata, perché non è un'attestazione ben formata e firmata correttamente di chiavi generate sul dispositivo.
+        [foreign] Attestazione: indica chiavi diverse da quelle di questo dispositivo, quindi non dimostra nulla al suo riguardo.
+        [unbound] Attestazione: non vincola la metà ML-KEM della chiave X-Wing di questo dispositivo, quindi non dimostra nulla su quella metà.
+        [software] Attestazione: almeno una delle sue chiavi, quella di firma P-384 o quella X25519, è stata generata via software, fuori da hardware sicuro.
+        [trusted-environment] Attestazione: la chiave di firma P-384 e la chiave X25519 sono state generate in hardware sicuro, almeno in un ambiente attendibile.
+        [strong-box] Attestazione: la chiave di firma P-384 e la chiave X25519 sono state generate in StrongBox.
+        [yubikey] Attestazione: la chiave P-256 che apre le chiavi degli archivi è stata generata su una YubiKey. La chiave di firma si trova in un file e una YubiKey non segnala alcun avvio.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] Avvio:
+        [signing] Avvio secondo la chiave di firma:
+        [agreement] Avvio secondo la chiave X25519:
+    } { $boot ->
+        [manufacturer] il bootloader è bloccato e ha verificato un sistema firmato dal produttore. Chiave di avvio: { $boot_key }
+        [listed] il bootloader è bloccato e ha verificato un sistema autofirmato. L'organizzazione elenca la sua chiave di avvio in attestation_boot_keys: { $boot_key }
+        [unlisted] il bootloader è bloccato e ha verificato un sistema autofirmato. L'organizzazione non elenca la sua chiave di avvio in attestation_boot_keys: { $boot_key }
+        [unlocked] il bootloader è sbloccato, quindi nulla garantisce il sistema avviato. Chiave di avvio: { $boot_key }
+        [unverified] il bootloader è bloccato, ma il sistema non ha superato la verifica. Chiave di avvio: { $boot_key }
+       *[unreported] l'attestazione non segnala alcun avvio.
+    }
+remote-attestation-boots-differ = Le due chiavi non segnalano lo stesso avvio, quindi possono provenire da due telefoni.
+remote-attestation-limit = L'attestazione descrive il telefono quando queste chiavi sono state generate, non ciò che vi è in esecuzione ora.
 remote-action-approve-device = approvare il dispositivo '{ $label }' di { $email } (impronta { $fingerprint })
 remote-action-cosign-checkpoint = cofirmare il checkpoint di audit { $seq }
 remote-action-join-member = aggiungere { $email } come membro

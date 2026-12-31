@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use pasejo_admin::{Actor, Draft, Operation, Refusal, Route, Signed};
 use pasejo_protocol::api::{self, AuditAnchor, CheckpointEntry, ClientKind};
+use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::audit::{self as chains, Chain, ChainVerifier};
 use pasejo_protocol::checkpoint::AuditEvent;
 use pasejo_protocol::device::DeviceRecord;
@@ -100,6 +101,12 @@ enum Request {
     },
     #[serde(rename = "actions.plan")]
     Plan { log: u32, action: Value },
+    #[serde(rename = "device.attestation")]
+    Attestation {
+        log: u32,
+        device: Box<DeviceRecord>,
+        now: Millis,
+    },
     #[serde(rename = "audit.start")]
     AuditStart {
         chain: ChainName,
@@ -433,6 +440,12 @@ impl Core {
                 signature,
             } => self.finish(log, draft, signature),
             Request::Plan { log, action } => self.plan(log, action),
+            Request::Attestation { log, device, now } => json(view::attestation(
+                self.log(log)?.state(),
+                &device,
+                &Anchors::bundled(),
+                now / 1000,
+            )),
             Request::AuditStart {
                 chain,
                 server_key,

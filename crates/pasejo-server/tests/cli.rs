@@ -3074,6 +3074,105 @@ async fn an_approver_refuses_a_device_short_of_the_attestation_the_organization_
     );
 }
 
+/// The line `text` prints directly under the first one naming `device`.
+fn below<'a>(text: &'a str, device: &str) -> &'a str {
+    text.lines()
+        .skip_while(|line| !line.contains(device))
+        .nth(1)
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approver_reads_what_a_devices_attestation_proves_before_approving() {
+    const NONE: &str = "Attestation: none. Nothing proves where this device keeps its keys.";
+    const YUBIKEY: &str =
+        "Attestation: the P-256 key that opens store keys was generated on a YubiKey.";
+
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    alice.ok(&["org", "paper-device", "create", "--output", key_arg]);
+
+    let bare = Installation::new(&harness);
+    bare.login(&harness, "alice").await;
+    let (bare_device, bare_fingerprint) = bare.join(&org, &fingerprint);
+    let attested = Installation::new(&harness);
+    attested.login(&harness, "alice").await;
+    let slot = recorded_slot(82);
+    attested.ok(&[
+        "server",
+        "keys",
+        "--allow-classic",
+        "--recipient",
+        "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+        "--attestation",
+        slot.to_str().unwrap(),
+    ]);
+    let (attested_device, attested_fingerprint) = attested.join(&org, &fingerprint);
+
+    let devices = alice.ok(&["org", "devices"]).stdout;
+    assert_eq!(below(&devices, &bare_device).trim(), NONE, "{devices}");
+    assert!(
+        below(&devices, &attested_device)
+            .trim()
+            .starts_with(YUBIKEY),
+        "{devices}"
+    );
+    assert_eq!(devices.matches("Attestation:").count(), 2, "{devices}");
+
+    let german = sync(|| {
+        Run::from(
+            &alice
+                .command(&["org", "devices"])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(
+        german.stdout.contains(
+            "Attestierung: Der P-256-Schlüssel, der Speicherschlüssel öffnet, wurde auf einem YubiKey erzeugt."
+        ),
+        "{}",
+        german.all()
+    );
+
+    // The pending actions show the same in manual and in automatic mode.
+    for mode in ["automatic", "manual"] {
+        alice.ok(&["org", "settings", "--device-approval", mode]);
+        let actions = alice.ok(&["org", "actions"]).stdout;
+        assert!(actions.contains(NONE), "{mode}: {actions}");
+        assert!(actions.contains(YUBIKEY), "{mode}: {actions}");
+    }
+
+    // A fingerprint that does not match still follows the report.
+    let refused = alice.run(&[
+        "org",
+        "approve",
+        &attested_device,
+        "--fingerprint",
+        &bare_fingerprint,
+    ]);
+    assert!(!refused.success, "{}", refused.all());
+    assert!(refused.stdout.contains(YUBIKEY), "{}", refused.all());
+    let approved = alice.ok(&["org", "approve", "--fingerprint", &attested_fingerprint]);
+    assert!(approved.stdout.contains(YUBIKEY), "{}", approved.all());
+
+    let paper = alice.ok(&[
+        "org",
+        "paper-device",
+        "approve",
+        "--key",
+        key_arg,
+        &bare_device,
+        "--fingerprint",
+        &bare_fingerprint,
+    ]);
+    assert!(paper.stdout.contains(NONE), "{}", paper.all());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paper_device_approves_a_new_device_after_the_others_are_lost() {
     let harness = Harness::start().await;

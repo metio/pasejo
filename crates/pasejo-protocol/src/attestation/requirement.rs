@@ -9,10 +9,8 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{
-    Anchors, AttestationError, Attested, BootState, KeyAlgorithm, Platform, SecurityLevel,
-    Verified, hex,
-};
+use super::evidence::{Boot, BootStanding, Evidence};
+use super::{Anchors, AttestationError, Attested, KeyAlgorithm, Platform, SecurityLevel};
 use crate::device::{DeviceKind, DeviceRecord, agreement_key, xwing_halves, yubikey_agreement_key};
 use crate::log::OrgState;
 use crate::policy::{Protection, Scope};
@@ -149,6 +147,38 @@ impl Requirement {
             value("attestation_boot_keys"),
         )
     }
+
+    /// Decides whether `evidence` suffices for a requirement that asks for
+    /// at least [`Level::Hardware`]. [`check`] leaves out the devices and
+    /// levels that need no evidence.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the first [`Shortfall`] found.
+    pub fn judge(&self, evidence: &Evidence) -> Result<(), Shortfall> {
+        let proof = match evidence {
+            Evidence::Absent => return Err(Shortfall::Missing),
+            Evidence::Invalid(error) => return Err(Shortfall::Invalid(error.clone())),
+            Evidence::ForeignKeys => return Err(Shortfall::ForeignKeys),
+            Evidence::Unbound => return Err(Shortfall::Unbound),
+            Evidence::Attested(proof) => proof,
+        };
+        if proof.security < SecurityLevel::TrustedEnvironment {
+            return Err(Shortfall::Software);
+        }
+        // A YubiKey has no boot to report, so only a phone meets
+        // `verified_boot`.
+        let booted = match &proof.boot {
+            Boot::Unreported => false,
+            Boot::Phone { signing, agreement } => [signing, agreement]
+                .into_iter()
+                .all(|root| BootStanding::of(root.as_ref(), &self.boot_keys).accepted()),
+        };
+        if self.level == Level::VerifiedBoot && !booted {
+            return Err(Shortfall::Boot);
+        }
+        Ok(())
+    }
 }
 
 /// Why a device falls short of a [`Requirement`].
@@ -168,23 +198,12 @@ pub enum Shortfall {
     Boot,
 }
 
-fn booted(requirement: &Requirement, attested: &Attested) -> bool {
-    attested.root_of_trust.as_ref().is_some_and(|root| {
-        root.locked
-            && match root.state {
-                BootState::Verified => true,
-                BootState::SelfSigned => requirement.boot_keys.contains(&hex(&root.boot_key)),
-                BootState::Unverified | BootState::Failed => false,
-            }
-    })
-}
-
 /// Whether `attested` is the key of the agreement `recipient`.
 ///
 /// That is an X25519 age or HPKE key, the X25519 half of an X-Wing one, or,
 /// attested by a YubiKey, the P-256 key of an `age1yubikey1…`, `age1tag1…` or
-/// `age1tagpq1…` recipient. [`check`] also asks for the binding of an X-Wing
-/// key's other half. A YubiKey can bind none: its attestation carries no
+/// `age1tagpq1…` recipient. [`Evidence::of`] also asks for the binding of an
+/// X-Wing key's other half. A YubiKey can bind none: its attestation carries no
 /// challenge, so the ML-KEM half of an `age1tagpq1…` recipient is unattested.
 #[must_use]
 pub fn attests_recipient(attested: &Attested, kind: DeviceKind, recipient: &str) -> bool {
@@ -218,39 +237,13 @@ pub fn check(
     if requirement.level == Level::None || device.protection == Some(Protection::Machine) {
         return Ok(());
     }
-    let evidence = device.attestation.as_ref().ok_or(Shortfall::Missing)?;
-    let Verified { signing, agreement } =
-        super::verify(evidence, anchors, now).map_err(Shortfall::Invalid)?;
-    let agreement_matches = attests_recipient(&agreement, device.kind, &device.recipient);
-    let signing_matches = signing.as_ref().is_none_or(|signing| {
-        signing.algorithm == KeyAlgorithm::P384
-            && Some(signing.key.as_slice()) == device.signing_key.ecdsa_half()
-    });
-    if !agreement_matches || !signing_matches {
-        return Err(Shortfall::ForeignKeys);
-    }
-    if let Some((pk_m, _)) = xwing_halves(device.kind, &device.recipient)
-        && agreement.challenge != xwing_challenge(&pk_m)
-    {
-        return Err(Shortfall::Unbound);
-    }
-    let attested = || signing.iter().chain(std::iter::once(&agreement));
-    if attested().any(|key| key.security < SecurityLevel::TrustedEnvironment) {
-        return Err(Shortfall::Software);
-    }
-    // A YubiKey has no boot to report, so only a phone meets `verified_boot`.
-    if requirement.level == Level::VerifiedBoot
-        && !(signing.is_some() && attested().all(|key| booted(requirement, key)))
-    {
-        return Err(Shortfall::Boot);
-    }
-    Ok(())
+    requirement.judge(&Evidence::of(device, anchors, now))
 }
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::super::DeviceAttestation;
     use super::super::testing::{Authority, Description, LeafKey, hybrid_recipient};
+    use super::super::{BootState, DeviceAttestation};
     use super::*;
     use crate::composite::CompositeKey;
     use crate::encoding::{Id, b64};

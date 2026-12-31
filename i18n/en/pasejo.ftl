@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] Does the fingerprint { $fingerprint } (approval code { $code }) match the one shown on the other side?
     }
 prompt-remote-delete-store = Delete the store '{ $name }' on the server for every device?
+remote-attestation = { $evidence ->
+        [none] Attestation: none. Nothing proves where this device keeps its keys.
+        [exempt] Attestation: none. This is a machine's device, which cannot attest its keys and does not need to.
+        [expired] Attestation: not verified, because one of its certificates is not valid at this time.
+        [revoked] Attestation: not verified, because one of its certificates is revoked.
+        [unknown-root] Attestation: not verified, because its certificates lead to no root pasejo knows.
+       *[broken] Attestation: not verified, because it is no well-formed, correctly signed attestation of keys generated on the device.
+        [foreign] Attestation: it names keys other than this device's, so it proves nothing about this device.
+        [unbound] Attestation: it does not bind the ML-KEM half of this device's X-Wing key, so it proves nothing about that half.
+        [software] Attestation: at least one of its P-384 signing key and X25519 key was generated in software, outside secure hardware.
+        [trusted-environment] Attestation: its P-384 signing key and X25519 key were generated in secure hardware, at least in a trusted environment.
+        [strong-box] Attestation: its P-384 signing key and X25519 key were generated in StrongBox.
+        [yubikey] Attestation: the P-256 key that opens store keys was generated on a YubiKey. The signing key lives in a file, and a YubiKey reports no boot.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] Boot:
+        [signing] Boot reported by the signing key:
+        [agreement] Boot reported by the X25519 key:
+    } { $boot ->
+        [manufacturer] the bootloader is locked and verified a system signed by the manufacturer. Boot key: { $boot_key }
+        [listed] the bootloader is locked and verified a self-signed system. The organization lists its boot key in attestation_boot_keys: { $boot_key }
+        [unlisted] the bootloader is locked and verified a self-signed system. The organization does not list its boot key in attestation_boot_keys: { $boot_key }
+        [unlocked] the bootloader is unlocked, so nothing vouches for the system that started. Boot key: { $boot_key }
+        [unverified] the bootloader is locked, but the system did not pass its verification. Boot key: { $boot_key }
+       *[unreported] the attestation reports no boot.
+    }
+remote-attestation-boots-differ = The two keys do not report the same boot, so they may come from two phones.
+remote-attestation-limit = The attestation describes the phone when these keys were generated, not what runs on it now.
 remote-action-approve-device = approve device '{ $label }' of { $email } (fingerprint { $fingerprint })
 remote-action-cosign-checkpoint = co-sign audit checkpoint { $seq }
 remote-action-join-member = add { $email } as a member

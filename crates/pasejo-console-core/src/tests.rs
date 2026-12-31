@@ -6,10 +6,14 @@
 
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::checkpoint::{Checkpoint, CheckpointPayload};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
 use pasejo_protocol::envelope::{Context, Envelope, Signer as _, sign};
+use pasejo_protocol::log::{OrgLog, PolicyState};
 use pasejo_protocol::policy::{Action, CalVer, ClientFacts, Policy, Scope, Source};
 use serde_json::{Value, json};
 
@@ -889,4 +893,102 @@ fn a_draft_carries_what_it_brings_about() {
     let member = json!({"operation": "set_role", "user": user, "role": "member"});
     let draft = org.draft(&json!({}), &member).unwrap();
     assert_eq!(draft["consequences"], json!([]));
+}
+
+fn certificates(values: &Value) -> Vec<Vec<u8>> {
+    values
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|text| STANDARD.decode(text.as_str().unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn every_attestation_vector_gets_its_report_with_the_boot_keys_of_the_log() {
+    let vectors = vectors();
+    let attestation = &vectors["attestation"];
+    let anchors = Anchors::from_certificates(
+        &certificates(&attestation["google"]),
+        &certificates(&attestation["yubico"]),
+    );
+    let genesis: Envelope =
+        serde_json::from_value(vectors["scenarios"][0]["genesis"].clone()).unwrap();
+    let log = OrgLog::genesis(genesis).unwrap();
+    for case in attestation["cases"].as_array().unwrap() {
+        let mut state = log.state().clone();
+        state.policy = BTreeMap::from([(
+            "attestation_boot_keys".to_owned(),
+            PolicyState {
+                scope: Scope::Server,
+                value: case["attestation_boot_keys"].clone(),
+                seq: 1,
+                time: TIME,
+                author: Id::random(),
+            },
+        )]);
+        let device = serde_json::from_value(case["record"].clone()).unwrap();
+        let report = view::attestation(
+            &state,
+            &device,
+            &anchors,
+            attestation["now"].as_u64().unwrap(),
+        );
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            case["report"],
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn the_attestation_call_trusts_the_bundled_anchors_and_matches_the_devices_keys() {
+    let mut org = Org::new("manual");
+    let chain: Vec<String> =
+        include_str!("../../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-82.pem")
+            .split("-----BEGIN CERTIFICATE-----")
+            .skip(1)
+            .map(|block| {
+                let body = block.split("-----END").next().unwrap();
+                body.split_whitespace().collect()
+            })
+            .collect();
+    let mut device = org.device.clone();
+    device["kind"] = json!("age");
+    let mut report = |device: &Value, now: u64| {
+        call(
+            &mut org.core,
+            "device.attestation",
+            json!({"log": org.log, "device": device, "now": now}),
+        )
+        .unwrap()
+    };
+    assert_eq!(report(&device, TIME), json!({"evidence": "none"}));
+
+    device["attestation"] = json!({"platform": "yubikey-piv", "signing": [], "agreement": chain});
+    device["recipient"] =
+        json!("age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu");
+    assert_eq!(report(&device, TIME), json!({"evidence": "yubikey"}));
+    // The recipient of the identity in slot 83.
+    device["recipient"] =
+        json!("age1yubikey1qtskfvn56ajdxnpznm6zcjcuxud77pgw7erx4ztdk9jxuarwdpxc6mnkfrp");
+    assert_eq!(report(&device, TIME), json!({"evidence": "foreign"}));
+
+    let vectors = vectors();
+    let attestation = &vectors["attestation"];
+    let phone = attestation["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["report"]["evidence"] == "phone")
+        .unwrap();
+    assert_eq!(
+        report(
+            &phone["record"],
+            attestation["now"].as_u64().unwrap() * 1000
+        ),
+        json!({"evidence": "invalid", "reason": "unknown-root"})
+    );
 }

@@ -23,6 +23,9 @@ pasejo-protocol = { path = "../pasejo-protocol", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
 
+[dev-dependencies]
+base64 = { version = "0.22.1" }
+
 # pasejo-protocol reaches getrandom through rand_core. `custom` lets the
 # module register a source that refuses, where `js` would import
 # wasm-bindgen's glue; see src/abi.rs.

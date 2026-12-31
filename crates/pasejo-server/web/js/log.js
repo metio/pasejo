@@ -257,6 +257,16 @@ export class OrgLog {
     const plan = this.ask("actions.plan", { action });
     return plan.type === "approve" ? { ...plan, device: parseRecord(plan.device) } : plan;
   }
+
+  /**
+   * What the attestation of `device`, a record as the server lists it,
+   * proves about the device's own keys at `now`, tagged by `evidence`:
+   * `none`, `exempt`, `invalid` with a `reason`, `foreign`, `unbound`,
+   * `phone` with its `security` and `boots`, or `yubikey`.
+   */
+  attestation(device, now) {
+    return this.ask("device.attestation", { device, now });
+  }
 }
 
 /**

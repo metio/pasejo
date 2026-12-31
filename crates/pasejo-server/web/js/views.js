@@ -8,7 +8,7 @@
 import { effective } from "./log.js";
 import { postQuantum } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, attestationRows, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -1169,6 +1169,13 @@ function entryText(t, description) {
 /** The entries whose proposal lists each old and new value. */
 const CHANGED_KINDS = new Set(["org.settings", "org.policy", "recovery.set"]);
 
+/** What the attestation of a device waiting for approval proves. */
+function attestationLines(t, report) {
+  return attestationRows(report).map(({ subject, key, args, tone }) =>
+    h("p", tone ? { class: tone } : {}, subject ? `${t(subject)} ` : null, t(key, args)),
+  );
+}
+
 function actionsTab(t, model, handlers) {
   const names = directory(model.users);
   const state = model.log.state;
@@ -1188,6 +1195,7 @@ function actionsTab(t, model, handlers) {
           "li",
           {},
           h("p", {}, entryText(t, describeAction(item.action, state, names, model.labels))),
+          item.attestation ? attestationLines(t, item.attestation) : null,
           planned.type === "approve"
             ? h(
                 "form",

@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] フィンガープリント { $fingerprint } (承認コード { $code }) は相手側に表示されたものと一致しますか？
     }
 prompt-remote-delete-store = サーバー上のストア '{ $name }' をすべてのデバイスから削除しますか？
+remote-attestation = { $evidence ->
+        [none] 構成証明: なし。このデバイスが鍵をどこに保管しているかを示すものはありません。
+        [exempt] 構成証明: なし。これはマシンのデバイスで、鍵の構成証明はできず、その必要もありません。
+        [expired] 構成証明: 検証できていません。証明書の一つが現時点で有効ではありません。
+        [revoked] 構成証明: 検証できていません。証明書の一つが失効しています。
+        [unknown-root] 構成証明: 検証できていません。証明書が pasejo の知るルートにつながりません。
+       *[broken] 構成証明: 検証できていません。デバイス上で生成された鍵の、正しい形式で正しく署名された構成証明ではありません。
+        [foreign] 構成証明: このデバイス以外の鍵を示しているため、このデバイスについて何も証明しません。
+        [unbound] 構成証明: このデバイスの X-Wing 鍵の ML-KEM 側を結び付けていないため、その部分について何も証明しません。
+        [software] 構成証明: P-384 署名鍵と X25519 鍵の少なくとも一方が、安全なハードウェアの外でソフトウェアにより生成されました。
+        [trusted-environment] 構成証明: P-384 署名鍵と X25519 鍵は安全なハードウェア (少なくとも信頼できる実行環境) で生成されました。
+        [strong-box] 構成証明: P-384 署名鍵と X25519 鍵は StrongBox で生成されました。
+        [yubikey] 構成証明: ストアの鍵を開く P-256 鍵は YubiKey 上で生成されました。署名鍵はファイルにあり、YubiKey は起動状態を報告しません。
+    }
+remote-attestation-boot = { $keys ->
+       *[both] 起動:
+        [signing] 署名鍵が報告する起動:
+        [agreement] X25519 鍵が報告する起動:
+    } { $boot ->
+        [manufacturer] ブートローダーはロックされており、メーカーが署名したシステムを検証しました。ブート鍵: { $boot_key }
+        [listed] ブートローダーはロックされており、自己署名のシステムを検証しました。組織はそのブート鍵を attestation_boot_keys に登録しています: { $boot_key }
+        [unlisted] ブートローダーはロックされており、自己署名のシステムを検証しました。組織はそのブート鍵を attestation_boot_keys に登録していません: { $boot_key }
+        [unlocked] ブートローダーはロック解除されているため、起動したシステムを保証するものはありません。ブート鍵: { $boot_key }
+        [unverified] ブートローダーはロックされていますが、システムは検証に合格しませんでした。ブート鍵: { $boot_key }
+       *[unreported] 構成証明は起動状態を報告していません。
+    }
+remote-attestation-boots-differ = 二つの鍵が報告する起動が一致しないため、別々の電話で生成された可能性があります。
+remote-attestation-limit = 構成証明が示すのはこれらの鍵が生成された時点の電話の状態であり、現在動作しているものではありません。
 remote-action-approve-device = { $email } のデバイス '{ $label }' を承認 (フィンガープリント { $fingerprint })
 remote-action-cosign-checkpoint = 監査チェックポイント { $seq } に連署
 remote-action-join-member = { $email } をメンバーとして追加

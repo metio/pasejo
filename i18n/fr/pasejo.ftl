@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] L'empreinte { $fingerprint } (code d'approbation { $code }) correspond-elle à celle affichée de l'autre côté ?
     }
 prompt-remote-delete-store = Supprimer le coffre '{ $name }' sur le serveur pour tous les appareils ?
+remote-attestation = { $evidence ->
+        [none] Attestation : aucune. Rien ne prouve où cet appareil conserve ses clés.
+        [exempt] Attestation : aucune. C'est l'appareil d'une machine, qui ne peut pas attester ses clés et n'a pas à le faire.
+        [expired] Attestation : non vérifiée, car l'un de ses certificats n'est pas valide en ce moment.
+        [revoked] Attestation : non vérifiée, car l'un de ses certificats est révoqué.
+        [unknown-root] Attestation : non vérifiée, car ses certificats ne mènent à aucune racine connue de pasejo.
+       *[broken] Attestation : non vérifiée, car ce n'est pas une attestation bien formée et correctement signée de clés générées sur l'appareil.
+        [foreign] Attestation : elle désigne d'autres clés que celles de cet appareil et ne prouve donc rien à son sujet.
+        [unbound] Attestation : elle ne lie pas la moitié ML-KEM de la clé X-Wing de cet appareil et ne prouve donc rien sur cette moitié.
+        [software] Attestation : au moins une de ses clés, la clé de signature P-384 ou la clé X25519, a été générée de façon logicielle, hors de tout matériel sécurisé.
+        [trusted-environment] Attestation : sa clé de signature P-384 et sa clé X25519 ont été générées dans du matériel sécurisé, au minimum dans un environnement de confiance.
+        [strong-box] Attestation : sa clé de signature P-384 et sa clé X25519 ont été générées dans StrongBox.
+        [yubikey] Attestation : la clé P-256 qui ouvre les clés des coffres a été générée sur une YubiKey. La clé de signature se trouve dans un fichier, et une YubiKey ne signale aucun démarrage.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] Démarrage :
+        [signing] Démarrage selon la clé de signature :
+        [agreement] Démarrage selon la clé X25519 :
+    } { $boot ->
+        [manufacturer] le chargeur d'amorçage est verrouillé et a vérifié un système signé par le fabricant. Clé de démarrage : { $boot_key }
+        [listed] le chargeur d'amorçage est verrouillé et a vérifié un système autosigné. L'organisation liste sa clé de démarrage dans attestation_boot_keys : { $boot_key }
+        [unlisted] le chargeur d'amorçage est verrouillé et a vérifié un système autosigné. L'organisation ne liste pas sa clé de démarrage dans attestation_boot_keys : { $boot_key }
+        [unlocked] le chargeur d'amorçage est déverrouillé, rien ne garantit donc le système démarré. Clé de démarrage : { $boot_key }
+        [unverified] le chargeur d'amorçage est verrouillé, mais le système n'a pas réussi sa vérification. Clé de démarrage : { $boot_key }
+       *[unreported] l'attestation ne signale aucun démarrage.
+    }
+remote-attestation-boots-differ = Les deux clés ne signalent pas le même démarrage, elles peuvent donc provenir de deux téléphones.
+remote-attestation-limit = L'attestation décrit le téléphone au moment où ces clés ont été générées, pas ce qui s'y exécute maintenant.
 remote-action-approve-device = approuver l'appareil '{ $label }' de { $email } (empreinte { $fingerprint })
 remote-action-cosign-checkpoint = cosigner le checkpoint d'audit { $seq }
 remote-action-join-member = ajouter { $email } comme membre

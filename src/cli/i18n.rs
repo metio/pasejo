@@ -1939,6 +1939,25 @@ fl_string!(
     name
 );
 fl_string!(
+    /// What a device's attestation proves, or why it proves nothing.
+    remote_attestation,
+    "remote-attestation",
+    evidence
+);
+fl_string!(
+    /// The boot one or both keys of a phone report.
+    remote_attestation_boot,
+    "remote-attestation-boot",
+    keys,
+    boot,
+    boot_key
+);
+fl_string!(
+    remote_attestation_boots_differ,
+    "remote-attestation-boots-differ"
+);
+fl_string!(remote_attestation_limit, "remote-attestation-limit");
+fl_string!(
     remote_action_approve_device,
     "remote-action-approve-device",
     label,

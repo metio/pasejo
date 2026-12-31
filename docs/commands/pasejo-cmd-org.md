@@ -73,7 +73,7 @@ A server that does not report plans makes the command fail.
 
 ## Devices and members
 
-`org devices` lists active devices and pending enrollments with their fingerprints. Admins and approvers see every pending enrollment, other people their own.
+`org devices` lists active devices and pending enrollments with their fingerprints. Admins and approvers see every pending enrollment, other people their own. Under each pending device it prints what the device's attestation proves.
 
 `org role EMAIL ROLE` gives a person a role (`admin`, `approver`, `auditor` or `member`), or removes them with `none`. A person waiting for approval can be found by email address already, so the usual order is `org role bob@example.com member` followed by `org approve`.
 
@@ -86,6 +86,22 @@ A server that does not report plans makes the command fail.
 When another device of yours waits for approval, the next command that contacts the organization says so on standard error, with the device's label, its approval code and the commands to approve or refuse it, which name the organization by its identifier so that they work as printed when several are registered. pasejo looks at most once every 15 minutes for each organization, names at most three devices and counts the rest. Machine users see no such notice, nor do commands that another program drives: `browser host`, `browser query`, `git-credential`, `provider`, `secret-service`, `systemd-credential` and `secret resolve`. If the device is not yours, somebody else signed in as you: refuse it, and change the password of the account you sign in with. In an organization that approves devices automatically, the notice offers the refusal only.
 
 `org refuse DEVICE` takes a pending device's request back, so nobody approves it. You refuse your own devices from an active device of yours, admins and approvers refuse anyone's, and a waiting device withdraws its own request. The server records each refusal as `device.enrollment.refuse` in the organization's audit log, which counts as an alert, and each withdrawal as `device.enrollment.withdraw`. A refused device may ask again with `org join`.
+
+### What an attestation proves
+
+`org devices` and `org actions` print it under each device waiting for approval, `org approve` and `org paper-device approve` print it before they sign, and the console shows it with the pending action. It is one of:
+
+- No attestation. Nothing proves where the device keeps its keys. A machine's device cannot attest its keys and does not need to.
+- An attestation that is not verified: a certificate is not valid at this time or is revoked, the certificates lead to no root pasejo knows, or the attestation is malformed or wrongly signed.
+- An attestation of other keys, such as one copied from another device, or one that does not bind the ML-KEM half of the device's X-Wing key. It proves nothing about this device or that half.
+- A phone's attestation: whether its P-384 signing key and its X25519 key were generated in StrongBox, in a trusted environment or in software, whichever is weaker, and the boot the phone reported. The ML-DSA-87 and ML-KEM-768 halves are software keys, which no attestation covers.
+- A YubiKey's attestation: the key that opens store keys was generated on a YubiKey. The signing key lives in a file, and a YubiKey reports no boot.
+
+A phone running another operating system than its manufacturer's, such as GrapheneOS, reports a self-signed system and its boot key. pasejo says whether the organization lists that key in `attestation_boot_keys`. Compare the printed key with the one published for the phone's model. The server also accepts the boot keys its operator lists, which these commands do not show. When the two keys of a phone report different boots, both are printed with a warning, because the keys may come from two phones.
+
+An attestation describes the phone when its keys were generated, not what runs on it now. The certificate that signs a phone's keys can be valid for about two weeks only, so approve a phone soon after it joined, or let it join again.
+
+Read `org devices` or `org actions` before you run `org approve --fingerprint` or `org paper-device approve`: both sign without another question. What the attestation proves refuses nothing by itself; `attestation_required` does.
 
 ## Settings and second admins
 

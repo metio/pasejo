@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] ¿Coincide la huella { $fingerprint } (código de aprobación { $code }) con la que se muestra en el otro lado?
     }
 prompt-remote-delete-store = ¿Eliminar el almacén '{ $name }' en el servidor para todos los dispositivos?
+remote-attestation = { $evidence ->
+        [none] Atestación: ninguna. Nada demuestra dónde guarda este dispositivo sus claves.
+        [exempt] Atestación: ninguna. Es el dispositivo de una máquina, que no puede atestar sus claves ni necesita hacerlo.
+        [expired] Atestación: no verificada, porque uno de sus certificados no es válido en este momento.
+        [revoked] Atestación: no verificada, porque uno de sus certificados está revocado.
+        [unknown-root] Atestación: no verificada, porque sus certificados no llevan a ninguna raíz que pasejo conozca.
+       *[broken] Atestación: no verificada, porque no es una atestación bien formada y correctamente firmada de claves generadas en el dispositivo.
+        [foreign] Atestación: nombra claves distintas de las de este dispositivo, así que no demuestra nada sobre él.
+        [unbound] Atestación: no vincula la mitad ML-KEM de la clave X-Wing de este dispositivo, así que no demuestra nada sobre esa mitad.
+        [software] Atestación: al menos una de sus claves, la de firma P-384 o la X25519, se generó en software, fuera de hardware seguro.
+        [trusted-environment] Atestación: su clave de firma P-384 y su clave X25519 se generaron en hardware seguro, como mínimo en un entorno de confianza.
+        [strong-box] Atestación: su clave de firma P-384 y su clave X25519 se generaron en StrongBox.
+        [yubikey] Atestación: la clave P-256 que abre las claves de los almacenes se generó en una YubiKey. La clave de firma está en un archivo y una YubiKey no informa de ningún arranque.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] Arranque:
+        [signing] Arranque según la clave de firma:
+        [agreement] Arranque según la clave X25519:
+    } { $boot ->
+        [manufacturer] el gestor de arranque está bloqueado y verificó un sistema firmado por el fabricante. Clave de arranque: { $boot_key }
+        [listed] el gestor de arranque está bloqueado y verificó un sistema autofirmado. La organización incluye su clave de arranque en attestation_boot_keys: { $boot_key }
+        [unlisted] el gestor de arranque está bloqueado y verificó un sistema autofirmado. La organización no incluye su clave de arranque en attestation_boot_keys: { $boot_key }
+        [unlocked] el gestor de arranque está desbloqueado, así que nada avala el sistema que arrancó. Clave de arranque: { $boot_key }
+        [unverified] el gestor de arranque está bloqueado, pero el sistema no superó su verificación. Clave de arranque: { $boot_key }
+       *[unreported] la atestación no informa de ningún arranque.
+    }
+remote-attestation-boots-differ = Las dos claves no informan del mismo arranque, así que pueden proceder de dos teléfonos.
+remote-attestation-limit = La atestación describe el teléfono cuando se generaron estas claves, no lo que se ejecuta en él ahora.
 remote-action-approve-device = aprobar el dispositivo '{ $label }' de { $email } (huella { $fingerprint })
 remote-action-cosign-checkpoint = cofirmar el checkpoint de auditoría { $seq }
 remote-action-join-member = añadir a { $email } como miembro

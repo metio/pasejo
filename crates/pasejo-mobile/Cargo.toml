@@ -53,3 +53,4 @@ zeroize = { version = "1.8.2" }
 
 [dev-dependencies]
 p256 = { version = "0.13.2" }
+pasejo-protocol = { path = "../pasejo-protocol", features = ["testing"] }

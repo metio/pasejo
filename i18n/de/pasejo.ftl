@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] Stimmt der Fingerabdruck { $fingerprint } (Freigabecode { $code }) mit dem auf der anderen Seite angezeigten überein?
     }
 prompt-remote-delete-store = Den Speicher '{ $name }' auf dem Server für alle Geräte löschen?
+remote-attestation = { $evidence ->
+        [none] Attestierung: keine. Nichts belegt, wo dieses Gerät seine Schlüssel aufbewahrt.
+        [exempt] Attestierung: keine. Dies ist das Gerät einer Maschine, das seine Schlüssel nicht attestieren kann und es nicht muss.
+        [expired] Attestierung: nicht verifiziert, weil eines ihrer Zertifikate zu diesem Zeitpunkt nicht gültig ist.
+        [revoked] Attestierung: nicht verifiziert, weil eines ihrer Zertifikate widerrufen ist.
+        [unknown-root] Attestierung: nicht verifiziert, weil ihre Zertifikate zu keiner Wurzel führen, die pasejo kennt.
+       *[broken] Attestierung: nicht verifiziert, weil sie keine wohlgeformte, korrekt signierte Attestierung von auf dem Gerät erzeugten Schlüsseln ist.
+        [foreign] Attestierung: Sie nennt andere Schlüssel als die dieses Geräts und belegt daher nichts über dieses Gerät.
+        [unbound] Attestierung: Sie bindet die ML-KEM-Hälfte des X-Wing-Schlüssels dieses Geräts nicht und belegt daher nichts über diese Hälfte.
+        [software] Attestierung: Mindestens einer der beiden Schlüssel, P-384-Signaturschlüssel oder X25519-Schlüssel, wurde in Software erzeugt, außerhalb sicherer Hardware.
+        [trusted-environment] Attestierung: P-384-Signaturschlüssel und X25519-Schlüssel wurden in sicherer Hardware erzeugt, mindestens in einer vertrauenswürdigen Umgebung.
+        [strong-box] Attestierung: P-384-Signaturschlüssel und X25519-Schlüssel wurden in StrongBox erzeugt.
+        [yubikey] Attestierung: Der P-256-Schlüssel, der Speicherschlüssel öffnet, wurde auf einem YubiKey erzeugt. Der Signaturschlüssel liegt in einer Datei, und ein YubiKey meldet keinen Startvorgang.
+    }
+remote-attestation-boot = { $keys ->
+       *[both] Startvorgang:
+        [signing] Startvorgang laut Signaturschlüssel:
+        [agreement] Startvorgang laut X25519-Schlüssel:
+    } { $boot ->
+        [manufacturer] Der Bootloader ist gesperrt und hat ein vom Hersteller signiertes System verifiziert. Boot-Schlüssel: { $boot_key }
+        [listed] Der Bootloader ist gesperrt und hat ein selbst signiertes System verifiziert. Die Organisation führt dessen Boot-Schlüssel in attestation_boot_keys auf: { $boot_key }
+        [unlisted] Der Bootloader ist gesperrt und hat ein selbst signiertes System verifiziert. Die Organisation führt dessen Boot-Schlüssel nicht in attestation_boot_keys auf: { $boot_key }
+        [unlocked] Der Bootloader ist entsperrt, daher bürgt nichts für das gestartete System. Boot-Schlüssel: { $boot_key }
+        [unverified] Der Bootloader ist gesperrt, aber das System hat dessen Prüfung nicht bestanden. Boot-Schlüssel: { $boot_key }
+       *[unreported] Die Attestierung meldet keinen Startvorgang.
+    }
+remote-attestation-boots-differ = Die beiden Schlüssel melden nicht denselben Startvorgang, sie können also von zwei Telefonen stammen.
+remote-attestation-limit = Die Attestierung beschreibt das Telefon zum Zeitpunkt der Schlüsselerzeugung, nicht, was jetzt darauf läuft.
 remote-action-approve-device = Gerät '{ $label }' von { $email } freigeben (Fingerabdruck { $fingerprint })
 remote-action-cosign-checkpoint = Audit-Checkpoint { $seq } mitsignieren
 remote-action-join-member = { $email } als Mitglied hinzufügen

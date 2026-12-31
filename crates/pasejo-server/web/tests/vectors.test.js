@@ -22,6 +22,8 @@ import { checkChain, openIndex } from "../js/store.js";
 import { proofMessage } from "../js/request.js";
 import { deviceKeys, vectors, publicKey, signingKey } from "./helpers.js";
 import { prove, root } from "./merkle.js";
+import { translator } from "../js/i18n.js";
+import { attestationRows } from "../js/orgview.js";
 import { claim, signerOf } from "../js/devicekeys.js";
 
 const sorted = (set) => [...set].sort();
@@ -405,4 +407,30 @@ test("fingerprints and the recovery identifier match", async () => {
   assert.equal(await confirmedBy(vector.approval_link.split(":").at(-1), record), true);
   assert.equal(orgFingerprint(unb64(vector.genesis)), vector.org_fingerprint);
   assert.equal(await recoveryId(vector.recovery), vector.recovery_id);
+});
+
+describe("attestation reports", () => {
+  const t = translator("en");
+  const lines = (report) =>
+    attestationRows(report).map(({ subject, key, args }) => {
+      for (const name of [key, ...(subject ? [subject] : [])]) {
+        assert.notEqual(t(name, args), name, `${name} has no message`);
+      }
+      return t(key, args);
+    });
+
+  for (const { name, report } of vectors.attestation.cases) {
+    test(`${name} is worded`, () => {
+      const shown = lines(report);
+      assert.ok(shown.length > 0);
+      for (const { boot_key: key } of report.boots ?? []) {
+        assert.ok(!key || shown.some((line) => line.includes(key)), shown.join("\n"));
+      }
+    });
+  }
+
+  test("the vectors hold a report of every kind", () => {
+    const kinds = new Set(vectors.attestation.cases.map(({ report }) => report.evidence));
+    assert.deepEqual([...kinds].sort(), ["exempt", "foreign", "invalid", "none", "phone", "unbound", "yubikey"]);
+  });
 });

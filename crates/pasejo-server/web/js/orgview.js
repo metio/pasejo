@@ -587,6 +587,40 @@ export function ownPending(state, device, enrollments) {
   });
 }
 
+const SECURITY = { software: "software", trusted_environment: "trusted-environment", strong_box: "strong-box" };
+
+function bootRow({ keys, standing, locked, boot_key: key }) {
+  const untrusted = standing === "untrusted";
+  const name = untrusted ? (locked ? "unverified" : "unlocked") : standing;
+  return { subject: `attestation-boot-of-${keys}`, key: `attestation-boot-${name}`, args: { key: key ?? "" }, tone: untrusted ? "error" : null };
+}
+
+/**
+ * The lines telling an approver what a device's attestation proves, from
+ * the report `OrgLog.attestation` answers: each a message `key` with
+ * `args`, a `tone` (`error`, `muted` or null) and, for a boot, the message
+ * key of the `subject` it speaks of.
+ */
+export function attestationRows(report) {
+  const row = (key, tone = null) => ({ key, args: {}, tone });
+  switch (report.evidence) {
+    case "phone":
+      return [
+        row(`attestation-${SECURITY[report.security]}`),
+        ...(report.boots.length > 1 ? [row("attestation-boots-differ", "error")] : []),
+        ...report.boots.map(bootRow),
+        row("attestation-limit", "muted"),
+      ];
+    case "invalid":
+      return [row(`attestation-${report.reason}`, "error")];
+    case "foreign":
+    case "unbound":
+      return [row(`attestation-${report.evidence}`, "error")];
+    default:
+      return [row(`attestation-${report.evidence}`)];
+  }
+}
+
 /** A message key and arguments describing a pending action. */
 export function describeAction(action, state, names, labels) {
   const user = (id) => nameOf(names, id);

@@ -433,6 +433,34 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] 指纹 { $fingerprint }（批准码 { $code }）是否与另一方显示的一致？
     }
 prompt-remote-delete-store = 要在服务器上为所有设备删除存储 '{ $name }' 吗？
+remote-attestation = { $evidence ->
+        [none] 认证：无。没有任何证据表明此设备将密钥保存在何处。
+        [exempt] 认证：无。这是机器的设备，无法认证其密钥，也不需要认证。
+        [expired] 认证：未通过验证，因为其中一个证书在当前时间无效。
+        [revoked] 认证：未通过验证，因为其中一个证书已被吊销。
+        [unknown-root] 认证：未通过验证，因为其证书没有通向 pasejo 已知的根。
+       *[broken] 认证：未通过验证，因为它不是对设备上生成的密钥的格式正确且签名正确的认证。
+        [foreign] 认证：它指向的不是此设备的密钥，因此对此设备没有任何证明作用。
+        [unbound] 认证：它没有绑定此设备 X-Wing 密钥的 ML-KEM 部分，因此对该部分没有任何证明作用。
+        [software] 认证：P-384 签名密钥和 X25519 密钥中至少有一个是在安全硬件之外由软件生成的。
+        [trusted-environment] 认证：P-384 签名密钥和 X25519 密钥是在安全硬件中生成的，至少是在可信执行环境中。
+        [strong-box] 认证：P-384 签名密钥和 X25519 密钥是在 StrongBox 中生成的。
+        [yubikey] 认证：用于打开存储密钥的 P-256 密钥是在 YubiKey 上生成的。签名密钥保存在文件中，且 YubiKey 不报告启动状态。
+    }
+remote-attestation-boot = { $keys ->
+       *[both] 启动：
+        [signing] 签名密钥报告的启动：
+        [agreement] X25519 密钥报告的启动：
+    } { $boot ->
+        [manufacturer] 引导加载程序已锁定，并验证了由制造商签名的系统。启动密钥：{ $boot_key }
+        [listed] 引导加载程序已锁定，并验证了自签名的系统。组织在 attestation_boot_keys 中列出了其启动密钥：{ $boot_key }
+        [unlisted] 引导加载程序已锁定，并验证了自签名的系统。组织没有在 attestation_boot_keys 中列出其启动密钥：{ $boot_key }
+        [unlocked] 引导加载程序已解锁，因此无法保证所启动的系统。启动密钥：{ $boot_key }
+        [unverified] 引导加载程序已锁定，但系统未通过其验证。启动密钥：{ $boot_key }
+       *[unreported] 认证没有报告启动状态。
+    }
+remote-attestation-boots-differ = 两个密钥报告的启动状态不同，因此它们可能来自两部手机。
+remote-attestation-limit = 认证描述的是生成这些密钥时的手机，而不是手机现在运行的内容。
 remote-action-approve-device = 批准 { $email } 的设备 '{ $label }'（指纹 { $fingerprint }）
 remote-action-cosign-checkpoint = 联署审计检查点 { $seq }
 remote-action-join-member = 将 { $email } 添加为成员
