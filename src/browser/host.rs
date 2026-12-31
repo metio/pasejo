@@ -722,7 +722,7 @@ fn handle_reveal(
     )
 }
 
-/// Hand-rolled equivalent of the read-only prefix of `store_op::with_store`
+/// Hand-rolled equivalent of the read-only prefix of `store_op::with_store_for`
 /// (minus the encrypt + push tail, which a read-only operation never
 /// needs). The store lock is acquired, pull hooks fire (throttled), the
 /// store file is read and the lock released, then the identities are read

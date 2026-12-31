@@ -130,10 +130,10 @@ fn list(
     )
 }
 
-/// Showing an OTP shares the [`open_store`] front half but hand-rolls its
-/// tail rather than using `with_store_then`, because an **HOTP** counter
-/// must not be persisted unless the code actually reached the user.
-/// `with_store_then` encrypts (persisting the bumped counter) *before*
+/// Showing an OTP shares the [`open_store_fetching`] front half but hand-rolls
+/// its tail rather than using `with_store_fetching_then`, because an **HOTP**
+/// counter must not be persisted unless the code actually reached the user.
+/// `with_store_fetching_then` encrypts (persisting the bumped counter) *before*
 /// running the delivery callback, so a clipboard that can't be opened (a
 /// headless box) would advance and persist the counter while the user got
 /// nothing — silently desyncing an event-based token. Here the order is:
