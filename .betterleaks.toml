@@ -64,3 +64,7 @@ regexes = ['''\.login\(&harness, "[a-z]+"\)''']
 description = "Made-up Paddle client-side tokens of the checkout tests; Paddle never issued them, and real client-side tokens are public by design"
 regexTarget = "line"
 regexes = ['''(test|live)_(7d279f61a3499fed520f7cd8c08|not_a_real_client_token)''']
+
+[[allowlists]]
+description = "JWT-SVID test vectors: RFC 9964's published token, and tokens crates/pasejo-protocol/tests/spiffe/mint.mjs signed with keys it threw away; no server accepts them"
+paths = ['''^crates/pasejo-protocol/tests/(rfc9964/ml-dsa-87|spiffe/svids)\.json$''']
