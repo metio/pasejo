@@ -26,6 +26,7 @@ import {
   heldBefore,
   invitationMessage,
   invitationRows,
+  joinable,
   isAdmin,
   joinCommand,
   lastDay,
@@ -258,6 +259,8 @@ describe("a grant's last day", () => {
   });
 });
 
+const TEAM = "7".repeat(32);
+
 describe("changes", () => {
   test("compare a role or a direct grant before and after", () => {
     const role = { operation: "set_role", user: WRITER, role: "none" };
@@ -268,6 +271,36 @@ describe("changes", () => {
     assert.deepEqual(heldBefore(state, grant), heldAfter(grant));
     assert.equal(heldBefore(state, { ...grant, principal: { team: WRITER } }), null);
     assert.equal(heldAfter({ ...grant, role: "none" }), null);
+  });
+
+  test("compare a team's name, membership, members and grants", () => {
+    const create = { operation: "create_team", team: TEAM, name: "ops" };
+    assert.equal(heldBefore(state, create), null);
+    assert.equal(heldAfter(create), "ops");
+
+    const store = state.stores.get(STORE);
+    const held = (grant, deleted = false) => ({
+      ...state,
+      teams: new Map([[TEAM, { name: "ops", members: new Set([WRITER, READER]) }]]),
+      stores: new Map([[STORE, { ...store, deleted, grants: new Map([...store.grants, [`team:${TEAM}`, grant]]) }]]),
+    });
+    const ops = held({ role: "reader", expires: null });
+
+    const join = { operation: "set_team_member", team: TEAM, user: ADMIN, member: true };
+    assert.equal(heldBefore(ops, join), false);
+    assert.equal(heldBefore(ops, { ...join, user: WRITER }), true);
+    assert.equal(heldBefore(state, join), null);
+    assert.equal(heldAfter(join), true);
+    assert.equal(heldAfter({ ...join, member: false }), false);
+
+    const remove = { operation: "delete_team", team: TEAM };
+    const members = [WRITER, READER].sort();
+    assert.deepEqual(heldBefore(ops, remove), { name: "ops", members, grants: [[STORE, "reader", null]] });
+    assert.deepEqual(heldBefore(held({ role: "writer", expires: null }), remove).grants, [[STORE, "writer", null]]);
+    assert.deepEqual(heldBefore(held({ role: "reader", expires: 7 }), remove).grants, [[STORE, "reader", 7]]);
+    assert.deepEqual(heldBefore(held({ role: "reader", expires: null }, true), remove).grants, []);
+    assert.equal(heldBefore(state, remove), null);
+    assert.equal(heldAfter(remove), null);
   });
 
   test("offer members and teams without a direct grant", () => {
@@ -355,8 +388,21 @@ describe("rows", () => {
     assert.equal(rows.length, teams.teams.size);
     assert.ok(rows.length > 0);
     for (const row of rows) {
-      assert.deepEqual(row.members, [...row.members].sort());
+      const ids = row.members.map(({ id }) => id);
+      assert.deepEqual(new Set(ids), teams.teams.get(row.id).members);
+      assert.deepEqual(row.members.map(({ name }) => name), [...ids].sort());
     }
+    const ops = { ...state, teams: new Map([[TEAM, { name: "ops", members: new Set([READER, WRITER]) }]]) };
+    assert.deepEqual(teamRows(ops, USERS), [
+      { id: TEAM, name: "ops", members: [{ id: WRITER, name: "Grace" }, { id: READER, name: "linus@example.com" }] },
+    ]);
+  });
+
+  test("a team can be joined by the organization's other members", () => {
+    const ops = { ...state, teams: new Map([[TEAM, { name: "ops", members: new Set([WRITER]) }]]) };
+    assert.deepEqual(joinable(ops, USERS, TEAM), [{ id: ADMIN, name: "Ada" }, { id: READER, name: "linus@example.com" }]);
+    const full = { ...state, teams: new Map([[TEAM, { name: "ops", members: new Set(state.members.keys()) }]]) };
+    assert.deepEqual(joinable(full, USERS, TEAM), []);
   });
 
   test("stores list grants by rank, mark expired ones and show the epoch", () => {

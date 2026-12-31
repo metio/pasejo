@@ -6,9 +6,9 @@
 // another or into the transport.
 
 import { effective } from "./log.js";
-import { postQuantum } from "./device.js";
+import { postQuantum, validName } from "./device.js";
 import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -302,6 +302,7 @@ export const LOG_REFUSALS = new Map([
   ["UnknownTeam", "change-refused-unknown-team"],
   ["UnknownStore", "change-refused-unknown-store"],
   ["UnknownGrant", "change-refused-unknown-grant"],
+  ["InvalidName", "change-refused-invalid-name"],
 ]);
 
 function refusalText(t, { refusal, data, message }) {
@@ -398,14 +399,18 @@ function recoveryRefusal(error, { recipient }) {
 }
 
 /**
- * The message for an error that refused `operation`, a settings, policy or
- * recovery change. The code and the policy's key decide; the server's own sentence
- * is English only.
+ * The message for an error that refused `operation`. The code and the
+ * policy's key decide; the server's own sentence is English only.
  */
 export function changeErrorText(t, error, operation) {
   if (operation.operation === "set_recovery") {
     const key = recoveryRefusal(error, operation);
     return key === null ? errorText(t, error) : t(key);
+  }
+  // The log names a person outside the team as it names one outside the
+  // organization.
+  if (operation.operation === "set_team_member" && !operation.member && error.name === "Refused" && error.refusal === "log" && error.data.code === "UnknownUser") {
+    return t("change-refused-not-in-team");
   }
   // Approving a device meets the same rule of the log for another reason.
   if (error.name === "Refused" && error.refusal === "log" && error.data.code === "ClassicRecipient") {
@@ -584,14 +589,117 @@ function membersTab(t, model, handlers) {
   );
 }
 
-function teamsTab(t, model) {
-  const rows = teamRows(model.log.state, model.users);
-  if (rows.length === 0) {
-    return h("p", {}, t("no-teams"));
+/** What deleting the team `seen` takes away, and what it does not. */
+function teamDeletionLines(t, model, seen) {
+  const stores = seen.grants.map(([store]) => storeName(store, model.labels)).sort((left, right) => left.localeCompare(right));
+  return [
+    t("team-delete-members", { count: seen.members.length }),
+    stores.length > 0 && t("team-delete-grants", { stores: stores.join(", ") }),
+    t("team-delete-provider"),
+    t("team-delete-known"),
+  ];
+}
+
+/** The confirmation of a change to a team, or null when none is open. */
+function teamConfirmation(t, model, handlers) {
+  const { operation, seen } = model.confirming ?? {};
+  const names = directory(model.users);
+  const args = operation && { name: principalName({ team: operation.team }, model.log.state, names), user: names.get(operation.user) ?? operation.user };
+  if (operation?.operation === "delete_team") {
+    return confirmCard(t, model, handlers, {
+      title: t("team-delete-title", args),
+      lines: teamDeletionLines(t, model, seen),
+      confirm: t("team-delete"),
+    });
   }
-  return table(
-    [t("col-name"), t("col-members")],
-    rows.map((row) => h("tr", {}, h("td", {}, row.name), h("td", {}, row.members.join(", ")))),
+  if (operation?.operation !== "set_team_member") {
+    return null;
+  }
+  return confirmCard(t, model, handlers, {
+    title: t(operation.member ? "team-member-add-confirm" : "team-member-remove-title", args),
+    lines: [!operation.member && t("member-remove-known")],
+    confirm: t(operation.member ? "change-confirm" : "change-remove"),
+  });
+}
+
+/** The confirmation or the form of a team, whichever is open. */
+function teamCard(t, model, handlers) {
+  const { confirming, editing } = model;
+  if (confirming) {
+    return teamConfirmation(t, model, handlers);
+  }
+  if (editing?.kind === "team") {
+    return changeForm(t, model, handlers, {
+      title: t("team-create"),
+      fields: h("p", {}, h("label", {}, t("col-name"), " ", h("input", { name: "name", type: "text", required: true, maxlength: 200, autocomplete: "off", value: editing.entered.name }))),
+      changed: (read) => validName(read("name").trim()),
+      entered: editing.entered,
+      onSave: (read) => handlers.saveTeam(read("name")),
+    });
+  }
+  if (editing?.kind !== "team-member") {
+    return null;
+  }
+  const candidates = joinable(model.log.state, model.users, editing.team);
+  if (candidates.length === 0) {
+    return h("section", { class: "card" }, h("p", {}, t("team-member-nobody")), h("p", {}, button(t("cancel"), handlers.cancelEdit)));
+  }
+  return changeForm(t, model, handlers, {
+    title: t("team-member-add-title", { name: principalName({ team: editing.team }, model.log.state, new Map()) }),
+    fields: select("user", t("col-user"), candidates.map(({ id, name }) => [id, name]), editing.entered.user),
+    changed: () => true,
+    entered: editing.entered,
+    onSave: (read) => handlers.saveTeamMember(read("user")),
+  });
+}
+
+/** A team's members, each with the button that takes them out of it. */
+function teamMembers(t, model, row, handlers) {
+  return h(
+    "ul",
+    { class: "grants" },
+    row.members.map(({ id, name }) =>
+      h("li", {}, name, " ", button(t("change-remove"), () => handlers.removeTeamMember(row.id, id), { class: "danger", disabled: model.busy })),
+    ),
+  );
+}
+
+function teamsTab(t, model, handlers) {
+  const rows = teamRows(model.log.state, model.users);
+  const admin = isAdmin(model.log.state, model.user);
+  const actions = (row) =>
+    h(
+      "td",
+      {},
+      button(t("team-member-add"), () => handlers.editTeamMember(row.id), { disabled: model.busy }),
+      " ",
+      button(t("team-delete"), () => handlers.deleteTeam(row.id), { class: "danger", disabled: model.busy }),
+    );
+  const list =
+    rows.length === 0
+      ? h("p", {}, t("no-teams"))
+      : table(
+          [t("col-name"), t("col-members"), ...(admin ? [""] : [])],
+          rows.map((row) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, row.name),
+              h("td", {}, admin ? teamMembers(t, model, row, handlers) : row.members.map(({ name }) => name).join(", ")),
+              admin ? actions(row) : null,
+            ),
+          ),
+        );
+  if (!admin) {
+    return list;
+  }
+  return h(
+    "div",
+    {},
+    h("p", {}, button(t("team-create"), handlers.editTeam, { disabled: model.busy })),
+    h("p", { class: "muted" }, t("team-provider")),
+    teamCard(t, model, handlers),
+    list,
   );
 }
 

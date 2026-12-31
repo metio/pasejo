@@ -118,10 +118,40 @@ export function removalOf(state, user) {
 }
 
 /**
- * What `operation` changes, as `state` holds it: a member's role or the
- * direct grant of a person or team as `{role, expires}`; null for none.
+ * A team as its deletion ends it: name, member identifiers and the grants
+ * on stores that still exist as `[store, role, expires]`, both sorted so
+ * that equal teams compare equal. Null for a team that does not exist.
+ */
+function heldTeam(state, id) {
+  const team = state.teams.get(id);
+  if (!team) {
+    return null;
+  }
+  const grants = [...state.stores]
+    .filter(([, store]) => !store.deleted && store.grants.has(`team:${id}`))
+    .map(([store, { grants: held }]) => {
+      const { role, expires } = held.get(`team:${id}`);
+      return [store, role, expires];
+    })
+    .sort(([left], [right]) => (left < right ? -1 : 1));
+  return { name: team.name, members: [...team.members].sort(), grants };
+}
+
+/**
+ * What `operation` changes, as `state` holds it: a member's role, the
+ * direct grant of a person or team as `{role, expires}`, whether a person
+ * is in a team, or a team with its members and grants; null for none.
  */
 export function heldBefore(state, operation) {
+  if (operation.operation === "create_team") {
+    return null;
+  }
+  if (operation.operation === "set_team_member") {
+    return state.teams.get(operation.team)?.members.has(operation.user) ?? null;
+  }
+  if (operation.operation === "delete_team") {
+    return heldTeam(state, operation.team);
+  }
   if (operation.operation === "grant_store") {
     const grant = state.stores.get(operation.store)?.grants.get(principalKey(operation.principal));
     return grant ? { role: grant.role, expires: grant.expires } : null;
@@ -131,6 +161,15 @@ export function heldBefore(state, operation) {
 
 /** What `operation` leaves in place of `heldBefore`. */
 export function heldAfter(operation) {
+  if (operation.operation === "create_team") {
+    return operation.name;
+  }
+  if (operation.operation === "set_team_member") {
+    return operation.member;
+  }
+  if (operation.operation === "delete_team") {
+    return null;
+  }
   if (operation.role === "none") {
     return null;
   }
@@ -235,11 +274,22 @@ export function revocationWarnings(state, device, me) {
   ].filter((warning) => warning !== null);
 }
 
-export function teamRows(state, users) {
+/** The people `ids` as `{id, name}`, by name. */
+function people(ids, users) {
   const names = directory(users);
+  return [...ids].map((id) => ({ id, name: nameOf(names, id) })).sort(byText((person) => person.name));
+}
+
+export function teamRows(state, users) {
   return [...state.teams]
-    .map(([id, team]) => ({ id, name: team.name, members: [...team.members].map((user) => nameOf(names, user)).sort() }))
+    .map(([id, team]) => ({ id, name: team.name, members: people(team.members, users) }))
     .sort(byText((row) => row.name));
+}
+
+/** The members of the organization who are not in `team`. */
+export function joinable(state, users, team) {
+  const members = state.teams.get(team)?.members ?? new Set();
+  return people([...state.members.keys()].filter((user) => !members.has(user)), users);
 }
 
 /** How a grant's holder is named. */
