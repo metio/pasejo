@@ -132,6 +132,26 @@ impl SessionSource {
     }
 }
 
+/// Refuses a session of `kind` a request it may not make: paper devices'
+/// and workloads' sessions reach a few routes only. `route` is the pattern
+/// the request matched, so a path naming a resource never widens what a
+/// session reaches.
+///
+/// # Errors
+///
+/// Fails with `forbidden`.
+pub fn admit_route(kind: SessionKind, method: &str, route: &str) -> ApiResult<()> {
+    match kind {
+        SessionKind::Paper if !crate::paper::in_scope(method, route) => Err(ApiError::forbidden(
+            "a paper device's session may not do this",
+        )),
+        SessionKind::Workload if !crate::workloads::in_scope(method, route) => {
+            Err(ApiError::forbidden("a workload's session may not do this"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A live session.
 #[derive(Debug, Clone)]
 pub struct Session {

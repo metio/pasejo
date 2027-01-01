@@ -44,7 +44,7 @@ pub use self::refusal::{audited_path, org_in_path, refusal};
 pub use self::reply::Reply;
 pub use self::server::{ServerFacts, server_info};
 use crate::audit::Event;
-use crate::auth::{Session, SessionKind};
+use crate::auth::{Session, SessionKind, admit_route};
 use crate::context::RequestCtx;
 use crate::error::{ApiError, ApiResult};
 use crate::plans::{Limits, PlanRecord};
@@ -288,7 +288,7 @@ pub enum OrgRoute {
 
 impl OrgRoute {
     /// The method and route pattern the self-hosted server mounts this
-    /// route at, the form `paper::in_scope` compares.
+    /// route at, the form `auth::admit_route` compares.
     #[must_use]
     pub const fn pattern(self) -> (&'static str, &'static str) {
         match self {
@@ -365,10 +365,8 @@ pub async fn serve_org<B: Backend>(
     query: Option<&str>,
 ) -> Reply {
     let (method, pattern) = route.pattern();
-    if authed.session.kind == SessionKind::Paper && !crate::paper::in_scope(method, pattern) {
-        return Reply::error(ApiError::forbidden(
-            "a paper device's session may not do this",
-        ));
+    if let Err(error) = admit_route(authed.session.kind, method, pattern) {
+        return Reply::error(error);
     }
     match route {
         OrgRoute::Log => {

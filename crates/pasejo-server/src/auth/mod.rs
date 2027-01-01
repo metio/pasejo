@@ -25,7 +25,9 @@ pub use pasejo_server_core::auth::{
     BREAK_GLASS_LIFETIME, Binding, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
     SessionKind, SessionSource, check_claim,
 };
-use pasejo_server_core::auth::{SessionGrant, load_session, start_session, verify_proof};
+use pasejo_server_core::auth::{
+    SessionGrant, admit_route, load_session, start_session, verify_proof,
+};
 use pasejo_server_core::storage::{AccountStorage, ScimStorage};
 
 use crate::error::{ApiError, ApiResult};
@@ -123,16 +125,12 @@ impl FromRequest<AppState> for Authed {
         let session = load_session(&state.db, &sha256(token.as_bytes()), state.now()).await?;
         ctx.set_user(session.user, session.kind.label());
         let method = parts.method.as_str().to_owned();
-        if session.kind == SessionKind::Paper
-            && !parts
-                .extensions
-                .get::<axum::extract::MatchedPath>()
-                .is_some_and(|route| pasejo_server_core::paper::in_scope(&method, route.as_str()))
-        {
-            return Err(ApiError::forbidden(
-                "a paper device's session may not do this",
-            ));
-        }
+        let route = parts.extensions.get::<axum::extract::MatchedPath>();
+        admit_route(
+            session.kind,
+            &method,
+            route.map_or("", axum::extract::MatchedPath::as_str),
+        )?;
         // Nested routers see the URI without their prefix; the proof covers
         // the URI the client sent.
         let uri = parts
