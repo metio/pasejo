@@ -14,6 +14,7 @@ use pasejo_protocol::api::{
 use pasejo_protocol::log::Role;
 use pasejo_server_core::invitations::{Invitation, new_token, require_found, token_hash};
 use pasejo_server_core::plans::Gate;
+use pasejo_server_core::storage::MemberStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 
 use crate::audit::{self, Event};
@@ -132,19 +133,47 @@ pub async fn open(state: &AppState, token: &str) -> ApiResult<Invitation> {
     Ok(invitation)
 }
 
+/// The organization `user` asked to join by redeeming the invitation with
+/// the hash `token_hash`, while that request waits for an admin.
+async fn redeemed_before(
+    state: &AppState,
+    token_hash: &[u8; 32],
+    user: Id,
+) -> ApiResult<Option<Id>> {
+    let Some(invitation) = state
+        .db
+        .invitation_by_token(token_hash)
+        .await?
+        .filter(|invitation| invitation.redeemed_by(user))
+    else {
+        return Ok(None);
+    };
+    let waiting = state.db.join_requests(invitation.org).await?;
+    Ok(waiting.contains_key(&user).then_some(invitation.org))
+}
+
 /// Redeems `token` for `user`, which records the user's request to join
 /// the invitation's organization; answers the organization.
+///
+/// While that request waits, the same user redeeming the token again gets
+/// the same answer and nothing is written, so a client whose answer was
+/// lost repeats the call. Once an admin settled the request or it was taken
+/// back, the token is spent for its redeemer too.
 ///
 /// # Errors
 ///
 /// Fails as [`open`] does, with `bad_request` for a user who is a member
-/// already, and with `not_found` when another redemption won.
+/// already, and with `not_found` when another user's redemption won.
 pub async fn redeem_token(
     state: &AppState,
     ctx: Option<&RequestCtx>,
     token: &str,
     user: Id,
 ) -> ApiResult<Id> {
+    let hash = token_hash(token);
+    if let Some(org) = redeemed_before(state, &hash, user).await? {
+        return Ok(org);
+    }
     let invitation = open(state, token).await?;
     let log = state.logs.get(&state.db, invitation.org).await?;
     if log.state().members.contains_key(&user) {
@@ -152,12 +181,10 @@ pub async fn redeem_token(
             "you are a member of this organization already",
         ));
     }
-    if !state
-        .db
-        .redeem_invitation(&token_hash(token), user, state.now())
-        .await?
-    {
-        return Err(ApiError::not_found("the invitation was used"));
+    if !state.db.redeem_invitation(&hash, user, state.now()).await? {
+        return redeemed_before(state, &hash, user)
+            .await?
+            .ok_or_else(|| ApiError::not_found("the invitation was used"));
     }
     audit::record(
         state,

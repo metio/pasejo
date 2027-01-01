@@ -496,8 +496,12 @@ pub fn founded_org(body: &[u8]) -> ApiResult<Id> {
     Ok(entry.org)
 }
 
-/// Whether a hosted account may found an organization, as `POST /v1/orgs`
-/// and `GET /v1/me` both ask.
+/// Whether a hosted account may found a new organization, as `GET /v1/me`
+/// reports it.
+///
+/// `POST /v1/orgs` asks [`claim_founding`] instead, which admits the same
+/// accounts and also the repeat of a founding whose subscription is attached
+/// to its organization already, and so no longer free here.
 ///
 /// Hosted accounts carry no email address and the hosted service has no
 /// `[orgs]` list, so the self-hosted server's verdict is asked under
@@ -522,18 +526,18 @@ pub async fn may_found<D: Directory + BillingStorage>(
     ))
 }
 
-/// Claims the subscription a founding of `org` by `account` pays with,
-/// once [`may_found`] admitted the account, and before the front forwards
-/// the genesis ([`crate::billing::claim_founding`]).
+/// Decides whether `account` may found `org` and claims the subscription
+/// the founding pays with, before the front forwards the genesis
+/// ([`crate::billing::claim_founding`]).
 ///
-/// [`may_found`] only reads, so two concurrent foundings on one
-/// subscription both pass it; the claim is the one conditional write that
-/// admits a single one of them.
+/// The claim is one conditional write, so of two concurrent foundings on
+/// one subscription a single one is admitted.
 ///
 /// # Errors
 ///
-/// Fails with `forbidden` for the founding that lost the subscription to
-/// another one, and when the directory does.
+/// Fails with `forbidden` for an account that may not found `org`, the
+/// founding that lost the subscription to another one included, and when the
+/// directory does.
 pub async fn claim_founding<C: AsyncConnection>(
     directory: &DirectoryDatabase<C>,
     account: Id,

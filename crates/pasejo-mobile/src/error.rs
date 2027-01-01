@@ -62,9 +62,9 @@ pub enum MobileError {
     /// left the entry in both stores; the app words the reason.
     #[error("the transfer was refused: {refusal:?}")]
     Transfer { refusal: TransferRefusal },
-    /// A founding request the core or the server refused; the app words
-    /// the reason.
-    #[error("the founding request was refused: {refusal:?}")]
+    /// A founding, or a request to be let found organizations, that the
+    /// core or the server refused; the app words the reason.
+    #[error("the founding was refused: {refusal:?}")]
     Founding {
         refusal: crate::founding::FoundingRefusal,
     },
@@ -379,8 +379,13 @@ pub enum InvalidReason {
     NotAnIdentifier,
     /// The organization fingerprint is malformed.
     NotAFingerprint,
+    /// The organization on the server is not the one the given fingerprint
+    /// names, or the fingerprint is not that of the joined organization.
+    FingerprintMismatch,
     /// The device joined another organization.
     OtherOrganization,
+    /// The organization's name is empty or longer than 200 bytes.
+    OrganizationName,
     /// The device has not joined an organization.
     NotJoined,
     /// The organization has not approved this device.
@@ -388,6 +393,9 @@ pub enum InvalidReason {
     /// The invitation is unknown, used, expired or revoked; the server
     /// does not tell which.
     InvitationUnusable,
+    /// The invitation was for another organization than the one to join. It
+    /// is spent, and that organization now holds a request to join.
+    InvitationForOtherOrganization,
     /// No sign-in waits for its redirect.
     NoSignIn,
     /// The saved device state does not parse.

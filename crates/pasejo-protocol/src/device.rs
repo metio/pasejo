@@ -554,8 +554,57 @@ impl FromStr for ApprovalLink {
 /// hash, grouped like a device fingerprint. Members compare it over another
 /// channel when they join.
 #[must_use]
-pub fn org_fingerprint(genesis: &crate::encoding::Hash) -> String {
+pub fn org_fingerprint(genesis: &Hash) -> String {
     groups(&genesis.0)
+}
+
+/// What a person joining an organization was given to recognize it by: its
+/// whole genesis hash, or the fingerprint [`org_fingerprint`] prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrgFingerprint(Form);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Whole(Hash),
+    Printed([u8; 20]),
+}
+
+impl OrgFingerprint {
+    /// Whether the organization whose genesis entry hashes to `genesis` is
+    /// the one meant.
+    #[must_use]
+    pub fn matches(&self, genesis: &Hash) -> bool {
+        match &self.0 {
+            Form::Whole(hash) => hash == genesis,
+            Form::Printed(digits) => genesis.0.starts_with(digits),
+        }
+    }
+}
+
+/// Reads a whole hash, or exactly 40 hexadecimal digits of either case once
+/// white space is removed. Any other character is refused rather than
+/// dropped, so text that only contains a fingerprint is none.
+impl FromStr for OrgFingerprint {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Error> {
+        if let Ok(hash) = text.trim().parse() {
+            return Ok(Self(Form::Whole(hash)));
+        }
+        let digits: Option<Vec<u8>> = text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .map(|c| c.to_digit(16).and_then(|digit| u8::try_from(digit).ok()))
+            .collect();
+        let digits = digits
+            .filter(|digits| digits.len() == 40)
+            .ok_or(Error::Invalid("organization fingerprint"))?;
+        let mut bytes = [0u8; 20];
+        for (byte, [high, low]) in bytes.iter_mut().zip(digits.as_chunks().0) {
+            *byte = high << 4 | low;
+        }
+        Ok(Self(Form::Printed(bytes)))
+    }
 }
 
 /// The first 20 bytes of `hash` as five groups of eight hexadecimal
@@ -615,13 +664,57 @@ mod tests {
 
     #[test]
     fn org_fingerprints_group_the_genesis_hash() {
-        let hash = crate::encoding::Hash(core::array::from_fn(|index| {
+        let hash = Hash(core::array::from_fn(|index| {
             u8::try_from(index).unwrap_or(0)
         }));
         assert_eq!(
             org_fingerprint(&hash),
             "00010203 04050607 08090a0b 0c0d0e0f 10111213"
         );
+    }
+
+    #[test]
+    fn an_organization_is_recognized_by_its_hash_or_its_printed_fingerprint() {
+        let hash = Hash(crate::encoding::random());
+        let print = org_fingerprint(&hash);
+        // Equal to `hash` in the 20 bytes the fingerprint prints.
+        let mut twin = hash;
+        twin.0[31] ^= 1;
+        let mut other = hash;
+        other.0[19] ^= 1;
+        let whole: OrgFingerprint = format!(" {hash}\n").parse().unwrap();
+        assert!(whole.matches(&hash));
+        assert!(!whole.matches(&twin) && !whole.matches(&other));
+        for text in [
+            print.clone(),
+            print.to_uppercase(),
+            print.replace(' ', ""),
+            print.replace(' ', "\r\n"),
+            format!("\t{print} "),
+        ] {
+            let printed: OrgFingerprint = text.parse().unwrap();
+            assert!(printed.matches(&hash) && printed.matches(&twin), "{text:?}");
+            assert!(!printed.matches(&other), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn text_that_only_contains_an_organization_fingerprint_is_refused() {
+        let print = org_fingerprint(&Hash([0xab; 32]));
+        let hash = Hash([0xab; 32]).to_string();
+        for text in [
+            String::new(),
+            print[..print.len() - 1].to_owned(),
+            format!("{print}a"),
+            print.replacen('a', "g", 1),
+            format!("{print}."),
+            print.replace(' ', ":"),
+            format!("fingerprint: {print}"),
+            hash[..hash.len() - 1].to_owned(),
+            format!("{} {}", &hash[..20], &hash[20..]),
+        ] {
+            assert!(text.parse::<OrgFingerprint>().is_err(), "{text:?}");
+        }
     }
 
     fn record() -> DeviceRecord {

@@ -518,7 +518,7 @@ fn api_error(status: u16, bytes: &[u8]) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     use super::*;
@@ -560,6 +560,77 @@ mod tests {
             attestation: None,
         };
         Client::new(base, device, Arc::new(|| 0), DEFAULT_TIMEOUT)
+    }
+
+    /// The bodies of the requests `call` sends, read by a loopback server
+    /// that refuses each with `conflict` and serves `count` of them.
+    fn bodies_of(count: usize, call: impl FnOnce(&str)) -> Vec<Vec<u8>> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for _ in 0..count {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim().to_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                bodies.push(body);
+                let answer = r#"{"code":"conflict","message":"exists"}"#;
+                write!(
+                    &stream,
+                    "HTTP/1.1 409 Conflict\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+            bodies
+        });
+        call(&base);
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn a_repeated_founding_sends_the_same_genesis() {
+        let org = Id::random();
+        let mut kept = None;
+        let bodies = bodies_of(2, |base| {
+            let mut client = client(base);
+            client.device.recipient = age::pq::Identity::generate().to_public().to_string();
+            client.session = Some(Session {
+                token: "token".to_owned().into(),
+                user: Some(Id::random()),
+                expires: 0,
+            });
+            let genesis = client
+                .org_genesis(org, "Acme", pasejo_protocol::log::Settings::default())
+                .unwrap();
+            for _ in 0..2 {
+                assert!(
+                    client
+                        .found_org(&genesis)
+                        .unwrap_err()
+                        .is(pasejo_protocol::api::ErrorCode::Conflict)
+                );
+            }
+            kept = Some(genesis);
+        });
+        assert_eq!(bodies[0], bodies[1]);
+        let sent: pasejo_protocol::api::CreateOrg = serde_json::from_slice(&bodies[0]).unwrap();
+        assert_eq!(Some(&sent.genesis), kept.as_ref());
+        let log = pasejo_protocol::log::OrgLog::genesis(sent.genesis).unwrap();
+        assert_eq!((log.state().org, log.state().name.as_str()), (org, "Acme"));
     }
 
     #[test]
