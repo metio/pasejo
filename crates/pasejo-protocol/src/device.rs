@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::encoding::{Id, unb64};
+use crate::encoding::{Hash, Id, unb64};
 use crate::envelope::PublicKey;
 use crate::policy::Protection;
 
@@ -120,6 +120,15 @@ impl DeviceRecord {
     #[must_use]
     pub fn fingerprint(&self) -> String {
         fingerprint(self.kind, &self.recipient, &self.signing_key)
+    }
+
+    /// The full SHA-256 digest whose start the fingerprint and the approval
+    /// code show. A `member.workload` entry lists a machine's devices by it.
+    /// It covers kind, recipient and signing key, and neither label,
+    /// protection nor attestation.
+    #[must_use]
+    pub fn digest(&self) -> Hash {
+        Hash(record_digest(self.kind, &self.recipient, &self.signing_key))
     }
 
     /// The approval code people type instead of the fingerprint: its first
@@ -421,6 +430,39 @@ fn code_characters(digest: &[u8; 32]) -> String {
 /// The fingerprint's 40 hexadecimal digits without spaces.
 fn compact_fingerprint(digest: &[u8; 32]) -> String {
     groups(digest).replace(' ', "")
+}
+
+/// A device digest as people read it: 64 lowercase hexadecimal digits.
+#[must_use]
+pub fn digest_text(digest: &Hash) -> String {
+    digest
+        .0
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+/// Reads a whole device digest, whatever its spacing and case. `None` for
+/// anything but 64 hexadecimal digits.
+#[must_use]
+pub fn parse_digest(typed: &str) -> Option<Hash> {
+    let digits: Vec<u8> = typed
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_digit(16).and_then(|digit| u8::try_from(digit).ok()))
+        .collect::<Option<_>>()?;
+    let bytes: Vec<u8> = digits
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| high << 4 | low)
+        .collect();
+    (digits.len() == 64)
+        .then(|| bytes.try_into().ok())
+        .flatten()
+        .map(Hash)
 }
 
 /// What the QR code of a new device carries: the organization it asks to
