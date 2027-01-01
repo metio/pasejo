@@ -419,6 +419,13 @@ pub fn refusal(refusal: &Refusal) -> Value {
         Refusal::InvalidPolicyValue(key) => ("invalid_policy_value", json!(key)),
         Refusal::RepeatedPolicyKey(key) => ("repeated_policy_key", json!(key)),
         Refusal::ClassicKeys(keys) => ("classic_keys", json!(keys)),
+        Refusal::InvalidTrustDomain(typed) => ("invalid_trust_domain", json!(typed)),
+        Refusal::InvalidSpiffeId(typed) => ("invalid_spiffe_id", json!(typed)),
+        Refusal::UnlistedDevice(digest) => ("unlisted_device", json!(digest_text(digest))),
+        Refusal::ListedDevice(digest) => ("listed_device", json!(digest_text(digest))),
+        Refusal::RevokedDevice(digest) => ("revoked_device", json!(digest_text(digest))),
+        Refusal::NotWorkload(user) => ("not_workload", json!(user)),
+        Refusal::UnknownFingerprint(typed) => ("unknown_fingerprint", json!(typed)),
         Refusal::BadSignature => ("bad_signature", Value::Null),
     };
     json!({"kind": "refusal", "refusal": name, "data": data, "message": message})

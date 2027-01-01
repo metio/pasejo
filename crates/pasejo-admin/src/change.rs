@@ -4,11 +4,12 @@
 //! Drafting a change, and finishing it with the author's signature.
 
 use pasejo_protocol::attestation::requirement::Shortfall;
+use pasejo_protocol::device::digest_text;
 use pasejo_protocol::encoding::Bytes;
 use pasejo_protocol::envelope::{Context, Envelope, Signature, Signer, verify_signature};
 use pasejo_protocol::log::{Entry, OrgLog, next_entry};
 use pasejo_protocol::policy::{Action, ClientFacts, Denial, Policy};
-use pasejo_protocol::{Id, Millis, Rejection};
+use pasejo_protocol::{Hash, Id, Millis, Rejection};
 
 use crate::operation::Operation;
 use crate::rules;
@@ -111,6 +112,27 @@ pub enum Refusal {
     /// cannot be purged.
     #[error("classic keys are entitled to the store")]
     ClassicKeys(Vec<crate::stores::ClassicKey>),
+    /// Text that is no SPIFFE trust domain in its canonical spelling.
+    #[error("{0} is no valid trust domain")]
+    InvalidTrustDomain(String),
+    /// Text that is no SPIFFE ID in its canonical spelling.
+    #[error("{0} is no valid SPIFFE ID")]
+    InvalidSpiffeId(String),
+    /// No admin listed the device with this digest for its machine.
+    #[error("no admin listed device {}", digest_text(.0))]
+    UnlistedDevice(Hash),
+    /// The machine's record lists the digest to add already.
+    #[error("device {} is listed already", digest_text(.0))]
+    ListedDevice(Hash),
+    /// The digest to add is the one of a revoked device of the machine.
+    #[error("device {} is revoked", digest_text(.0))]
+    RevokedDevice(Hash),
+    /// The user is not recorded as a machine.
+    #[error("user {0} is not recorded as a machine")]
+    NotWorkload(Id),
+    /// No device of the machine has this fingerprint or approval code.
+    #[error("{0} names no device of the machine")]
+    UnknownFingerprint(String),
     /// The signature does not verify under the author's key.
     #[error("the signature does not verify")]
     BadSignature,

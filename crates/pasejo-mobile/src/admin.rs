@@ -18,14 +18,14 @@ use pasejo_admin::stores::{ClassicKey, store_of};
 use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
-use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
 use pasejo_protocol::attestation::DeviceAttestation;
-use pasejo_protocol::device::{ApprovalLink, DeviceRecord};
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text};
 use pasejo_protocol::log::{
     Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
 };
 use pasejo_protocol::policy::{Action as PolicyAction, Scope};
+use pasejo_protocol::{Id, Rejection};
 use pasejo_store::recipient::parse_recipient;
 
 use crate::attestation::{AttestationReport, report_of};
@@ -421,7 +421,8 @@ pub enum ChangeOutcome {
 
 /// Why the core refused a change before signing it. The policy refuses
 /// with [`MobileError::Policy`], and the log's own rules with
-/// [`MobileError::Refused`].
+/// [`MobileError::Refused`], except for the ones about machines and their
+/// domains, which are named here.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AdminRefusal {
     /// The change leaves everything as it is.
@@ -492,6 +493,63 @@ pub enum AdminRefusal {
     /// entries sealed under an older one; settling and purging again
     /// clears them.
     PurgePending,
+    /// The text is no SPIFFE trust domain in its canonical spelling.
+    InvalidTrustDomain {
+        trust_domain: String,
+    },
+    /// The text is no SPIFFE ID in its canonical spelling.
+    InvalidSpiffeId {
+        spiffe_id: String,
+    },
+    /// The SPIFFE ID names a domain the organization does not trust.
+    UntrustedDomain {
+        trust_domain: String,
+    },
+    /// Another machine has the SPIFFE ID.
+    SpiffeIdInUse,
+    /// A recorded machine is a plain member and gets no other role, and a
+    /// user with another role is not recorded as a machine.
+    WorkloadRole,
+    /// The device with this digest is not on the machine's list.
+    UnlistedDevice {
+        digest: String,
+    },
+    /// The machine's list holds the digest already.
+    ListedDevice {
+        digest: String,
+    },
+    /// The digest belongs to a revoked device of the machine.
+    RevokedDevice {
+        digest: String,
+    },
+    /// Another active device of the machine has the same keys.
+    DuplicateDevice,
+    /// The user is not recorded as a machine.
+    NotWorkload {
+        user: String,
+    },
+    /// The text names no device of the machine.
+    UnknownFingerprint {
+        fingerprint: String,
+    },
+}
+
+impl AdminRefusal {
+    /// The refusal of a log rule about machines and their domains.
+    pub(crate) fn of_rejection(rejection: &Rejection) -> Option<Self> {
+        Some(match rejection {
+            Rejection::UntrustedDomain(domain) => Self::UntrustedDomain {
+                trust_domain: domain.to_string(),
+            },
+            Rejection::SpiffeIdInUse => Self::SpiffeIdInUse,
+            Rejection::WorkloadRole => Self::WorkloadRole,
+            Rejection::UnlistedDevice(digest) => Self::UnlistedDevice {
+                digest: digest_text(digest),
+            },
+            Rejection::DuplicateDevice => Self::DuplicateDevice,
+            _ => return None,
+        })
+    }
 }
 
 impl From<AdminRefusal> for MobileError {
@@ -537,6 +595,21 @@ impl From<Refusal> for AdminRefusal {
                 }
                 Self::ClassicKeys { devices, recovery }
             }
+            Refusal::InvalidTrustDomain(trust_domain) => Self::InvalidTrustDomain { trust_domain },
+            Refusal::InvalidSpiffeId(spiffe_id) => Self::InvalidSpiffeId { spiffe_id },
+            Refusal::UnlistedDevice(digest) => Self::UnlistedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::ListedDevice(digest) => Self::ListedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::RevokedDevice(digest) => Self::RevokedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::NotWorkload(user) => Self::NotWorkload {
+                user: user.to_string(),
+            },
+            Refusal::UnknownFingerprint(fingerprint) => Self::UnknownFingerprint { fingerprint },
             // The client turns these two into their own errors before they
             // reach the app; mapped for completeness.
             Refusal::Policy(_) | Refusal::Log(_) | Refusal::BadSignature => Self::BadSignature,
