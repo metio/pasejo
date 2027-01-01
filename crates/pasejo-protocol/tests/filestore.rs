@@ -13,7 +13,7 @@ use common::*;
 use pasejo_protocol::Bytes;
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{Chain, EpochKeys, seal_chain};
-use pasejo_protocol::device::keyholder_id;
+use pasejo_protocol::device::{keyholder_id, recovery_id};
 use pasejo_protocol::encoding::{Hash, Id};
 use pasejo_protocol::filestore::entries::{EntryRefusal, check_entry, rotation_due};
 use pasejo_protocol::filestore::sealed::{
@@ -322,6 +322,82 @@ fn keyholder_rules() {
             .keyholder(id, keyholder_id(id, PQ))
             .is_none()
     );
+}
+
+#[test]
+fn a_keyholder_and_a_device_never_share_an_identifier() {
+    let (founder, mut store) = founded();
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    let id = store.ids.store;
+    let keyholder = keyholder_id(id, PQ);
+    let hold = || Body::KeyholderAdd {
+        store: id,
+        recipient: PQ.into(),
+        label: "safe".into(),
+    };
+    let mut twin = Dev::new(member.user());
+    twin.record.id = keyholder;
+    let refused = |store: &mut Store, author: &Dev, body: Body| {
+        let envelope = store.envelope(author, body);
+        store.log.clone().append(envelope).unwrap_err()
+    };
+    let team = || Body::TeamCreate {
+        team: keyholder,
+        name: "twin".into(),
+    };
+
+    // The device first.
+    let mut other = store.clone();
+    other.append(&member, add(&twin));
+    assert_eq!(
+        refused(&mut other, &founder, hold()),
+        Rejection::DuplicateIdentifier
+    );
+
+    // The keyholder first, now and after it was removed.
+    store.append(&founder, hold());
+    assert_eq!(
+        refused(&mut store, &member, add(&twin)),
+        Rejection::DuplicateIdentifier
+    );
+    store.append(
+        &founder,
+        Body::KeyholderRemove {
+            store: id,
+            keyholder,
+        },
+    );
+    let second = Body::StoreCreate { store: keyholder };
+    for (author, body) in [(&member, add(&twin)), (&founder, team()), (&member, second)] {
+        assert_eq!(
+            refused(&mut store, author, body),
+            Rejection::DuplicateIdentifier
+        );
+    }
+    let due = rotation_due(&store.log, id).unwrap();
+    assert!(due.holders.iter().eq([&keyholder]));
+    // The same recipient may hold keys again.
+    store.append(&founder, hold());
+    assert_eq!(rotation_due(&store.log, id), None);
+}
+
+#[test]
+fn a_device_named_like_the_recovery_recipient_hides_no_rotation() {
+    let (founder, mut store) = founded();
+    let id = store.ids.store;
+    let recover = |recipient: &str| Body::RecoverySet {
+        recipient: Some(recipient.into()),
+    };
+    store.append(&founder, recover(PQ));
+    let mut twin = Dev::new(founder.user());
+    twin.record.id = recovery_id(PQ);
+    store.append(&founder, add(&twin));
+    assert_eq!(rotation_due(&store.log, id), None);
+    store.append(&founder, recover(&PQ.replace("qqqqqqqq", "pppppppp")));
+    let due = rotation_due(&store.log, id).unwrap();
+    assert!(due.holders.iter().eq([&twin.id()]));
+    store.rotate(&founder);
+    assert_eq!(rotation_due(&store.log, id), None);
 }
 
 #[test]

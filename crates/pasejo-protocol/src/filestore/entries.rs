@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::StoreIds;
+use crate::device::recovery_id;
 use crate::encoding::Id;
 use crate::log::{Body, Entry, OrgLog, Role, StoreRole};
 
@@ -69,10 +70,14 @@ pub fn rotation_due(log: &OrgLog, store: Id) -> Option<RotationDue> {
     // Per holder, the position of its first entitlement and whether it
     // ever was entitled to full keys.
     let mut holding: BTreeMap<Id, (u64, bool)> = BTreeMap::new();
+    // A device may bear the identifier of a recovery recipient, so the
+    // recipients are followed by themselves.
+    let mut recoveries: BTreeSet<Id> = BTreeSet::new();
     log.walk(|seq, state| {
         if seq < since {
             return;
         }
+        recoveries.extend(state.recovery.as_deref().map(recovery_id));
         let entitled = state.entitled(store, state.last_time);
         for (ids, full) in [(&entitled.full, true), (&entitled.names_only, false)] {
             for id in ids {
@@ -88,6 +93,7 @@ pub fn rotation_due(log: &OrgLog, store: Id) -> Option<RotationDue> {
             !keeps || head.rekeyed_after(*id, *first)
         })
         .map(|(id, _)| id)
+        .chain(recoveries.into_iter().filter(|id| !head.is_recovery(*id)))
         .collect();
     if holders.is_empty() {
         return None;

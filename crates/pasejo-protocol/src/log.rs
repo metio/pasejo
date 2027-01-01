@@ -609,6 +609,11 @@ pub struct OrgState {
     pub spiffe_since: Option<u64>,
     /// Identifiers ever used for devices, teams or stores; never reused.
     used: BTreeSet<Id>,
+    /// Identifiers of every keyholder any store has or had. No device, team
+    /// or store takes one, or it would pass for the keyholder wherever
+    /// holders of keys are told apart by identifier. The same recipient may
+    /// become a keyholder again.
+    keyholder_ids: BTreeSet<Id>,
     pub next_seq: u64,
     pub head: Hash,
     pub last_time: Millis,
@@ -639,14 +644,20 @@ impl OrgState {
             .map(|state| &state.record)
     }
 
+    /// Whether `id` names or named anything in this organization.
+    fn taken(&self, id: &Id) -> bool {
+        self.used.contains(id) || self.keyholder_ids.contains(id)
+    }
+
     /// The active devices whose users hold a writer or admin grant on
-    /// `store` at the time of the last entry.
+    /// `store` at the time of the last entry. Paper devices write nothing.
     #[must_use]
     pub fn writers(&self, store: Id) -> BTreeSet<Id> {
         self.devices
             .values()
             .filter(|device| device.active)
             .map(|device| &device.record)
+            .filter(|record| !record.is_paper())
             .filter(|record| {
                 matches!(
                     self.store_role(store, record.user, self.last_time),
@@ -903,6 +914,7 @@ impl OrgLog {
             workloads: BTreeMap::new(),
             spiffe_since: None,
             used: BTreeSet::from([device.id]),
+            keyholder_ids: BTreeSet::new(),
             next_seq: 1,
             head: hash,
             last_time: entry.time,
@@ -1653,7 +1665,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 return Err(Rejection::ClassicRecipient);
             }
             require_member(state, device.user)?;
-            if state.used.contains(&device.id) {
+            if state.taken(&device.id) {
                 return Err(Rejection::DuplicateIdentifier);
             }
             let role = state.members.get(&author).copied();
@@ -1737,7 +1749,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             if !valid_name(name) {
                 return Err(Rejection::InvalidName);
             }
-            if state.used.contains(team) {
+            if state.taken(team) {
                 return Err(Rejection::DuplicateIdentifier);
             }
             state.used.insert(*team);
@@ -1779,7 +1791,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
         }
         Body::StoreCreate { store } => {
             require_member(state, author)?;
-            if state.used.contains(store) {
+            if state.taken(store) {
                 return Err(Rejection::DuplicateIdentifier);
             }
             state.used.insert(*store);
@@ -1943,6 +1955,9 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 return Err(Rejection::ClassicRecipient);
             }
             let id = keyholder_id(*store, recipient);
+            if state.used.contains(&id) {
+                return Err(Rejection::DuplicateIdentifier);
+            }
             let keyholders = &mut state
                 .stores
                 .get_mut(store)
@@ -1959,6 +1974,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                     added: entry.time,
                 },
             );
+            state.keyholder_ids.insert(id);
         }
         Body::KeyholderRemove { store, keyholder } => {
             live_store(state, *store)?;

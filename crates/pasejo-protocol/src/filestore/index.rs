@@ -24,6 +24,7 @@ use super::entries::{RotationDue, rotation_due};
 use super::names::FilePath;
 use super::sealed::{LogPin, Opened};
 use super::verified::Verified;
+use crate::device::DeviceRecord;
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope};
 use crate::log::{OrgState, check_index_at};
@@ -364,7 +365,8 @@ fn shape(payload: &IndexPayload, store: Id) -> Result<(), Fault> {
 
 /// Checks signature, author and epoch of every draft: against the state at
 /// the log entry it names, or, when the log lacks the entry, the signature
-/// alone with the key the log knows for the author.
+/// alone with the key the log knows for the author. A paper device signs no
+/// index version, wherever its user may write.
 fn check_signatures(log: &Opened, verified: &mut Verified, drafts: &mut BTreeMap<Hash, Draft>) {
     let mut by_position: BTreeMap<u64, Vec<&mut Draft>> = BTreeMap::new();
     for draft in drafts.values_mut().filter(|draft| draft.fault.is_none()) {
@@ -376,6 +378,10 @@ fn check_signatures(log: &Opened, verified: &mut Verified, drafts: &mut BTreeMap
             let Some(device) = log.log.state().devices.get(&file.author) else {
                 continue;
             };
+            if device.record.is_paper() {
+                file.fault = Some(Fault::Author);
+                continue;
+            }
             let checked = verified.check(
                 Context::Index,
                 &file.envelope.payload.0,
@@ -396,6 +402,13 @@ fn check_signatures(log: &Opened, verified: &mut Verified, drafts: &mut BTreeMap
                 continue;
             }
             for file in draft.files.iter_mut().filter(|file| file.fault.is_none()) {
+                if state
+                    .active_device(file.author)
+                    .is_some_and(DeviceRecord::is_paper)
+                {
+                    file.fault = Some(Fault::Author);
+                    continue;
+                }
                 let mut fault = Fault::Author;
                 let checked = check_index_at(state, file.author, &draft.payload, |key| {
                     verified
@@ -750,9 +763,17 @@ impl Index {
     /// and never block: objects and lookup objects no version names, and
     /// wrappings and chain links of epochs the log does not have.
     ///
-    /// `open` decrypts a version's index. What a version names that does
-    /// not decrypt stays, as does everything a pending or foreign version
-    /// names, because its log entry may still arrive or win.
+    /// Files arrive in any order, those of a rotation before its entry and
+    /// objects before the version that names them. So the answer is empty
+    /// while a version that is not invalid shows that files are missing: its
+    /// log entry or a parent is not there, or `open`, which decrypts a
+    /// version's index, answers `None` for it. Wrappings and links also stay
+    /// while the log has another branch or an unreadable file, and while the
+    /// device holds keys of their epoch. What a pending or foreign version
+    /// names stays, because its log entry may still arrive or win.
+    ///
+    /// Files whose version or entry is missing without a trace are listed,
+    /// so a caller deletes only after a transfer that ran to its end.
     #[must_use]
     pub fn leftovers(
         &self,
@@ -761,24 +782,31 @@ impl Index {
         mut open: impl FnMut(&Version) -> Option<IndexPlain>,
     ) -> Vec<FilePath> {
         let mut named: BTreeSet<FilePath> = BTreeSet::new();
-        let mut unsure: BTreeSet<Id> = BTreeSet::new();
+        let foreign: BTreeSet<Hash> = log.foreign.iter().map(|entry| entry.hash).collect();
         for version in self.versions.values() {
             if matches!(version.standing, Standing::Invalid(_)) {
                 continue;
             }
+            if (version.at.is_none() && !foreign.contains(&version.payload.log_head))
+                || version
+                    .parents()
+                    .any(|parent| !self.versions.contains_key(&parent))
+            {
+                return Vec::new();
+            }
+            let Some(plain) = open(version) else {
+                return Vec::new();
+            };
             let lookup = version.payload.lookup_hash;
             named.extend(lookup.map(|file| FilePath::Lookup { file }));
-            match open(version) {
-                Some(plain) => named.extend(
-                    plain
-                        .secrets
-                        .values()
-                        .chain(plain.otp.values())
-                        .chain(plain.passkeys.values())
-                        .map(FilePath::of_object),
-                ),
-                None => unsure.extend(&version.payload.changed),
-            }
+            named.extend(
+                plain
+                    .secrets
+                    .values()
+                    .chain(plain.otp.values())
+                    .chain(plain.passkeys.values())
+                    .map(FilePath::of_object),
+            );
         }
         let complete = log.foreign.is_empty() && !log.unreadable();
         let unknown_epoch =
@@ -786,8 +814,7 @@ impl Index {
         paths
             .into_iter()
             .filter(|path| match path {
-                FilePath::Object { id, .. } => !named.contains(path) && !unsure.contains(id),
-                FilePath::Lookup { .. } => !named.contains(path),
+                FilePath::Object { .. } | FilePath::Lookup { .. } => !named.contains(path),
                 FilePath::Keys { epoch, .. } | FilePath::Chain { epoch, .. } => {
                     unknown_epoch(*epoch)
                 }

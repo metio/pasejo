@@ -19,8 +19,10 @@ use pasejo_protocol::filestore::index::{
 use pasejo_protocol::filestore::merge::{
     Kind, NameConflict, Setting, merge, merge_versions, open_version,
 };
-use pasejo_protocol::filestore::sealed::Refusal;
+use pasejo_protocol::filestore::names::FilePath;
+use pasejo_protocol::filestore::sealed::{Opened, Refusal};
 use pasejo_protocol::log::{RoleChange, StoreRoleChange};
+use pasejo_protocol::policy::Protection;
 use pasejo_protocol::rules::stores::check_serialized_commit;
 use pasejo_protocol::store::{IndexPayload, IndexPlain, SealedObject};
 
@@ -85,6 +87,36 @@ fn a_revoked_device_writes_nothing_that_counts_at_an_old_head() {
     let own = store.write(&bob, &[&first], &empty());
     let index = store.judged(&[&first, &stolen, &own]);
     assert_eq!(tips(&index), [own.hash]);
+}
+
+#[test]
+fn a_paper_device_writes_no_version_and_stops_no_writing() {
+    let (founder, mut store) = founded();
+    let mut sheet = Dev::new(founder.user());
+    sheet.record.protection = Some(Protection::Paper);
+    store.append(&founder, add(&sheet));
+    let first = store.write(&founder, &[], &empty());
+    let by_paper = store.write(&sheet, &[&first], &empty());
+    let mut payload = store.payload(&[&first], &empty());
+    payload.log_head = Hash([7; 32]);
+    let ahead = sign(&sheet, payload);
+    let missing = store.write(&founder, &[&first], &empty());
+    let orphan = store.write(&sheet, &[&missing], &empty());
+    let index = store.judged(&[&first, &by_paper, &ahead, &orphan]);
+    for version in [&by_paper, &ahead, &orphan] {
+        assert_eq!(standing(&index, version), Standing::Invalid(Fault::Author));
+    }
+    assert_eq!(tips(&index), [first.hash]);
+    assert_eq!(index.blockers(), []);
+    assert!(
+        !store
+            .log
+            .state()
+            .writers(store.ids.store)
+            .contains(&sheet.id())
+    );
+    let refused = check_serialized_commit(&store.log, &index, &commit(&by_paper, Vec::new()));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::BadRequest);
 }
 
 #[test]
@@ -1103,6 +1135,27 @@ fn a_commit_builds_on_the_head_and_every_tip() {
 }
 
 #[test]
+fn a_commit_under_an_old_epoch_is_refused_at_the_current_head() {
+    let (founder, mut store) = founded();
+    let first = store.write(&founder, &[], &empty());
+    store.rotate(&founder);
+    let index = store.judged(&[&first]);
+    let check = |payload: IndexPayload| {
+        let version = sign(&founder, payload);
+        check_serialized_commit(&store.log, &index, &commit(&version, Vec::new()))
+            .map(|payload| payload.epoch)
+            .map_err(|refusal| refusal.code)
+    };
+    let payload = store.payload(&[&first], &empty());
+    assert_eq!(check(payload.clone()), Ok(1));
+    let old = IndexPayload {
+        epoch: 0,
+        ..payload
+    };
+    assert_eq!(check(old), Err(ErrorCode::BadRequest));
+}
+
+#[test]
 fn nothing_is_committed_while_something_blocks() {
     let (founder, mut store) = founded();
     let bob = store.member(&founder, StoreRoleChange::Writer);
@@ -1145,47 +1198,70 @@ fn a_commit_adopts_a_waiting_version_and_never_starts_over_next_to_one() {
 
 // Leftovers
 
+fn keys_of(epoch: u64) -> FilePath {
+    FilePath::Keys {
+        epoch,
+        device: Id([3; 16]),
+        file: Hash([1; 32]),
+    }
+}
+
+fn chain_of(epoch: u64) -> FilePath {
+    FilePath::Chain {
+        epoch,
+        file: Hash([1; 32]),
+    }
+}
+
+fn lookup(mark: u8) -> FilePath {
+    FilePath::Lookup {
+        file: Hash([mark; 32]),
+    }
+}
+
+/// What `store`, opened as `opened`, lists of `paths`.
+fn leftovers(
+    store: &Store,
+    opened: &Opened,
+    versions: &[&Written],
+    paths: &[FilePath],
+) -> Vec<FilePath> {
+    store
+        .judged_by(opened, versions)
+        .leftovers(opened, paths.iter().copied(), |version| {
+            open_version(opened, version).ok()
+        })
+}
+
 #[test]
 fn leftovers_are_the_files_nothing_refers_to() {
-    use pasejo_protocol::filestore::names::FilePath;
     let (founder, mut store) = founded();
     let bob = store.member(&founder, StoreRoleChange::Writer);
-    let [used, waiting, pending, unused] = [1, 2, 3, 4].map(|mark| entry(Id::random(), 1, mark));
-    let base = store.write(&founder, &[], &plain(&[("a", &used)]));
+    let [used, waiting, unused] = [1, 2, 3].map(|mark| entry(Id::random(), 1, mark));
+    let mut payload = store.payload(&[], &plain(&[("a", &used)]));
+    payload.lookup_hash = Some(Hash([5; 32]));
+    let base = sign(&founder, payload);
     let bobs = store.write(&bob, &[&base], &plain(&[("a", &used), ("b", &waiting)]));
     store.append(&founder, remove(bob.user()));
-    let mut payload = store.payload(&[&base], &plain(&[("c", &pending)]));
+    // An invalid version neither names a file nor shows that one is missing.
+    let mut payload = store.payload(&[&base], &plain(&[("c", &unused)]));
+    payload.version = 9;
     payload.log_head = Hash([7; 32]);
-    payload.lookup_hash = Some(Hash([5; 32]));
-    let ahead = sign(&founder, payload);
-    let mut payload = store.payload(&[&base], &empty());
-    let unsure = Id::random();
-    payload.changed = vec![unsure];
-    payload.index.0[0] ^= 1;
-    let broken = sign(&founder, payload);
+    let invalid = sign(&founder, payload);
 
-    let keys = |epoch| FilePath::Keys {
-        epoch,
-        device: founder.id(),
-        file: Hash([1; 32]),
-    };
-    let chain = |epoch| FilePath::Chain {
-        epoch,
-        file: Hash([1; 32]),
-    };
-    let lookup = |mark| FilePath::Lookup {
-        file: Hash([mark; 32]),
-    };
     let kept = [
         FilePath::Format,
         FilePath::of_object(&used),
         FilePath::of_object(&waiting),
-        FilePath::of_object(&pending),
-        FilePath::of_object(&entry(unsure, 1, 9)),
         lookup(5),
-        keys(0),
+        keys_of(0),
+        chain_of(0),
         FilePath::Log {
             seq: 99,
+            file: Hash([1; 32]),
+        },
+        FilePath::Index {
+            version: 99,
             file: Hash([1; 32]),
         },
     ];
@@ -1193,16 +1269,106 @@ fn leftovers_are_the_files_nothing_refers_to() {
         FilePath::of_object(&unused),
         FilePath::of_object(&entry(used.id, 1, 8)),
         lookup(6),
-        keys(1),
-        chain(1),
+        keys_of(1),
+        chain_of(1),
     ];
     let opened = store.open_as(founder.id()).unwrap();
-    let index = store.judged_by(&opened, &[&base, &bobs, &ahead, &broken]);
-    let paths: Vec<FilePath> = kept.iter().chain(&left).cloned().collect();
-    let found = index.leftovers(&opened, paths, |version| {
-        open_version(&opened, version).ok()
+    let paths: Vec<FilePath> = kept.iter().chain(&left).copied().collect();
+    assert_eq!(
+        leftovers(&store, &opened, &[&base, &bobs, &invalid], &paths),
+        left
+    );
+}
+
+#[test]
+fn nothing_is_left_over_while_a_transfer_is_under_way() {
+    let (founder, mut store) = founded();
+    let [old, new] = [1, 2].map(|mark| entry(Id::random(), u64::from(mark), mark));
+    let first = store.write(&founder, &[], &plain(&[("a", &old)]));
+    let second = store.write(&founder, &[&first], &plain(&[("a", &new)]));
+    let before = store.clone();
+    store.rotate(&founder);
+    let third = store.write(&founder, &[&second], &plain(&[("a", &new)]));
+    let paths = [
+        FilePath::of_object(&old),
+        FilePath::of_object(&new),
+        lookup(5),
+        keys_of(1),
+        chain_of(1),
+    ];
+    // The entry of the rotation and the version between are not there yet,
+    // and neither is the wrapping of the new epoch.
+    let partial = before.open_as(founder.id()).unwrap();
+    assert_eq!(partial.ahead, [0_u64; 0]);
+    let none: [FilePath; 0] = [];
+    assert_eq!(
+        leftovers(&before, &partial, &[&first, &third], &paths),
+        none
+    );
+    // Each missing file is enough by itself: the log entry of a version
+    // whose index opens,
+    let mut later = before.clone();
+    later.append(&founder, settings(&before));
+    let ahead = later.write(&founder, &[&second], &plain(&[("a", &new)]));
+    assert!(
+        open_version(
+            &partial,
+            before.judged(&[&ahead]).versions().next().unwrap()
+        )
+        .is_ok()
+    );
+    let versions = [&first, &second, &ahead];
+    assert_eq!(leftovers(&before, &partial, &versions, &paths), none);
+    // a parent,
+    let all = [&first, &second, &third];
+    let whole = store.open_as(founder.id()).unwrap();
+    assert_eq!(leftovers(&store, &whole, &[&first, &third], &paths), none);
+    // or what opens an index.
+    let index = store.judged_by(&whole, &all);
+    let listed = index.leftovers(&whole, paths, |version| {
+        (version.hash != second.hash)
+            .then(|| open_version(&whole, version).ok())
+            .flatten()
     });
-    assert_eq!(found, left);
+    assert_eq!(listed, none);
+    assert_eq!(leftovers(&store, &whole, &all, &paths), [lookup(5)]);
+}
+
+#[test]
+fn a_rotation_whose_entry_is_missing_keeps_its_wrappings_and_links() {
+    let (founder, mut store) = founded();
+    let first = store.write(&founder, &[], &empty());
+    let paths = [keys_of(1), chain_of(1), keys_of(2), lookup(5)];
+    let listed = |store: &Store, opened: &Opened| leftovers(store, opened, &[&first], &paths);
+    let opened = store.open_as(founder.id()).unwrap();
+    assert_eq!(listed(&store, &opened), paths);
+
+    // The device holds the new keys before it has the entry.
+    let before = store.clone();
+    store.rotate(&founder);
+    let opened = store.open_files(founder.id(), &before.files).unwrap();
+    assert_eq!(opened.ahead, [1]);
+    assert_eq!(listed(&store, &opened), paths[2..]);
+
+    // The entry is there and the keys are not.
+    let opened = before.open_files(founder.id(), &store.files).unwrap();
+    assert!(opened.unreadable());
+    assert_eq!(listed(&before, &opened), paths[3..]);
+}
+
+#[test]
+fn another_branch_of_the_log_keeps_its_wrappings_and_objects() {
+    let f = forked();
+    let files = union(&f.kept, &f.withdrawn);
+    let founder = f.founder.id();
+    let opened = f.kept.open_pinned(founder, f.kept.pin(), &files).unwrap();
+    let object = entry(Id::random(), 1, 1);
+    let foreign = f
+        .withdrawn
+        .write(&f.founder, &[&f.first], &plain(&[("a", &object)]));
+    let paths = [FilePath::of_object(&object), keys_of(1), lookup(5)];
+    let versions = [&f.first, &f.on_kept, &foreign];
+    assert_eq!(leftovers(&f.kept, &opened, &versions, &paths), paths[2..]);
 }
 
 /// Opens a store of 1,000 versions and 200 entries twice. Run it with

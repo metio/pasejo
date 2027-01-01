@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Refusal, RuleResult, require_fresh};
 use crate::api::{ChainLink, Commit, ErrorCode, Wrapping, WrappingUpload};
+use crate::device::DeviceRecord;
 use crate::envelope::Envelope;
 use crate::filestore::index::{Blocker, Index};
 use crate::log::{OrgLog, Recipients, StoreRole, StoreState};
@@ -288,6 +289,14 @@ pub fn check_serialized_commit(
     let payload = log.check_index(&commit.index)?;
     if commit.index.signatures.len() != 1 {
         return Err(Refusal::bad_request("an index version has one signature"));
+    }
+    let by_paper = |device: Id| {
+        log.state()
+            .active_device(device)
+            .is_some_and(DeviceRecord::is_paper)
+    };
+    if commit.index.signers().any(by_paper) {
+        return Err(Refusal::bad_request("a paper device writes no index"));
     }
     check_scope(log, index.store(), &payload)?;
     if payload.log_head != log.head() || !index.admits_parents(&payload) {
