@@ -1695,6 +1695,35 @@ fl_string!(
     name
 );
 fl_string!(
+    error_remote_store_not_created,
+    "error-remote-store-not-created",
+    command
+);
+fl_string!(
+    error_remote_store_deletion_proposed,
+    "error-remote-store-deletion-proposed",
+    store,
+    proposal,
+    command
+);
+fl_string!(
+    error_remote_store_left_over,
+    "error-remote-store-left-over",
+    store,
+    list,
+    command
+);
+fl_string!(
+    error_remote_store_not_registered,
+    "error-remote-store-not-registered",
+    command
+);
+fl_string!(
+    error_remote_org_created_without_store,
+    "error-remote-org-created-without-store",
+    org
+);
+fl_string!(
     error_remote_store_required,
     "error-remote-store-required",
     store_name
@@ -2182,6 +2211,56 @@ fl_log!(
 );
 fl_log!(info, remote_logged_in, "remote-logged-in", url, user);
 fl_log!(info, remote_logged_out, "remote-logged-out", url);
+fl_log!(
+    info,
+    remote_next_create_with_store,
+    "remote-next-create-with-store",
+    command
+);
+fl_log!(
+    info,
+    remote_next_change_keys,
+    "remote-next-change-keys",
+    command
+);
+fl_log!(info, remote_next_create, "remote-next-create", command);
+fl_log!(info, remote_next_buy, "remote-next-buy", url);
+fl_log!(
+    info,
+    remote_next_request_access,
+    "remote-next-request-access",
+    url
+);
+fl_log!(
+    info,
+    remote_next_request_again,
+    "remote-next-request-again",
+    url
+);
+fl_log!(
+    info,
+    remote_next_request_pending,
+    "remote-next-request-pending"
+);
+fl_log!(
+    info,
+    remote_next_ask_operator,
+    "remote-next-ask-operator",
+    account
+);
+fl_log!(
+    info,
+    remote_next_join_invited,
+    "remote-next-join-invited",
+    command
+);
+fl_log!(info, remote_next_join, "remote-next-join", command);
+fl_log!(
+    warn,
+    remote_org_only_device,
+    "remote-org-only-device",
+    command
+);
 fl_log!(
     info,
     remote_login_key_fingerprint,

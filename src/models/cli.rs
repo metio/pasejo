@@ -544,6 +544,11 @@ pub struct OrgCreateArgs {
     /// `false` to admit devices or a recovery recipient with classic keys
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub pq_wrappings: bool,
+
+    /// Also create the organization's first store with this label, and
+    /// register it under the same name
+    #[arg(long, value_name = "LABEL")]
+    pub store: Option<String>,
 }
 
 #[derive(Args)]

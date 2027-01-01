@@ -808,7 +808,25 @@ impl Client {
         facts: pasejo_protocol::policy::ClientFacts,
         label: &str,
     ) -> Result<(KeyRing, Snapshot)> {
-        let store = Id::random();
+        self.create_store_as(log, policy, facts, Id::random(), label)
+    }
+
+    /// [`Client::create_store`] under the fresh identifier `store`. A
+    /// failure between the steps leaves an unfinished store in the
+    /// organization that no later call completes; a caller that knows the
+    /// identifier can find it in the log and delete it.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Client::create_store`].
+    pub fn create_store_as(
+        &self,
+        log: &mut OrgLog,
+        policy: &pasejo_protocol::policy::Policy,
+        facts: pasejo_protocol::policy::ClientFacts,
+        store: Id,
+        label: &str,
+    ) -> Result<(KeyRing, Snapshot)> {
         self.change(
             log,
             policy,

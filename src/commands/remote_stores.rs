@@ -4,16 +4,19 @@
 //! Remote stores: creating and registering them, granting access, rekeying,
 //! rotation lists and migrating a file store to a server.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
 
-use anyhow::Result;
-use pasejo_admin::Refusal;
+use anyhow::{Context as _, Result};
 use pasejo_admin::stores::{ClassicKey, EntryKind, exposed, needs_lookup};
+use pasejo_admin::{Operation, Refusal};
 use pasejo_client::Error;
+use pasejo_client::admin::Changed;
 use pasejo_client::store::Changes;
 use pasejo_protocol::Id;
 use pasejo_protocol::log::StoreRoleChange;
+use pasejo_protocol::policy::{ClientFacts, Policy};
 use pasejo_protocol::store::StoreSettings;
 
 use crate::cli::{i18n, prompts};
@@ -96,16 +99,163 @@ pub fn create(configuration: &Configuration, args: &StoreCreateRemoteArgs) -> Re
     if configuration.canonical_store_name(&name).is_some() {
         anyhow::bail!(i18n::error_remote_store_name_taken(&name));
     }
-    let (policy, facts) = context.administration()?;
-    let created = context
+    create_in(
+        configuration,
+        &mut context,
+        &args.label,
+        &name,
+        args.default,
+    )
+}
+
+/// Creates a store labelled `label` in the organization of `context` and
+/// registers it as `name`, which the caller checked to be free. A creation
+/// that fails partway deletes its unfinished store, since no later attempt
+/// completes it.
+///
+/// # Errors
+///
+/// Fails when the policy, the log or the server refuse a step, naming what
+/// is left of the store and the command to run next.
+pub fn create_in(
+    configuration: &Configuration,
+    context: &mut OrgContext,
+    label: &str,
+    name: &str,
+    default: bool,
+) -> Result<()> {
+    let store = Id::random();
+    let org = context.org.id.clone();
+    let advice = |left: &Left| advice(left, store, label, name, default, &org);
+    let (policy, facts) = context
+        .administration()
+        .with_context(|| advice(&Left::Nothing))?;
+    let created =
+        context
+            .remote
+            .client
+            .create_store_as(&mut context.log, &policy, facts, store, label);
+    let unanswered = created.as_ref().is_err_and(Error::outcome_unknown);
+    if let Err(error) = context.administered(created) {
+        let left = remove_unfinished(context, &policy, facts, store, unanswered);
+        return Err(error.context(advice(&left)));
+    }
+    context
         .remote
-        .client
-        .create_store(&mut context.log, &policy, facts, &args.label);
-    let (ring, _) = context.administered(created)?;
-    context.remote.files.save_log(context.id(), &context.log)?;
-    register(configuration, &context, ring.store, &name, args.default)?;
-    i18n::remote_store_created(&name, &ring.store.to_string());
+        .files
+        .save_log(context.id(), &context.log)
+        .and_then(|()| register(configuration, context, store, name, default))
+        .with_context(|| advice(&Left::Store))?;
+    i18n::remote_store_created(name, &store.to_string());
     Ok(())
+}
+
+/// What a failed creation left of its store.
+#[derive(Debug, PartialEq, Eq)]
+enum Left {
+    /// The log holds no live store under its identifier.
+    Nothing,
+    /// The unfinished store stays until a second admin co-signs its
+    /// deletion.
+    Proposed(Id),
+    /// The unfinished store could not be deleted, or nobody knows whether
+    /// it exists.
+    Unknown,
+    /// The store is complete, and only its registration failed.
+    Store,
+}
+
+/// Deletes `store` when a failed creation recorded it. Only this process
+/// knows its identifier and it holds no entry, so nothing is lost with it.
+/// The log is fetched first, because the answer to a recorded entry may be
+/// what got lost. `unanswered` says that the failed request may still be
+/// carried out.
+fn remove_unfinished(
+    context: &mut OrgContext,
+    policy: &Policy,
+    facts: ClientFacts,
+    store: Id,
+    unanswered: bool,
+) -> Left {
+    let left =
+        delete_unfinished(context, policy, facts, store, unanswered).unwrap_or_else(|error| {
+            log::debug!("{error:#}");
+            Left::Unknown
+        });
+    if let Err(error) = context.remote.files.save_log(context.id(), &context.log) {
+        log::debug!("{error:#}");
+    }
+    left
+}
+
+fn delete_unfinished(
+    context: &mut OrgContext,
+    policy: &Policy,
+    facts: ClientFacts,
+    store: Id,
+    unanswered: bool,
+) -> pasejo_client::Result<Left> {
+    let client = &context.remote.client;
+    context.log = client.fetch_log(context.id(), Some(context.log.clone()), None)?;
+    let live = context
+        .log
+        .state()
+        .stores
+        .get(&store)
+        .is_some_and(|state| !state.deleted);
+    if !live {
+        // A server behind a proxy that gave up may record the store after
+        // this fetch.
+        return Ok(if unanswered {
+            Left::Unknown
+        } else {
+            Left::Nothing
+        });
+    }
+    let deletion = Operation::DeleteStore { store };
+    Ok(
+        match client.change(&mut context.log, policy, facts, &deletion)? {
+            Changed::Recorded(_) => Left::Nothing,
+            Changed::Proposed(proposal) => Left::Proposed(proposal.id),
+        },
+    )
+}
+
+/// The message for a creation that left `left` of `store`, ending with the
+/// command to run next.
+fn advice(left: &Left, store: Id, label: &str, name: &str, default: bool, org: &str) -> String {
+    let default = if default { " --default" } else { "" };
+    // A leading dash would make a name or label read as an option.
+    let separator = if name.starts_with('-') { '=' } else { ' ' };
+    let name = format!("--name{separator}{}", quoted(name));
+    let dashed = label.starts_with('-');
+    let label = quoted(label);
+    let retry = if dashed {
+        format!("pasejo store create-remote {name}{default} --org {org} -- {label}")
+    } else {
+        format!("pasejo store create-remote {label} {name}{default} --org {org}")
+    };
+    let id = store.to_string();
+    match left {
+        Left::Nothing => i18n::error_remote_store_not_created(&retry),
+        Left::Proposed(proposal) => {
+            i18n::error_remote_store_deletion_proposed(&id, &proposal.to_string(), &retry)
+        }
+        Left::Unknown => i18n::error_remote_store_left_over(
+            &id,
+            &format!("pasejo org stores --org {org}"),
+            &retry,
+        ),
+        Left::Store => i18n::error_remote_store_not_registered(&format!(
+            "pasejo store add-remote {id} {name}{default} --org {org}"
+        )),
+    }
+}
+
+/// `text` as one word of a shell command. Only a NUL byte cannot be quoted,
+/// and no argument of a process holds one.
+fn quoted(text: &str) -> Cow<'_, str> {
+    shlex::try_quote(text).unwrap_or(Cow::Borrowed(text))
 }
 
 pub fn add(configuration: &Configuration, args: &StoreAddRemoteArgs) -> Result<()> {
@@ -410,4 +560,94 @@ pub fn migrate(
         committed.plain.secrets.len() + committed.plain.otp.len() + committed.plain.passkeys.len();
     i18n::remote_store_migrated(&name, &migrated.to_string(), &old_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORG: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The words of the command `message` ends with.
+    fn command(message: &str) -> Vec<String> {
+        let start = message.rfind(": pasejo ").unwrap() + 2;
+        shlex::split(&message[start..]).unwrap()
+    }
+
+    #[test]
+    fn a_failed_creation_ends_with_the_command_for_what_it_left() {
+        i18n::init_for_tests();
+        let store = Id([1; 16]);
+        let id = store.to_string();
+        let proposal = Id([2; 16]);
+        let retry = [
+            "pasejo",
+            "store",
+            "create-remote",
+            "my team's",
+            "--name",
+            "at work",
+            "--org",
+            ORG,
+        ];
+        let register = [
+            "pasejo",
+            "store",
+            "add-remote",
+            id.as_str(),
+            "--name",
+            "at work",
+            "--org",
+            ORG,
+        ];
+        let proposed = proposal.to_string();
+        let list = format!("'pasejo org stores --org {ORG}'");
+        for (left, words, named) in [
+            (Left::Nothing, retry, vec!["nothing of it is left"]),
+            (
+                Left::Proposed(proposal),
+                retry,
+                vec![id.as_str(), proposed.as_str()],
+            ),
+            (Left::Unknown, retry, vec![id.as_str(), list.as_str()]),
+            (Left::Store, register, vec!["could not be registered"]),
+        ] {
+            let message = advice(&left, store, "my team's", "at work", false, ORG);
+            assert_eq!(command(&message), words, "{message}");
+            for part in named {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_parses_with_a_leading_dash_in_label_and_name() {
+        use clap::Parser as _;
+
+        use crate::models::cli::{Cli, Commands, StoreCommands};
+
+        i18n::init_for_tests();
+        let message = advice(&Left::Nothing, Id([1; 16]), "-x y", "-x y", false, ORG);
+        let cli = Cli::try_parse_from(command(&message)).unwrap();
+        let Commands::Store { command } = cli.command else {
+            panic!("{message}");
+        };
+        let StoreCommands::CreateRemote(args) = command else {
+            panic!("{message}");
+        };
+        assert_eq!(args.label, "-x y");
+        assert_eq!(args.name.as_deref(), Some("-x y"));
+    }
+
+    #[test]
+    fn the_command_keeps_the_choice_of_a_default_store() {
+        i18n::init_for_tests();
+        for left in [Left::Nothing, Left::Store] {
+            let message = advice(&left, Id([1; 16]), "team", "team", true, ORG);
+            assert!(
+                command(&message).contains(&"--default".to_owned()),
+                "{message}"
+            );
+        }
+    }
 }

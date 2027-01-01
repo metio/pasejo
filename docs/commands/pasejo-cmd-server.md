@@ -57,6 +57,8 @@ With `--emergency`, a device that is already registered signs in with its own si
 
 The first sign-in pins the server's checkpoint key. A later sign-in that sees a different key fails, because a replaced server could otherwise present a rewritten audit trail.
 
+After a sign-in, a person who belongs to no organization on the server reads what to do next, one line per way on standard error: the commands that create an organization or join one, or, where the account may not create one, whom to ask or where in the console to request early access or buy an organization. The commands name the server and need only their upper-case placeholders filled in. The hosted service accepts only devices with post-quantum keys, so a classic device first reads the `server keys` command that replaces its key. Machines read nothing further, and neither do people who belong to an organization, wait for its approval or asked to join it. `--quiet` hides the lines.
+
 `server logout` ends the session on the server and removes it locally. `--forget` also removes the device's keys, cached logs and the server's registration; signing in again creates a new device, which needs approval again.
 
 `server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it.
