@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 use pasejo_admin::{ChangeWarning, Consequence, Draft, Refusal, Route};
 use pasejo_protocol::attestation::requirement::Shortfall;
-use pasejo_protocol::device::{DeviceRecord, recovery_id};
+use pasejo_protocol::device::{DeviceRecord, digest_text, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
 use pasejo_protocol::log::{
     Entry, EpochRecord, Grant, OrgLog, OrgState, PolicyChange, PolicySetting, Principal, Rejection,
-    Role, Settings, StoreRole, StoreState,
+    Role, Settings, StoreRole, StoreState, Workload,
 };
 use pasejo_protocol::policy::{Denial, DenialReason, Direction, Policy, Scope, Source};
+use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
 use pasejo_protocol::{Error, Millis};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -33,6 +34,9 @@ pub struct StateView<'a> {
     teams: BTreeMap<Id, TeamView<'a>>,
     stores: BTreeMap<Id, StoreView<'a>>,
     policy: BTreeMap<&'a str, PolicyView<'a>>,
+    trust_domains: Vec<&'a TrustDomain>,
+    workloads: BTreeMap<Id, WorkloadView<'a>>,
+    spiffe_since: Option<u64>,
     next_seq: u64,
     head: Hash,
     last_time: Millis,
@@ -85,6 +89,24 @@ struct PolicyView<'a> {
     seq: u64,
     time: Millis,
     author: Id,
+}
+
+/// What the log records of a machine user.
+#[derive(Serialize)]
+struct WorkloadView<'a> {
+    spiffe_id: Option<&'a SpiffeId>,
+    devices: Vec<&'a Hash>,
+    bound_seq: Option<u64>,
+}
+
+impl<'a> From<&'a Workload> for WorkloadView<'a> {
+    fn from(workload: &'a Workload) -> Self {
+        Self {
+            spiffe_id: workload.spiffe_id.as_ref(),
+            devices: workload.devices.iter().collect(),
+            bound_seq: workload.bound_seq,
+        }
+    }
 }
 
 fn principal_key(principal: &Principal) -> String {
@@ -185,6 +207,13 @@ impl<'a> From<&'a OrgState> for StateView<'a> {
                     )
                 })
                 .collect(),
+            trust_domains: state.trust_domains.iter().collect(),
+            workloads: state
+                .workloads
+                .iter()
+                .map(|(user, workload)| (*user, workload.into()))
+                .collect(),
+            spiffe_since: state.spiffe_since,
             next_seq: state.next_seq,
             head: state.head,
             last_time: state.last_time,
@@ -336,9 +365,11 @@ pub fn rejection(rejection: &Rejection, seq: Option<u64>) -> Value {
     let name = format!("{rejection:?}");
     let code = name.split('(').next().unwrap_or_default();
     let detail = match rejection {
-        Rejection::UnknownKind(kind) => kind.as_str(),
-        Rejection::Unauthorized(what) => what,
-        _ => "",
+        Rejection::UnknownKind(kind) => kind.clone(),
+        Rejection::Unauthorized(what) => (*what).to_owned(),
+        Rejection::UntrustedDomain(domain) => domain.to_string(),
+        Rejection::UnlistedDevice(digest) => digest_text(digest),
+        _ => String::new(),
     };
     json!({"kind": "rejection", "code": code, "detail": detail, "seq": seq})
 }

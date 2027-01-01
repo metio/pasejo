@@ -33,8 +33,8 @@ use pasejo_protocol::envelope::{
     Context, Envelope, PublicKey, Signature, Signer, TokenClaim, sign,
 };
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, OrgState, PolicySetting, Principal, Rejection, RoleChange, Settings,
-    StoreRoleChange, genesis, next_entry, seal_entry,
+    Approval, Body, MemberWorkload, OrgLog, OrgState, PolicySetting, Principal, Rejection,
+    RoleChange, Settings, SpiffeTrust, StoreRoleChange, genesis, next_entry, seal_entry,
 };
 use pasejo_protocol::padding::padme;
 use pasejo_protocol::policy::{
@@ -242,6 +242,22 @@ fn summary(state: &OrgState) -> Value {
                 )
             })
             .collect::<BTreeMap<_, _>>(),
+        "trust_domains": state.trust_domains,
+        "workloads": state
+            .workloads
+            .iter()
+            .map(|(user, workload)| {
+                (
+                    user.to_string(),
+                    json!({
+                        "spiffe_id": workload.spiffe_id,
+                        "devices": workload.devices,
+                        "bound_seq": workload.bound_seq,
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+        "spiffe_since": state.spiffe_since,
         "next_seq": state.next_seq,
         "head": state.head,
         "last_time": state.last_time,
@@ -1461,6 +1477,123 @@ fn paper_scenario() -> Value {
         &sheet,
         Body::DeviceRevoke { device: admin.id() },
     );
+    s.finish()
+}
+
+/// Trusted SPIFFE domains and the records of machine users, whose devices
+/// the log admits only when an admin listed them.
+fn spiffe_scenario() -> Value {
+    let trust = |domain: &str, trusted| {
+        Body::SpiffeTrust(SpiffeTrust {
+            trust_domain: domain.parse().unwrap(),
+            trusted,
+        })
+    };
+    let record = |user, spiffe_id: Option<&str>, devices: &[&DeviceRecord]| {
+        let mut devices: Vec<Hash> = devices.iter().map(|device| device.digest()).collect();
+        devices.sort_unstable();
+        Body::MemberWorkload(MemberWorkload {
+            user,
+            spiffe_id: spiffe_id.map(|id| id.parse().unwrap()),
+            devices,
+        })
+    };
+    let add = |device: &Dev| Body::DeviceAdd {
+        device: device.record.clone(),
+    };
+    let ci = Some("spiffe://example.org/ci");
+    let admin = founder();
+    let mut s = Scenario::new("spiffe", &admin, Settings::default());
+    let machine = s.member(&admin, 2, RoleChange::Member);
+    let approver = s.member(&admin, 3, RoleChange::Approver);
+    let user = machine.user();
+    s.refused(
+        "no ID of a domain nobody trusts",
+        &admin,
+        record(user, ci, &[&machine.record]),
+    );
+    s.refused(
+        "approvers trust no domain",
+        &approver,
+        trust("example.org", true),
+    );
+    s.ok("trust a domain", &admin, trust("example.org", true));
+    s.ok("trust another", &admin, trust("other.org", true));
+    s.refused(
+        "a record leaves no active device out",
+        &admin,
+        record(user, ci, &[]),
+    );
+    s.refused(
+        "no record of an approver",
+        &admin,
+        record(approver.user(), None, &[&approver.record]),
+    );
+    s.ok(
+        "record a machine",
+        &admin,
+        record(user, ci, &[&machine.record]),
+    );
+    s.refused(
+        "no second user with the ID",
+        &admin,
+        record(admin.user(), ci, &[&admin.record]),
+    );
+    s.refused(
+        "a recorded machine is no auditor",
+        &admin,
+        Body::MemberRole {
+            user,
+            role: RoleChange::Auditor,
+        },
+    );
+    let second = Dev::new(40, user, DeviceKind::Age);
+    s.refused("an unlisted device", &admin, add(&second));
+    s.ok(
+        "list it",
+        &admin,
+        record(user, ci, &[&machine.record, &second.record]),
+    );
+    s.refused("the machine adds no device", &machine, add(&second));
+    s.ok("an approver adds the listed one", &approver, add(&second));
+    let keys = Body::DeviceKeys {
+        device: second.id(),
+        recipient: RECOVERY.into(),
+        attestation: None,
+    };
+    s.refused("unlisted new keys", &second, keys.clone());
+    let changed = DeviceRecord {
+        recipient: RECOVERY.into(),
+        ..second.record.clone()
+    };
+    s.ok(
+        "list the new keys",
+        &admin,
+        record(user, ci, &[&machine.record, &second.record, &changed]),
+    );
+    s.ok("change the keys", &second, keys);
+    s.ok(
+        "revoke the first device",
+        &admin,
+        Body::DeviceRevoke {
+            device: machine.id(),
+        },
+    );
+    let mut again = Dev::new(2, user, DeviceKind::Age);
+    again.record.id = Id([0x41; 16]);
+    s.refused("a revoked device stays away", &admin, add(&again));
+    let other = s.member(&admin, 4, RoleChange::Member);
+    s.ok(
+        "record a second machine",
+        &admin,
+        record(
+            other.user(),
+            Some("spiffe://other.org/build"),
+            &[&other.record],
+        ),
+    );
+    s.ok("distrust a domain", &admin, trust("example.org", false));
+    s.ok("trust it again", &admin, trust("example.org", true));
     s.finish()
 }
 
@@ -2909,6 +3042,7 @@ fn generate() -> Value {
             epochs_scenario(),
             policies_scenario(),
             paper_scenario(),
+            spiffe_scenario(),
             post_quantum_scenario(),
         ],
         "policy": policy_vectors(),
@@ -3302,7 +3436,7 @@ fn replay(scenario: &Value) -> OrgLog {
 
 fn verify_scenarios(scenarios: &Value) {
     let scenarios = scenarios.as_array().unwrap();
-    assert_eq!(scenarios.len(), 11);
+    assert_eq!(scenarios.len(), 12);
     for scenario in scenarios {
         let log = replay(scenario);
         assert_eq!(

@@ -643,6 +643,12 @@ export function describeEntry(entry, state, names, labels) {
       return { key: "entry-store-epoch", args: { store: storeName(body.store, labels) } };
     case "store.delete":
       return { key: "entry-store-delete", args: { store: storeName(body.store, labels) } };
+    case "spiffe.trust":
+      return { key: body.trusted ? "entry-spiffe-trust" : "entry-spiffe-distrust", args: { domain: body.trust_domain } };
+    case "member.workload":
+      return body.spiffe_id === null
+        ? { key: "entry-workload-unbind", args: { user: user(body.user), count: body.devices.length } }
+        : { key: "entry-workload-bind", args: { user: user(body.user), id: body.spiffe_id, count: body.devices.length } };
     default:
       return { key: "entry-unknown", args: { kind: entry.kind } };
   }
