@@ -7,11 +7,19 @@
 //! log of its own, sealed so that only holders of the store's keys read it
 //! ([`sealed`]), the signed index chain, the lookup object, sealed objects,
 //! wrappings and the epoch chain. A [`pack`] frames the same files into one
-//! document. This module has no I/O: callers read and write the files.
+//! document. [`entries`] holds the log rules only file stores have, [`index`]
+//! judges the index versions and [`merge`] combines concurrent ones,
+//! [`names`] is the grammar of the file names, and [`verified`] remembers
+//! signatures between two openings. This module has no I/O: callers read and
+//! write the files.
 
+pub mod entries;
+pub mod index;
+pub mod merge;
 pub mod names;
 pub mod pack;
 pub mod sealed;
+pub mod verified;
 
 use serde::{Deserialize, Serialize};
 

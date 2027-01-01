@@ -6,219 +6,44 @@
 //! member or a key holder without rights can and cannot make a reader
 //! accept.
 
-use std::collections::BTreeMap;
+#[path = "common/filestore.rs"]
+mod common;
 
+use common::*;
 use pasejo_protocol::Bytes;
 use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::crypto::{Chain, EpochKeys, data_commitment, names_commitment, seal_chain};
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, keyholder_id};
+use pasejo_protocol::crypto::{Chain, EpochKeys, seal_chain};
+use pasejo_protocol::device::keyholder_id;
 use pasejo_protocol::encoding::{Hash, Id};
-use pasejo_protocol::envelope::{Envelope, Signer as _};
+use pasejo_protocol::filestore::entries::{EntryRefusal, check_entry, rotation_due};
 use pasejo_protocol::filestore::sealed::{
-    self, Genesis, Opened, Reader, Refusal, Skip, open, sealing_epoch,
+    self, Genesis, Head, HeldKeys, LogPin, Reader, Refusal, Skip,
 };
+use pasejo_protocol::filestore::verified::Verified;
 use pasejo_protocol::filestore::{StoreIds, found};
 use pasejo_protocol::log::{
     Body, Entry, OrgLog, Principal, Rejection, RoleChange, StoreRoleChange, next_entry, seal_entry,
 };
-use pasejo_protocol::store::{IndexPayload, Pin, check_chain, sign_index};
+use pasejo_protocol::store::{
+    IndexEntry, IndexPayload, ObjectPlain, Pin, check_chain, seal_object, sign_index,
+};
 
-const PQ: &str = "age1pq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
-const CLASSIC: &str = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
-const TIME: u64 = 1_800_000_000_000;
-
-#[derive(Clone)]
-struct Dev {
-    record: DeviceRecord,
-    key: CompositeKey,
+fn hashes(heads: &[Head]) -> Vec<Hash> {
+    let mut hashes: Vec<Hash> = heads.iter().map(|head| head.hash).collect();
+    hashes.sort();
+    hashes
 }
 
-impl Dev {
-    fn new(user: Id) -> Self {
-        let key = CompositeKey::generate();
-        Self {
-            record: DeviceRecord {
-                id: Id::random(),
-                user,
-                kind: DeviceKind::Age,
-                recipient: PQ.into(),
-                signing_key: key.public_key(),
-                label: "device".into(),
-                protection: None,
-                attestation: None,
-            },
-            key,
-        }
-    }
-
-    fn id(&self) -> Id {
-        self.record.id
-    }
-
-    fn user(&self) -> Id {
-        self.record.user
-    }
+fn sorted(mut hashes: Vec<Hash>) -> Vec<Hash> {
+    hashes.sort();
+    hashes
 }
 
-/// A file store as its honest writers keep it: the replayed log, the keys
-/// of every epoch, the chain links and the sealed files.
-struct Store {
-    ids: StoreIds,
-    log: OrgLog,
-    keys: Vec<EpochKeys>,
-    chain: BTreeMap<u64, Chain>,
-    files: Vec<Vec<u8>>,
-    time: u64,
-}
-
-impl Store {
-    fn found(founder: &Dev) -> Self {
-        let ids = StoreIds {
-            org: Id::random(),
-            store: Id::random(),
-        };
-        let founding = found(ids, "Family", founder.record.clone(), TIME, &founder.key).unwrap();
-        let log = OrgLog::replay(founding.entries.clone()).unwrap();
-        let files = founding
-            .entries
-            .iter()
-            .map(|envelope| sealed::seal(ids, 0, &founding.keys, envelope).unwrap())
-            .collect();
-        Self {
-            ids,
-            log,
-            keys: vec![founding.keys],
-            chain: BTreeMap::new(),
-            files,
-            time: TIME,
-        }
+fn held(epoch: u64, keys: &EpochKeys) -> HeldKeys {
+    HeldKeys {
+        epoch,
+        keys: keys.clone(),
     }
-
-    fn envelope(&mut self, author: &Dev, body: Body) -> Envelope {
-        self.time += 10;
-        let entry = next_entry(&self.log, author.id(), self.time, body);
-        seal_entry(&entry, &author.key).unwrap()
-    }
-
-    /// Appends a signed entry and seals it under the epoch the rule names.
-    fn push(&mut self, envelope: Envelope) -> Vec<u8> {
-        self.log.append(envelope.clone()).unwrap();
-        let epoch = sealing_epoch(self.log.state(), self.ids.store);
-        let file = sealed::seal(self.ids, epoch, &self.keys[epoch as usize], &envelope).unwrap();
-        self.files.push(file.clone());
-        file
-    }
-
-    fn append(&mut self, author: &Dev, body: Body) -> Vec<u8> {
-        let envelope = self.envelope(author, body);
-        self.push(envelope)
-    }
-
-    fn epoch(&self) -> u64 {
-        self.keys.len() as u64 - 1
-    }
-
-    /// Rotates to fresh keys entitled as the log says, writing the chain
-    /// link before the entry.
-    fn rotate(&mut self, admin: &Dev) -> Vec<u8> {
-        let keys = EpochKeys::generate();
-        let epoch = self.keys.len() as u64;
-        let store = self.ids.store;
-        self.chain.insert(
-            epoch,
-            seal_chain(store, epoch, &keys, &self.keys[epoch as usize - 1]).unwrap(),
-        );
-        let entitled = self.log.state().entitled(store, self.time + 10);
-        let body = Body::StoreEpoch {
-            store,
-            epoch,
-            names_commit: names_commitment(store, epoch, &keys.names),
-            data_commit: data_commitment(store, epoch, keys.data().unwrap()),
-            full: entitled.full.into_iter().collect(),
-            names_only: entitled.names_only.into_iter().collect(),
-        };
-        self.keys.push(keys);
-        self.append(admin, body)
-    }
-
-    /// Adds a member with one device and a store grant.
-    fn member(&mut self, admin: &Dev, role: StoreRoleChange) -> Dev {
-        let device = Dev::new(Id::random());
-        self.append(
-            admin,
-            Body::MemberRole {
-                user: device.user(),
-                role: RoleChange::Member,
-            },
-        );
-        self.append(
-            admin,
-            Body::DeviceAdd {
-                device: device.record.clone(),
-            },
-        );
-        self.append(
-            admin,
-            Body::StoreGrant {
-                store: self.ids.store,
-                principal: Principal::User(device.user()),
-                role,
-                expires: None,
-            },
-        );
-        device
-    }
-
-    fn reader(&self, device: Id) -> Reader<'_> {
-        Reader {
-            ids: self.ids,
-            device,
-            epoch: self.epoch(),
-            keys: &self.keys[self.keys.len() - 1],
-            chain: &self.chain,
-            genesis: Genesis::Pinned(self.log.genesis_hash()),
-        }
-    }
-
-    fn open_as(&self, device: Id) -> Result<Opened, Refusal> {
-        open(&self.reader(device), self.files.iter().map(Vec::as_slice))
-    }
-
-    fn open_files(&self, device: Id, files: &[Vec<u8>]) -> Result<Opened, Refusal> {
-        open(&self.reader(device), files.iter().map(Vec::as_slice))
-    }
-}
-
-fn founded() -> (Dev, Store) {
-    let founder = Dev::new(Id::random());
-    let store = Store::found(&founder);
-    (founder, store)
-}
-
-fn without(files: &[Vec<u8>], dropped: &[&Vec<u8>]) -> Vec<Vec<u8>> {
-    files
-        .iter()
-        .filter(|file| !dropped.contains(file))
-        .cloned()
-        .collect()
-}
-
-/// Every permutation of `items`, by Heap's algorithm.
-fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
-    fn heap<T: Clone>(k: usize, items: &mut Vec<T>, out: &mut Vec<Vec<T>>) {
-        if k <= 1 {
-            out.push(items.clone());
-            return;
-        }
-        for i in 0..k {
-            heap(k - 1, items, out);
-            let j = if k % 2 == 0 { i } else { 0 };
-            items.swap(j, k - 1);
-        }
-    }
-    let mut out = Vec::new();
-    heap(items.len(), &mut items.to_vec(), &mut out);
-    out
 }
 
 // Founding and bootstrap
@@ -240,7 +65,7 @@ fn first_contact_returns_the_genesis_to_pin() {
     let (founder, store) = founded();
     let mut reader = store.reader(founder.id());
     reader.genesis = Genesis::FirstUse;
-    let opened = open(&reader, store.files.iter().map(Vec::as_slice)).unwrap();
+    let opened = store.open_with(&reader, &store.files).unwrap();
     assert_eq!(opened.genesis, store.log.genesis_hash());
 }
 
@@ -281,10 +106,10 @@ fn a_member_added_later_bootstraps_from_the_current_epoch_through_the_chain() {
 fn names_only_keys_open_the_log() {
     let (founder, mut store) = founded();
     store.rotate(&founder);
-    let names = store.keys[1].names_only();
+    let names = [held(1, &store.keys[1].names_only())];
     let mut reader = store.reader(founder.id());
-    reader.keys = &names;
-    let opened = open(&reader, store.files.iter().map(Vec::as_slice)).unwrap();
+    reader.held = &names;
+    let opened = store.open_with(&reader, &store.files).unwrap();
     assert_eq!(opened.log.head(), store.log.head());
     assert!(opened.keys.iter().all(|keys| keys.data.is_none()));
 }
@@ -311,15 +136,36 @@ fn entries_seal_under_the_epoch_they_leave_current() {
 #[test]
 fn the_verdict_does_not_depend_on_file_order_or_duplicates() {
     let (founder, mut store) = founded();
+    let junk = vec![0xff; 40];
+    let mut few = store.files.clone();
+    few.push(junk.clone());
+    store.member(&founder, StoreRoleChange::Writer);
     store.rotate(&founder);
-    let mut files = store.files.clone();
-    files.push(files[1].clone());
-    files.push(vec![0xff; 40]);
-    let expected = store.open_files(founder.id(), &files).unwrap();
-    for order in permutations(&files) {
-        let opened = store.open_files(founder.id(), &order).unwrap();
-        assert_eq!(opened.log.head(), expected.log.head());
-        assert_eq!(opened.skipped, expected.skipped);
+    let refused = store.envelope(
+        &founder,
+        Body::StoreCreate {
+            store: Id::random(),
+        },
+    );
+    let mut many = store.files.clone();
+    many.extend([junk, store.seal(&refused), many[1].clone(), many[4].clone()]);
+    for (files, orders) in [(&few, permutations(&few)), (&many, shuffles(&many))] {
+        let reader = store.reader(founder.id());
+        let only_first = [held(0, &store.keys[0])];
+        let reader = Reader {
+            held: if files.len() == 4 {
+                &only_first
+            } else {
+                reader.held
+            },
+            ..reader
+        };
+        let expected = store.open_with(&reader, files).unwrap();
+        for order in orders {
+            let opened = store.open_with(&reader, &order).unwrap();
+            assert_eq!(opened.log.head(), expected.log.head());
+            assert_eq!(opened.skipped, expected.skipped);
+        }
     }
 }
 
@@ -591,24 +437,54 @@ fn a_forged_genesis_is_refused_against_the_pin_and_taken_only_on_first_contact()
     for envelope in &fake.entries {
         files.push(sealed::seal(store.ids, 0, &fake.keys, envelope).unwrap());
     }
-    let empty = BTreeMap::new();
+    let keys = [held(0, &fake.keys)];
     let mut reader = Reader {
-        ids: store.ids,
         device: attacker.id(),
-        epoch: 0,
-        keys: &fake.keys,
-        chain: &empty,
-        genesis: Genesis::Pinned(store.log.genesis_hash()),
+        held: &keys,
+        ..store.reader(attacker.id())
     };
-    let refused = open(&reader, files.iter().map(Vec::as_slice)).unwrap_err();
+    let refused = store.open_with(&reader, &files).unwrap_err();
     assert_eq!(refused, Refusal::GenesisMismatch);
     reader.genesis = Genesis::FirstUse;
-    let taken = open(&reader, files.iter().map(Vec::as_slice)).unwrap();
+    let taken = store.open_with(&reader, &files).unwrap();
     assert_ne!(taken.genesis, store.log.genesis_hash());
     // The genuine reader is unaffected by the fake files.
     assert_eq!(
         store.open_files(founder.id(), &files).unwrap().log.head(),
         store.log.head()
+    );
+}
+
+#[test]
+fn first_contact_refuses_two_genesis_entries_and_one_of_another_store() {
+    let (founder, mut store) = founded();
+    let genesis = |ids: StoreIds| {
+        let other = Dev::new(Id::random());
+        let fake = found(ids, "Family", other.record.clone(), TIME, &other.key).unwrap();
+        store.seal(&fake.entries[0])
+    };
+    let twin = genesis(store.ids);
+    let foreign = genesis(StoreIds {
+        org: Id::random(),
+        ..store.ids
+    });
+    let open = |files: &[Vec<u8>]| {
+        let mut reader = store.reader(founder.id());
+        reader.genesis = Genesis::FirstUse;
+        store.open_with(&reader, files).unwrap_err()
+    };
+    assert_eq!(
+        open(&[store.files.as_slice(), &[twin]].concat()),
+        Refusal::AmbiguousGenesis
+    );
+    assert_eq!(open(&[foreign]), Refusal::NoGenesis);
+    // The genesis belongs under epoch 0, whoever seals it again.
+    store.rotate(&founder);
+    let mut files = store.files.clone();
+    files[0] = store.seal(&store.log.entries()[0]);
+    assert_eq!(
+        store.open_files(founder.id(), &files).unwrap_err(),
+        Refusal::NoGenesis
     );
 }
 
@@ -625,17 +501,11 @@ fn keys_that_are_not_the_stores_fail_the_commitment_even_when_they_decrypt() {
         .iter()
         .map(|envelope| sealed::seal(store.ids, 0, &substitute, envelope).unwrap())
         .collect();
-    let empty = BTreeMap::new();
-    let reader = Reader {
-        ids: store.ids,
-        device: founder.id(),
-        epoch: 0,
-        keys: &substitute,
-        chain: &empty,
-        genesis: Genesis::Pinned(store.log.genesis_hash()),
-    };
+    let keys = [held(0, &substitute)];
+    let mut reader = store.reader(founder.id());
+    reader.held = &keys;
     assert_eq!(
-        open(&reader, files.iter().map(Vec::as_slice)).unwrap_err(),
+        store.open_with(&reader, &files).unwrap_err(),
         Refusal::Commitment { epoch: 0 }
     );
 }
@@ -669,37 +539,51 @@ fn an_entry_sealed_under_an_older_epoch_does_not_count() {
 }
 
 #[test]
-fn a_second_store_in_the_log_is_refused() {
+fn a_second_store_is_skipped_and_the_log_goes_on() {
     let (founder, mut store) = founded();
-    store.append(
-        &founder,
+    let reader = store.member(&founder, StoreRoleChange::Reader);
+    // Any member may create stores as far as the log is concerned.
+    let second = store.envelope(
+        &reader,
         Body::StoreCreate {
             store: Id::random(),
         },
     );
-    assert_eq!(
-        store.open_as(founder.id()).unwrap_err(),
-        Refusal::ForeignStore
-    );
+    assert!(store.log.clone().append(second.clone()).is_ok());
+    let junk = store.seal(&second);
+    store.append(&founder, settings(&store.clone()));
+    let mut files = store.files.clone();
+    files.push(junk.clone());
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert_eq!(opened.log.head(), store.log.head());
+    assert_eq!(opened.skipped.len(), 1);
+    assert_eq!(opened.skipped[0].file, Hash::of(&junk));
+    assert!(matches!(
+        opened.skipped[0].reason,
+        Skip::Refused {
+            refusal: EntryRefusal::SecondStore,
+            ..
+        }
+    ));
 }
 
 #[test]
-fn a_missing_chain_link_or_rotation_refuses() {
+fn a_missing_chain_link_refuses_and_a_missing_rotation_is_reported() {
     let (founder, mut store) = founded();
+    let before = store.log.head();
     let rotation = store.rotate(&founder);
-    let mut broken = store.chain.clone();
-    broken.clear();
     let mut reader = store.reader(founder.id());
-    reader.chain = &broken;
-    assert!(matches!(
-        open(&reader, store.files.iter().map(Vec::as_slice)),
-        Err(Refusal::Keys(_))
-    ));
-    let files = without(&store.files, &[&rotation]);
+    reader.links = &[];
     assert_eq!(
-        store.open_files(founder.id(), &files).unwrap_err(),
-        Refusal::MissingEpoch { epoch: 1 }
+        store.open_with(&reader, &store.files).unwrap_err(),
+        Refusal::MissingKeys { epoch: 0 }
     );
+    let opened = store.open_as(founder.id()).unwrap();
+    assert!(opened.ahead.is_empty());
+    let files = without(&store.files, &[&rotation]);
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert_eq!(opened.log.head(), before);
+    assert_eq!(opened.ahead, [1]);
 }
 
 // Forks, withheld entries and rollbacks
@@ -731,10 +615,18 @@ fn two_valid_entries_at_one_position_refuse_in_every_file_order() {
     for envelope in [&a, &b] {
         files.push(sealed::seal(store.ids, 0, &store.keys[0], envelope).unwrap());
     }
-    let mut heads = vec![a.hash(), b.hash()];
-    heads.sort();
-    let expected = Refusal::Forked { seq: 3, heads };
-    for order in permutations(&files) {
+    let expected = store.open_files(founder.id(), &files).unwrap_err();
+    let Refusal::Forked { heads } = &expected else {
+        panic!("{expected:?}");
+    };
+    assert_eq!(hashes(heads), sorted(vec![a.hash(), b.hash()]));
+    assert!(
+        heads
+            .iter()
+            .all(|head| head.seq == 3 && head.author == founder.id())
+    );
+    assert!(heads.iter().any(|head| head.file == Hash::of(&files[3])));
+    for order in shuffles(&files) {
         assert_eq!(
             store.open_files(founder.id(), &order).unwrap_err(),
             expected
@@ -742,57 +634,253 @@ fn two_valid_entries_at_one_position_refuse_in_every_file_order() {
     }
 }
 
+/// A store whose log went on after some position, and an entry somebody
+/// signed at that position.
+struct Fork {
+    founder: Dev,
+    /// The branch of the honest writers.
+    honest: Store,
+    late: Vec<u8>,
+    late_hash: Hash,
+    /// The position both branches part at.
+    seq: u64,
+}
+
+impl Fork {
+    /// Signs `body` as `author` after `before`, a copy of the store from
+    /// when the log ended there.
+    fn new(founder: &Dev, honest: Store, mut before: Store, author: &Dev, body: Body) -> Self {
+        let seq = before.log.state().next_seq;
+        before.time = honest.time + 1_000_000;
+        let late = before.append(author, body);
+        Self {
+            founder: founder.clone(),
+            honest,
+            late,
+            late_hash: before.log.head(),
+            seq,
+        }
+    }
+
+    /// The fork refuses a device without a pin beyond it, and a device that
+    /// pinned the honest branch stays there and names the foreign entry.
+    fn check(&self) {
+        let (founder, honest) = (self.founder.id(), &self.honest);
+        let mut files = honest.files.clone();
+        files.push(self.late.clone());
+        let expected = sorted(vec![honest.log.head(), self.late_hash]);
+        let before = LogPin {
+            seq: self.seq - 1,
+            hash: honest.log.entries()[self.seq as usize - 1].hash(),
+        };
+        for refused in [
+            honest.open_files(founder, &files).unwrap_err(),
+            honest.open_pinned(founder, before, &files).unwrap_err(),
+        ] {
+            let Refusal::Forked { heads } = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(hashes(&heads), expected);
+        }
+        for seq in [self.seq, honest.pin().seq] {
+            let pin = LogPin {
+                seq,
+                hash: honest.log.entries()[seq as usize].hash(),
+            };
+            let opened = honest.open_pinned(founder, pin, &files).unwrap();
+            assert_eq!(opened.log.head(), honest.log.head());
+            assert_eq!(opened.foreign.len(), 1);
+            assert_eq!(opened.foreign[0].hash, self.late_hash);
+            assert_eq!(opened.foreign[0].seq, self.seq);
+            assert_eq!(opened.foreign[0].files, [Hash::of(&self.late)]);
+        }
+        // The fork ends with the file.
+        assert!(honest.open_as(founder).unwrap().foreign.is_empty());
+    }
+}
+
 #[test]
-fn a_removed_member_can_still_sign_a_valid_removal_at_the_position_of_their_removal() {
-    // The precondition of the removals-first fork rule's weakness: after
-    // their removal, a member signs, at the position of the entry that
-    // removed them, an entry revoking one of their own devices. The log
-    // admits it there, and it carries a removal just like the honest
-    // branch. A tie between two branches carrying removals is decided by
-    // hash, which the removed member can grind. Opening refuses the fork
-    // instead of resolving it.
+fn a_removed_member_gains_nothing_by_signing_at_the_position_of_their_removal() {
+    // A member may revoke a device of their own, so after their removal
+    // they can still sign a valid removal at its position. A rule that put
+    // removals first and broke ties by hash would let them win.
     let (founder, mut store) = founded();
     let member = store.member(&founder, StoreRoleChange::Writer);
     let spare = Dev::new(member.user());
-    store.append(
-        &member,
-        Body::DeviceAdd {
-            device: spare.record.clone(),
-        },
-    );
-    let before = store.log.clone();
-    let removal = store.append(
-        &founder,
-        Body::MemberRole {
-            user: member.user(),
-            role: RoleChange::None,
-        },
-    );
+    store.append(&member, add(&spare));
+    let before = store.clone();
+    store.append(&founder, remove(member.user()));
     store.rotate(&founder);
-    store.append(
+    store.append(&founder, settings(&store.clone()));
+    Fork::new(&founder, store, before, &member, revoke(&spare)).check();
+}
+
+#[test]
+fn a_removed_admin_gains_nothing_by_an_addition_at_the_position_of_their_removal() {
+    let (founder, mut store) = founded();
+    let admin = store.person(&founder, RoleChange::Admin, StoreRoleChange::Admin);
+    let before = store.clone();
+    store.append(&founder, remove(admin.user()));
+    store.rotate(&founder);
+    let accomplice = Body::MemberRole {
+        user: Id::random(),
+        role: RoleChange::Member,
+    };
+    Fork::new(&founder, store, before, &admin, accomplice).check();
+}
+
+#[test]
+fn a_member_without_admin_rights_cannot_undo_a_later_removal() {
+    // Under a rule that prefers the branch removing the other one's author,
+    // Carol's second device would win by revoking her first one, which
+    // signed the genuine entry.
+    let (founder, mut store) = founded();
+    let bob = store.member(&founder, StoreRoleChange::Writer);
+    let first = store.member(&founder, StoreRoleChange::Writer);
+    let second = Dev::new(first.user());
+    store.append(&first, add(&second));
+    let before = store.clone();
+    store.append(&first, add(&Dev::new(first.user())));
+    store.append(&founder, remove(bob.user()));
+    Fork::new(&founder, store, before, &second, revoke(&first)).check();
+}
+
+#[test]
+fn one_admin_cannot_undo_two_admin() {
+    let (founder, mut store) = founded();
+    let other = store.person(&founder, RoleChange::Admin, StoreRoleChange::Admin);
+    let before = store.clone();
+    store.append(&founder, settings(&store.clone()));
+    let mut two = store.log.state().settings;
+    two.two_admin = true;
+    let mut envelope = store.envelope(&founder, Body::OrgSettings { settings: two });
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            other.id(),
+            &other.key,
+        )
+        .unwrap();
+    store.push(envelope);
+    Fork::new(&founder, store, before, &other, revoke(&founder)).check();
+}
+
+#[test]
+fn two_rotations_at_one_position_are_a_fork_for_a_device_that_holds_both_keys() {
+    let (founder, mut store) = founded();
+    let other = store.member(&founder, StoreRoleChange::Admin);
+    let (mut a, mut b) = (store.clone(), store);
+    a.rotate(&founder);
+    b.rotate(&other);
+    let files = union(&a, &b);
+    let both = [held(1, &a.keys[1]), held(1, &b.keys[1])];
+    let links: Vec<(u64, Chain)> = a.links.iter().chain(&b.links).cloned().collect();
+    let mut reader = a.reader(founder.id());
+    reader.held = &both;
+    reader.links = &links;
+    let refused = a.open_with(&reader, &files).unwrap_err();
+    let Refusal::Forked { heads } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(hashes(&heads), sorted(vec![a.log.head(), b.log.head()]));
+    for store in [&a, &b] {
+        reader.pin = Some(store.pin());
+        let opened = store.open_with(&reader, &files).unwrap();
+        assert_eq!(opened.log.head(), store.log.head());
+        assert_eq!(opened.keys, store.keys);
+        assert_eq!(opened.foreign.len(), 1);
+    }
+    // Without the wrapping of the other rotation, its entry stays closed.
+    let opened = a.open_files(founder.id(), &files).unwrap();
+    assert!(opened.unreadable());
+    assert_eq!(opened.log.head(), a.log.head());
+}
+
+#[test]
+fn a_device_that_pinned_a_withdrawn_entry_moves_only_by_naming_the_new_head() {
+    let (founder, mut store) = founded();
+    let before = store.clone();
+    let withdrawn = store.append(&founder, add(&Dev::new(founder.user())));
+    let pin = store.pin();
+    let mut settled = before;
+    settled.append(&founder, settings(&settled.clone()));
+    assert!(!settled.files.contains(&withdrawn));
+    let refused = settled
+        .open_pinned(founder.id(), pin, &settled.files)
+        .unwrap_err();
+    let Refusal::PinGone { heads, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(hashes(&heads), [settled.log.head()]);
+    let moved = pasejo_protocol::filestore::index::Pins::moved_to(heads[0].pin());
+    let opened = settled
+        .open_pinned(founder.id(), moved.log, &settled.files)
+        .unwrap();
+    assert_eq!(opened.pin(), settled.pin());
+}
+
+#[test]
+fn what_follows_a_foreign_entry_is_foreign_and_not_withheld() {
+    let (founder, mut store) = founded();
+    let mut other = store.clone();
+    store.append(&founder, settings(&store.clone()));
+    let first = other.append(&founder, add(&Dev::new(founder.user())));
+    let second = other.append(&founder, settings(&other.clone()));
+    // An entry the foreign branch itself refuses, and one built on that.
+    let mut beyond = other.clone();
+    let refused = beyond.append(
         &founder,
-        Body::OrgSettings {
-            settings: store.log.state().settings,
+        Body::StoreCreate {
+            store: Id::random(),
         },
     );
-    let seq = before.state().next_seq;
-    let entry = next_entry(
-        &before,
-        member.id(),
-        store.time + 1_000_000,
-        Body::DeviceRevoke { device: spare.id() },
-    );
-    let late = seal_entry(&entry, &member.key).unwrap();
-    assert!(before.clone().append(late.clone()).is_ok());
-    let removal_hash = store.log.entries()[usize::try_from(seq).unwrap()].hash();
-    assert_eq!(Hash::of(&removal), Hash::of(&store.files[seq as usize]));
-    let mut files = store.files.clone();
-    files.push(sealed::seal(store.ids, 0, &store.keys[0], &late).unwrap());
-    let mut heads = vec![removal_hash, late.hash()];
-    heads.sort();
+    let after = beyond.append(&founder, settings(&beyond.clone()));
+    let mut files = union(&store, &beyond);
+    let opened = store
+        .open_pinned(founder.id(), store.pin(), &files)
+        .unwrap();
+    assert_eq!(opened.log.head(), store.log.head());
+    assert_eq!(opened.foreign.len(), 4);
+    let root = opened.foreign[0].hash;
+    let mut named: Vec<Hash> = opened
+        .branch(root)
+        .iter()
+        .flat_map(|entry| entry.files.clone())
+        .collect();
+    named.sort();
     assert_eq!(
-        store.open_files(founder.id(), &files).unwrap_err(),
-        Refusal::Forked { seq, heads }
+        named,
+        sorted(
+            [&first, &second, &refused, &after]
+                .map(|file| Hash::of(file))
+                .to_vec()
+        )
+    );
+    // Taking away what the report names ends the fork.
+    files.retain(|file| !named.contains(&Hash::of(file)));
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert!(opened.foreign.is_empty());
+    assert!(opened.branch(root).is_empty());
+}
+
+#[test]
+fn an_entry_built_on_a_refused_one_counts_as_withheld() {
+    let (founder, mut store) = founded();
+    let mut wrong = store.clone();
+    wrong.append(
+        &founder,
+        Body::StoreCreate {
+            store: Id::random(),
+        },
+    );
+    wrong.append(&founder, settings(&wrong.clone()));
+    store.append(&founder, settings(&store.clone()));
+    let refused = store
+        .open_files(founder.id(), &union(&store, &wrong))
+        .unwrap_err();
+    assert!(
+        matches!(refused, Refusal::Withheld { seq: 4, .. }),
+        "{refused:?}"
     );
 }
 
@@ -814,8 +902,26 @@ fn a_dropped_removal_with_later_entries_kept_is_detected() {
         Refusal::Withheld {
             seq: revoke_seq + 1,
             signer: founder.id(),
+            file: Hash::of(&files[revoke_seq as usize]),
         }
     );
+}
+
+#[test]
+fn a_dangling_entry_nobody_signed_refuses_nothing() {
+    // A reader names the founder's device as the author and signs with a key
+    // of their own.
+    let (founder, store) = founded();
+    let mut ahead = store.clone();
+    ahead.append(&founder, settings(&store));
+    let entry = next_entry(&ahead.log, founder.id(), ahead.time, settings(&store));
+    let forged = seal_entry(&entry, &CompositeKey::generate()).unwrap();
+    let mut files = store.files.clone();
+    files.push(store.seal(&forged));
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert_eq!(opened.log.head(), store.log.head());
+    assert_eq!(opened.skipped.len(), 1);
+    assert_eq!(opened.skipped[0].reason, Skip::Unchained { seq: entry.seq });
 }
 
 #[test]
@@ -834,13 +940,22 @@ fn a_rollback_to_an_older_head_fails_the_pin_of_a_device_that_saw_the_newer_one(
             settings: store.log.state().settings,
         },
     );
-    let pinned_seq = store.log.state().next_seq - 1;
-    let pinned = store.log.head();
+    let pin = store.pin();
     let files = without(&store.files, &[&revoke, &later]);
-    let opened = store.open_files(founder.id(), &files).unwrap();
-    assert!(opened.log.check_pin(pinned_seq, &pinned).is_err());
-    let complete = store.open_as(founder.id()).unwrap();
-    assert!(complete.log.check_pin(pinned_seq, &pinned).is_ok());
+    assert!(store.open_files(founder.id(), &files).is_ok());
+    let refused = store.open_pinned(founder.id(), pin, &files).unwrap_err();
+    assert!(
+        matches!(&refused, Refusal::PinGone { pin: gone, heads } if *gone == pin && heads.len() == 1),
+        "{refused:?}"
+    );
+    assert!(store.open_pinned(founder.id(), pin, &store.files).is_ok());
+    // With the pinned entry there and the one before it gone, the log has a
+    // hole rather than another end.
+    let hole = without(&store.files, &[&revoke]);
+    assert!(matches!(
+        store.open_pinned(founder.id(), pin, &hole).unwrap_err(),
+        Refusal::Withheld { .. }
+    ));
 }
 
 #[test]
@@ -869,4 +984,387 @@ fn a_replayed_old_index_version_fails_the_index_pin() {
     assert!(check_chain(&first, &old, store.ids.store, Some(pin)).is_err());
     let current = store.log.check_index(&second).unwrap();
     assert!(check_chain(&second, &current, store.ids.store, Some(pin)).is_ok());
+}
+
+// Keys
+
+/// Junk wrappings and links for every epoch up to one past the log's.
+fn junk(store: &Store) -> (Vec<HeldKeys>, Vec<(u64, Chain)>) {
+    let mut keys = Vec::new();
+    let mut links = Vec::new();
+    for epoch in 0..=store.keys.len() as u64 {
+        for _ in 0..2 {
+            keys.push(held(epoch, &EpochKeys::generate()));
+        }
+        if let Some(genuine) = store.keys.get(epoch as usize) {
+            // The store's names key next to a data key that is not.
+            keys.push(held(
+                epoch,
+                &EpochKeys {
+                    names: genuine.names.clone(),
+                    data: EpochKeys::generate().data,
+                },
+            ));
+            // A link only a holder of the keys can make, to other keys.
+            if epoch > 0 {
+                let other = EpochKeys::generate();
+                let link = seal_chain(store.ids.store, epoch, genuine, &other).unwrap();
+                links.push((epoch, link));
+            }
+        }
+        let (from, to) = (EpochKeys::generate(), EpochKeys::generate());
+        links.push((
+            epoch.max(1),
+            seal_chain(store.ids.store, epoch.max(1), &from, &to).unwrap(),
+        ));
+    }
+    (keys, links)
+}
+
+#[test]
+fn junk_wrappings_and_links_change_no_verdict() {
+    let (founder, mut store) = founded();
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    store.rotate(&founder);
+    store.append(&founder, revoke(&member));
+    store.rotate(&founder);
+    let clean = store.open_as(founder.id()).unwrap();
+    let (mut keys, mut links) = junk(&store);
+    for genuine_first in [true, false] {
+        if genuine_first {
+            keys.extend(store.held.clone());
+            links.extend(store.links.clone());
+        } else {
+            keys.rotate_right(1);
+            links.rotate_right(2);
+        }
+        let mut reader = store.reader(founder.id());
+        reader.held = &keys;
+        reader.links = &links;
+        let opened = store.open_with(&reader, &store.files).unwrap();
+        assert_eq!(opened.log.head(), clean.log.head());
+        assert_eq!(opened.keys, store.keys);
+        assert_eq!(opened.skipped, clean.skipped);
+        assert_eq!(opened.ahead, [3]);
+    }
+}
+
+#[test]
+fn a_false_data_key_alone_is_refused() {
+    let (founder, store) = founded();
+    let keys = [held(
+        0,
+        &EpochKeys {
+            names: store.keys[0].names.clone(),
+            data: EpochKeys::generate().data,
+        },
+    )];
+    let mut reader = store.reader(founder.id());
+    reader.held = &keys;
+    assert_eq!(
+        store.open_with(&reader, &store.files).unwrap_err(),
+        Refusal::Commitment { epoch: 0 }
+    );
+}
+
+#[test]
+fn a_log_without_an_epoch_is_refused() {
+    let (founder, store) = founded();
+    assert_eq!(
+        store
+            .open_files(founder.id(), &store.files[..2])
+            .unwrap_err(),
+        Refusal::NoEpoch
+    );
+}
+
+#[test]
+fn full_keys_win_over_names_only_ones() {
+    let (founder, store) = founded();
+    let keys = [
+        held(0, &store.keys[0].names_only()),
+        held(0, &store.keys[0]),
+        held(0, &store.keys[0].names_only()),
+    ];
+    let mut reader = store.reader(founder.id());
+    reader.held = &keys;
+    let opened = store.open_with(&reader, &store.files).unwrap();
+    assert_eq!(opened.keys, store.keys);
+}
+
+#[test]
+fn an_entry_sealed_under_junk_keys_counts_nowhere() {
+    let (founder, mut store) = founded();
+    let head = store.log.head();
+    let other = EpochKeys::generate();
+    let next = store.envelope(&founder, settings(&store.clone()));
+    let mut beyond = store.clone();
+    beyond.push(next.clone());
+    let after = beyond.envelope(&founder, settings(&beyond.clone()));
+    let mut files = store.files.clone();
+    for envelope in [&next, &after] {
+        files.push(sealed::seal(store.ids, 0, &other, envelope).unwrap());
+    }
+    let keys = [held(0, &other), held(0, &store.keys[0])];
+    let mut reader = store.reader(founder.id());
+    for (held, unreadable) in [(&keys[..], false), (&keys[1..], true)] {
+        reader.held = held;
+        let opened = store.open_with(&reader, &files).unwrap();
+        assert_eq!(opened.log.head(), head);
+        assert_eq!(opened.skipped.len(), 2);
+        assert_eq!(opened.unreadable(), unreadable);
+    }
+}
+
+#[test]
+fn founding_entries_are_sealed_under_the_keys_the_first_epoch_commits_to() {
+    // The entries before epoch 0 are judged once it says which keys they
+    // had to be sealed under.
+    let (founder, store) = founded();
+    let other = EpochKeys::generate();
+    let keys = [held(0, &other), held(0, &store.keys[0])];
+    let mut reader = store.reader(founder.id());
+    reader.held = &keys;
+    let mut files = store.files.clone();
+    files[1] = sealed::seal(store.ids, 0, &other, &store.log.entries()[1]).unwrap();
+    assert_eq!(
+        store.open_with(&reader, &files).unwrap_err(),
+        Refusal::Commitment { epoch: 0 }
+    );
+    // A genuine copy next to it is enough.
+    files.push(store.files[1].clone());
+    let opened = store.open_with(&reader, &files).unwrap();
+    assert_eq!(opened.log.head(), store.log.head());
+}
+
+#[test]
+fn objects_open_under_the_epoch_they_were_sealed_in() {
+    let (founder, mut store) = founded();
+    let id = Id::random();
+    let object = ObjectPlain::Secret {
+        secret: "hunter2".into(),
+    };
+    let data = store.keys[0].data().unwrap().clone();
+    let bytes = seal_object(store.ids.store, 0, id, 3, &data, &object).unwrap();
+    store.rotate(&founder);
+    let opened = store.open_as(founder.id()).unwrap();
+    let entry = IndexEntry {
+        id,
+        version: 3,
+        hash: Hash::of(&bytes),
+    };
+    assert_eq!(opened.open_object(&entry, &bytes).unwrap(), object);
+    let other = seal_object(store.ids.store, 0, id, 3, &data, &object).unwrap();
+    assert!(opened.open_object(&entry, &other).is_err());
+    let moved = IndexEntry {
+        version: 4,
+        ..entry
+    };
+    assert!(opened.open_object(&moved, &bytes).is_err());
+}
+
+// Clocks
+
+#[test]
+fn a_grant_with_an_end_date_is_skipped_and_refused_before_signing() {
+    let (founder, mut store) = founded();
+    let member = store.member(&founder, StoreRoleChange::Reader);
+    let head = store.log.head();
+    let body = Body::StoreGrant {
+        store: store.ids.store,
+        principal: Principal::User(member.user()),
+        role: StoreRoleChange::Writer,
+        expires: Some(TIME + 1_000_000),
+    };
+    let entry = next_entry(&store.log, founder.id(), TIME + 1000, body);
+    assert_eq!(check_entry(store.ids, &entry), Err(EntryRefusal::Expiry));
+    let envelope = seal_entry(&entry, &founder.key).unwrap();
+    assert!(store.log.clone().append(envelope.clone()).is_ok());
+    let mut files = store.files.clone();
+    files.push(store.seal(&envelope));
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert_eq!(opened.log.head(), head);
+    assert!(matches!(
+        opened.skipped[0].reason,
+        Skip::Refused {
+            refusal: EntryRefusal::Expiry,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_backdated_entry_after_an_admin_right_ended_gains_nothing() {
+    // Temporary access ends by an entry, so no time an author writes brings
+    // it back: on top of the removal the author has no right, and before it
+    // the entry forks the log.
+    let (founder, mut store) = founded();
+    let admin = store.member(&founder, StoreRoleChange::Admin);
+    let before = store.clone();
+    store.grant(&founder, admin.user(), StoreRoleChange::None);
+    let head = store.log.head();
+    let back = Body::StoreGrant {
+        store: store.ids.store,
+        principal: Principal::User(admin.user()),
+        role: StoreRoleChange::Admin,
+        expires: None,
+    };
+    let mut entry = next_entry(&store.log, admin.id(), 0, back.clone());
+    entry.time = store.log.state().last_time;
+    let mut files = store.files.clone();
+    files.push(store.seal(&seal_entry(&entry, &admin.key).unwrap()));
+    let opened = store.open_files(founder.id(), &files).unwrap();
+    assert_eq!(opened.log.head(), head);
+    Fork::new(&founder, store, before, &admin, back).check();
+}
+
+#[test]
+fn an_entry_dated_far_ahead_does_not_lock_out_the_next_writer() {
+    let (founder, mut store) = founded();
+    store.time = u64::MAX - 10;
+    store.append(&founder, settings(&store.clone()));
+    store.time = TIME;
+    store.append(&founder, settings(&store.clone()));
+    let opened = store.open_as(founder.id()).unwrap();
+    assert_eq!(opened.log.state().next_seq, 5);
+}
+
+// Rotations that are due
+
+#[test]
+fn a_removal_makes_a_rotation_due_until_it_is_made() {
+    let (founder, mut store) = founded();
+    let id = store.ids.store;
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    assert_eq!(rotation_due(&store.log, id), None);
+    store.append(&founder, remove(member.user()));
+    let due = rotation_due(&store.log, id).unwrap();
+    assert_eq!(due.epoch, 0);
+    assert!(due.holders.iter().eq([&member.id()]));
+    assert!(due.rotators.iter().eq([&founder.user()]));
+    assert!(due.rescuers.is_empty());
+    store.rotate(&founder);
+    assert_eq!(rotation_due(&store.log, id), None);
+}
+
+#[test]
+fn a_device_granted_after_the_rotation_and_removed_makes_one_due() {
+    let (founder, mut store) = founded();
+    store.rotate(&founder);
+    let member = store.member(&founder, StoreRoleChange::Reader);
+    // The rotation entry does not name the device, which got its wrapping
+    // without an entry.
+    let record = store.log.epoch(store.ids.store, 1).unwrap();
+    assert!(!record.full.contains(&member.id()));
+    store.grant(&founder, member.user(), StoreRoleChange::None);
+    let due = rotation_due(&store.log, store.ids.store).unwrap();
+    assert_eq!(due.epoch, 1);
+    assert!(due.holders.contains(&member.id()));
+}
+
+#[test]
+fn a_new_recipient_makes_a_rotation_due_and_a_new_role_does_not() {
+    let (founder, mut store) = founded();
+    let id = store.ids.store;
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    store.grant(&founder, member.user(), StoreRoleChange::Reader);
+    assert_eq!(rotation_due(&store.log, id), None);
+    store.append(
+        &member,
+        Body::DeviceKeys {
+            device: member.id(),
+            recipient: PQ.replace("qqqqqqqq", "pppppppp"),
+            attestation: None,
+        },
+    );
+    let due = rotation_due(&store.log, id).unwrap();
+    assert!(due.holders.iter().eq([&member.id()]));
+    store.rotate(&founder);
+    assert_eq!(rotation_due(&store.log, id), None);
+}
+
+#[test]
+fn losing_the_data_key_alone_makes_a_rotation_due() {
+    let (founder, mut store) = founded();
+    let admin = store.person(&founder, RoleChange::Admin, StoreRoleChange::Reader);
+    store.grant(&founder, admin.user(), StoreRoleChange::None);
+    let entitled = store.log.state().entitled(store.ids.store, store.time);
+    assert!(entitled.names_only.contains(&admin.id()));
+    let due = rotation_due(&store.log, store.ids.store).unwrap();
+    assert!(due.holders.iter().eq([&admin.id()]));
+}
+
+#[test]
+fn a_junk_wrapping_makes_no_rotation_due() {
+    let (founder, mut store) = founded();
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    store.append(&founder, remove(member.user()));
+    store.rotate(&founder);
+    let (mut keys, mut links) = junk(&store);
+    keys.extend(store.held.clone());
+    links.extend(store.links.clone());
+    let mut reader = store.reader(founder.id());
+    reader.held = &keys;
+    reader.links = &links;
+    let opened = store.open_with(&reader, &store.files).unwrap();
+    assert_eq!(rotation_due(&opened.log, store.ids.store), None);
+}
+
+#[test]
+fn the_only_store_admin_removed_is_replaced_by_an_organization_admin_who_rotates() {
+    let (founder, mut store) = founded();
+    let admin = store.person(&founder, RoleChange::Admin, StoreRoleChange::None);
+    store.append(&admin, remove(founder.user()));
+    let id = store.ids.store;
+    let due = rotation_due(&store.log, id).unwrap();
+    assert!(due.holders.contains(&founder.id()));
+    assert!(due.rotators.is_empty());
+    assert!(due.rescuers.iter().eq([&admin.user()]));
+    store.grant(&admin, admin.user(), StoreRoleChange::Admin);
+    let due = rotation_due(&store.log, id).unwrap();
+    assert!(due.rotators.iter().eq([&admin.user()]));
+    assert!(due.rescuers.is_empty());
+    store.rotate(&admin);
+    assert_eq!(rotation_due(&store.log, id), None);
+    assert!(store.open_as(admin.id()).is_ok());
+}
+
+// The memory of signatures
+
+#[test]
+fn an_empty_a_partial_and_a_full_memory_give_the_same_verdict() {
+    let (founder, mut store) = founded();
+    let member = store.member(&founder, StoreRoleChange::Writer);
+    store.rotate(&founder);
+    let mut forged = store.envelope(&member, settings(&store.clone()));
+    forged.signatures[0].device = founder.id();
+    let entry = next_entry(&store.log, founder.id(), store.time, settings(&store));
+    let mut forged_by_founder = seal_entry(&entry, &member.key).unwrap();
+    forged_by_founder.signatures[0].device = founder.id();
+    let mut files = store.files.clone();
+    files.push(store.seal(&forged));
+    files.push(store.seal(&forged_by_founder));
+    let open = |verified: &mut Verified, files: &[Vec<u8>]| {
+        sealed::open(
+            &store.reader(founder.id()),
+            verified,
+            files.iter().map(Vec::as_slice),
+        )
+        .unwrap()
+    };
+    let mut full = Verified::default();
+    let first = open(&mut full, &files);
+    assert_eq!(full.len(), store.files.len());
+    let mut partial = Verified::default();
+    let mut early = store.reader(founder.id());
+    let keys = [held(0, &store.keys[0])];
+    early.held = &keys;
+    sealed::open(&early, &mut partial, files[..4].iter().map(Vec::as_slice)).unwrap();
+    assert_eq!(partial.len(), 4);
+    for mut verified in [full, partial] {
+        let again = open(&mut verified, &files);
+        assert_eq!(again.log.head(), first.log.head());
+        assert_eq!(again.skipped, first.skipped);
+        assert_eq!(verified.len(), store.files.len());
+    }
 }

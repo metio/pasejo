@@ -39,6 +39,7 @@ use crate::device::{
 };
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope, PublicKey, Signature, verify_signature};
+use crate::filestore::verified::Verified;
 use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
 use crate::spiffe::{SpiffeId, TrustDomain};
 use crate::store::IndexPayload;
@@ -638,6 +639,24 @@ impl OrgState {
             .map(|state| &state.record)
     }
 
+    /// The active devices whose users hold a writer or admin grant on
+    /// `store` at the time of the last entry.
+    #[must_use]
+    pub fn writers(&self, store: Id) -> BTreeSet<Id> {
+        self.devices
+            .values()
+            .filter(|device| device.active)
+            .map(|device| &device.record)
+            .filter(|record| {
+                matches!(
+                    self.store_role(store, record.user, self.last_time),
+                    Some(StoreRole::Writer | StoreRole::Admin)
+                )
+            })
+            .map(|record| record.id)
+            .collect()
+    }
+
     /// Whether `user` belongs to team `team`.
     #[must_use]
     pub fn in_team(&self, team: Id, user: Id) -> bool {
@@ -818,7 +837,15 @@ impl OrgLog {
         Self::found(envelope, Signatures::Verify)
     }
 
-    fn found(envelope: Envelope, signatures: Signatures) -> Result<Self, Rejection> {
+    /// [`Self::genesis`] for a caller that remembers signatures.
+    pub(crate) fn genesis_remembered(
+        envelope: Envelope,
+        verified: &mut Verified,
+    ) -> Result<Self, Rejection> {
+        Self::found(envelope, Signatures::Remember(verified))
+    }
+
+    fn found(envelope: Envelope, mut signatures: Signatures<'_>) -> Result<Self, Rejection> {
         let entry = open_entry(&envelope)?;
         let Body::Genesis {
             name,
@@ -1039,15 +1066,60 @@ impl OrgLog {
         if end == self.entries.len() {
             return Ok(self.state.clone());
         }
-        // The rules run again over entries whose signatures this log checked
-        // when it took them in.
-        let mut entries = self.entries[..end].iter().cloned();
-        let first = entries.next().ok_or(Rejection::WrongSequence)?;
-        let mut log = Self::found(first, Signatures::Verified)?;
-        for envelope in entries {
-            log.extend(envelope, Signatures::Verified)?;
+        let mut state = Self::found(self.entries[0].clone(), Signatures::Verified)?.state;
+        for envelope in &self.entries[1..end] {
+            (_, state) = step(&state, envelope, Signatures::Verified)?;
         }
-        Ok(log.state)
+        Ok(state)
+    }
+
+    /// Calls `visit` with every position of the log and the state after its
+    /// entry, in order.
+    ///
+    /// The rules run again over entries whose signatures this log checked
+    /// when it took them in.
+    pub(crate) fn walk(&self, mut visit: impl FnMut(u64, &OrgState)) {
+        let Ok(log) = Self::found(self.entries[0].clone(), Signatures::Verified) else {
+            return;
+        };
+        let mut state = log.state;
+        visit(0, &state);
+        for (seq, envelope) in (1..).zip(&self.entries[1..]) {
+            let Ok((_, next)) = step(&state, envelope, Signatures::Verified) else {
+                return;
+            };
+            state = next;
+            visit(seq, &state);
+        }
+    }
+
+    /// The devices that may write `store` at the head, each with the
+    /// position since which it has been allowed to without a break.
+    ///
+    /// A device may write while it is active and its user holds a writer or
+    /// admin grant. Rights are read at each entry's own time, so an expiry
+    /// counts from the next entry on.
+    #[must_use]
+    pub fn writers_since(&self, store: Id) -> BTreeMap<Id, u64> {
+        let mut since: BTreeMap<Id, u64> = BTreeMap::new();
+        self.walk(|seq, state| {
+            let writers = state.writers(store);
+            since.retain(|device, _| writers.contains(device));
+            for device in writers {
+                since.entry(device).or_insert(seq);
+            }
+        });
+        since
+    }
+
+    /// A log from a chain of entries that [`step`] admitted one after the
+    /// other, ending in `state`.
+    pub(crate) fn from_steps(entries: Vec<Envelope>, state: OrgState) -> Self {
+        Self {
+            hashes: entries.iter().map(Envelope::hash).collect(),
+            entries,
+            state,
+        }
     }
 
     /// Appends an entry after checking its chain, signatures and the
@@ -1057,21 +1129,10 @@ impl OrgLog {
     ///
     /// Returns the reason the entry was refused.
     pub fn append(&mut self, envelope: Envelope) -> Result<Entry, Rejection> {
-        self.extend(envelope, Signatures::Verify)
-    }
-
-    fn extend(&mut self, envelope: Envelope, signatures: Signatures) -> Result<Entry, Rejection> {
-        let entry = open_entry(&envelope)?;
-        self.check_position(&entry)?;
-        let signers = signers_of(&self.state, &envelope, &entry, signatures)?;
-        let mut next = self.admit(&entry, &signers, envelope.payload.0.len())?;
-        let hash = envelope.hash();
-        next.next_seq += 1;
-        next.head = hash;
-        next.last_time = entry.time;
-        self.state = next;
+        let (entry, next) = step(&self.state, &envelope, Signatures::Verify)?;
+        self.hashes.push(next.head);
         self.entries.push(envelope);
-        self.hashes.push(hash);
+        self.state = next;
         Ok(entry)
     }
 
@@ -1087,7 +1148,7 @@ impl OrgLog {
     /// Returns the reason [`Self::append`] would refuse the entry signed by
     /// exactly `signers`, signatures aside.
     pub fn trial(&self, entry: &Entry, signers: &[Id]) -> Result<OrgState, Rejection> {
-        self.check_position(entry)?;
+        check_position(&self.state, entry)?;
         if signers.first() != Some(&entry.author) {
             return Err(Rejection::AuthorNotFirstSigner);
         }
@@ -1104,50 +1165,10 @@ impl OrgLog {
             users.push((*device, record.user));
         }
         let payload = serde_json::to_vec(entry).map_err(|_| Rejection::Malformed)?;
-        let mut next = self.admit(entry, &users, payload.len())?;
+        let mut next = admit(&self.state, entry, &users, payload.len())?;
         next.next_seq += 1;
         next.head = Hash::of(&payload);
         next.last_time = entry.time;
-        Ok(next)
-    }
-
-    /// Whether `entry` is the next entry of this organization.
-    fn check_position(&self, entry: &Entry) -> Result<(), Rejection> {
-        let state = &self.state;
-        if entry.org != state.org {
-            return Err(Rejection::WrongOrganization);
-        }
-        if matches!(entry.body, Body::Genesis { .. }) {
-            return Err(Rejection::Genesis);
-        }
-        if entry.seq != state.next_seq {
-            return Err(Rejection::WrongSequence);
-        }
-        if entry.prev != Some(state.head) {
-            return Err(Rejection::WrongPredecessor);
-        }
-        if entry.time < state.last_time {
-            return Err(Rejection::TimeWentBackwards);
-        }
-        Ok(())
-    }
-
-    /// The rules of the entry's kind for its signers (device and user,
-    /// author first), and the state it leads to before the chain fields
-    /// move. [`Self::append`] and [`Self::trial`] share them, so a trial
-    /// never admits what an append refuses.
-    fn admit(
-        &self,
-        entry: &Entry,
-        signers: &[(Id, Id)],
-        payload_len: usize,
-    ) -> Result<OrgState, Rejection> {
-        if let Body::OrgPolicy { set, unset } = &entry.body {
-            check_policy_patch(set, unset, payload_len)?;
-        }
-        check_paper(&self.state, &entry.body, signers)?;
-        let mut next = self.state.clone();
-        apply(&mut next, entry, signers)?;
         Ok(next)
     }
 
@@ -1165,21 +1186,9 @@ impl OrgLog {
             .seq_of(&payload.log_head)
             .ok_or(Error::UnknownLogHead)?;
         let state = self.state_at(seq)?;
-        let device = state
-            .active_device(author)
-            .ok_or(Error::Invalid("index author is not an active device"))?;
-        envelope.verify_by(Context::Index, author, &device.signing_key)?;
-        match state.store_role(payload.store, device.user, payload.time) {
-            Some(StoreRole::Writer | StoreRole::Admin) => {}
-            _ => return Err(Error::Invalid("index author may not write the store")),
-        }
-        let epochs = state
-            .stores
-            .get(&payload.store)
-            .map_or(0, |store| store.epochs.len() as u64);
-        if payload.epoch >= epochs {
-            return Err(Error::Invalid("index names an unknown epoch"));
-        }
+        check_index_at(&state, author, &payload, |key| {
+            envelope.verify_by(Context::Index, author, key)
+        })?;
         Ok(payload)
     }
 
@@ -1193,17 +1202,101 @@ impl OrgLog {
     }
 }
 
+/// The entry in `envelope` and the state it leads to, when it is the next
+/// one after `state` and its chain, signatures and author's rights hold.
+pub(crate) fn step(
+    state: &OrgState,
+    envelope: &Envelope,
+    mut signatures: Signatures<'_>,
+) -> Result<(Entry, OrgState), Rejection> {
+    let entry = open_entry(envelope)?;
+    check_position(state, &entry)?;
+    let signers = signers_of(state, envelope, &entry, &mut signatures)?;
+    let mut next = admit(state, &entry, &signers, envelope.payload.0.len())?;
+    next.next_seq += 1;
+    next.head = envelope.hash();
+    next.last_time = entry.time;
+    Ok((entry, next))
+}
+
+/// Whether `entry` is the next entry after `state`.
+fn check_position(state: &OrgState, entry: &Entry) -> Result<(), Rejection> {
+    if entry.org != state.org {
+        return Err(Rejection::WrongOrganization);
+    }
+    if matches!(entry.body, Body::Genesis { .. }) {
+        return Err(Rejection::Genesis);
+    }
+    if entry.seq != state.next_seq {
+        return Err(Rejection::WrongSequence);
+    }
+    if entry.prev != Some(state.head) {
+        return Err(Rejection::WrongPredecessor);
+    }
+    if entry.time < state.last_time {
+        return Err(Rejection::TimeWentBackwards);
+    }
+    Ok(())
+}
+
+/// The rules of the entry's kind for its signers (device and user, author
+/// first), and the state it leads to before the chain fields move.
+/// [`step`] and [`OrgLog::trial`] share them, so a trial never admits what
+/// an append refuses.
+fn admit(
+    state: &OrgState,
+    entry: &Entry,
+    signers: &[(Id, Id)],
+    payload_len: usize,
+) -> Result<OrgState, Rejection> {
+    if let Body::OrgPolicy { set, unset } = &entry.body {
+        check_policy_patch(set, unset, payload_len)?;
+    }
+    check_paper(state, &entry.body, signers)?;
+    let mut next = state.clone();
+    apply(&mut next, entry, signers)?;
+    Ok(next)
+}
+
+/// Checks an index version by `author` against `state`, the one at the log
+/// head it names; `verify` checks the author's signature with their key.
+pub(crate) fn check_index_at(
+    state: &OrgState,
+    author: Id,
+    payload: &IndexPayload,
+    verify: impl FnOnce(&PublicKey) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let device = state
+        .active_device(author)
+        .ok_or(Error::Invalid("index author is not an active device"))?;
+    verify(&device.signing_key)?;
+    match state.store_role(payload.store, device.user, payload.time) {
+        Some(StoreRole::Writer | StoreRole::Admin) => {}
+        _ => return Err(Error::Invalid("index author may not write the store")),
+    }
+    let epochs = state
+        .stores
+        .get(&payload.store)
+        .map_or(0, |store| store.epochs.len() as u64);
+    if payload.epoch >= epochs {
+        return Err(Error::Invalid("index names an unknown epoch"));
+    }
+    Ok(())
+}
+
 /// What replaying an entry does about its signatures.
-#[derive(Debug, Clone, Copy)]
-enum Signatures {
+#[derive(Debug)]
+pub(crate) enum Signatures<'a> {
     Verify,
     /// An [`OrgLog`] holds the entry, so it verified them already.
     Verified,
+    /// Checks those the memory does not hold and adds them to it.
+    Remember(&'a mut Verified),
 }
 
-impl Signatures {
+impl Signatures<'_> {
     fn check(
-        self,
+        &mut self,
         envelope: &Envelope,
         key: &PublicKey,
         signature: &Signature,
@@ -1214,6 +1307,9 @@ impl Signatures {
                     .map_err(|_| Rejection::BadSignature)
             }
             Self::Verified => Ok(()),
+            Self::Remember(verified) => verified
+                .check(Context::LogEntry, &envelope.payload.0, key, signature)
+                .map_err(|_| Rejection::BadSignature),
         }
     }
 }
@@ -1224,7 +1320,7 @@ fn signers_of(
     state: &OrgState,
     envelope: &Envelope,
     entry: &Entry,
-    signatures: Signatures,
+    signatures: &mut Signatures<'_>,
 ) -> Result<Vec<(Id, Id)>, Rejection> {
     if envelope
         .signatures
