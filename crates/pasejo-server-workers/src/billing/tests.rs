@@ -563,3 +563,44 @@ fn a_granted_account_founds_without_a_subscription_and_others_need_one() {
         Claim::Claimed(_)
     ));
 }
+
+/// The object may hold a genesis whose directory row was never written, so
+/// the repeat has to reach it whatever the account may do by now.
+#[test]
+fn a_held_subscription_admits_the_repeat_of_its_founding_alone() {
+    let account = Id::random();
+    let directory = open();
+    deliver(
+        &directory,
+        &Pushes::default(),
+        &notification("subscription.created", Some(account)),
+    )
+    .unwrap();
+    let org = Id::random();
+    let claim = |org, admission| ready(claim_founding(&directory, account, org, admission, false));
+    assert!(matches!(
+        claim(org, Admission::Open).unwrap(),
+        Claim::Claimed(_)
+    ));
+    let repeats = || {
+        for admission in [Admission::Open, Admission::InviteOnly] {
+            assert!(matches!(claim(org, admission).unwrap(), Claim::Held(_)));
+            assert_eq!(
+                claim(Id::random(), admission).unwrap_err().code,
+                ErrorCode::Forbidden
+            );
+        }
+    };
+    repeats();
+    deliver(
+        &directory,
+        &Pushes::default(),
+        &notification("subscription.canceled", Some(account)),
+    )
+    .unwrap();
+    let stored = ready(directory.subscription("paddle", SUBSCRIPTION))
+        .unwrap()
+        .unwrap();
+    assert!(!stored.may_found());
+    repeats();
+}

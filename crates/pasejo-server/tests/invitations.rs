@@ -17,6 +17,7 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::log::{Body, RoleChange, Settings};
 use pasejo_server_core::plans::DAY;
+use pasejo_server_core::storage::MemberStorage;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -253,6 +254,63 @@ async fn a_signed_in_person_redeems_an_invitation_once() {
         .post("/v1/invitations/redeem", &json!({"token": other.token}))
         .await
         .ok::<Redeemed>();
+}
+
+/// How many redemptions the organization's audit chain records.
+async fn redemptions(admin: &Member, org: Id) -> usize {
+    let page: Value = admin
+        .client
+        .get(&format!("/v1/orgs/{org}/audit?limit=1000"))
+        .await
+        .ok();
+    page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["action"] == "invitation.redeem")
+        .count()
+}
+
+#[tokio::test]
+async fn the_redeemer_gets_the_same_answer_while_the_request_waits() {
+    let harness = start().await;
+    let alice = harness.oidc_member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let invitation = invite(&alice, org).await;
+    let bob = harness.oidc_member("bob").await;
+    let carol = harness.oidc_member("carol").await;
+    let body = json!({"token": invitation.token});
+    for _ in 0..2 {
+        let redeemed: Redeemed = bob.client.post("/v1/invitations/redeem", &body).await.ok();
+        assert_eq!(redeemed.org, org);
+        let requests = harness.state.db.join_requests(org).await.unwrap();
+        assert_eq!(requests.keys().collect::<Vec<_>>(), [&bob.user()]);
+        assert_eq!(redemptions(&alice, org).await, 1);
+    }
+    carol
+        .client
+        .post("/v1/invitations/redeem", &body)
+        .await
+        .expect(StatusCode::NOT_FOUND, "not_found");
+
+    // Once an admin settled the request, the token is spent for Bob too,
+    // also after he left again.
+    for role in [RoleChange::Member, RoleChange::None] {
+        alice
+            .append(
+                org,
+                Body::MemberRole {
+                    user: bob.user(),
+                    role,
+                },
+            )
+            .await
+            .ok::<Appended>();
+        bob.client
+            .post("/v1/invitations/redeem", &body)
+            .await
+            .expect(StatusCode::NOT_FOUND, "not_found");
+    }
 }
 
 #[tokio::test]
