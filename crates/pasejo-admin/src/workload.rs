@@ -45,6 +45,14 @@ pub fn resolve(
         .ok_or_else(|| Refusal::UnknownFingerprint(typed.trim().to_owned()))
 }
 
+/// The digest of `device` when its user is a recorded machine whose list
+/// lacks it.
+pub(crate) fn unlisted(state: &OrgState, device: &DeviceRecord) -> Option<Hash> {
+    let workload = state.workloads.get(&device.user)?;
+    let digest = device.digest();
+    (!workload.devices.contains(&digest)).then_some(digest)
+}
+
 /// The entry trusting the domain `typed` names, or withdrawing the trust.
 pub(crate) fn trust(state: &OrgState, typed: &str, trusted: bool) -> Result<Body, Refusal> {
     let typed = typed.trim();

@@ -356,11 +356,15 @@ pub fn body(
     })
 }
 
-/// The entry approving `device`, whose user must be a member and which
-/// must meet the attestation the organization requires.
+/// The entry approving `device`, whose user must be a member, which an admin
+/// must have listed when that user is a recorded machine, and which must
+/// meet the attestation the organization requires.
 fn approval(state: &OrgState, now: Millis, device: &DeviceRecord) -> Result<Body, Refusal> {
     if !state.members.contains_key(&device.user) {
         return Err(Refusal::NotMember(device.user));
+    }
+    if let Some(digest) = workload::unlisted(state, device) {
+        return Err(Refusal::UnlistedDevice(digest));
     }
     requirement::check(
         &Requirement::of_organization(state),

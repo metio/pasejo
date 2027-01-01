@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "이미 완료되었습니다.",
   "action-skip-unknown": "콘솔이 이 작업을 알지 못합니다.",
   "action-skip-replace-device": "이 기기는 조직의 키 보호 정책을 충족하지 않습니다. 관리자가 기기를 해지하고 소유자가 다른 기기를 등록합니다.",
+  "action-skip-unlisted-device": "어떤 관리자도 이 기기를 해당 머신 사용자의 목록에 올리지 않았습니다. 그때까지 아무도 승인할 수 없습니다.",
   "action-approve-device": "{user}의 기기 {label} 승인",
   "action-join-member": "{name}({email})을(를) 구성원으로 추가",
   "action-remove-member": "{user}을(를) 조직에서 제거",

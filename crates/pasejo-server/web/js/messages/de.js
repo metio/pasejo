@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "Bereits erledigt.",
   "action-skip-unknown": "Die Konsole kennt diese Aktion nicht.",
   "action-skip-replace-device": "Das Gerät genügt der Schlüsselschutz-Richtlinie der Organisation nicht. Ein Admin widerruft es, und sein Besitzer registriert ein anderes.",
+  "action-skip-unlisted-device": "Kein Admin hat dieses Gerät für seinen Maschinenbenutzer eingetragen. Bis dahin kann es niemand genehmigen.",
   "action-approve-device": "Das Gerät {label} von {user} freigeben",
   "action-join-member": "{name} ({email}) als Mitglied aufnehmen",
   "action-remove-member": "{user} aus der Organisation entfernen",

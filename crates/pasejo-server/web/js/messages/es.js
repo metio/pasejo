@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "Ya está hecho.",
   "action-skip-unknown": "La consola no conoce esta acción.",
   "action-skip-replace-device": "El dispositivo no cumple la política de protección de claves de la organización. Un administrador lo revoca y su propietario registra otro.",
+  "action-skip-unlisted-device": "Ningún administrador ha incluido este dispositivo en la lista de su usuario máquina. Hasta entonces nadie puede aprobarlo.",
   "action-approve-device": "Aprobar el dispositivo {label} de {user}",
   "action-join-member": "Añadir a {name} ({email}) como miembro",
   "action-remove-member": "Quitar a {user} de la organización",

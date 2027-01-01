@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "已经完成。",
   "action-skip-unknown": "控制台不认识此操作。",
   "action-skip-replace-device": "该设备不符合组织的密钥保护策略。管理员将其吊销，其所有者注册另一台设备。",
+  "action-skip-unlisted-device": "没有管理员将此设备列入其机器用户的清单。在列入之前，任何人都无法批准它。",
   "action-approve-device": "批准 {user} 的设备 {label}",
   "action-join-member": "将 {name}（{email}）添加为成员",
   "action-remove-member": "将 {user} 移出组织",

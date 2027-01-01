@@ -3,12 +3,13 @@
 
 //! What a client does about each pending action the server computes.
 
-use pasejo_protocol::Id;
 use pasejo_protocol::api::Action;
 use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{Approval, OrgState, RoleChange, StoreRoleChange};
+use pasejo_protocol::{Hash, Id};
 
 use crate::operation::Operation;
+use crate::workload;
 
 /// What running an action means, given the organization's current state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +37,9 @@ pub enum SkipReason {
     Done,
     /// An admin revokes the device and its owner enrolls another one.
     ReplaceDevice { device: Id },
+    /// The device to approve belongs to a recorded machine, and no admin
+    /// listed its digest.
+    UnlistedDevice { digest: Hash },
 }
 
 /// Plans `action` against `state`.
@@ -48,6 +52,8 @@ pub fn plan(state: &OrgState, action: &Action) -> Plan {
                 Plan::Skip(SkipReason::NotMember)
             } else if state.devices.contains_key(&device.id) {
                 Plan::Skip(SkipReason::Done)
+            } else if let Some(digest) = workload::unlisted(state, device) {
+                Plan::Skip(SkipReason::UnlistedDevice { digest })
             } else if state.settings.device_approval == Approval::Automatic {
                 Plan::Changes(vec![Operation::ApproveDevice {
                     device: device.clone(),

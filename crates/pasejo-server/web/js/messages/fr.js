@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "Déjà fait.",
   "action-skip-unknown": "La console ne connaît pas cette action.",
   "action-skip-replace-device": "L'appareil ne respecte pas la politique de protection des clés de l'organisation. Un administrateur le révoque et son propriétaire en inscrit un autre.",
+  "action-skip-unlisted-device": "Aucun administrateur n'a inscrit cet appareil dans la liste de son utilisateur machine. D'ici là, personne ne peut l'approuver.",
   "action-approve-device": "Approuver l'appareil {label} de {user}",
   "action-join-member": "Ajouter {name} ({email}) comme membre",
   "action-remove-member": "Retirer {user} de l'organisation",

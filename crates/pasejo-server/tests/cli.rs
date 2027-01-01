@@ -22,10 +22,13 @@ use std::time::Duration;
 use age::secrecy::ExposeSecret;
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
-use pasejo_protocol::Id;
+use pasejo_client::{Client, DeviceIdentity};
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_protocol::envelope::Envelope;
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::log::{Body, MemberWorkload, OrgLog, RoleChange, Settings, SpiffeTrust};
+use pasejo_protocol::{Hash, Id};
 use pasejo_server_core::export::{self, OrgArchive};
 use pasejo_server_core::plans::{PlanRecord, Status};
 use pasejo_server_core::storage::LogStorage;
@@ -2038,6 +2041,270 @@ async fn a_machine_signs_in_with_a_workload_token() {
         "/nonexistent/token",
     ]);
     assert!(missing.contains("/nonexistent/token"), "{missing}");
+}
+
+/// A founder that writes log entries no command makes: the client of the
+/// `release` machine.
+fn client_founder(harness: &Harness) -> Client {
+    let clock = Arc::clone(&harness.state.clock);
+    let mut client = Client::new(
+        &harness.url,
+        DeviceIdentity {
+            id: Id::random(),
+            signer: Arc::new(CompositeKey::generate()),
+            kind: DeviceKind::Age,
+            recipient: age::pq::Identity::generate().to_public().to_string(),
+            label: "release".into(),
+            protection: None,
+            attestation: None,
+        },
+        Arc::new(move || clock.now()),
+        Duration::from_secs(20),
+    );
+    let jwt = harness.workload_jwt(
+        "repo:metio/pasejo:ref:refs/heads/main",
+        "pasejo-server",
+        600,
+    );
+    client.workload_login(&jwt).unwrap();
+    client
+}
+
+/// Appends `bodies` to `log` as `client`.
+fn append_all(client: &Client, log: &mut OrgLog, bodies: impl IntoIterator<Item = Body>) {
+    for body in bodies {
+        client.append_fresh(log, body).unwrap();
+    }
+}
+
+/// The entry recording `user` as a machine with `devices` listed.
+fn machine_record(user: Id, devices: &[Hash]) -> Body {
+    let mut devices = devices.to_vec();
+    devices.sort_unstable();
+    Body::MemberWorkload(MemberWorkload {
+        user,
+        spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
+        devices,
+    })
+}
+
+fn trusted_domain() -> Body {
+    Body::SpiffeTrust(SpiffeTrust {
+        trust_domain: "example.org".parse().unwrap(),
+        trusted: true,
+    })
+}
+
+/// An installation signed in as the machine `ci`.
+fn machine_installation(harness: &Harness) -> Installation {
+    let machine = Installation::new(harness);
+    let token = machine.path().join("token");
+    std::fs::write(
+        &token,
+        harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
+    )
+    .unwrap();
+    machine.ok(&[
+        "server",
+        "login",
+        &harness.url,
+        "--allow-classic",
+        "--workload-token",
+        token.to_str().unwrap(),
+    ]);
+    machine
+}
+
+/// The record with which `device` waits to join the organization of `log`.
+fn waiting(client: &Client, log: &OrgLog, device: &str) -> DeviceRecord {
+    client
+        .enrollments(log.state().org)
+        .unwrap()
+        .into_iter()
+        .map(|enrollment| enrollment.device)
+        .find(|record| record.id.to_string() == device)
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_one_organization_refuses_change_in_none() {
+    let harness = Harness::start().await;
+    let founder = sync(|| client_founder(&harness));
+    let machine = machine_installation(&harness);
+    let mut joined = Vec::new();
+    for name in ["first", "second"] {
+        let mut log = sync(|| founder.create_org(Id::random(), name, Settings::default())).unwrap();
+        let org = log.state().org.to_string();
+        let (device, _) = machine.join(&org, &org_fingerprint(&log.genesis_hash()));
+        let record = sync(|| waiting(&founder, &log, &device));
+        sync(|| {
+            append_all(
+                &founder,
+                &mut log,
+                [
+                    Body::MemberRole {
+                        user: record.user,
+                        role: RoleChange::Member,
+                    },
+                    Body::DeviceAdd {
+                        device: record.clone(),
+                    },
+                    trusted_domain(),
+                ],
+            );
+        });
+        joined.push((log, record));
+    }
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let changed = |record: &DeviceRecord| {
+        DeviceRecord {
+            recipient: recipient.clone(),
+            ..record.clone()
+        }
+        .digest()
+    };
+    for ((log, record), listed) in joined.iter_mut().zip([true, false]) {
+        let mut devices = vec![record.digest()];
+        if listed {
+            devices.push(changed(record));
+        }
+        sync(|| append_all(&founder, log, [machine_record(record.user, &devices)]));
+    }
+
+    let refused = machine.fails(&["server", "keys", "--recipient", &recipient]);
+    let digest = digest_text(&changed(&joined[1].1));
+    assert!(refused.contains(&digest), "{refused}");
+    assert!(refused.contains("organization second refuses"), "{refused}");
+    let german = sync(|| {
+        Run::from(
+            &machine
+                .command(&["server", "keys", "--recipient", &recipient])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german.all().contains("Organisation second lehnt")
+            && german
+                .all()
+                .contains(&format!("seinen Digest eintragen: {digest}")),
+        "{}",
+        german.all()
+    );
+    for (log, record) in &joined {
+        let fetched = sync(|| founder.fetch_log(log.state().org, None, None)).unwrap();
+        assert_eq!(fetched.head(), log.head());
+        assert_eq!(
+            fetched.state().active_device(record.id).unwrap().recipient,
+            record.recipient
+        );
+    }
+
+    let (log, record) = &mut joined[1];
+    let listed = machine_record(record.user, &[record.digest(), changed(record)]);
+    sync(|| append_all(&founder, log, [listed]));
+    machine.ok(&["server", "keys", "--recipient", &recipient]);
+    for (log, record) in &joined {
+        let fetched = sync(|| founder.fetch_log(log.state().org, None, None)).unwrap();
+        assert_eq!(
+            fetched.state().active_device(record.id).unwrap().recipient,
+            recipient
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commands_name_the_digest_of_a_device_no_admin_listed() {
+    let harness = Harness::start().await;
+    let founder = sync(|| client_founder(&harness));
+    let mut log = sync(|| founder.create_org(Id::random(), "acme", Settings::default())).unwrap();
+    let org = log.state().org.to_string();
+    let fingerprint = org_fingerprint(&log.genesis_hash());
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (laptop, _) = alice.join(&org, &fingerprint);
+    let machine = machine_installation(&harness);
+    let (device, device_fingerprint) = machine.join(&org, &fingerprint);
+    let digest = sync(|| {
+        let admin = waiting(&founder, &log, &laptop);
+        let unlisted = waiting(&founder, &log, &device);
+        append_all(
+            &founder,
+            &mut log,
+            [
+                Body::MemberRole {
+                    user: admin.user,
+                    role: RoleChange::Admin,
+                },
+                Body::DeviceAdd { device: admin },
+                Body::MemberRole {
+                    user: unlisted.user,
+                    role: RoleChange::Member,
+                },
+                trusted_domain(),
+                machine_record(unlisted.user, &[]),
+            ],
+        );
+        digest_text(&unlisted.digest())
+    });
+
+    let german = |args: &[&str]| {
+        sync(|| {
+            Run::from(
+                &alice
+                    .command(args)
+                    .env("LANG", "de")
+                    .env("LC_ALL", "de")
+                    .output()
+                    .unwrap(),
+            )
+        })
+        .all()
+    };
+    let approve = [
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ];
+    let refused = alice.fails(&approve);
+    assert!(
+        refused.contains(&format!("list its digest first: {digest}")),
+        "{refused}"
+    );
+    let refused = german(&approve);
+    assert!(
+        refused.contains(&format!("seinen Digest eintragen: {digest}")),
+        "{refused}"
+    );
+    let run = ["org", "actions", "--run"];
+    let skipped = alice.ok(&run).all();
+    assert!(
+        skipped.contains(&format!(
+            "no admin listed the device with the digest {digest}"
+        )),
+        "{skipped}"
+    );
+    let skipped = german(&run);
+    assert!(
+        skipped.contains(&format!("kein Admin hat das Gerät mit dem Digest {digest}")),
+        "{skipped}"
+    );
+    let role = ["org", "role", "machine:ci", "approver"];
+    let refused = alice.fails(&role);
+    assert!(
+        refused.contains("a recorded machine can be a member only"),
+        "{refused}"
+    );
+    let refused = german(&role);
+    assert!(
+        refused.contains("eine eingetragene Maschine kann nur Mitglied sein"),
+        "{refused}"
+    );
 }
 
 #[cfg(unix)]

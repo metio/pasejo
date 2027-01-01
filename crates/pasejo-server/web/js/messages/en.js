@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "Already done.",
   "action-skip-unknown": "The console does not know this action.",
   "action-skip-replace-device": "The device falls short of the organization's key protection policy. An admin revokes it and its owner enrolls another one.",
+  "action-skip-unlisted-device": "No admin listed this device for its machine user. Nobody can approve it until an admin does.",
   "action-approve-device": "Approve the device {label} of {user}",
   "action-join-member": "Add {name} ({email}) as a member",
   "action-remove-member": "Remove {user} from the organization",

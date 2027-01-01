@@ -2330,6 +2330,45 @@ fn a_digest_fingerprint_or_approval_code_names_a_device_of_the_machine() {
 }
 
 #[test]
+fn an_unlisted_device_of_a_machine_is_skipped_and_refused() {
+    let mut org = with_machine();
+    let device = Device::new(Org::user(&org.c));
+    let digest = device.record.digest();
+    let approve = Operation::ApproveDevice {
+        device: device.record.clone(),
+    };
+    for approval in [Approval::Manual, Approval::Automatic] {
+        org.append_by_a(Body::OrgSettings {
+            settings: Settings {
+                device_approval: approval,
+                ..Settings::default()
+            },
+        });
+        assert_eq!(
+            plan(org.log.state(), &enrollment(&device)),
+            Plan::Skip(SkipReason::UnlistedDevice { digest })
+        );
+        assert_eq!(
+            refused(&org, &org.a, &approve),
+            Refusal::UnlistedDevice(digest)
+        );
+    }
+    org.log = appended(&org, &org.a, &bind(Org::user(&org.c), None, &[digest], &[]));
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Changes(vec![approve.clone()])
+    );
+    org.append_by_a(Body::OrgSettings {
+        settings: Settings::default(),
+    });
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Approve(Box::new(device.record.clone()))
+    );
+    appended(&org, &org.a, &approve);
+}
+
+#[test]
 fn machine_changes_warn_about_older_releases_and_missing_second_admins() {
     let mut org = Org::new();
     let user = Org::user(&org.c);

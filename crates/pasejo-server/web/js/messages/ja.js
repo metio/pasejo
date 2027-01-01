@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "完了済みです。",
   "action-skip-unknown": "コンソールはこのアクションを知りません。",
   "action-skip-replace-device": "このデバイスは組織の鍵保護ポリシーを満たしていません。管理者が失効させ、所有者が別のデバイスを登録します。",
+  "action-skip-unlisted-device": "このデバイスは、どの管理者によってもマシンユーザーの一覧に登録されていません。登録されるまで誰も承認できません。",
   "action-approve-device": "{user} のデバイス {label} を承認",
   "action-join-member": "{name} ({email}) をメンバーとして追加",
   "action-remove-member": "{user} を組織から削除",

@@ -758,6 +758,9 @@ pub enum ActionSkip {
     /// The device falls short of `key_protection`: an admin removes it
     /// and its owner enrolls one that meets the policy.
     ReplaceDevice { device: String },
+    /// The device belongs to a recorded machine, and no admin listed its
+    /// digest.
+    UnlistedDevice { digest: String },
 }
 
 impl From<&Skip> for ActionSkip {
@@ -771,6 +774,9 @@ impl From<&Skip> for ActionSkip {
             Skip::UnseenLogHead => Self::UnseenLogHead,
             Skip::ReplaceDevice { device } => Self::ReplaceDevice {
                 device: device.to_string(),
+            },
+            Skip::UnlistedDevice { digest } => Self::UnlistedDevice {
+                digest: digest_text(digest),
             },
         }
     }

@@ -183,6 +183,7 @@ export default {
   "action-skip-done": "Già fatto.",
   "action-skip-unknown": "La console non conosce questa azione.",
   "action-skip-replace-device": "Il dispositivo non soddisfa la politica di protezione delle chiavi dell'organizzazione. Un amministratore lo revoca e il suo proprietario ne registra un altro.",
+  "action-skip-unlisted-device": "Nessun amministratore ha inserito questo dispositivo nell'elenco del suo utente macchina. Fino ad allora nessuno può approvarlo.",
   "action-approve-device": "Approva il dispositivo {label} di {user}",
   "action-join-member": "Aggiungi {name} ({email}) come membro",
   "action-remove-member": "Rimuovi {user} dall'organizzazione",
