@@ -65,6 +65,7 @@ pub async fn create_session(
 
 /// Creates the session `binding` starts for the machine `user`, bound to
 /// `key` and confined to the binding's organization, and returns its token.
+///
 /// It ends with the workload's token at `expires`, and no later than any
 /// other session.
 ///

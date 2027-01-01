@@ -262,9 +262,11 @@ pub fn admit_network(entry: &Entry, address: IpAddr) -> ApiResult<()> {
     Ok(())
 }
 
-/// Refuses what only a machine user may have: a device with a machine's
-/// protection, which is exempt from `key_protection`, and a SPIFFE ID, so a
-/// workload's token never signs in as a person. A record without an ID
+/// Refuses a person what only a machine user may have.
+///
+/// That is a device with a machine's protection, which is exempt from
+/// `key_protection`, and a SPIFFE ID, so a workload's token never signs in
+/// as a person. A record without an ID
 /// passes for everybody, so unbinding always works.
 ///
 /// # Errors

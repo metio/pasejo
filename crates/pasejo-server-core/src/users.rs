@@ -14,10 +14,11 @@ pub const MACHINE: &str = "machine";
 /// identifier.
 pub const PASSKEY: &str = "urn:pasejo:passkey";
 
-/// Issuer of the machine users the admins of `org` create; their subject is
-/// the machine name. Naming the organization keeps them apart from those of
-/// other organizations and of the operator's rules, and stays right when
-/// the organization moves to another server.
+/// Issuer of the machine users the admins of `org` create.
+///
+/// Their subject is the machine name. Naming the organization keeps them apart
+/// from those of other organizations and of the operator's rules, and stays
+/// right when the organization moves to another server.
 #[must_use]
 pub fn machine_issuer(org: Id) -> String {
     format!("urn:pasejo:machine:{org}")

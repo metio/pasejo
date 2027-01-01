@@ -734,8 +734,7 @@ async fn bound_workload(
     let digest = bundles
         .digests
         .get(&spiffe_id.trust_domain())
-        .map(|digest| hex(digest))
-        .unwrap_or_default();
+        .map_or_else(String::new, |digest| hex(digest));
     let detail = format!("workload {} bundle sha256:{digest}", spiffe_id.as_str());
     let event = Event::ok("auth.session").org(org).detail(detail);
     audit::record(state, Some(ctx), event).await?;

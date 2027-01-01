@@ -116,10 +116,11 @@ pub fn ended(before: &OrgLog, after: &OrgLog) -> BTreeSet<Id> {
         .collect()
 }
 
-/// The log of the organization `session` is confined to, once the binding
-/// that started the session is found in it; `None` for a session that is
-/// not confined. For requests outside the organization, which load no log
-/// themselves.
+/// The log of the organization `session` is confined to, once it is found
+/// to hold the binding that started the session.
+///
+/// Answers `None` for a session that is not confined. For requests outside the
+/// organization, which load no log themselves.
 ///
 /// # Errors
 ///

@@ -132,10 +132,11 @@ impl SessionSource {
     }
 }
 
-/// Refuses a session of `kind` a request it may not make: paper devices'
-/// and workloads' sessions reach a few routes only. `route` is the pattern
-/// the request matched, so a path naming a resource never widens what a
-/// session reaches.
+/// Refuses a session of `kind` a request it may not make.
+///
+/// Paper devices' and workloads' sessions reach a few routes only. `route` is
+/// the pattern the request matched, so a path naming a resource never widens
+/// what a session reaches.
 ///
 /// # Errors
 ///
