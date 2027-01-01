@@ -4,8 +4,11 @@
 //! Localized messages for what the client reports. The server's own text
 //! and the client's diagnostics stay in the error chain below them.
 
+use pasejo_admin::Refusal;
 use pasejo_client::Error;
+use pasejo_protocol::Rejection;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::device::digest_text;
 
 use crate::cli::i18n;
 
@@ -64,6 +67,11 @@ pub fn message(error: &Error) -> String {
         Error::Unavailable(_) => i18n::error_remote_unavailable(),
         Error::Outdated(_) => i18n::error_remote_outdated(),
         Error::NeedsSecondAdmin => i18n::error_remote_needs_second_admin(),
+        Error::Refused(Rejection::UnlistedDevice(digest))
+        | Error::Declined(Refusal::UnlistedDevice(digest)) => {
+            i18n::error_remote_device_not_listed(&digest_text(digest))
+        }
+        Error::Refused(Rejection::WorkloadRole) => i18n::error_remote_workload_role(),
         Error::Refused(_) | Error::Declined(_) => i18n::error_remote_rejected(),
     }
 }
@@ -124,6 +132,7 @@ mod tests {
             Error::Unavailable(pasejo_client::Unavailable::ClassicWrapping),
             Error::Declined(pasejo_admin::Refusal::Unchanged),
             Error::PurgePending("older entries".into()),
+            Error::Refused(Rejection::WorkloadRole),
         ];
         for error in errors {
             let text = message(&error);
@@ -155,6 +164,14 @@ mod tests {
                 policy: None,
             };
             assert!(message(&error).contains(english), "{}", message(&error));
+        }
+        let digest = pasejo_protocol::Hash::of(b"device");
+        for error in [
+            Error::Refused(Rejection::UnlistedDevice(digest)),
+            Error::Declined(Refusal::UnlistedDevice(digest)),
+        ] {
+            let text = message(&error);
+            assert!(text.contains(&digest_text(&digest)), "{text}");
         }
         let chained = Err::<(), _>(Error::Verification("index hash".into()))
             .localized()

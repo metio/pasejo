@@ -7,15 +7,39 @@
 //! to an organization, which devices may receive keys, and who may read or
 //! write each store. Clients and the server replay it with this module, so
 //! both reach the same verdict on every entry.
+//!
+//! # Recorded machines
+//!
+//! `spiffe.trust` names the SPIFFE trust domains an organization trusts, and
+//! `member.workload` records a machine user: its SPIFFE ID and the digests of
+//! the devices it may have. Replay then refuses every device of that user the
+//! record does not list, so whoever starts a session as the machine, with a
+//! stolen SVID or through a compromised server, gets no device without an
+//! admin having listed it.
+//!
+//! The record protects the grants of the recorded user, and nothing else:
+//!
+//! - Under automatic device approval, clients carry out the server's requests
+//!   to let a user join and to change teams without a check of their own. A
+//!   compromised server can still bring in a new user, put it into a team and
+//!   have its device approved.
+//! - Removing the member deletes the record, also when an identity provider's
+//!   directory asked for the removal. One admin can do that alone, even under
+//!   `two_admin`; the removal takes the user's own grants and team memberships
+//!   along. A machine that joins again is an ordinary user until an admin
+//!   records it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceKind, DeviceRecord, post_quantum, recovery_id, validate_recipient};
+use crate::device::{
+    DeviceKind, DeviceRecord, digest_text, post_quantum, recovery_id, validate_recipient,
+};
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope, PublicKey, Signature, verify_signature};
 use crate::policy::{MAX_KEYS, MAX_PAYLOAD, Scope, valid_key};
+use crate::spiffe::{SpiffeId, TrustDomain};
 use crate::store::IndexPayload;
 use crate::{Error, Millis};
 
@@ -171,6 +195,40 @@ pub struct PolicyChange {
     pub directions: BTreeMap<String, crate::policy::Direction>,
 }
 
+/// The most devices a `member.workload` entry lists.
+pub const MAX_WORKLOAD_DEVICES: usize = 64;
+
+/// Whether an organization trusts a SPIFFE trust domain. Withdrawing the
+/// trust unbinds every SPIFFE ID of the domain.
+///
+/// A field this release does not know refuses the entry, so a later one can
+/// never restrict the trust without older releases noticing. Fields beside
+/// `kind` and `body` are ignored, as in every entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpiffeTrust {
+    pub trust_domain: TrustDomain,
+    pub trusted: bool,
+}
+
+/// The whole record of a machine user, which replaces the one before.
+///
+/// Unknown fields refuse the entry as in [`SpiffeTrust`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberWorkload {
+    pub user: Id,
+    /// The ID the machine signs in with; `null` unbinds it and keeps the
+    /// record. Leaving the field out is an error, so it never unbinds by
+    /// accident.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub spiffe_id: Option<SpiffeId>,
+    /// The digests ([`DeviceRecord::digest`]) of the devices the machine may
+    /// have, at most [`MAX_WORKLOAD_DEVICES`] and strictly ascending, so a
+    /// list has one spelling.
+    pub devices: Vec<Hash>,
+}
+
 /// The kind-specific part of an entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body")]
@@ -239,11 +297,15 @@ pub enum Body {
     },
     #[serde(rename = "store.delete")]
     StoreDelete { store: Id },
+    #[serde(rename = "spiffe.trust")]
+    SpiffeTrust(SpiffeTrust),
+    #[serde(rename = "member.workload")]
+    MemberWorkload(MemberWorkload),
 }
 
 impl Body {
     /// Every kind [`Self::kind`] names, as it appears on the wire.
-    pub const KINDS: [&'static str; 15] = [
+    pub const KINDS: [&'static str; 17] = [
         "org.genesis",
         "org.settings",
         "org.policy",
@@ -259,6 +321,8 @@ impl Body {
         "store.grant",
         "store.epoch",
         "store.delete",
+        "spiffe.trust",
+        "member.workload",
     ];
 
     /// The kind as it appears on the wire.
@@ -280,6 +344,8 @@ impl Body {
             Self::StoreGrant { .. } => "store.grant",
             Self::StoreEpoch { .. } => "store.epoch",
             Self::StoreDelete { .. } => "store.delete",
+            Self::SpiffeTrust(_) => "spiffe.trust",
+            Self::MemberWorkload(_) => "member.workload",
         }
     }
 
@@ -395,6 +461,22 @@ pub enum Rejection {
     InvalidRecovery,
     #[error("the organization requires post-quantum recipients")]
     ClassicRecipient,
+    /// The SPIFFE ID belongs to a trust domain the organization does not
+    /// trust.
+    #[error("the organization does not trust the SPIFFE trust domain {0}")]
+    UntrustedDomain(TrustDomain),
+    #[error("another user has this SPIFFE ID")]
+    SpiffeIdInUse,
+    /// A recorded machine is a plain member: admins and approvers could add
+    /// devices of their own, and auditors receive every store's names key.
+    #[error("a recorded machine has no role but member")]
+    WorkloadRole,
+    /// The record of the device's user does not list the device. Carries its
+    /// digest, which is what an admin has to list.
+    #[error("no admin listed device {} for this machine", digest_text(.0))]
+    UnlistedDevice(Hash),
+    #[error("another active device of this machine has the same keys")]
+    DuplicateDevice,
 }
 
 /// A device, whether it is still active, and when the log added it.
@@ -453,6 +535,18 @@ impl StoreState {
     }
 }
 
+/// What the log records of a machine user.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Workload {
+    pub spiffe_id: Option<SpiffeId>,
+    /// The digests of the devices the machine may have.
+    pub devices: BTreeSet<Hash>,
+    /// The sequence number of the entry that set the current SPIFFE ID.
+    /// Restating the ID keeps it, and it goes with the ID, so a session that
+    /// remembers it can tell whether the binding it started under stands.
+    pub bound_seq: Option<u64>,
+}
+
 /// The devices that should hold an epoch's keys.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Recipients {
@@ -473,6 +567,14 @@ pub struct OrgState {
     pub stores: BTreeMap<Id, StoreState>,
     /// The policy keys the organization holds; values stay unparsed.
     pub policy: BTreeMap<String, PolicyState>,
+    /// The SPIFFE trust domains the organization trusts.
+    pub trust_domains: BTreeSet<TrustDomain>,
+    /// The machine users, whose devices the log admits only when listed.
+    pub workloads: BTreeMap<Id, Workload>,
+    /// The sequence number of the first `spiffe.trust` or
+    /// `member.workload` entry. Releases that know neither kind refuse the
+    /// log from there on.
+    pub spiffe_since: Option<u64>,
     /// Identifiers ever used for devices, teams or stores; never reused.
     used: BTreeSet<Id>,
     pub next_seq: u64,
@@ -618,6 +720,34 @@ impl OrgState {
             .is_some_and(|recipient| recovery_id(recipient) == id)
     }
 
+    /// Checks a device of `user` with `digest` against the user's record:
+    /// a recorded machine has listed devices only, and no two with the same
+    /// digest. `replaced` is the device that changes its keys to `digest`.
+    /// Users without a record pass.
+    fn check_listed(&self, user: Id, digest: &Hash, replaced: Option<Id>) -> Result<(), Rejection> {
+        let Some(workload) = self.workloads.get(&user) else {
+            return Ok(());
+        };
+        if !workload.devices.contains(digest) {
+            return Err(Rejection::UnlistedDevice(*digest));
+        }
+        if self
+            .devices_of(user)
+            .any(|device| Some(device.id) != replaced && device.digest() == *digest)
+        {
+            return Err(Rejection::DuplicateDevice);
+        }
+        Ok(())
+    }
+
+    /// Takes `digest` off the record of `user`, so the device it names does
+    /// not come back before an admin lists it again.
+    fn unlist(&mut self, user: Id, digest: &Hash) {
+        if let Some(workload) = self.workloads.get_mut(&user) {
+            workload.devices.remove(digest);
+        }
+    }
+
     fn admin_count(&self) -> usize {
         self.members
             .values()
@@ -698,6 +828,9 @@ impl OrgLog {
             teams: BTreeMap::new(),
             stores: BTreeMap::new(),
             policy: BTreeMap::new(),
+            trust_domains: BTreeSet::new(),
+            workloads: BTreeMap::new(),
+            spiffe_since: None,
             used: BTreeSet::from([device.id]),
             next_seq: 1,
             head: hash,
@@ -1181,6 +1314,111 @@ fn check_policy_patch(
     Ok(())
 }
 
+/// Requires two admins' signatures where the organization asks for them.
+fn require_second_admin(state: &OrgState, signers: &[(Id, Id)]) -> Result<(), Rejection> {
+    if state.settings.two_admin {
+        require_two(signers, |user| {
+            state.members.get(&user) == Some(&Role::Admin)
+        })?;
+    }
+    Ok(())
+}
+
+fn apply_trust(
+    state: &mut OrgState,
+    seq: u64,
+    trust: &SpiffeTrust,
+    signers: &[(Id, Id)],
+) -> Result<(), Rejection> {
+    require_admin(state, author_user(signers), "change trusted SPIFFE domains")?;
+    require_second_admin(state, signers)?;
+    if trust.trusted {
+        state.trust_domains.insert(trust.trust_domain.clone());
+    } else {
+        state.trust_domains.remove(&trust.trust_domain);
+        for workload in state.workloads.values_mut() {
+            if workload
+                .spiffe_id
+                .as_ref()
+                .is_some_and(|id| id.trust_domain() == trust.trust_domain)
+            {
+                workload.spiffe_id = None;
+                workload.bound_seq = None;
+            }
+        }
+    }
+    state.spiffe_since.get_or_insert(seq);
+    Ok(())
+}
+
+/// Every check of the record's content comes before the second signature:
+/// [`Rejection::SecondAdminRequired`] makes a client propose the entry, and a
+/// proposal whose content is refused would fail only once co-signed.
+fn apply_workload(
+    state: &mut OrgState,
+    seq: u64,
+    record: &MemberWorkload,
+    signers: &[(Id, Id)],
+) -> Result<(), Rejection> {
+    let MemberWorkload {
+        user,
+        spiffe_id,
+        devices,
+    } = record;
+    require_admin(state, author_user(signers), "record machine users")?;
+    if devices.len() > MAX_WORKLOAD_DEVICES || !devices.is_sorted_by(|a, b| a < b) {
+        return Err(Rejection::Malformed);
+    }
+    match state.members.get(user) {
+        None => return Err(Rejection::UnknownUser),
+        Some(Role::Member) => {}
+        Some(_) => return Err(Rejection::WorkloadRole),
+    }
+    if let Some(id) = spiffe_id {
+        let domain = id.trust_domain();
+        if !state.trust_domains.contains(&domain) {
+            return Err(Rejection::UntrustedDomain(domain));
+        }
+        if state
+            .workloads
+            .iter()
+            .any(|(other, workload)| other != user && workload.spiffe_id.as_ref() == Some(id))
+        {
+            return Err(Rejection::SpiffeIdInUse);
+        }
+    }
+    let devices: BTreeSet<Hash> = devices.iter().copied().collect();
+    let mut active = BTreeSet::new();
+    for device in state.devices_of(*user) {
+        let digest = device.digest();
+        if !devices.contains(&digest) {
+            return Err(Rejection::UnlistedDevice(digest));
+        }
+        if !active.insert(digest) {
+            return Err(Rejection::DuplicateDevice);
+        }
+    }
+    require_second_admin(state, signers)?;
+    let bound_seq = spiffe_id.as_ref().map(|id| {
+        state
+            .workloads
+            .get(user)
+            .filter(|current| current.spiffe_id.as_ref() == Some(id))
+            .and_then(|current| current.bound_seq)
+            .unwrap_or(seq)
+    });
+    state.workloads.insert(
+        *user,
+        Workload {
+            spiffe_id: spiffe_id.clone(),
+            devices,
+            bound_seq,
+        },
+    );
+    state.spiffe_since.get_or_insert(seq);
+    Ok(())
+}
+
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 200 && !name.chars().any(char::is_control)
 }
@@ -1210,11 +1448,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
         }
         Body::OrgPolicy { set, unset } => {
             require_admin(state, author, "change policies")?;
-            if state.settings.two_admin {
-                require_two(signers, |user| {
-                    state.members.get(&user) == Some(&Role::Admin)
-                })?;
-            }
+            require_second_admin(state, signers)?;
             for key in unset {
                 state.policy.remove(key);
             }
@@ -1233,6 +1467,11 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
         }
         Body::MemberRole { user, role } => {
             require_admin(state, author, "change roles")?;
+            if state.workloads.contains_key(user)
+                && !matches!(role, RoleChange::Member | RoleChange::None)
+            {
+                return Err(Rejection::WorkloadRole);
+            }
             let current = state.members.get(user).copied();
             if current.is_none() && role.role().is_none() {
                 return Err(Rejection::UnknownUser);
@@ -1254,6 +1493,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 state.members.insert(*user, new);
             } else {
                 state.members.remove(user);
+                state.workloads.remove(user);
                 for device in state.devices.values_mut() {
                     if device.record.user == *user {
                         device.active = false;
@@ -1281,6 +1521,10 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             if !approver && author != device.user {
                 return Err(Rejection::Unauthorized("add devices of other users"));
             }
+            if !approver && state.workloads.contains_key(&device.user) {
+                return Err(Rejection::Unauthorized("add devices of a recorded machine"));
+            }
+            state.check_listed(device.user, &device.digest(), None)?;
             state.used.insert(device.id);
             state.devices.insert(
                 device.id,
@@ -1299,6 +1543,8 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             if target.user != author {
                 require_admin(state, author, "revoke devices of other users")?;
             }
+            let (user, digest) = (target.user, target.digest());
+            state.unlist(user, &digest);
             if let Some(device) = state.devices.get_mut(device) {
                 device.active = false;
             }
@@ -1321,6 +1567,13 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
             if state.settings.pq_wrappings && !post_quantum(target.kind, recipient) {
                 return Err(Rejection::ClassicRecipient);
             }
+            let (user, digest) = (target.user, target.digest());
+            let changed = DeviceRecord {
+                recipient: recipient.clone(),
+                ..target.clone()
+            };
+            state.check_listed(user, &changed.digest(), Some(*device))?;
+            state.unlist(user, &digest);
             if let Some(device) = state.devices.get_mut(device) {
                 device.record.recipient.clone_from(recipient);
                 device.record.attestation.clone_from(attestation);
@@ -1329,11 +1582,7 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
         }
         Body::RecoverySet { recipient } => {
             require_admin(state, author, "set the recovery recipient")?;
-            if state.settings.two_admin {
-                require_two(signers, |user| {
-                    state.members.get(&user) == Some(&Role::Admin)
-                })?;
-            }
+            require_second_admin(state, signers)?;
             if let Some(recipient) = recipient {
                 validate_recipient(DeviceKind::Age, recipient)
                     .map_err(|_| Rejection::InvalidRecovery)?;
@@ -1534,6 +1783,8 @@ fn apply(state: &mut OrgState, entry: &Entry, signers: &[(Id, Id)]) -> Result<()
                 store.deleted = true;
             }
         }
+        Body::SpiffeTrust(trust) => apply_trust(state, entry.seq, trust, signers)?,
+        Body::MemberWorkload(record) => apply_workload(state, entry.seq, record, signers)?,
     }
     Ok(())
 }

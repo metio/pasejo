@@ -28,6 +28,9 @@
 //! [`view`] derives what an admin reads first, members and teams, from the
 //! same verified log.
 //!
+//! [`workload`] turns what an admin typed about a machine's device into the
+//! digest its record lists.
+//!
 //! [`OrgLog`]: pasejo_protocol::log::OrgLog
 
 #![forbid(unsafe_code)]
@@ -41,6 +44,7 @@ pub mod stores;
 #[cfg(test)]
 mod tests;
 pub mod view;
+pub mod workload;
 
 pub use change::{Actor, Draft, Refusal, Route, Signed, draft, finish, sign, signature};
 pub use consequences::{Consequence, consequences};

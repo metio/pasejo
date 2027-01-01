@@ -42,8 +42,9 @@ pub fn dispatch(command: &ServerCommands, configuration: &Configuration) -> Resu
 /// itself, then keeps it in the configuration. Stores whose keys the device
 /// holds get a new epoch once their pending actions run.
 ///
-/// The attestation is checked before any server is contacted, so one that
-/// does not fit the recipient changes no organization.
+/// The attestation is checked before any server is contacted, and every
+/// organization's log before the first one is changed, so keys one of them
+/// refuses change no organization.
 fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
     let recipient = match &args.recipient {
         Some(recipient) => recipient.clone(),
@@ -62,8 +63,9 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
     )?;
     let server = connect::server(configuration, args.url.as_deref())?;
     let url = server.url.clone();
+    let mut changes = Vec::new();
     for org in &server.orgs {
-        let mut context = crate::commands::org::OrgContext::open(configuration, Some(&org.id))?;
+        let context = crate::commands::org::OrgContext::open(configuration, Some(&org.id))?;
         let device = context.remote.client.device.id;
         let current = context
             .log
@@ -73,6 +75,15 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
         if current.as_deref() == Some(recipient.as_str()) {
             continue;
         }
+        context
+            .remote
+            .client
+            .try_keys(&context.log, &recipient, attestation.clone())
+            .localized()
+            .with_context(|| i18n::error_remote_device_keys_refused(&org.name))?;
+        changes.push((org, context));
+    }
+    for (org, mut context) in changes {
         let mut log = context.log.clone();
         context
             .remote

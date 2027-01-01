@@ -8,9 +8,10 @@
 //! The views carry identifiers only. Names and email addresses come from
 //! the server's user list, which each client joins in on its own.
 
-use pasejo_protocol::Id;
 use pasejo_protocol::api::Enrollment;
-use pasejo_protocol::log::{OrgState, Role};
+use pasejo_protocol::log::{OrgState, Role, Workload};
+use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
+use pasejo_protocol::{Hash, Id};
 use serde::{Deserialize, Serialize};
 
 /// A member of the organization.
@@ -22,6 +23,28 @@ pub struct MemberView {
     pub devices: Vec<Id>,
     /// The teams the member belongs to, in the order of [`teams`].
     pub teams: Vec<Id>,
+    /// What the log records of the member as a machine.
+    pub workload: Option<WorkloadView>,
+}
+
+/// The record of a machine user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadView {
+    pub spiffe_id: Option<SpiffeId>,
+    /// The digests of the devices an admin listed.
+    pub devices: Vec<Hash>,
+    /// The sequence number of the entry that set the current SPIFFE ID.
+    pub bound_seq: Option<u64>,
+}
+
+impl From<&Workload> for WorkloadView {
+    fn from(workload: &Workload) -> Self {
+        Self {
+            spiffe_id: workload.spiffe_id.clone(),
+            devices: workload.devices.iter().copied().collect(),
+            bound_seq: workload.bound_seq,
+        }
+    }
 }
 
 /// A team of the organization.
@@ -48,6 +71,7 @@ pub fn members(state: &OrgState) -> Vec<MemberView> {
                 .filter(|team| team.members.contains(user))
                 .map(|team| team.team)
                 .collect(),
+            workload: state.workloads.get(user).map(WorkloadView::from),
         })
         .collect();
     members.sort_by_key(|member| member.role);
@@ -75,6 +99,12 @@ pub fn own_pending(state: &OrgState, device: Id, enrollments: &[Enrollment]) -> 
         })
         .cloned()
         .collect()
+}
+
+/// The SPIFFE trust domains the organization trusts, by name.
+#[must_use]
+pub fn trust_domains(state: &OrgState) -> Vec<TrustDomain> {
+    state.trust_domains.iter().cloned().collect()
 }
 
 /// Every team of the organization, by name without regard to case.

@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment};
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, recovery_id};
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, digest_text, parse_digest, recovery_id};
 use pasejo_protocol::encoding::{Hash, Id, b64};
 use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::envelope::{Context, Envelope, PublicKey};
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, PolicySetting, Principal, Rejection, RoleChange, Settings, StoreRole,
-    StoreRoleChange, genesis, next_entry, seal_entry,
+    Approval, Body, MAX_WORKLOAD_DEVICES, MemberWorkload, OrgLog, PolicySetting, Principal,
+    Rejection, RoleChange, Settings, SpiffeTrust, StoreRole, StoreRoleChange, Workload, genesis,
+    next_entry, seal_entry,
 };
 use pasejo_protocol::policy::{ApprovalPolicy, Direction, Policy, Scope, Source};
 use pasejo_protocol::store::{IndexPayload, sign_index};
@@ -2769,4 +2770,662 @@ fn a_trial_refuses_what_an_append_refuses() {
             .trial(&alice_only, &[alice.id(), carol.id()])
             .is_ok()
     );
+}
+
+// Trusted SPIFFE domains and recorded machines
+
+const DOMAIN: &str = "example.org";
+const CI: &str = "spiffe://example.org/ci";
+
+fn trust(domain: &str, trusted: bool) -> Body {
+    Body::SpiffeTrust(SpiffeTrust {
+        trust_domain: domain.parse().unwrap(),
+        trusted,
+    })
+}
+
+fn workload(user: Id, spiffe_id: Option<&str>, devices: &[&Dev]) -> Body {
+    let mut devices: Vec<Hash> = devices.iter().map(|dev| dev.record.digest()).collect();
+    devices.sort_unstable();
+    Body::MemberWorkload(MemberWorkload {
+        user,
+        spiffe_id: spiffe_id.map(|id| id.parse().unwrap()),
+        devices,
+    })
+}
+
+fn add(dev: &Dev) -> Body {
+    Body::DeviceAdd {
+        device: dev.record.clone(),
+    }
+}
+
+fn keys(dev: &Dev, recipient: &str) -> Body {
+    Body::DeviceKeys {
+        device: dev.id(),
+        recipient: recipient.to_owned(),
+        attestation: None,
+    }
+}
+
+fn role(user: Id, role: RoleChange) -> Body {
+    Body::MemberRole { user, role }
+}
+
+/// `dev` as its record reads once its recipient is `recipient`.
+fn rekeyed(dev: &Dev, recipient: &str) -> Dev {
+    let mut dev = dev.clone();
+    dev.record.recipient = recipient.to_owned();
+    dev
+}
+
+const OTHER_AGE: &str = "age1lggyhqrw2nlhcxprm67z43rta597azn8gknawjehu9d9dl0jq3yqqvfafg";
+
+impl Org {
+    /// Appends like `try_append_cosigned`, and checks that a trial of the
+    /// same entry reaches the same verdict.
+    fn attempt(&mut self, signers: &[&Dev], body: Body) -> Result<(), Rejection> {
+        let mut envelope = self.envelope(signers[0], body);
+        for cosigner in &signers[1..] {
+            envelope
+                .add_signature(Context::LogEntry, cosigner.id(), &cosigner.key)
+                .unwrap();
+        }
+        let ids: Vec<Id> = signers.iter().map(|dev| dev.id()).collect();
+        let tried = self.log.trial(&envelope.open().unwrap(), &ids);
+        let appended = self.log.append(envelope).map(|_| ());
+        match tried {
+            Ok(state) => {
+                assert_eq!(appended, Ok(()));
+                assert_eq!(&state, self.log.state());
+            }
+            Err(rejection) => assert_eq!(appended, Err(rejection)),
+        }
+        appended
+    }
+
+    fn workload(&self, user: Id) -> &Workload {
+        &self.log.state().workloads[&user]
+    }
+}
+
+/// An organization trusting `DOMAIN`, with a machine recorded under `CI` that
+/// has one listed device.
+fn with_machine() -> (Org, Dev, Dev) {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let machine = org.member(&admin, RoleChange::Member);
+    org.append(&admin, trust(DOMAIN, true));
+    org.append(&admin, workload(machine.user(), Some(CI), &[&machine]));
+    (org, admin, machine)
+}
+
+#[test]
+fn a_device_digest_is_read_back_from_its_text_in_any_case_and_spacing() {
+    let dev = founder();
+    let digest = dev.record.digest();
+    let text = digest_text(&digest);
+    assert_eq!(text.len(), 64);
+    assert!(text.starts_with(&dev.record.fingerprint().replace(' ', "")));
+    assert_eq!(parse_digest(&text), Some(digest));
+    let spaced = format!(" {} {}\n", text[..10].to_uppercase(), &text[10..]);
+    assert_eq!(parse_digest(&spaced), Some(digest));
+    for wrong in [
+        "",
+        &text[..62],
+        &text[..63],
+        &format!("{text}00"),
+        &format!("{}g", &text[..63]),
+        &format!("{}é", &text[..63]),
+    ] {
+        assert_eq!(parse_digest(wrong), None, "{wrong}");
+    }
+}
+
+#[test]
+fn a_log_without_spiffe_entries_has_no_spiffe_state() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    org.member(&admin, RoleChange::Member);
+    let state = org.log.state();
+    assert!(state.trust_domains.is_empty());
+    assert!(state.workloads.is_empty());
+    assert_eq!(state.spiffe_since, None);
+}
+
+#[test]
+fn only_admins_trust_domains_and_record_machines() {
+    let (mut org, admin, machine) = with_machine();
+    let member = org.member(&admin, RoleChange::Member);
+    let approver = org.member(&admin, RoleChange::Approver);
+    for author in [&member, &approver, &machine] {
+        for body in [trust("other.org", true), trust(DOMAIN, false)] {
+            assert_eq!(
+                org.attempt(&[author], body),
+                Err(Rejection::Unauthorized("change trusted SPIFFE domains"))
+            );
+        }
+        for body in [
+            workload(member.user(), None, &[&member]),
+            workload(machine.user(), None, &[&machine]),
+        ] {
+            assert_eq!(
+                org.attempt(&[author], body),
+                Err(Rejection::Unauthorized("record machine users"))
+            );
+        }
+    }
+    org.append(&admin, trust("other.org", true));
+    org.append(&admin, workload(member.user(), None, &[&member]));
+}
+
+#[test]
+fn the_first_spiffe_entry_stays_on_record() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let machine = org.member(&admin, RoleChange::Member);
+    let seq = org.log.state().next_seq;
+    org.append(&admin, trust(DOMAIN, true));
+    org.append(&admin, trust(DOMAIN, false));
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+    assert_eq!(org.log.state().spiffe_since, Some(seq));
+}
+
+#[test]
+fn under_two_admin_every_spiffe_entry_needs_two_admins() {
+    let (mut org, alice, carol) = two_admin_org();
+    let machine = org.member(&alice, RoleChange::Member);
+    for body in [
+        trust(DOMAIN, true),
+        workload(machine.user(), None, &[&machine]),
+        workload(machine.user(), Some(CI), &[&machine]),
+        workload(machine.user(), None, &[&machine]),
+        trust(DOMAIN, false),
+    ] {
+        assert_eq!(
+            org.attempt(&[&alice], body.clone()),
+            Err(Rejection::SecondAdminRequired)
+        );
+        assert_eq!(
+            org.attempt(&[&alice, &machine], body.clone()),
+            Err(Rejection::SecondAdminRequired)
+        );
+        assert_eq!(org.attempt(&[&alice, &carol], body), Ok(()));
+    }
+    // A listed device needs one signature: both admins signed its digest.
+    let next = Dev::new(machine.user(), DeviceKind::Age);
+    let body = workload(machine.user(), None, &[&machine, &next]);
+    assert_eq!(org.attempt(&[&alice, &carol], body), Ok(()));
+    assert_eq!(org.attempt(&[&alice], add(&next)), Ok(()));
+}
+
+#[test]
+fn a_refused_record_shows_before_the_second_signature_is_asked_for() {
+    let (mut org, alice, _) = two_admin_org();
+    let machine = org.member(&alice, RoleChange::Member);
+    for (body, rejection) in [
+        (
+            workload(machine.user(), Some(CI), &[&machine]),
+            Rejection::UntrustedDomain(DOMAIN.parse().unwrap()),
+        ),
+        (
+            workload(machine.user(), None, &[]),
+            Rejection::UnlistedDevice(machine.record.digest()),
+        ),
+        (
+            workload(alice.user(), None, &[&alice]),
+            Rejection::WorkloadRole,
+        ),
+        (workload(Id::random(), None, &[]), Rejection::UnknownUser),
+    ] {
+        assert_eq!(org.attempt(&[&alice], body), Err(rejection));
+    }
+}
+
+#[test]
+fn a_record_names_a_trusted_domain_and_an_id_nobody_else_has() {
+    let (mut org, admin, machine) = with_machine();
+    let second = org.member(&admin, RoleChange::Member);
+    assert_eq!(
+        org.attempt(
+            &[&admin],
+            workload(second.user(), Some("spiffe://other.org/ci"), &[&second])
+        ),
+        Err(Rejection::UntrustedDomain("other.org".parse().unwrap()))
+    );
+    assert_eq!(
+        org.attempt(&[&admin], workload(second.user(), Some(CI), &[&second])),
+        Err(Rejection::SpiffeIdInUse)
+    );
+    // Once the first machine gave the ID up, another one takes it.
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+    org.append(&admin, workload(second.user(), Some(CI), &[&second]));
+}
+
+#[test]
+fn a_recorded_machine_stays_a_plain_member() {
+    let (mut org, admin, machine) = with_machine();
+    for (raised, name) in [
+        (RoleChange::Admin, "admin"),
+        (RoleChange::Approver, "approver"),
+        (RoleChange::Auditor, "auditor"),
+    ] {
+        assert_eq!(
+            org.attempt(&[&admin], role(machine.user(), raised)),
+            Err(Rejection::WorkloadRole),
+            "{name}"
+        );
+        let other = org.member(&admin, raised);
+        assert_eq!(
+            org.attempt(&[&admin], workload(other.user(), None, &[&other])),
+            Err(Rejection::WorkloadRole),
+            "{name}"
+        );
+    }
+    org.append(&admin, role(machine.user(), RoleChange::Member));
+    assert!(org.workload(machine.user()).bound_seq.is_some());
+}
+
+#[test]
+fn under_two_admin_one_admin_removes_a_machine_and_is_told_why_it_cannot_rise() {
+    let (mut org, alice, carol) = two_admin_org();
+    let machine = org.member(&alice, RoleChange::Member);
+    let body = workload(machine.user(), None, &[&machine]);
+    assert_eq!(org.attempt(&[&alice, &carol], body), Ok(()));
+    assert_eq!(
+        org.attempt(&[&alice], role(machine.user(), RoleChange::Admin)),
+        Err(Rejection::WorkloadRole)
+    );
+    assert_eq!(
+        org.attempt(&[&alice], role(machine.user(), RoleChange::None)),
+        Ok(())
+    );
+    assert!(!org.log.state().workloads.contains_key(&machine.user()));
+}
+
+#[test]
+fn a_record_lists_every_active_device_of_the_machine() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let machine = org.member(&admin, RoleChange::Member);
+    let second = Dev::new(machine.user(), DeviceKind::Age);
+    org.append(&machine, add(&second));
+    assert_eq!(
+        org.attempt(&[&admin], workload(machine.user(), None, &[&machine])),
+        Err(Rejection::UnlistedDevice(second.record.digest()))
+    );
+    org.append(
+        &admin,
+        Body::DeviceRevoke {
+            device: second.id(),
+        },
+    );
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+}
+
+#[test]
+fn a_user_whose_active_devices_share_a_digest_cannot_be_recorded() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let machine = org.member(&admin, RoleChange::Member);
+    let mut twin = machine.clone();
+    twin.record.id = Id::random();
+    org.append(&admin, add(&twin));
+    assert_eq!(
+        org.attempt(&[&admin], workload(machine.user(), None, &[&machine])),
+        Err(Rejection::DuplicateDevice)
+    );
+    org.append(&admin, Body::DeviceRevoke { device: twin.id() });
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+}
+
+#[test]
+fn an_unlisted_device_of_a_machine_is_refused_whoever_signs_it() {
+    let (mut org, admin, machine) = with_machine();
+    let approver = org.member(&admin, RoleChange::Approver);
+    let stolen = Dev::new(machine.user(), DeviceKind::Age);
+    for author in [&admin, &approver] {
+        assert_eq!(
+            org.attempt(&[author], add(&stolen)),
+            Err(Rejection::UnlistedDevice(stolen.record.digest()))
+        );
+    }
+    org.append(
+        &admin,
+        workload(machine.user(), Some(CI), &[&machine, &stolen]),
+    );
+    org.append(&approver, add(&stolen));
+}
+
+#[test]
+fn a_machine_cannot_add_even_a_listed_device_of_its_own() {
+    let (mut org, admin, machine) = with_machine();
+    let next = Dev::new(machine.user(), DeviceKind::Age);
+    org.append(
+        &admin,
+        workload(machine.user(), Some(CI), &[&machine, &next]),
+    );
+    assert_eq!(
+        org.attempt(&[&machine], add(&next)),
+        Err(Rejection::Unauthorized("add devices of a recorded machine"))
+    );
+    org.append(&admin, add(&next));
+}
+
+#[test]
+fn no_two_devices_of_a_machine_share_a_digest() {
+    let (mut org, admin, machine) = with_machine();
+    let mut twin = machine.clone();
+    twin.record.id = Id::random();
+    assert_eq!(
+        org.attempt(&[&admin], add(&twin)),
+        Err(Rejection::DuplicateDevice)
+    );
+}
+
+#[test]
+fn the_list_of_one_user_says_nothing_about_another_users_devices() {
+    let (mut org, admin, machine) = with_machine();
+    let person = org.member(&admin, RoleChange::Member);
+    let own = Dev::new(person.user(), DeviceKind::Age);
+    assert_eq!(org.attempt(&[&person], add(&own)), Ok(()));
+    // The same keys under another user have the same digest.
+    let mut twin = machine.clone();
+    twin.record.id = Id::random();
+    twin.record.user = person.user();
+    assert_eq!(org.attempt(&[&admin], add(&twin)), Ok(()));
+    org.append(&admin, Body::DeviceRevoke { device: twin.id() });
+    assert!(
+        org.workload(machine.user())
+            .devices
+            .contains(&machine.record.digest())
+    );
+}
+
+#[test]
+fn two_machines_may_each_list_and_have_a_device_with_the_same_digest() {
+    let (mut org, admin, machine) = with_machine();
+    let second = org.member(&admin, RoleChange::Member);
+    let mut twin = machine.clone();
+    twin.record.id = Id::random();
+    twin.record.user = second.user();
+    assert_eq!(twin.record.digest(), machine.record.digest());
+    org.append(&admin, workload(second.user(), None, &[&second, &twin]));
+    assert_eq!(org.attempt(&[&admin], add(&twin)), Ok(()));
+    // Both records still list every active device of their user.
+    for (user, devices) in [
+        (second.user(), vec![&second, &twin]),
+        (machine.user(), vec![&machine]),
+    ] {
+        assert_eq!(
+            org.attempt(&[&admin], workload(user, None, &devices)),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn a_machine_changes_its_keys_to_listed_ones_only() {
+    let (mut org, admin, machine) = with_machine();
+    let changed = rekeyed(&machine, OTHER_AGE);
+    assert_eq!(
+        org.attempt(&[&machine], keys(&machine, OTHER_AGE)),
+        Err(Rejection::UnlistedDevice(changed.record.digest()))
+    );
+    org.append(
+        &admin,
+        workload(machine.user(), Some(CI), &[&machine, &changed]),
+    );
+    assert_eq!(org.attempt(&[&machine], keys(&machine, OTHER_AGE)), Ok(()));
+    // The old keys are off the list, so the device cannot go back to them.
+    assert_eq!(
+        org.workload(machine.user()).devices,
+        [changed.record.digest()].into()
+    );
+    assert_eq!(
+        org.attempt(&[&changed], keys(&changed, AGE)),
+        Err(Rejection::UnlistedDevice(machine.record.digest()))
+    );
+}
+
+#[test]
+fn a_machine_cannot_change_its_keys_to_those_of_its_other_device() {
+    let (mut org, admin, machine) = with_machine();
+    let changed = rekeyed(&machine, OTHER_AGE);
+    let mut second = changed.clone();
+    second.record.id = Id::random();
+    org.append(
+        &admin,
+        workload(machine.user(), Some(CI), &[&machine, &changed]),
+    );
+    org.append(&admin, add(&second));
+    assert_eq!(
+        org.attempt(&[&machine], keys(&machine, OTHER_AGE)),
+        Err(Rejection::DuplicateDevice)
+    );
+}
+
+#[test]
+fn a_revoked_device_returns_only_after_an_admin_lists_it_again() {
+    let (mut org, admin, machine) = with_machine();
+    org.append(
+        &admin,
+        Body::DeviceRevoke {
+            device: machine.id(),
+        },
+    );
+    assert!(org.workload(machine.user()).devices.is_empty());
+    let mut again = machine.clone();
+    again.record.id = Id::random();
+    assert_eq!(
+        org.attempt(&[&admin], add(&again)),
+        Err(Rejection::UnlistedDevice(machine.record.digest()))
+    );
+    org.append(&admin, workload(machine.user(), Some(CI), &[&again]));
+    org.append(&admin, add(&again));
+}
+
+#[test]
+fn an_unbound_machine_keeps_its_devices_and_gets_no_unlisted_one() {
+    let (mut org, admin, machine) = with_machine();
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+    assert_eq!(
+        org.workload(machine.user()),
+        &Workload {
+            spiffe_id: None,
+            devices: [machine.record.digest()].into(),
+            bound_seq: None,
+        }
+    );
+    assert!(org.log.state().active_device(machine.id()).is_some());
+    let stolen = Dev::new(machine.user(), DeviceKind::Age);
+    for author in [&admin, &machine] {
+        assert!(org.attempt(&[author], add(&stolen)).is_err());
+    }
+}
+
+#[test]
+fn distrust_unbinds_every_id_of_the_domain_for_good() {
+    let (mut org, admin, machine) = with_machine();
+    org.append(&admin, trust("other.org", true));
+    let other = org.member(&admin, RoleChange::Member);
+    org.append(
+        &admin,
+        workload(other.user(), Some("spiffe://other.org/ci"), &[&other]),
+    );
+    org.append(&admin, trust(DOMAIN, false));
+    for _ in 0..2 {
+        let bound = org.workload(machine.user());
+        assert_eq!((&bound.spiffe_id, bound.bound_seq), (&None, None));
+        assert_eq!(bound.devices, [machine.record.digest()].into());
+        assert!(org.workload(other.user()).bound_seq.is_some());
+        org.append(&admin, trust(DOMAIN, true));
+    }
+}
+
+#[test]
+fn the_sequence_number_of_a_binding_changes_with_the_id_only() {
+    let (mut org, admin, machine) = with_machine();
+    let bound = org.workload(machine.user()).bound_seq;
+    assert_eq!(bound, Some(org.log.state().next_seq - 1));
+    let next = Dev::new(machine.user(), DeviceKind::Age);
+    org.append(
+        &admin,
+        workload(machine.user(), Some(CI), &[&machine, &next]),
+    );
+    assert_eq!(org.workload(machine.user()).bound_seq, bound);
+    let moved = Some("spiffe://example.org/deploy");
+    org.append(&admin, workload(machine.user(), moved, &[&machine]));
+    assert_eq!(
+        org.workload(machine.user()).bound_seq,
+        Some(org.log.state().next_seq - 1)
+    );
+    // The same ID bound again after an unbinding is a new binding.
+    org.append(&admin, workload(machine.user(), None, &[&machine]));
+    org.append(&admin, workload(machine.user(), moved, &[&machine]));
+    assert_eq!(
+        org.workload(machine.user()).bound_seq,
+        Some(org.log.state().next_seq - 1)
+    );
+}
+
+#[test]
+fn removing_a_machine_deletes_its_record() {
+    let (mut org, admin, machine) = with_machine();
+    org.append(&admin, role(machine.user(), RoleChange::None));
+    assert!(org.log.state().workloads.is_empty());
+    // Joined again, it is an ordinary user until it is recorded again.
+    org.append(&admin, role(machine.user(), RoleChange::Approver));
+    let next = Dev::new(machine.user(), DeviceKind::Age);
+    assert_eq!(org.attempt(&[&admin], add(&next)), Ok(()));
+    let further = Dev::new(machine.user(), DeviceKind::Age);
+    assert_eq!(org.attempt(&[&next], add(&further)), Ok(()));
+}
+
+#[test]
+fn entries_that_change_nothing_are_admitted() {
+    let (mut org, admin, machine) = with_machine();
+    for body in [
+        trust(DOMAIN, true),
+        trust("other.org", false),
+        workload(machine.user(), Some(CI), &[&machine]),
+    ] {
+        let before = org.log.state().clone();
+        assert_eq!(org.attempt(&[&admin], body), Ok(()));
+        let after = org.log.state();
+        assert_eq!(after.trust_domains, before.trust_domains);
+        assert_eq!(after.workloads, before.workloads);
+    }
+}
+
+#[test]
+fn a_device_list_has_one_spelling_and_at_most_64_devices() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let user = Id::random();
+    org.append(&admin, role(user, RoleChange::Member));
+    let list = |devices: Vec<Hash>| {
+        Body::MemberWorkload(MemberWorkload {
+            user,
+            spiffe_id: None,
+            devices,
+        })
+    };
+    let digests: Vec<Hash> = (0..=64).map(|byte| Hash([byte; 32])).collect();
+    assert_eq!(MAX_WORKLOAD_DEVICES, 64);
+    for malformed in [
+        digests.clone(),
+        vec![digests[1], digests[0]],
+        vec![digests[1], digests[1]],
+    ] {
+        assert_eq!(
+            org.attempt(&[&admin], list(malformed)),
+            Err(Rejection::Malformed)
+        );
+    }
+    assert_eq!(org.attempt(&[&admin], list(digests[..64].to_vec())), Ok(()));
+    assert_eq!(org.attempt(&[&admin], list(Vec::new())), Ok(()));
+}
+
+#[test]
+fn spiffe_entries_refuse_missing_unknown_and_uncanonical_fields() {
+    let admin = founder();
+    let mut org = Org::new(&admin);
+    let user = Id::random();
+    org.append(&admin, role(user, RoleChange::Member));
+    org.append(&admin, trust(DOMAIN, true));
+    let signed = |log: &OrgLog, kind: &str, body: serde_json::Value| {
+        let state = log.state();
+        let entry = json!({
+            "org": state.org, "seq": state.next_seq, "prev": state.head,
+            "time": 5_000, "author": admin.id(), "kind": kind, "body": body,
+            "beside": "ignored as in every entry",
+        });
+        Envelope::seal(Context::LogEntry, &entry, admin.id(), &admin.key).unwrap()
+    };
+    for (kind, body) in [
+        ("spiffe.trust", json!({"trust_domain": DOMAIN})),
+        ("spiffe.trust", json!({"trusted": true})),
+        (
+            "spiffe.trust",
+            json!({"trust_domain": DOMAIN, "trusted": true, "until": 7}),
+        ),
+        (
+            "spiffe.trust",
+            json!({"trust_domain": "Example.org", "trusted": true}),
+        ),
+        ("member.workload", json!({"user": user, "devices": []})),
+        ("member.workload", json!({"user": user, "spiffe_id": null})),
+        (
+            "member.workload",
+            json!({"user": user, "spiffe_id": null, "devices": [], "expires": 7}),
+        ),
+        (
+            "member.workload",
+            json!({"user": user, "spiffe_id": "spiffe://Example.org/ci", "devices": []}),
+        ),
+        (
+            "member.workload",
+            json!({"user": user, "spiffe_id": "spiffe://example.org", "devices": []}),
+        ),
+    ] {
+        let envelope = signed(&org.log, kind, body.clone());
+        assert_eq!(
+            org.log.append(envelope),
+            Err(Rejection::Malformed),
+            "{kind} {body}"
+        );
+    }
+    for (kind, body) in [
+        (
+            "spiffe.trust",
+            json!({"trust_domain": DOMAIN, "trusted": true}),
+        ),
+        (
+            "member.workload",
+            json!({"user": user, "spiffe_id": null, "devices": []}),
+        ),
+        (
+            "member.workload",
+            json!({"user": user, "spiffe_id": CI, "devices": []}),
+        ),
+    ] {
+        let envelope = signed(&org.log, kind, body.clone());
+        let entry = org.log.append(envelope).expect(kind);
+        assert_eq!(serde_json::to_value(&entry.body).unwrap()["body"], body);
+    }
+}
+
+#[test]
+fn a_log_with_recorded_machines_replays_to_the_same_state() {
+    let (mut org, admin, machine) = with_machine();
+    org.append(&admin, trust(DOMAIN, false));
+    org.append(
+        &admin,
+        Body::DeviceRevoke {
+            device: machine.id(),
+        },
+    );
+    let replayed = OrgLog::replay(org.log.entries().iter().cloned()).unwrap();
+    assert_eq!(replayed.state(), org.log.state());
 }

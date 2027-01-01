@@ -16,6 +16,8 @@
 # metadata, which orders the code of a module. cargo runs with the resolved
 # cargo home, so a home reached through a symbolic link gives the same bytes,
 # and a module that still holds a path of this host is refused in both modes.
+# So is a core.wasm above its size limit, since browsers load it whenever
+# the console opens.
 set -eu
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +42,8 @@ EOF
 chmod +x "${rustc_one_host}"
 
 failed=0
+# 1.75 MiB.
+core_limit=1835008
 
 # leaks FILE
 #
@@ -62,7 +66,7 @@ leaks() {
   } | sed '\#^/cargo/$#d' | sort -u
 }
 
-# module PACKAGE PROFILE FILE
+# module PACKAGE PROFILE FILE [LIMIT]
 module() {
   RUSTC="${rustc_one_host}" \
     RUSTFLAGS="--remap-path-prefix=${root}=/pasejo --remap-path-prefix=${CARGO_HOME}=/cargo" \
@@ -76,10 +80,14 @@ module() {
   built="${target_dir}/wasm32-unknown-unknown/$2/$(echo "$1" | tr - _).wasm"
   committed="${root}/crates/pasejo-server/web/js/$3"
 
+  size="$(($(wc -c < "${built}")))"
   leaked="$(leaks "${built}")"
   if [ -n "${leaked}" ]; then
     echo "$3 holds paths of this host, which the remapping in dev/build-console-wasm.sh misses:" >&2
     printf "%s\n" "${leaked}" >&2
+    failed=1
+  elif [ -n "${4:-}" ] && [ "${size}" -gt "${4}" ]; then
+    echo "$3 has ${size} bytes, more than the limit of ${4} in dev/build-console-wasm.sh" >&2
     failed=1
   elif [ "${check}" != "--check" ]; then
     install -m 0644 "${built}" "${committed}"
@@ -94,6 +102,6 @@ module() {
 }
 
 module pasejo-console-wasm console-wasm xwing.wasm
-module pasejo-console-core console-core core.wasm
+module pasejo-console-core console-core core.wasm "${core_limit}"
 
 exit "${failed}"

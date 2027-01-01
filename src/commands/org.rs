@@ -9,10 +9,10 @@ use std::io::IsTerminal;
 use anyhow::{Context as _, Result};
 use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::Error;
-use pasejo_client::actions::Outcome;
+use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
-use pasejo_protocol::device::{ApprovalLink, DeviceRecord, org_fingerprint};
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, OrgLog, Principal, Role, RoleChange, Settings};
 use pasejo_protocol::policy::ClientFacts;
@@ -1041,7 +1041,12 @@ pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary])
             Outcome::Skipped(action, reason) => {
                 i18n::remote_action_skipped(
                     &describe_action(context, action, users),
-                    &reason.to_string(),
+                    &match reason {
+                        Skip::UnlistedDevice { digest } => {
+                            i18n::remote_action_unlisted_device(&digest_text(digest))
+                        }
+                        reason => reason.to_string(),
+                    },
                 );
             }
             Outcome::Failed(action, error) => i18n::remote_action_failed(

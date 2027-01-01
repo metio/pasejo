@@ -559,7 +559,14 @@ impl From<pasejo_client::Error> for MobileError {
             Error::PurgePending(_) => Self::Admin {
                 refusal: crate::admin::AdminRefusal::PurgePending,
             },
-            Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
+            Error::Refused(ref rejection) => crate::admin::AdminRefusal::of_rejection(rejection)
+                .map_or_else(
+                    || Self::Refused {
+                        reason: error.to_string(),
+                    },
+                    Self::from,
+                ),
+            Error::Api { .. } | Error::NeedsSecondAdmin => Self::Refused {
                 reason: error.to_string(),
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
