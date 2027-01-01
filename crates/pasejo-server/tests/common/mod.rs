@@ -1112,6 +1112,7 @@ pub mod stores {
             store,
             version,
             prev,
+            merges: Vec::new(),
             epoch,
             log_head: log.head(),
             time: author.client.clock.now(),

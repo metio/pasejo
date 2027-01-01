@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Refusal, RuleResult, require_fresh};
 use crate::api::{ChainLink, Commit, ErrorCode, Wrapping, WrappingUpload};
+use crate::device::DeviceRecord;
 use crate::envelope::Envelope;
+use crate::filestore::index::{Blocker, Index};
 use crate::log::{OrgLog, Recipients, StoreRole, StoreState};
 use crate::store::IndexPayload;
 use crate::{Hash, Id, Millis};
@@ -248,15 +250,75 @@ pub fn check_commit(
     }
     let payload = log.check_index(&commit.index)?;
     require_fresh(payload.time, now)?;
+    if !payload.merges.is_empty() {
+        return Err(Refusal::bad_request(
+            "a server puts index versions in order, so none merges others",
+        ));
+    }
+    check_scope(log, store, &payload)?;
+    if payload.version != head.version + 1 || payload.prev != head.index_hash {
+        return Err(Refusal::conflict(head.version));
+    }
+    check_content(commit, &payload)?;
+    Ok(payload)
+}
+
+/// Checks a commit to a file store against its log and judged index.
+///
+/// Unlike [`check_commit`] there is no session and no clock: the index is
+/// attributed to its signing device by [`OrgLog::check_index`], and its time
+/// is not compared with the checker's clock, because a commit authored
+/// offline reaches others later. The device writes nothing while something
+/// blocks ([`Index::blockers`]). A conflict tells it to build the version
+/// again on the accepted log head and the view ([`Index::next_parents`]).
+pub fn check_serialized_commit(
+    log: &OrgLog,
+    index: &Index,
+    commit: &Commit,
+) -> RuleResult<IndexPayload> {
+    if let Some(blocker) = index.blockers().first() {
+        return Err(Refusal::new(
+            ErrorCode::Conflict,
+            match blocker {
+                Blocker::Foreign => "the log has another branch",
+                Blocker::Pending(_) => "files of the store are missing",
+                Blocker::RotationDue(_) => "the store's keys have to be replaced first",
+            },
+        ));
+    }
+    let payload = log.check_index(&commit.index)?;
+    if commit.index.signatures.len() != 1 {
+        return Err(Refusal::bad_request("an index version has one signature"));
+    }
+    let by_paper = |device: Id| {
+        log.state()
+            .active_device(device)
+            .is_some_and(DeviceRecord::is_paper)
+    };
+    if commit.index.signers().any(by_paper) {
+        return Err(Refusal::bad_request("a paper device writes no index"));
+    }
+    check_scope(log, index.store(), &payload)?;
+    if payload.log_head != log.head() || !index.admits_parents(&payload) {
+        return Err(Refusal::conflict(index.current_version()));
+    }
+    check_content(commit, &payload)?;
+    Ok(payload)
+}
+
+/// The index is one of `store` under its current epoch.
+fn check_scope(log: &OrgLog, store: Id, payload: &IndexPayload) -> RuleResult<()> {
     if payload.store != store {
         return Err(Refusal::bad_request("the index names another store"));
     }
     if Some(payload.epoch) != current_epoch(log, store) {
         return Err(Refusal::bad_request("the index must use the current epoch"));
     }
-    if payload.version != head.version + 1 || payload.prev != head.index_hash {
-        return Err(Refusal::conflict(head.version));
-    }
+    Ok(())
+}
+
+/// The uploaded objects and the lookup object are the ones the index names.
+fn check_content(commit: &Commit, payload: &IndexPayload) -> RuleResult<()> {
     let changed: BTreeSet<Id> = payload.changed.iter().copied().collect();
     let uploaded: BTreeSet<Id> = commit.objects.iter().map(|object| object.id).collect();
     if changed.len() != payload.changed.len()
@@ -290,7 +352,7 @@ pub fn check_commit(
             ));
         }
     }
-    Ok(payload)
+    Ok(())
 }
 
 /// When `user`'s access to `store` ended, replaying the log entry by entry:
@@ -463,6 +525,7 @@ mod tests {
                 store: self.store,
                 version,
                 prev: None,
+                merges: Vec::new(),
                 epoch: 0,
                 log_head: self.log.state().head,
                 time: TIME,
@@ -818,6 +881,18 @@ mod tests {
             org.check(&commit, &EMPTY).unwrap_err().code,
             ErrorCode::BadRequest
         );
+    }
+
+    #[test]
+    fn a_server_takes_no_commit_that_merges_versions() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let mut payload = org.payload(1, &objects);
+        payload.merges = vec![Hash([3; 32])];
+        let commit = org.commit(&payload, objects);
+        let error = org.check(&commit, &EMPTY).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(error.message.contains("merges"), "{}", error.message);
     }
 
     #[test]

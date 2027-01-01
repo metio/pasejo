@@ -1672,6 +1672,7 @@ fn index_payload(org: &Org, store: Id, version: u64, time: u64) -> IndexPayload 
         store,
         version,
         prev: None,
+        merges: Vec::new(),
         epoch: 0,
         log_head: org.log.head(),
         time,
