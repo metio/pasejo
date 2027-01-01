@@ -24,8 +24,10 @@ use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::encoding::{Bytes, Hash, b64, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, Signature, Signer as _, TokenClaim, sign};
 use pasejo_protocol::log::{
-    Approval, Body, MemberWorkload, Principal, RoleChange, Settings, SpiffeTrust, StoreRoleChange,
+    Approval, Body, MemberWorkload, PolicySetting, Principal, RoleChange, Settings, SpiffeTrust,
+    StoreRoleChange,
 };
+use pasejo_protocol::policy::Scope;
 use pasejo_protocol::spiffe::audience::{Origin, audience};
 use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
 use pasejo_protocol::store::{IndexPlain, ObjectPlain, open_object};
@@ -35,7 +37,7 @@ use pasejo_server::auth::{Binding, create_bound_session};
 use pasejo_server::plans::set_plan;
 use pasejo_server::users;
 use pasejo_server_core::plans::Status;
-use pasejo_server_core::storage::{AccountStorage as _, MachineStorage as _};
+use pasejo_server_core::storage::{AccountStorage as _, Directory as _, MachineStorage as _};
 use pasejo_server_core::workloads::MAX_MACHINES;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -1281,4 +1283,125 @@ async fn the_claim_alone_chooses_between_binding_and_rules() {
         reply.expect(StatusCode::BAD_REQUEST, "bad_request");
         assert!(reply.text().contains("names an organization"), "{purpose}");
     }
+}
+
+fn machine_sign_in() -> Body {
+    let setting = PolicySetting {
+        scope: Scope::Server,
+        value: json!("spiffe"),
+    };
+    Body::OrgPolicy {
+        set: [("machine_sign_in".to_owned(), setting)].into(),
+        unset: Vec::new(),
+    }
+}
+
+/// Whether `reply` is the refusal naming `machine_sign_in`.
+fn names_the_policy(reply: &Reply) -> bool {
+    reply.status == StatusCode::FORBIDDEN
+        && reply.code() == "policy"
+        && reply.text().contains("\"machine_sign_in\"")
+}
+
+/// A machine that signs in by a `[[workload]]` rule, in `org` with `role`.
+async fn ruled_machine(setup: &Setup, org: Id, role: RoleChange) -> Member {
+    let key = CompositeKey::generate();
+    let jwt = setup
+        .harness
+        .workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600);
+    let response = setup.harness.workload(&key, &jwt).await.ok();
+    let machine = Member::new(setup.harness.client(key, response));
+    setup.harness.join(&setup.admin, &machine, org, role).await;
+    machine
+}
+
+#[tokio::test]
+async fn machine_sign_in_closes_one_organization_to_unbound_machines() {
+    let setup = setup().await;
+    let (admin, closed) = (&setup.admin, setup.org);
+    let open = setup.harness.org(admin, Settings::default()).await;
+    let ruled = ruled_machine(&setup, closed, RoleChange::Member).await;
+    setup
+        .harness
+        .join(admin, &ruled, open, RoleChange::Member)
+        .await;
+    let log = |org: Id| format!("/v1/orgs/{org}/log");
+    ruled.client.get(&log(closed)).await.ok::<Value>();
+    admin.append(closed, machine_sign_in()).await.ok::<Value>();
+
+    assert!(names_the_policy(&ruled.client.get(&log(closed)).await));
+    ruled.client.get(&log(open)).await.ok::<Value>();
+    admin.client.get(&log(closed)).await.ok::<Value>();
+    let bound = setup.signed_in(&CompositeKey::generate()).await;
+    bound.client.get(&log(closed)).await.ok::<Value>();
+
+    // An open emergency window admits a person's device, not a machine's.
+    let until = setup.harness.now() + HOUR;
+    let db = &setup.harness.state.db;
+    db.set_emergency_until(until).await.unwrap();
+    for (member, refused) in [(&ruled, true), (admin, false)] {
+        let key = &member.client.key;
+        let claim = setup.harness.claim(key, "emergency", "");
+        let request = json!({ "claim": claim });
+        let response = setup
+            .harness
+            .raw(Method::POST, "/v1/auth/emergency", Some(request))
+            .await
+            .ok();
+        let client = setup.harness.client(key.clone(), response);
+        assert_eq!(names_the_policy(&client.get(&log(closed)).await), refused);
+        client.get(&log(open)).await.ok::<Value>();
+    }
+}
+
+#[tokio::test]
+async fn an_operator_closes_the_sign_in_by_rules() {
+    let setup = setup_with(Options {
+        extra: "[policy]\nmachine_sign_in = \"spiffe\"\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let key = CompositeKey::generate();
+    let jwt = setup
+        .harness
+        .workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600);
+    assert!(names_the_policy(&setup.harness.workload(&key, &jwt).await));
+    let bound = setup.signed_in(&key).await;
+    bound
+        .client
+        .get(&format!("/v1/orgs/{}/log", setup.org))
+        .await
+        .ok::<Value>();
+}
+
+#[tokio::test]
+async fn a_machine_cannot_lock_its_own_session_out() {
+    let setup = setup().await;
+    let (admin, org) = (&setup.admin, setup.org);
+    let ruled = ruled_machine(&setup, org, RoleChange::Admin).await;
+    assert!(names_the_policy(
+        &ruled.append(org, machine_sign_in()).await
+    ));
+
+    let settings = Settings {
+        two_admin: true,
+        ..Settings::default()
+    };
+    let proposal: Proposal = propose(admin, org, Body::OrgSettings { settings })
+        .await
+        .ok();
+    cosign(&ruled, org, &proposal).await.ok::<Value>();
+    assert!(names_the_policy(
+        &propose(&ruled, org, machine_sign_in()).await
+    ));
+    let proposal: Proposal = propose(admin, org, machine_sign_in()).await.ok();
+    assert!(names_the_policy(&cosign(&ruled, org, &proposal).await));
+    assert!(
+        !admin
+            .log(org)
+            .await
+            .state()
+            .policy
+            .contains_key("machine_sign_in")
+    );
 }

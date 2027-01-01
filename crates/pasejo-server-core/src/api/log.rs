@@ -15,7 +15,8 @@ use super::enrollments::membership_of;
 use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, OrgAccess};
 use crate::admission::{
-    admit, admit_attestation, admit_machine, admit_network, admit_post_quantum, describe,
+    admit, admit_attestation, admit_machine, admit_machine_sign_in, admit_network,
+    admit_post_quantum, describe,
 };
 use crate::audit::Event;
 use crate::auth::SessionKind;
@@ -279,6 +280,10 @@ pub(super) async fn append_entry<B: Backend>(
         Err(error) => Err(error),
     };
     let admitted = match admitted {
+        Ok(()) => admit_machine_sign_in(backend.storage(), &authed.session, &entry).await,
+        Err(error) => Err(error),
+    };
+    let admitted = match admitted {
         Ok(()) => admit_paper(backend, authed, org, &entry).await,
         Err(error) => Err(error),
     };
@@ -398,6 +403,7 @@ pub async fn propose<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRe
     admit_recipients(backend, &entry, &access.log)?;
     admit_network(&entry, authed.ctx.ip)?;
     admit_machine(backend.storage(), &entry).await?;
+    admit_machine_sign_in(backend.storage(), &authed.session, &entry).await?;
     admit_attestation(
         backend.operator(),
         backend.anchors(),

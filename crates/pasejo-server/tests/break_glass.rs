@@ -65,6 +65,7 @@ async fn session(harness: &Harness, created: &Created) -> Client {
             token: token.token,
             expires: token.expires,
             user: None,
+            org: None,
         },
     )
 }

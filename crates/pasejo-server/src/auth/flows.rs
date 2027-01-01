@@ -20,6 +20,7 @@ use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::spiffe::{SpiffeId, svid};
+use pasejo_server_core::admission::{binding_refusal, operator_requires_binding};
 use pasejo_server_core::api::Backend as _;
 use pasejo_server_core::api::grants;
 use pasejo_server_core::api::logins;
@@ -807,6 +808,9 @@ pub async fn workload(
         return bound_workload(&state, &ctx, org, &jwt, &claim.signing_key)
             .await
             .map(Json);
+    }
+    if operator_requires_binding(&state.config.policy) {
+        return Err(binding_refusal());
     }
     let issuer = unverified_issuer(&jwt)
         .ok_or_else(|| ApiError::unauthorized("malformed workload token"))?;

@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "L'attestation matérielle requise pour les clés d'un nouvel appareil.",
   "policy-about-attestation-boot-keys": "Empreintes SHA-256, en hexadécimal minuscule, des clés de démarrage acceptées en plus de celles des fabricants.",
   "policy-about-attestation-max-age-seconds": "Après combien de secondes l'appareil d'une personne est signalé comme à remplacer, attesté ou non. Compte à partir de l'ajout de l'appareil.",
+  "policy-about-machine-sign-in": "Comment les utilisateurs machine se connectent. Avec spiffe, uniquement par un identifiant SPIFFE qui leur est associé dans cette organisation, y compris pendant une fenêtre de connexion d'urgence.",
   "change-invalid-value": "{key} n'accepte pas cette valeur.",
   "change-unknown-key": "Cette console ne connaît pas la politique {key}.",
   "change-invalid-key": "{key} n'est pas un nom de politique valide.",

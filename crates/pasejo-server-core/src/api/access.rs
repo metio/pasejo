@@ -11,6 +11,7 @@ use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{OrgLog, Role};
 
 use super::{Authed, Backend};
+use crate::admission::require_binding_session;
 use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
 use crate::policy;
@@ -73,6 +74,8 @@ impl OrgAccess {
             binding.require(authed.session.user, &log)?;
         }
         policy::require_network(backend.operator(), &log, authed.ctx.ip)?;
+        require_binding_session(backend.storage(), backend.operator(), &log, &authed.session)
+            .await?;
         backend
             .admit_route(org, &authed.method, &authed.path)
             .await?;

@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "新しいデバイスの鍵に必要なハードウェア認証。",
   "policy-about-attestation-boot-keys": "メーカーの鍵に加えて受け入れるブート鍵の SHA-256 ハッシュ（小文字の 16 進数）。",
   "policy-about-attestation-max-age-seconds": "ユーザーのデバイスを、認証済みかどうかにかかわらず、追加から何秒後に交換対象として表示するか。",
+  "policy-about-machine-sign-in": "マシンユーザーのサインイン方法。spiffe の場合、緊急サインイン期間中も含め、この組織で紐付けられた SPIFFE ID によるサインインのみを許可します。",
   "change-invalid-value": "{key} はこの値を受け付けません。",
   "change-unknown-key": "このコンソールはポリシー {key} を認識できません。",
   "change-invalid-key": "{key} は有効なポリシー名ではありません。",

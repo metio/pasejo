@@ -427,6 +427,7 @@ export const POLICY_FIELDS = [
   { key: "attestation_required", scope: "server", input: "choice", options: ["none", "hardware", "verified_boot"] },
   { key: "attestation_boot_keys", scope: "server", input: "list" },
   { key: "attestation_max_age_seconds", scope: "server", input: "integer", min: 3600, max: 31_536_000 },
+  { key: "machine_sign_in", scope: "server", input: "choice", options: ["spiffe"] },
 ];
 
 const WHOLE_NUMBER = /^\d+$/;

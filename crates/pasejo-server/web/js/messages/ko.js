@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "새 기기의 키에 필요한 하드웨어 증명.",
   "policy-about-attestation-boot-keys": "제조업체의 키 외에 허용하는 부팅 키의 SHA-256 해시(소문자 16진수).",
   "policy-about-attestation-max-age-seconds": "증명 여부와 관계없이 사용자의 기기를 추가한 지 몇 초 후에 교체 대상으로 표시할지.",
+  "policy-about-machine-sign-in": "머신 사용자의 로그인 방법. spiffe로 설정하면 비상 로그인 기간에도 이 조직에서 연결된 SPIFFE ID로만 로그인할 수 있습니다.",
   "change-invalid-value": "{key}은(는) 이 값을 허용하지 않습니다.",
   "change-unknown-key": "이 콘솔은 정책 {key}을(를) 알지 못합니다.",
   "change-invalid-key": "{key}은(는) 올바른 정책 이름이 아닙니다.",

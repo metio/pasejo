@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "L'attestazione hardware richiesta per le chiavi di un nuovo dispositivo.",
   "policy-about-attestation-boot-keys": "Hash SHA-256, in esadecimale minuscolo, delle chiavi di avvio accettate oltre a quelle dei produttori.",
   "policy-about-attestation-max-age-seconds": "Dopo quanti secondi il dispositivo di una persona viene elencato per la sostituzione, attestato o no. Si conta da quando il dispositivo è stato aggiunto.",
+  "policy-about-machine-sign-in": "Come accedono gli utenti macchina. Con spiffe, solo tramite un ID SPIFFE associato a loro in questa organizzazione, anche durante una finestra di accesso di emergenza.",
   "change-invalid-value": "{key} non accetta questo valore.",
   "change-unknown-key": "Questa console non conosce il criterio {key}.",
   "change-invalid-key": "{key} non è un nome valido di criterio.",

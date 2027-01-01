@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "The hardware attestation a new device's keys need.",
   "policy-about-attestation-boot-keys": "SHA-256 hashes, in lowercase hexadecimal, of the boot keys accepted beside the manufacturers'.",
   "policy-about-attestation-max-age-seconds": "After how many seconds a person's device is listed for replacement, attested or not. Counts from when the device was added.",
+  "policy-about-machine-sign-in": "How machine users sign in. With spiffe, only through a SPIFFE ID bound to them in this organization, also during an emergency window.",
   "change-invalid-value": "{key} does not accept this value.",
   "change-unknown-key": "This console does not know the policy {key}.",
   "change-invalid-key": "{key} is not a valid name of a policy.",
