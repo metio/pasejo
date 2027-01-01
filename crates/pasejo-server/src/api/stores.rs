@@ -381,10 +381,7 @@ pub async fn objects(
     if request.objects.len() > rules::MAX_REFERENCES {
         return Err(ApiError::bad_request("too many objects in one request"));
     }
-    let tenant = rules::tenant_detail(
-        request.tenant.as_deref(),
-        authed.session.kind == SessionKind::Machine,
-    )?;
+    let tenant = rules::tenant_detail(request.tenant.as_deref(), authed.session.kind.is_machine())?;
     let mut objects = Vec::with_capacity(request.objects.len());
     for reference in request.objects {
         let object = state

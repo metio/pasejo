@@ -16,7 +16,6 @@ use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, MembershipChange, OrgAccess};
 use crate::admission::{attestation_policy, require_attestation};
 use crate::audit::Event;
-use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::effective;
 use crate::storage::{MemberStorage, ScimStorage};
@@ -52,7 +51,7 @@ fn declared_protection(
     authed: &Authed,
     declared: Option<Protection>,
 ) -> ApiResult<Option<Protection>> {
-    match (authed.session.kind == SessionKind::Machine, declared) {
+    match (authed.session.kind.is_machine(), declared) {
         (true, _) => Ok(Some(Protection::Machine)),
         (false, Some(Protection::Machine)) => Err(ApiError::policy(
             "key_protection",

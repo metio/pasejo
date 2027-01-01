@@ -22,7 +22,7 @@ use pasejo_protocol::request::{
 use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::api::{Authed, OrgAccess};
 pub use pasejo_server_core::auth::{
-    BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
+    BREAK_GLASS_LIFETIME, Binding, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
     SessionKind, SessionSource, check_claim,
 };
 use pasejo_server_core::auth::{SessionGrant, load_session, start_session, verify_proof};
@@ -55,6 +55,36 @@ pub async fn create_session(
         source: Some(source),
         lifetime,
         ends_by,
+        binding: None,
+    };
+    let expires = start_session(&state.db, &token, grant, state.now()).await?;
+    Ok((token, expires))
+}
+
+/// Creates the session `binding` starts for the machine `user`, bound to
+/// `key` and confined to the binding's organization, and returns its token.
+/// It ends with the workload's token at `expires`, and no later than any
+/// other session.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn create_bound_session(
+    state: &AppState,
+    user: Id,
+    key: &PublicKey,
+    binding: &Binding,
+    expires: Millis,
+) -> ApiResult<(String, Millis)> {
+    let token = b64(&random::<32>());
+    let grant = SessionGrant {
+        user: Some(user),
+        key,
+        kind: SessionKind::Workload,
+        source: Some(SessionSource::Workload),
+        lifetime: PERSON_LIFETIME,
+        ends_by: Some(expires),
+        binding: Some(binding),
     };
     let expires = start_session(&state.db, &token, grant, state.now()).await?;
     Ok((token, expires))
@@ -67,15 +97,6 @@ pub async fn create_session(
 /// Fails when the database does.
 pub async fn revoke_sessions_of(state: &AppState, user: Id) -> ApiResult<u64> {
     Ok(state.db.revoke_sessions_of_user(user).await?)
-}
-
-/// Revokes every session bound to `signing_key`.
-///
-/// # Errors
-///
-/// Fails when the database does.
-pub async fn revoke_sessions_of_key(state: &AppState, signing_key: &PublicKey) -> ApiResult<u64> {
-    Ok(state.db.revoke_sessions_of_key(signing_key).await?)
 }
 
 fn header<'a>(parts: &'a axum::http::request::Parts, name: &str) -> &'a str {

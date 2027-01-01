@@ -39,7 +39,7 @@ pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
 pub use self::webhooks::{StoredWebhook, WebhookStorage};
-use crate::auth::{SessionKind, SessionRecord, SessionSource};
+use crate::auth::{Binding, SessionKind, SessionRecord, SessionSource};
 use crate::error::ApiError;
 use crate::flows::DeviceGrant;
 
@@ -214,6 +214,7 @@ pub struct NewSession<'a> {
     pub source: Option<SessionSource>,
     pub created: Millis,
     pub expires: Millis,
+    pub binding: Option<&'a Binding>,
 }
 
 /// A live session as its account sees it.
@@ -416,8 +417,10 @@ pub trait AccountStorage {
     /// Revokes the live sessions of `user`; answers how many.
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;
 
-    /// Revokes the live sessions bound to `signing_key`; answers how many.
-    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64>;
+    /// Revokes the live sessions bound to `signing_key` that reach `org`:
+    /// those confined to it and those confined to no organization. Answers
+    /// how many.
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey, org: Id) -> StorageResult<u64>;
 
     /// Revokes the live sessions of `kind`; answers how many.
     async fn revoke_sessions_of_kind(&self, kind: SessionKind) -> StorageResult<u64>;

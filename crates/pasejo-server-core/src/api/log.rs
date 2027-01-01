@@ -52,6 +52,7 @@ async fn effects_of<S: MemberStorage>(
             if let Some(revoked) = log.state().devices.get(device) {
                 effects.push(Effect::RevokeSessions {
                     user: revoked.record.user,
+                    org,
                     signing_keys: vec![revoked.record.signing_key.clone()],
                 });
             }
@@ -67,6 +68,7 @@ async fn effects_of<S: MemberStorage>(
                     .collect();
                 effects.push(Effect::RevokeSessions {
                     user: *user,
+                    org,
                     signing_keys,
                 });
             }

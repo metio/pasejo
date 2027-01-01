@@ -339,6 +339,7 @@ impl<C: Connection> AccountDatabase<C> {
             source: request.source,
             lifetime: PERSON_LIFETIME,
             ends_by: None,
+            binding: None,
         };
         let expires = start_session(self, &token, grant, now).await?;
         self.append_account_event(
@@ -555,7 +556,7 @@ impl<C: Connection> AccountDatabase<C> {
     /// Fails with `internal` when the database does.
     pub async fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
         for signing_key in &request.signing_keys {
-            self.revoke_sessions_of_key(signing_key).await?;
+            self.end_sessions_of_key(signing_key)?;
         }
         Ok(())
     }

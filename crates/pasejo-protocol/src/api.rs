@@ -239,8 +239,8 @@ pub struct AccountSession {
     /// Names the session to its account. It is derived one way from the
     /// session token's hash and grants nothing.
     pub id: String,
-    /// What the session may do: `person`, `machine`, `emergency` or
-    /// `paper`.
+    /// What the session may do: `person`, `machine`, `workload`,
+    /// `emergency` or `paper`.
     pub kind: String,
     /// The sign-in route that created the session. Absent for sessions
     /// whose route was not recorded.

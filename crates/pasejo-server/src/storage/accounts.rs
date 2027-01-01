@@ -5,8 +5,9 @@
 
 use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::envelope::PublicKey;
+use pasejo_protocol::spiffe::SpiffeId;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::auth::{SessionKind, SessionRecord, SessionSource};
+use pasejo_server_core::auth::{Binding, SessionKind, SessionRecord, SessionSource};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::flows::{DeviceGrant, GrantStatus};
 use pasejo_server_core::storage::{
@@ -49,6 +50,22 @@ fn session_summary(row: &AnyRow) -> anyhow::Result<SessionSummary> {
         expires: db::uint(row, "expires")?,
         last_used: last_used(row)?,
     })
+}
+
+/// The binding of a session's row, which has all three columns or none.
+fn binding(row: &AnyRow) -> anyhow::Result<Option<Binding>> {
+    let org = db::optional_id(row, "org")?;
+    let spiffe_id: Option<String> = row.try_get("spiffe_id")?;
+    let seq: Option<i64> = row.try_get("bound_seq")?;
+    match (org, spiffe_id, seq) {
+        (None, None, None) => Ok(None),
+        (Some(org), Some(spiffe_id), Some(seq)) => Ok(Some(Binding {
+            org,
+            spiffe_id: SpiffeId::parse(&spiffe_id)?,
+            seq: db::to_u64(seq),
+        })),
+        _ => anyhow::bail!("incomplete binding of a session"),
+    }
 }
 
 impl AccountStorage for Db {
@@ -160,7 +177,7 @@ impl AccountStorage for Db {
     }
 
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
-        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, source, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)"))
+        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, source, created, expires, revoked, org, spiffe_id, bound_seq) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, $9, $10)"))
             .bind(session.token_hash.to_vec())
             .bind(session.user.map(|user| user.to_string()))
             .bind(session.signing_key.bytes().to_vec())
@@ -168,13 +185,16 @@ impl AccountStorage for Db {
             .bind(session.source.map(|source| source.label().to_owned()))
             .bind(to_i64(session.created))
             .bind(to_i64(session.expires))
+            .bind(session.binding.map(|binding| binding.org.to_string()))
+            .bind(session.binding.map(|binding| binding.spiffe_id.to_string()))
+            .bind(session.binding.map(|binding| to_i64(binding.seq)))
             .execute(self.pool())
             .await?;
         Ok(())
     }
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
-        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.last_used, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
+        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.last_used, s.revoked, s.org, s.spiffe_id, s.bound_seq, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
             .bind(token_hash.to_vec())
             .fetch_optional(self.pool())
             .await?
@@ -192,6 +212,7 @@ impl AccountStorage for Db {
             user_active: row
                 .try_get::<Option<i64>, _>("active")?
                 .map(|active| active == 1),
+            binding: binding(&row)?,
         }))
     }
 
@@ -251,11 +272,12 @@ impl AccountStorage for Db {
         .rows_affected())
     }
 
-    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
-        Ok(sqlx::query(
-            self.sql("UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0"),
-        )
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey, org: Id) -> StorageResult<u64> {
+        Ok(sqlx::query(self.sql(
+            "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 AND (org IS NULL OR org = $2)",
+        ))
         .bind(signing_key.bytes().to_vec())
+        .bind(org.to_string())
         .execute(self.pool())
         .await?
         .rows_affected())

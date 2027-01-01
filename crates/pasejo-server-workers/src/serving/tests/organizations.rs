@@ -813,6 +813,7 @@ fn an_entry_refused_by_storage_leaves_no_account_calls() {
     let genesis = ready(founded.object.db.log_after(founded.org, None)).unwrap()[0].clone();
     let effect = Effect::RevokeSessions {
         user: founder.user,
+        org: founded.org,
         signing_keys: Vec::new(),
     };
     assert!(

@@ -352,9 +352,11 @@ impl pasejo_server_core::api::Backend for AppState {
 
     async fn carry_out(&self, effect: Effect) -> ApiResult<()> {
         match effect {
-            Effect::RevokeSessions { signing_keys, .. } => {
+            Effect::RevokeSessions {
+                org, signing_keys, ..
+            } => {
                 for signing_key in &signing_keys {
-                    self.db.revoke_sessions_of_key(signing_key).await?;
+                    self.db.revoke_sessions_of_key(signing_key, org).await?;
                 }
             }
             // `GET /v1/me` reads the organizations of an account from the
