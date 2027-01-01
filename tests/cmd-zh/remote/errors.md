@@ -61,6 +61,10 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem 中没有 PEM 证书。
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation one-certificate.pem
+? 1
+Error: one-certificate.pem 必须恰好包含两个证书：先是 YubiKey 插槽的认证，然后是插槽 f9 中 YubiKey 自身的证书。
+
 $ pasejo server keys https://pasejo.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
 ? 1
 Error: not-an-attestation.pem 中没有 PEM 证书。

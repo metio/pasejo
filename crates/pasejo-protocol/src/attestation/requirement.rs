@@ -250,7 +250,7 @@ pub fn check(
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::super::DeviceAttestation;
-    use super::super::testing::{Authority, Description, LeafKey, hybrid_recipient};
+    use super::super::testing::{Authority, Description, LeafKey, PivIssuer, hybrid_recipient};
     use super::*;
     use crate::composite::CompositeKey;
     use crate::encoding::{Id, b64};
@@ -439,12 +439,23 @@ mod tests {
         recipient: String,
         key: &p256::PublicKey,
     ) -> Result<(), Shortfall> {
+        checked_piv_through(level, recipient, key, &[PivIssuer::new(false)])
+    }
+
+    /// What the device lacks when the attestation of `key` runs through
+    /// `issuers`.
+    fn checked_piv_through(
+        level: Level,
+        recipient: String,
+        key: &p256::PublicKey,
+        issuers: &[PivIssuer],
+    ) -> Result<(), Shortfall> {
         let authority = Authority::new();
         let mut device = phone(DeviceKind::Age, recipient);
         device.attestation = Some(DeviceAttestation {
             platform: "yubikey-piv".into(),
             signing: Vec::new(),
-            agreement: authority.piv_chain(key, NOW - DAY, NOW + DAY),
+            agreement: authority.piv_chain_through(key, issuers, NOW - DAY, NOW + DAY),
         });
         let requirement = Requirement {
             level,
@@ -468,6 +479,22 @@ mod tests {
             assert_eq!(
                 checked_piv(Level::VerifiedBoot, recipient, &key),
                 Err(Shortfall::Boot)
+            );
+        }
+    }
+
+    #[test]
+    fn a_longer_piv_chain_over_its_key_gives_a_device_no_hardware() {
+        let key = p256_key();
+        for recipient in yubikey_recipients(&key) {
+            assert_eq!(
+                checked_piv_through(
+                    Level::Hardware,
+                    recipient,
+                    &key,
+                    &[PivIssuer::new(true), PivIssuer::new(false)]
+                ),
+                Err(Shortfall::Invalid(AttestationError::PivLength(3)))
             );
         }
     }

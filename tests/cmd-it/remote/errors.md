@@ -61,6 +61,10 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem non contiene certificati PEM.
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation one-certificate.pem
+? 1
+Error: one-certificate.pem deve contenere esattamente due certificati: l'attestazione dello slot della YubiKey, poi il certificato della YubiKey stessa dallo slot f9.
+
 $ pasejo server keys https://pasejo.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
 ? 1
 Error: not-an-attestation.pem non contiene certificati PEM.

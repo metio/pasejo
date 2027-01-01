@@ -329,6 +329,7 @@ error-remote-concurrent-change = 其他人同时修改了 '{ $name }'。请重�
 error-remote-conflict = 服务器上有更新的版本。请重新运行该命令。
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } 中没有 PEM 证书。
+        [length] { $file } 必须恰好包含两个证书：先是 YubiKey 插槽的认证，然后是插槽 f9 中 YubiKey 自身的证书。
         [foreign] { $file } 中的认证针对的不是接收者 { $recipient } 的密钥。
        *[invalid] { $file } 中的认证无法用 Yubico 的 PIV 锚点验证。
     }

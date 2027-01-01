@@ -329,6 +329,7 @@ error-remote-concurrent-change = 다른 사람이 동시에 '{ $name }'을(를) 
 error-remote-conflict = 서버에 더 새로운 버전이 있습니다. 명령을 다시 실행하세요.
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file }에 PEM 인증서가 없습니다.
+        [length] { $file }에는 인증서가 정확히 두 개 있어야 합니다. YubiKey 슬롯의 증명, 그다음 슬롯 f9에 있는 YubiKey 자체 인증서입니다.
         [foreign] { $file }의 증명은 수신자 { $recipient }가 아닌 다른 키에 대한 것입니다.
        *[invalid] { $file }의 증명을 Yubico의 PIV 앵커로 검증할 수 없습니다.
     }

@@ -329,6 +329,7 @@ error-remote-concurrent-change = 他の誰かが同時に '{ $name }' を変更�
 error-remote-conflict = サーバーにより新しいバージョンがあります。コマンドを再実行してください。
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } に PEM 証明書がありません。
+        [length] { $file } には証明書がちょうど 2 つ必要です。YubiKey のスロットの構成証明、続いてスロット f9 にある YubiKey 自身の証明書です。
         [foreign] { $file } の構成証明は受信者 { $recipient } とは別の鍵のものです。
        *[invalid] { $file } の構成証明を Yubico の PIV アンカーで検証できません。
     }

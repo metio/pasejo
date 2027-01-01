@@ -287,25 +287,35 @@ impl Authority {
     /// out.
     #[must_use]
     pub fn piv_chain(&self, key: &p256::PublicKey, from: u64, until: u64) -> Vec<String> {
-        let device = SigningKey::random(&mut rand_core::OsRng);
-        let root = x509_cert::Certificate::from_der(&self.root).unwrap();
-        let f9 = CertificateBuilder::new(
-            Profile::SubCA {
-                issuer: root.tbs_certificate.subject,
-                path_len_constraint: None,
-            },
-            SerialNumber::from(2u32),
-            validity(from, until),
-            Name::from_str("CN=Yubico PIV Attestation").unwrap(),
-            SubjectPublicKeyInfoOwned::from_key(*device.verifying_key()).unwrap(),
-            &self.key,
-        )
-        .unwrap()
-        .build::<DerSignature>()
-        .unwrap();
-        let mut builder = CertificateBuilder::new(
+        self.piv_chain_through(key, &[PivIssuer::new(false)], from, until)
+    }
+
+    /// A chain attesting the P-256 key `key` with a PIN and touch policy
+    /// through `issuers`: the first signs the leaf, each is certified by the
+    /// next, and the last by this authority, which signs the leaf itself
+    /// when there are none. The root is left out.
+    #[must_use]
+    pub fn piv_chain_through(
+        &self,
+        key: &p256::PublicKey,
+        issuers: &[PivIssuer],
+        from: u64,
+        until: u64,
+    ) -> Vec<String> {
+        let root = x509_cert::Certificate::from_der(&self.root)
+            .unwrap()
+            .tbs_certificate
+            .subject;
+        let signer = |index: usize| {
+            issuers.get(index).map_or_else(
+                || (root.clone(), &self.key),
+                |issuer| (PivIssuer::name(), &issuer.key),
+            )
+        };
+        let (issuer, signing) = signer(0);
+        let mut leaf = CertificateBuilder::new(
             Profile::Leaf {
-                issuer: f9.tbs_certificate.subject.clone(),
+                issuer,
                 enable_key_agreement: true,
                 enable_key_encipherment: false,
                 include_subject_key_identifier: true,
@@ -314,15 +324,59 @@ impl Authority {
             validity(from, until),
             Name::from_str("CN=YubiKey PIV Attestation 82").unwrap(),
             SubjectPublicKeyInfoOwned::from_key(*key).unwrap(),
-            &device,
+            signing,
         )
         .unwrap();
-        builder.add_extension(&PivPolicy).unwrap();
-        let leaf = builder.build::<DerSignature>().unwrap();
-        vec![
-            STANDARD.encode(leaf.to_der().unwrap()),
-            STANDARD.encode(f9.to_der().unwrap()),
-        ]
+        leaf.add_extension(&PivPolicy).unwrap();
+        let mut chain = vec![leaf];
+        for (index, certified) in issuers.iter().enumerate() {
+            let (issuer, signing) = signer(index + 1);
+            let mut certificate = CertificateBuilder::new(
+                Profile::SubCA {
+                    issuer,
+                    path_len_constraint: None,
+                },
+                SerialNumber::from(2u32),
+                validity(from, until),
+                PivIssuer::name(),
+                SubjectPublicKeyInfoOwned::from_key(*certified.key.verifying_key()).unwrap(),
+                signing,
+            )
+            .unwrap();
+            if certified.policy {
+                certificate.add_extension(&PivPolicy).unwrap();
+            }
+            chain.push(certificate);
+        }
+        chain
+            .into_iter()
+            .map(|certificate| {
+                let certificate = certificate.build::<DerSignature>().unwrap();
+                STANDARD.encode(certificate.to_der().unwrap())
+            })
+            .collect()
+    }
+}
+
+/// A certificate above the leaf of a YubiKey-shaped chain, with a fresh key.
+pub struct PivIssuer {
+    key: SigningKey,
+    policy: bool,
+}
+
+impl PivIssuer {
+    /// An issuer whose certificate carries a PIN and touch policy when
+    /// `policy` says so. A YubiKey's `f9` certificate carries none.
+    #[must_use]
+    pub fn new(policy: bool) -> Self {
+        Self {
+            key: SigningKey::random(&mut rand_core::OsRng),
+            policy,
+        }
+    }
+
+    fn name() -> Name {
+        Name::from_str("CN=Yubico PIV Attestation").unwrap()
     }
 }
 
