@@ -9,6 +9,7 @@
 //! wrappings and the epoch chain. A [`pack`] frames the same files into one
 //! document. This module has no I/O: callers read and write the files.
 
+pub mod names;
 pub mod pack;
 pub mod sealed;
 
