@@ -70,22 +70,22 @@ pub fn rotation_due(log: &OrgLog, store: Id) -> Option<RotationDue> {
     // Per holder, the position of its first entitlement and whether it
     // ever was entitled to full keys.
     let mut holding: BTreeMap<Id, (u64, bool)> = BTreeMap::new();
-    // A device may bear the identifier of a recovery recipient, so the
-    // recipients are followed by themselves.
+    // A device may bear the identifier of a recovery recipient, so the two
+    // are followed apart: neither hides that the other lost access.
     let mut recoveries: BTreeSet<Id> = BTreeSet::new();
     log.walk(|seq, state| {
         if seq < since {
             return;
         }
         recoveries.extend(state.recovery.as_deref().map(recovery_id));
-        let entitled = state.entitled(store, state.last_time);
+        let entitled = state.entitled_besides_recovery(store, state.last_time);
         for (ids, full) in [(&entitled.full, true), (&entitled.names_only, false)] {
             for id in ids {
                 holding.entry(*id).or_insert((seq, full)).1 |= full;
             }
         }
     });
-    let entitled = head.entitled(store, head.last_time);
+    let entitled = head.entitled_besides_recovery(store, head.last_time);
     let holders: BTreeSet<Id> = holding
         .into_iter()
         .filter(|(id, (first, full))| {

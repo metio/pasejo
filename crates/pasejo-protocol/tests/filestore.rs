@@ -400,6 +400,51 @@ fn a_device_named_like_the_recovery_recipient_hides_no_rotation() {
     assert_eq!(rotation_due(&store.log, id), None);
 }
 
+/// A store whose member has one device, named like `PQ` as a recovery
+/// recipient, that held keys before `PQ` was set.
+fn recovery_set_after_its_twin() -> (Dev, Dev, Store) {
+    let (founder, mut store) = founded();
+    let mut twin = Dev::new(Id::random());
+    twin.record.id = recovery_id(PQ);
+    store.append(
+        &founder,
+        Body::MemberRole {
+            user: twin.user(),
+            role: RoleChange::Member,
+        },
+    );
+    store.append(&founder, add(&twin));
+    store.grant(&founder, twin.user(), StoreRoleChange::Reader);
+    store.append(
+        &founder,
+        Body::RecoverySet {
+            recipient: Some(PQ.into()),
+        },
+    );
+    assert_eq!(rotation_due(&store.log, store.ids.store), None);
+    (founder, twin, store)
+}
+
+#[test]
+fn a_revoked_device_named_like_the_recovery_recipient_makes_a_rotation_due() {
+    let (founder, twin, mut store) = recovery_set_after_its_twin();
+    store.append(&founder, revoke(&twin));
+    let due = rotation_due(&store.log, store.ids.store).unwrap();
+    assert!(due.holders.iter().eq([&twin.id()]));
+    store.rotate(&founder);
+    assert_eq!(rotation_due(&store.log, store.ids.store), None);
+}
+
+#[test]
+fn a_removed_member_whose_device_is_named_like_the_recovery_recipient_makes_a_rotation_due() {
+    let (founder, twin, mut store) = recovery_set_after_its_twin();
+    store.append(&founder, remove(twin.user()));
+    let due = rotation_due(&store.log, store.ids.store).unwrap();
+    assert!(due.holders.iter().eq([&twin.id()]));
+    store.rotate(&founder);
+    assert_eq!(rotation_due(&store.log, store.ids.store), None);
+}
+
 #[test]
 fn keyholder_identifiers_depend_on_store_and_recipient() {
     let (a, b) = (Id::random(), Id::random());

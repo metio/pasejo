@@ -720,6 +720,17 @@ impl OrgState {
     /// organization admins and auditors receive names only.
     #[must_use]
     pub fn entitled(&self, store: Id, now: Millis) -> Recipients {
+        self.entitled_with(store, now, self.recovery.as_deref())
+    }
+
+    /// [`Self::entitled`] without the recovery recipient. A device may bear
+    /// that recipient's identifier, and only here does the identifier stand
+    /// for the device alone.
+    pub(crate) fn entitled_besides_recovery(&self, store: Id, now: Millis) -> Recipients {
+        self.entitled_with(store, now, None)
+    }
+
+    fn entitled_with(&self, store: Id, now: Millis, recovery: Option<&str>) -> Recipients {
         let mut recipients = Recipients::default();
         let Some(store_state) = self.stores.get(&store).filter(|state| !state.deleted) else {
             return recipients;
@@ -740,7 +751,7 @@ impl OrgState {
                 };
             }
         }
-        if let Some(recipient) = &self.recovery
+        if let Some(recipient) = recovery
             && (!self.settings.pq_wrappings || post_quantum(DeviceKind::Age, recipient))
         {
             recipients.full.insert(recovery_id(recipient));
