@@ -2949,11 +2949,17 @@ async fn a_release_below_the_minimum_version_is_told_to_upgrade() {
     let (alice, _, _) = founder(&harness).await;
     alice.add_secret("web/github", "hunter2\n");
     alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
-    let reveal = alice.fails(&["secret", "show", "web/github"]);
-    assert!(
-        reveal.contains("acme requires pasejo 9999.1.1 or later, and this is pasejo 1.0.0"),
-        "{reveal}"
-    );
+    for args in [
+        &["secret", "show", "web/github"][..],
+        &["secret", "grep", "hunter"],
+        &["secret", "audit"],
+    ] {
+        let reveal = alice.fails(args);
+        assert!(
+            reveal.contains("acme requires pasejo 9999.1.1 or later, and this is pasejo 1.0.0"),
+            "{args:?}: {reveal}"
+        );
+    }
     let change = alice.fails(&["org", "policy", "unset", "min_client_version"]);
     assert!(change.contains("requires pasejo 9999.1.1"), "{change}");
 }
@@ -2998,6 +3004,68 @@ async fn the_browser_host_names_the_policy_that_refuses_it() {
     assert!(!browser_log.contains("web/github"), "{browser_log}");
 }
 
+/// `secret grep` and `secret audit` read every value of a store, so they
+/// need what `secret show` needs, and printing values counts as printing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grep_and_audit_follow_the_organization_policy() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\n");
+    // The pattern is a part of the value, so the whole value in an output
+    // comes from the store.
+    let print = &["secret", "grep", "--show-values", "hunter"][..];
+    let grep = &["secret", "grep", "hunter"][..];
+    let audit = &["secret", "audit"][..];
+
+    let printed = alice.ok(print).stdout;
+    assert!(printed.contains("hunter2"), "{printed}");
+    let reads_without_printing = || {
+        assert_eq!(alice.ok(grep).stdout, "web/github\n");
+        let scores = alice.ok(audit).all();
+        assert!(scores.contains("web/github: "), "{scores}");
+    };
+    reads_without_printing();
+
+    alice.ok(&["org", "policy", "set", "stdout_reveal_allowed=false"]);
+    let refused = alice.fails(print);
+    assert!(
+        refused.contains(
+            "acme does not allow printing secret values; copy them with `pasejo secret show --clip` instead"
+        ),
+        "{refused}"
+    );
+    assert!(!refused.contains("hunter2"), "{refused}");
+    let refused = german(&alice, print);
+    assert!(!refused.success);
+    assert!(
+        refused
+            .all()
+            .contains("acme erlaubt nicht, Geheimniswerte auszugeben"),
+        "{}",
+        refused.all()
+    );
+    assert!(!refused.all().contains("hunter2"), "{}", refused.all());
+    reads_without_printing();
+
+    alice.ok(&["org", "policy", "unset", "stdout_reveal_allowed"]);
+    alice.ok(&["org", "policy", "set", "key_protection=verified"]);
+    for args in [
+        &["secret", "show", "web/github"][..],
+        print,
+        grep,
+        audit,
+        &["secret", "audit", "web/github"],
+    ] {
+        let refused = alice.fails(args);
+        assert!(
+            refused
+                .contains("acme requires identities protected by a passphrase or a hardware key"),
+            "{args:?}: {refused}"
+        );
+        assert!(!refused.contains("hunter2"), "{args:?}: {refused}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn export_controls_refuse_printing_values_and_file_stores() {
     let harness = Harness::start().await;
@@ -3032,7 +3100,7 @@ async fn export_controls_refuse_printing_values_and_file_stores() {
     let printed = alice.fails(&["secret", "show", "web/github"]);
     assert!(
         printed.contains(
-            "acme does not allow printing secret values; copy them with --clip instead. An admin set this in log entry"
+            "acme does not allow printing secret values; copy them with `pasejo secret show --clip` instead. An admin set this in log entry"
         ),
         "{printed}"
     );

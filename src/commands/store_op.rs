@@ -191,19 +191,19 @@ fn open_store_lock(path: &Path) -> Result<File> {
         .with_context(|| i18n::error_could_not_open_store_for_lock(&lock_display))
 }
 
-/// Whether the closure passed to [`with_store`] modified the password store.
-/// `Modified` triggers re-encryption and the push hooks; `Unchanged` skips
-/// both.
+/// Whether the closure passed to [`with_store_for`] and its siblings modified
+/// the password store. `Modified` triggers re-encryption and the push hooks;
+/// `Unchanged` skips both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreMutation {
     Unchanged,
     Modified,
 }
 
-/// A store opened for an operation. Produced by [`open_store`], the shared
-/// front half of every store flow: the selected `registration`, a throttled
-/// `hooks` executor (`None` for a remote store, which has no hooks), the
-/// held store `lock`, the decrypted `store`, and for a remote store what
+/// A store opened for an operation. Produced by [`open_store_fetching`], the
+/// shared front half of every store flow: the selected `registration`, a
+/// throttled `hooks` executor (`None` for a remote store, which has no hooks),
+/// the held store `lock`, the decrypted `store`, and for a remote store what
 /// [`persist`] needs to commit changes. The caller continues under the lock
 /// and decides when to persist, drop the lock, and run push hooks.
 pub struct OpenStore<'a> {
@@ -251,18 +251,15 @@ pub fn push(hooks: Option<&HookExecutor<'_>>) -> Result<()> {
     hooks.map_or(Ok(()), HookExecutor::execute_push_commands)
 }
 
-/// The shared opening sequence — require a store, take the store lock, run
-/// pull hooks (throttled), decrypt. This is the front half of
-/// [`with_store_then`]; commands whose tail differs from the standard
-/// `mutate → encrypt → push` (e.g. OTP `show`, which must persist the bumped
-/// HOTP counter only *after* delivering the code) call this directly and
-/// hand-roll only their tail, so the select/lock/pull/decrypt order has one
-/// definition instead of drifting copies.
-pub fn open_store<'a>(
+/// Opens the selected file store whole. It takes no policy action, so it
+/// refuses remote stores, whose values are read only after the
+/// organization's policy allowed an [`Action`].
+pub fn open_file_store<'a>(
     configuration: &'a Configuration,
     store_name: Option<&String>,
     offline: bool,
 ) -> Result<OpenStore<'a>> {
+    require_file_store(require_store(configuration, store_name)?)?;
     open(
         configuration,
         store_name,
@@ -274,9 +271,17 @@ pub fn open_store<'a>(
     )
 }
 
-/// [`open_store`] reading only what `fetch` names from a remote store, for
-/// `action`, which the organization's policy must allow before any value
-/// is fetched. File stores have no policy.
+/// The shared opening sequence — require a store, take the store lock, run
+/// pull hooks (throttled), decrypt. This is the front half of
+/// [`with_store_fetching_then`]; commands whose tail differs from the standard
+/// `mutate → encrypt → push` (e.g. OTP `show`, which must persist the bumped
+/// HOTP counter only *after* delivering the code) call this directly and
+/// hand-roll only their tail, so the select/lock/pull/decrypt order has one
+/// definition instead of drifting copies.
+///
+/// Of a remote store it reads only what `fetch` names, for `action`, which the
+/// organization's policy must allow before any value is fetched. File stores
+/// have no policy.
 pub fn open_store_fetching<'a>(
     configuration: &'a Configuration,
     store_name: Option<&String>,
@@ -295,8 +300,8 @@ pub fn open_store_fetching<'a>(
     )
 }
 
-/// [`open_store`] for the bootstrap path: when the store file does not exist
-/// yet, it skips the pull hooks and the decrypt and starts from an empty
+/// [`open_file_store`] for the bootstrap path: when the store file does not
+/// exist yet, it skips the pull hooks and the decrypt and starts from an empty
 /// `PasswordStore` instead. The existence check runs under the store lock,
 /// so two concurrent bootstraps cannot both start from an empty store.
 pub fn open_or_create_store<'a>(
@@ -408,12 +413,13 @@ pub fn open_locked<'a>(
     })
 }
 
-/// Run `f` against the selected store, handling the full lifecycle:
+/// Run `f` against the selected file store, handling the full lifecycle:
 /// select store → lock → pull hooks → decrypt → run `f` → (encrypt + push hooks
 /// if `f` returned [`StoreMutation::Modified`]). Returns the closure's value.
 ///
-/// Bails with the localized "no store" error when no store can be selected.
-pub fn with_store<F, T>(
+/// Bails with the localized "no store" error when no store can be selected,
+/// and refuses remote stores as [`open_file_store`] does.
+pub fn with_file_store<F, T>(
     configuration: &Configuration,
     store_name: Option<&String>,
     offline: bool,
@@ -422,6 +428,7 @@ pub fn with_store<F, T>(
 where
     F: FnOnce(&StoreRegistration, &mut PasswordStore) -> Result<(T, StoreMutation)>,
 {
+    require_file_store(require_store(configuration, store_name)?)?;
     with_store_fetching_then(
         configuration,
         store_name,
@@ -433,7 +440,9 @@ where
     )
 }
 
-/// [`with_store`] reading only what `fetch` names from a remote store.
+/// [`with_file_store`] for file and remote stores, reading only what `fetch`
+/// names from a remote store. It decides no policy, so a command that hands
+/// out or judges values uses [`with_store_for`].
 pub fn with_store_fetching<F, T>(
     configuration: &Configuration,
     store_name: Option<&String>,
@@ -594,6 +603,7 @@ mod tests {
     use assert_fs::prelude::*;
 
     use super::*;
+    use crate::models::configuration::RemoteLocation;
 
     fn registration(name: &str) -> StoreRegistration {
         StoreRegistration {
@@ -627,6 +637,36 @@ mod tests {
         let cfg = config_with(vec![registration("alpha"), registration("beta")]);
         let got = require_store(&cfg, None).unwrap();
         assert_eq!(got.name, "alpha");
+    }
+
+    #[test]
+    fn whole_store_openers_refuse_a_remote_store_before_taking_its_lock() {
+        crate::cli::i18n::init_for_tests();
+        let temp = TempDir::new().unwrap();
+        let remote = StoreRegistration {
+            path: temp.child("team").path().to_path_buf(),
+            remote: Some(RemoteLocation {
+                server: String::from("https://pasejo.example"),
+                org: String::from("org"),
+                store: String::from("store"),
+            }),
+            ..registration("team")
+        };
+        let lock = store_lock_path(remote.path());
+        let cfg = config_with(vec![remote]);
+        let expected = i18n::error_remote_store_command_not_applicable("team");
+
+        let mut ran = false;
+        let refused = with_file_store(&cfg, None, true, |_, _| {
+            ran = true;
+            Ok(((), StoreMutation::Unchanged))
+        });
+        assert_eq!(refused.unwrap_err().to_string(), expected);
+        assert!(!ran);
+
+        let refused = open_file_store(&cfg, None, true).map(|_| ());
+        assert_eq!(refused.unwrap_err().to_string(), expected);
+        assert!(!lock.exists());
     }
 
     #[test]

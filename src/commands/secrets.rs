@@ -9,8 +9,8 @@ use zeroize::Zeroizing;
 
 use crate::cli::{clipboard, i18n, prompts};
 use crate::commands::store_op::{
-    OpenStore, StoreMutation, clipboard_duration, open_store_fetching, with_store,
-    with_store_fetching, with_store_fetching_then, with_store_for,
+    OpenStore, StoreMutation, clipboard_duration, open_store_fetching, with_store_fetching,
+    with_store_fetching_then, with_store_for,
 };
 use crate::commands::{environment, transfer};
 use crate::models::cli::{SecretCommands, SecretCopyArgs, SecretGenerateArgs, SecretMoveArgs};
@@ -132,20 +132,27 @@ fn audit(
     secret_path: Option<&String>,
     offline: bool,
 ) -> anyhow::Result<()> {
-    with_store(configuration, store_name, offline, |_, store| {
-        if let Some(secret_path) = secret_path {
-            let value = store
-                .secrets
-                .get(secret_path)
-                .ok_or_else(|| anyhow::anyhow!(i18n::error_no_secret_found(secret_path)))?;
-            i18n::password_strength(secret_path, audit_score(value));
-        } else {
-            for (key, value) in &store.secrets {
-                i18n::password_strength(key, audit_score(value));
+    with_store_for(
+        configuration,
+        store_name,
+        offline,
+        &Fetch::Everything,
+        Action::Reveal,
+        |_, store| {
+            if let Some(secret_path) = secret_path {
+                let value = store
+                    .secrets
+                    .get(secret_path)
+                    .ok_or_else(|| anyhow::anyhow!(i18n::error_no_secret_found(secret_path)))?;
+                i18n::password_strength(secret_path, audit_score(value));
+            } else {
+                for (key, value) in &store.secrets {
+                    i18n::password_strength(key, audit_score(value));
+                }
             }
-        }
-        Ok(((), StoreMutation::Unchanged))
-    })
+            Ok(((), StoreMutation::Unchanged))
+        },
+    )
 }
 
 fn audit_score(value: &str) -> f64 {
@@ -560,19 +567,31 @@ fn grep(
     show_values: bool,
     offline: bool,
 ) -> anyhow::Result<()> {
-    with_store(configuration, store_name, offline, |_, store| {
-        let pattern = Pattern::new(search_string, regex)?;
-        for (key, value) in &store.secrets {
-            if pattern.matches(value) {
-                if show_values {
-                    i18n::secret_search_match(key, value);
-                } else {
-                    println!("{key}");
+    let action = if show_values {
+        Action::Print
+    } else {
+        Action::Reveal
+    };
+    with_store_for(
+        configuration,
+        store_name,
+        offline,
+        &Fetch::Everything,
+        action,
+        |_, store| {
+            let pattern = Pattern::new(search_string, regex)?;
+            for (key, value) in &store.secrets {
+                if pattern.matches(value) {
+                    if show_values {
+                        i18n::secret_search_match(key, value);
+                    } else {
+                        println!("{key}");
+                    }
                 }
             }
-        }
-        Ok(((), StoreMutation::Unchanged))
-    })
+            Ok(((), StoreMutation::Unchanged))
+        },
+    )
 }
 
 #[cfg(test)]

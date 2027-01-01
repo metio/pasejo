@@ -18,7 +18,7 @@ use pasejo_protocol::store::StoreSettings;
 
 use crate::cli::{i18n, prompts};
 use crate::commands::org::{Applied, OrgContext, declined, report};
-use crate::commands::store_op::{open_store, require_file_store, require_store};
+use crate::commands::store_op::{open_file_store, require_file_store, require_store};
 use crate::models::cli::{
     StoreAddRemoteArgs, StoreCreateRemoteArgs, StoreDeleteRemoteArgs, StoreGrantArgs,
     StoreMigrateArgs, StoreRoleArg, StoreRotationArgs,
@@ -355,7 +355,7 @@ pub fn migrate(
     require_file_store(registration)?;
     let name = registration.name.clone();
     let old_path = registration.path().display().to_string();
-    let source = open_store(configuration, Some(&name), offline)?;
+    let source = open_file_store(configuration, Some(&name), offline)?;
     let migrated_store = source.store.clone();
     drop(source);
     let mut context = OrgContext::open(configuration, Some(&args.to_remote))?;
