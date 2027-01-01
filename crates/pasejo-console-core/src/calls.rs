@@ -238,6 +238,7 @@ impl From<pasejo_admin::actions::Plan> for PlanView {
                     SkipReason::NotMember => "not-member",
                     SkipReason::Done => "done",
                     SkipReason::ReplaceDevice { .. } => "replace-device",
+                    SkipReason::UnlistedDevice { .. } => "unlisted-device",
                 },
             },
         }

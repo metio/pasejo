@@ -294,14 +294,16 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
 }
 
 /// Whether an entry protects what the organization holds: it revokes a
-/// device, removes a member, takes access to a store or a team away, or
-/// rotates a store's keys.
+/// device, removes a member, takes access to a store or a team away,
+/// rotates a store's keys, distrusts a SPIFFE domain or unbinds a machine.
 const fn protects(body: &Body) -> bool {
     match body {
         Body::DeviceRevoke { .. } | Body::StoreEpoch { .. } => true,
         Body::MemberRole { role, .. } => role.role().is_none(),
         Body::StoreGrant { role, .. } => matches!(role, StoreRoleChange::None),
         Body::TeamMember { member, .. } => !*member,
+        Body::SpiffeTrust(trust) => !trust.trusted,
+        Body::MemberWorkload(record) => record.spiffe_id.is_none(),
         _ => false,
     }
 }
@@ -697,7 +699,9 @@ mod tests {
     use pasejo_protocol::device::{DeviceKind, DeviceRecord};
     use pasejo_protocol::encoding::{Bytes, Hash};
     use pasejo_protocol::envelope::Signer as _;
-    use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, genesis};
+    use pasejo_protocol::log::{
+        MemberWorkload, OrgLog, Principal, RoleChange, Settings, SpiffeTrust, genesis,
+    };
 
     use super::*;
 
@@ -1068,6 +1072,28 @@ mod tests {
         );
         assert_eq!(gate(Body::StoreDelete { store }), Gate::Change);
         assert_eq!(gate(Body::RecoverySet { recipient: None }), Gate::Change);
+        for (trusted, expected) in [(true, Gate::Change), (false, Gate::Protect)] {
+            assert_eq!(
+                gate(Body::SpiffeTrust(SpiffeTrust {
+                    trust_domain: "example.org".parse().unwrap(),
+                    trusted
+                })),
+                expected
+            );
+        }
+        for (spiffe_id, expected) in [
+            (Some("spiffe://example.org/ci"), Gate::Change),
+            (None, Gate::Protect),
+        ] {
+            assert_eq!(
+                gate(Body::MemberWorkload(MemberWorkload {
+                    user: founder,
+                    spiffe_id: spiffe_id.map(|id| id.parse().unwrap()),
+                    devices: vec![],
+                })),
+                expected
+            );
+        }
     }
 
     #[test]

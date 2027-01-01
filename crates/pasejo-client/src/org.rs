@@ -137,6 +137,36 @@ impl Client {
         }
     }
 
+    /// Checks the entry [`Client::change_keys`] would append against the
+    /// rules of `log`, without signing or sending anything.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the log refuses the entry.
+    pub fn try_keys(
+        &self,
+        log: &OrgLog,
+        recipient: &str,
+        attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
+    ) -> Result<()> {
+        let entry = self.entry(log, self.keys_entry(recipient, attestation));
+        log.trial(&entry, &[self.device.id])
+            .map(|_| ())
+            .map_err(Error::refused)
+    }
+
+    fn keys_entry(
+        &self,
+        recipient: &str,
+        attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
+    ) -> Body {
+        Body::DeviceKeys {
+            device: self.device.id,
+            recipient: recipient.to_owned(),
+            attestation,
+        }
+    }
+
     /// Replaces the recipient this device's keys are wrapped to with a
     /// `device.keys` entry signed by the device itself, so no approval is
     /// repeated. The attestation replaces the recorded one. Pending actions
@@ -152,14 +182,7 @@ impl Client {
         recipient: &str,
         attestation: Option<pasejo_protocol::attestation::DeviceAttestation>,
     ) -> Result<Appended> {
-        let appended = self.append_fresh(
-            log,
-            Body::DeviceKeys {
-                device: self.device.id,
-                recipient: recipient.to_owned(),
-                attestation: attestation.clone(),
-            },
-        )?;
+        let appended = self.append_fresh(log, self.keys_entry(recipient, attestation.clone()))?;
         recipient.clone_into(&mut self.device.recipient);
         self.device.attestation = attestation;
         Ok(appended)

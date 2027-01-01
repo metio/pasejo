@@ -1655,6 +1655,22 @@ fl_string!(
 );
 fl_string!(error_remote_rejected, "error-remote-rejected");
 fl_string!(
+    error_remote_device_not_listed,
+    "error-remote-device-not-listed",
+    digest
+);
+fl_string!(
+    error_remote_device_keys_refused,
+    "error-remote-device-keys-refused",
+    org
+);
+fl_string!(error_remote_workload_role, "error-remote-workload-role");
+fl_string!(
+    remote_action_unlisted_device,
+    "remote-action-unlisted-device",
+    digest
+);
+fl_string!(
     error_remote_server_ambiguous,
     "error-remote-server-ambiguous"
 );

@@ -9,7 +9,7 @@ use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{
     Approval, PolicySetting, Principal, RoleChange, Settings, StoreRoleChange,
 };
-use pasejo_protocol::{Id, Millis};
+use pasejo_protocol::{Hash, Id, Millis};
 use serde::{Deserialize, Serialize};
 
 /// A management change of an organization. Identifiers of new things are
@@ -60,6 +60,25 @@ pub enum Operation {
     /// Deletes a store. Its objects stay on the server until it purges
     /// them, but no device opens the store again.
     DeleteStore { store: Id },
+    /// Trusts a SPIFFE trust domain, typed by a person.
+    TrustDomain { trust_domain: String },
+    /// Withdraws the trust in a domain, which unbinds every machine whose
+    /// SPIFFE ID it names.
+    DistrustDomain { trust_domain: String },
+    /// Records `user` as a machine, or changes its record. `spiffe_id` is
+    /// typed by a person; `None` keeps the ID the record has, or none.
+    /// `add` and `remove` change the device list the log holds when the
+    /// operation is drafted, so a draft repeated on a newer log brings back
+    /// no device somebody revoked in between.
+    BindWorkload {
+        user: Id,
+        spiffe_id: Option<String>,
+        add: Vec<Hash>,
+        remove: Vec<Hash>,
+    },
+    /// Takes the SPIFFE ID off a recorded machine, which keeps its device
+    /// list.
+    UnbindWorkload { user: Id },
 }
 
 impl Operation {
@@ -80,6 +99,8 @@ impl Operation {
             Self::SetRecovery { .. } => "recovery.set",
             Self::CreateStore { .. } => "store.create",
             Self::DeleteStore { .. } => "store.delete",
+            Self::TrustDomain { .. } | Self::DistrustDomain { .. } => "spiffe.trust",
+            Self::BindWorkload { .. } | Self::UnbindWorkload { .. } => "member.workload",
         }
     }
 }

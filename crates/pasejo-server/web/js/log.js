@@ -92,6 +92,13 @@ function stateOf(state) {
       createdSeq: store.created_seq,
     })),
     policy: mapOf(state.policy, (held) => held),
+    trustDomains: new Set(state.trust_domains),
+    workloads: mapOf(state.workloads, (workload) => ({
+      spiffeId: workload.spiffe_id,
+      devices: new Set(workload.devices),
+      boundSeq: workload.bound_seq,
+    })),
+    spiffeSince: state.spiffe_since,
     nextSeq: state.next_seq,
     head: state.head,
     lastTime: state.last_time,

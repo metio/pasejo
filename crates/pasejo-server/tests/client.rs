@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{Harness, NewStore, Options, between};
-use pasejo_client::actions::Outcome;
+use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::session::Poll;
 use pasejo_client::store::{Changes, Kind};
 use pasejo_client::{Client, Clock, DeviceIdentity};
@@ -26,7 +26,8 @@ use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange,
+    Approval, Body, MemberWorkload, OrgLog, Principal, RoleChange, Settings, SpiffeTrust,
+    StoreRoleChange,
 };
 use pasejo_protocol::passkey::{ES256, Passkey};
 use pasejo_protocol::policy::Policy;
@@ -255,6 +256,99 @@ async fn machines_sign_in_with_workload_tokens() {
     let foreign = harness.workload_jwt("system:serviceaccount:other:x", "pasejo-server", 300);
     let error = sync(|| unsigned(&harness, "x").client.workload_login(&foreign)).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Forbidden), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let settings = Settings {
+        device_approval: Approval::Automatic,
+        ..Settings::default()
+    };
+    let mut log = sync(|| alice.client.create_org(org, "Acme", settings)).unwrap();
+    let machine = |label| {
+        let mut device = unsigned(&harness, label);
+        let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
+        sync(|| device.client.workload_login(&jwt)).unwrap();
+        device
+    };
+    let (listed, unlisted) = (machine("listed"), machine("unlisted"));
+    let user = listed.user();
+    assert_eq!(unlisted.user(), user);
+    let bob = harness.member("bob").await;
+    for body in [
+        Body::MemberRole {
+            user,
+            role: RoleChange::Member,
+        },
+        Body::SpiffeTrust(SpiffeTrust {
+            trust_domain: "example.org".parse().unwrap(),
+            trusted: true,
+        }),
+        Body::MemberWorkload(MemberWorkload {
+            user,
+            spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
+            devices: vec![listed.client.device.record(user).digest()],
+        }),
+        Body::MemberRole {
+            user: bob.record.user,
+            role: RoleChange::Admin,
+        },
+        Body::DeviceAdd {
+            device: bob.record.clone(),
+        },
+    ] {
+        sync(|| alice.client.append(&mut log, body)).unwrap();
+    }
+    for device in [&listed, &unlisted] {
+        sync(|| device.client.enroll(org)).unwrap();
+    }
+    let outcomes = sync(|| {
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
+        )
+    })
+    .unwrap();
+    let digest = unlisted.client.device.record(user).digest();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            Outcome::Skipped(Action::ApproveDevice { enrollment }, Skip::UnlistedDevice { digest: named })
+                if *named == digest && enrollment.device.id == unlisted.client.device.id
+        )),
+        "{outcomes:?}"
+    );
+    assert!(log.state().active_device(listed.client.device.id).is_some());
+    assert!(
+        log.state()
+            .active_device(unlisted.client.device.id)
+            .is_none()
+    );
+
+    // The server replays the same rule: bob's test client signs and sends the
+    // entry without trying it on a log of its own.
+    bob.append(
+        org,
+        Body::DeviceAdd {
+            device: unlisted.client.device.record(user),
+        },
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST, "rejected");
+    let fetched = sync(|| alice.client.fetch_log(org, None, None)).unwrap();
+    assert_eq!(fetched.head(), log.head());
+    assert!(
+        fetched
+            .state()
+            .active_device(unlisted.client.device.id)
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

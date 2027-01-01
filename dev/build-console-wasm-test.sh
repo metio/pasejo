@@ -99,5 +99,27 @@ for path in \
   done
 done
 
+limit=1835008
+for size in "${limit}" "$((limit + 1))"; do
+  for mode in "" --check; do
+    yes "${clean}" | head -c "${size}" > "${work}/module"
+    # As for the paths, only the size can fail --check.
+    if [ -n "${mode}" ]; then
+      cp "${work}/module" "${modules}/xwing.wasm"
+      cp "${work}/module" "${modules}/core.wasm"
+    else
+      commit
+    fi
+    build "${linked}" ${mode:+"${mode}"}
+    if [ "${size}" -le "${limit}" ]; then
+      [ "${status}" = 0 ] || fail "a module at the limit passes ${mode}"
+    else
+      [ "${status}" != 0 ] || fail "a module above the limit is refused ${mode}"
+      grep -q "core.wasm has ${size} bytes" "${work}/output" || fail "the refusal names the size ${mode}"
+      [ -n "${mode}" ] || [ "$(cat "${modules}/core.wasm")" = committed ] || fail "an oversized module replaces nothing"
+    fi
+  done
+done
+
 [ "${failures}" = 0 ] || exit 1
 echo "dev/build-console-wasm.sh passes its tests"

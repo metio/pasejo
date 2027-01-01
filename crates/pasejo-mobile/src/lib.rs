@@ -43,6 +43,7 @@ pub use admin::{
     DeviceApproval, DeviceView, GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange,
     OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice,
     SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind, TeamView,
+    WorkloadNotice, WorkloadView,
 };
 pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};

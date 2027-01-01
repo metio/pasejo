@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use pasejo_admin::Refusal;
 use pasejo_admin::actions::{Plan, SkipReason, plan};
 use pasejo_admin::stores::{purge_blockers, store_of};
-use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, ErrorCode, Purged};
 use pasejo_protocol::attestation::requirement::Shortfall;
+use pasejo_protocol::device::digest_text;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, OrgLog};
 use pasejo_protocol::policy::{self, ClientFacts, Policy};
 use pasejo_protocol::store::Pin;
+use pasejo_protocol::{Hash, Id};
 
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
@@ -52,6 +53,10 @@ pub enum Skip {
          owner enrolls one that meets the policy"
     )]
     ReplaceDevice { device: Id },
+    /// The device belongs to a recorded machine, and no admin listed its
+    /// digest.
+    #[error("no admin listed device {} for its machine user", digest_text(digest))]
+    UnlistedDevice { digest: Hash },
 }
 
 /// What a purge of a store's classic wrappings did.
@@ -297,6 +302,10 @@ impl Client {
                         Err(Error::Declined(Refusal::Attestation(shortfall))) => {
                             return Ok(Some(Skip::Attestation(shortfall)));
                         }
+                        // The list changed after the action was planned.
+                        Err(Error::Declined(Refusal::UnlistedDevice(digest))) => {
+                            return Ok(Some(Skip::UnlistedDevice { digest }));
+                        }
                         Err(error) => return Err(error),
                     }
                 }
@@ -324,6 +333,9 @@ impl Client {
             Plan::Skip(SkipReason::Done) => Ok(None),
             Plan::Skip(SkipReason::ReplaceDevice { device }) => {
                 Ok(Some(Skip::ReplaceDevice { device }))
+            }
+            Plan::Skip(SkipReason::UnlistedDevice { digest }) => {
+                Ok(Some(Skip::UnlistedDevice { digest }))
             }
         }
     }
