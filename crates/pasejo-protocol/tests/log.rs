@@ -3027,6 +3027,23 @@ fn a_recorded_machine_stays_a_plain_member() {
 }
 
 #[test]
+fn under_two_admin_one_admin_removes_a_machine_and_is_told_why_it_cannot_rise() {
+    let (mut org, alice, carol) = two_admin_org();
+    let machine = org.member(&alice, RoleChange::Member);
+    let body = workload(machine.user(), None, &[&machine]);
+    assert_eq!(org.attempt(&[&alice, &carol], body), Ok(()));
+    assert_eq!(
+        org.attempt(&[&alice], role(machine.user(), RoleChange::Admin)),
+        Err(Rejection::WorkloadRole)
+    );
+    assert_eq!(
+        org.attempt(&[&alice], role(machine.user(), RoleChange::None)),
+        Ok(())
+    );
+    assert!(!org.log.state().workloads.contains_key(&machine.user()));
+}
+
+#[test]
 fn a_record_lists_every_active_device_of_the_machine() {
     let admin = founder();
     let mut org = Org::new(&admin);
@@ -3123,6 +3140,28 @@ fn the_list_of_one_user_says_nothing_about_another_users_devices() {
             .devices
             .contains(&machine.record.digest())
     );
+}
+
+#[test]
+fn two_machines_may_each_list_and_have_a_device_with_the_same_digest() {
+    let (mut org, admin, machine) = with_machine();
+    let second = org.member(&admin, RoleChange::Member);
+    let mut twin = machine.clone();
+    twin.record.id = Id::random();
+    twin.record.user = second.user();
+    assert_eq!(twin.record.digest(), machine.record.digest());
+    org.append(&admin, workload(second.user(), None, &[&second, &twin]));
+    assert_eq!(org.attempt(&[&admin], add(&twin)), Ok(()));
+    // Both records still list every active device of their user.
+    for (user, devices) in [
+        (second.user(), vec![&second, &twin]),
+        (machine.user(), vec![&machine]),
+    ] {
+        assert_eq!(
+            org.attempt(&[&admin], workload(user, None, &devices)),
+            Ok(())
+        );
+    }
 }
 
 #[test]

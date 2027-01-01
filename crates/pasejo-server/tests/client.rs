@@ -277,6 +277,7 @@ async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
     let (listed, unlisted) = (machine("listed"), machine("unlisted"));
     let user = listed.user();
     assert_eq!(unlisted.user(), user);
+    let bob = harness.member("bob").await;
     for body in [
         Body::MemberRole {
             user,
@@ -291,6 +292,13 @@ async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
             spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
             devices: vec![listed.client.device.record(user).digest()],
         }),
+        Body::MemberRole {
+            user: bob.record.user,
+            role: RoleChange::Admin,
+        },
+        Body::DeviceAdd {
+            device: bob.record.clone(),
+        },
     ] {
         sync(|| alice.client.append(&mut log, body)).unwrap();
     }
@@ -323,28 +331,23 @@ async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
             .is_none()
     );
 
-    // The server holds the same rule against a client that skips it.
-    let enrollment = sync(|| alice.client.enrollments(org))
-        .unwrap()
-        .into_iter()
-        .find(|enrollment| enrollment.device.id == unlisted.client.device.id)
-        .unwrap();
-    let error = sync(|| {
-        alice.client.append(
-            &mut log,
-            Body::DeviceAdd {
-                device: enrollment.device,
-            },
-        )
-    })
-    .unwrap_err();
+    // The server replays the same rule: bob's test client signs and sends the
+    // entry without trying it on a log of its own.
+    bob.append(
+        org,
+        Body::DeviceAdd {
+            device: unlisted.client.device.record(user),
+        },
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST, "rejected");
+    let fetched = sync(|| alice.client.fetch_log(org, None, None)).unwrap();
+    assert_eq!(fetched.head(), log.head());
     assert!(
-        matches!(
-            error,
-            pasejo_client::Error::Refused(pasejo_protocol::Rejection::UnlistedDevice(named))
-                if named == digest
-        ),
-        "{error}"
+        fetched
+            .state()
+            .active_device(unlisted.client.device.id)
+            .is_none()
     );
 }
 

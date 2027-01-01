@@ -1534,10 +1534,11 @@ fn spiffe_scenario() -> Value {
         &admin,
         record(user, ci, &[&machine.record]),
     );
+    let other = s.member(&admin, 4, RoleChange::Member);
     s.refused(
         "no second user with the ID",
         &admin,
-        record(admin.user(), ci, &[&admin.record]),
+        record(other.user(), ci, &[&other.record]),
     );
     s.refused(
         "a recorded machine is no auditor",
@@ -1582,7 +1583,6 @@ fn spiffe_scenario() -> Value {
     let mut again = Dev::new(2, user, DeviceKind::Age);
     again.record.id = Id([0x41; 16]);
     s.refused("a revoked device stays away", &admin, add(&again));
-    let other = s.member(&admin, 4, RoleChange::Member);
     s.ok(
         "record a second machine",
         &admin,
