@@ -9,6 +9,9 @@
 //! session therefore reaches the organization whose log holds the binding
 //! and nothing else, and only while that log still holds the same binding.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::log::OrgLog;
@@ -54,12 +57,34 @@ impl Binding {
                 workload.spiffe_id.as_ref() == Some(&self.spiffe_id)
                     && workload.bound_seq == Some(self.seq)
             });
-        if stands { Ok(()) } else { Err(ended()) }
+        if stands {
+            Ok(())
+        } else {
+            Err(no_longer_bound())
+        }
     }
 }
 
-fn ended() -> ApiError {
+fn no_longer_bound() -> ApiError {
     ApiError::unauthorized("the binding that started this session has ended")
+}
+
+/// The users whose binding in `before` no longer stands in `after`, the log
+/// of the same organization some entries later: unbound, bound to another
+/// ID, distrusted with their domain, or removed.
+#[must_use]
+pub fn ended(before: &OrgLog, after: &OrgLog) -> BTreeSet<Id> {
+    let now = &after.state().workloads;
+    before
+        .state()
+        .workloads
+        .iter()
+        .filter(|(user, workload)| {
+            workload.bound_seq.is_some()
+                && now.get(user).and_then(|now| now.bound_seq) != workload.bound_seq
+        })
+        .map(|(user, _)| *user)
+        .collect()
 }
 
 /// The log of the organization `session` is confined to, once the binding
@@ -74,13 +99,13 @@ fn ended() -> ApiError {
 pub async fn require_binding<B: Backend>(
     backend: &B,
     session: &Session,
-) -> ApiResult<Option<std::sync::Arc<OrgLog>>> {
+) -> ApiResult<Option<Arc<OrgLog>>> {
     let Some(binding) = &session.binding else {
         return Ok(None);
     };
     let log = backend.log(binding.org).await.map_err(|error| {
         if error.code == ErrorCode::UnknownOrg {
-            ended()
+            no_longer_bound()
         } else {
             error
         }
@@ -205,10 +230,22 @@ mod tests {
             let user = org.add_member();
             trust(&mut org, true);
             bind(&mut org, user, Some("ci"));
+            let other = org.add_member();
+            bind(&mut org, other, None);
             let held = binding(&org, user);
+            let before = org.log.clone();
             end(&mut org, user);
+            assert_eq!(ended(&before, &org.log), BTreeSet::from([user]));
+            assert_eq!(ended(&org.log, &org.log), BTreeSet::new());
             assert!(held.require(Some(user), &org.log).is_err());
+            let before = org.log.clone();
             bind(&mut org, user, Some("ci"));
+            let rebound = before
+                .state()
+                .workloads
+                .get(&user)
+                .is_some_and(|workload| workload.bound_seq.is_some());
+            assert_eq!(ended(&before, &org.log).contains(&user), rebound);
             assert!(held.require(Some(user), &org.log).is_err());
             binding(&org, user).require(Some(user), &org.log).unwrap();
         }

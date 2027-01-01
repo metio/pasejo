@@ -123,6 +123,14 @@ fn enrollment_record<B: Backend>(
 /// recipients are required.
 pub async fn enroll<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiResult<Enrollment> {
     let user = authed.user()?;
+    // An entry that ends the binding of a confined session deletes the
+    // user's enrollments after it is stored. With the guard the binding is
+    // checked and the enrollment stored either before that entry or after
+    // it, so none is left behind.
+    let _guard = match &authed.session.binding {
+        Some(_) => Some(backend.lock_appends(org).await),
+        None => None,
+    };
     let access = OrgAccess::load(backend, authed, org).await?;
     if access.device.is_some() {
         return Err(ApiError::bad_request("this device is already active"));

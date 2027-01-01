@@ -11,7 +11,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{Harness, Member, Reply};
-use pasejo_protocol::api::{Me, OrgCreation, TokenResponse};
+use pasejo_protocol::api::{AuditPage, Enrollments, Me, OrgCreation, TokenResponse};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::envelope::Signer as _;
@@ -571,5 +571,60 @@ async fn a_session_of_an_ended_binding_is_refused_even_after_binding_again() {
         let held = binding(&admin, org, user).await;
         let again = bound(&harness, user, &held, &CompositeKey::generate()).await;
         again.client.get("/v1/me").await.ok::<Me>();
+    }
+}
+
+/// The actions of `org`'s audit chain with their details, oldest first.
+async fn events(admin: &Member, org: Id) -> Vec<(String, String, Option<String>)> {
+    let page: AuditPage = admin
+        .client
+        .get(&format!("/v1/orgs/{org}/audit"))
+        .await
+        .ok();
+    page.events
+        .into_iter()
+        .map(|event| (event.action, event.outcome, event.detail))
+        .collect()
+}
+
+#[tokio::test]
+async fn ending_a_binding_deletes_the_waiting_enrollments_of_its_user() {
+    let harness = Harness::start().await;
+    let admin = harness.member("ada").await;
+    for end in ["unbind", "rebind", "distrust", "remove"] {
+        let user = users::machine(&harness.state, end).await.unwrap();
+        let (org, held) = org_with(&harness, &admin, user, "ci", Settings::default()).await;
+        let machine = bound(&harness, user, &held, &CompositeKey::generate()).await;
+        machine.enroll(org).await.ok::<Value>();
+        let person = harness.member("grace").await;
+        person.enroll(org).await.ok::<Value>();
+        // Restating the record ends nothing.
+        bind(&admin, org, user, Some("ci"), &[]).await.ok::<Value>();
+        let path = format!("/v1/orgs/{org}/enrollments");
+        let waiting: Enrollments = admin.client.get(&path).await.ok();
+        assert_eq!(waiting.enrollments.len(), 2);
+        match end {
+            "unbind" => {
+                bind(&admin, org, user, None, &[]).await.ok::<Value>();
+            }
+            "rebind" => {
+                bind(&admin, org, user, Some("cd"), &[]).await.ok::<Value>();
+            }
+            "distrust" => trust(&admin, org, false).await,
+            _ => role(&admin, org, user, RoleChange::None).await,
+        }
+        let waiting: Enrollments = admin.client.get(&path).await.ok();
+        let devices: Vec<Id> = waiting
+            .enrollments
+            .iter()
+            .map(|enrollment| enrollment.device.id)
+            .collect();
+        assert_eq!(devices, [person.record.id], "{end}");
+        let ended = (
+            "device.enrollment.end".to_owned(),
+            "ok".to_owned(),
+            Some(machine.record.id.to_string()),
+        );
+        assert!(events(&admin, org).await.contains(&ended), "{end}");
     }
 }
