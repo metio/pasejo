@@ -49,8 +49,9 @@ pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};
 pub use audit::{AuditEventView, AuditPageView, AuditVerification, OfflineReadPeriod};
 pub use device::{
-    Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, PasskeyClient, PasskeySignUp,
-    PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
+    Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, OrgStatus, PasskeyClient, PasskeySignUp,
+    PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, ServerStatus,
+    StoreView, VerifiedOrg,
 };
 pub use error::{
     AuditFailure, AuditRefusal, EmergencyRefusal, ExportRefusal, FileRefusal, ImportRefusal,

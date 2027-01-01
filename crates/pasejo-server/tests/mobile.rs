@@ -29,15 +29,17 @@ use pasejo_mobile::{
     AdminRefusal, AppRequest, AuditFailure, AuditRefusal, ChangeOutcome, Device, DeviceSigner,
     DeviceTier, DomainVerifier, EmergencyRefusal, Enrollment, FileStores, FillRequest, Founding,
     FoundingRefusal, FoundingRequestState, InvalidReason, KeyAgreement, MobileError, OrgChange,
-    OrgRole, PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp, PlanRefusal,
-    PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, RecoveryRefusal,
-    RoleChoice, SaveOutcome, SettingsChange, SettingsNotice, StoreRef, TransferEntry, TransferMode,
-    TransferOutcome, TransferRefusal, TransferRequest, WriteRefusal, autofill_secret,
-    generate_mlkem_seed, generate_secret, software_agreement, xwing_attestation_challenge,
+    OrgRole, OrgStatus, PasskeyClient, PasskeyRefusal, PasskeySignUp, PendingPasskeySignUp,
+    PlanRefusal, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue,
+    RecoveryRefusal, RoleChoice, SaveOutcome, ServerStatus, SettingsChange, SettingsNotice,
+    StoreRef, TransferEntry, TransferMode, TransferOutcome, TransferRefusal, TransferRequest,
+    VerifiedOrg, WriteRefusal, autofill_secret, generate_mlkem_seed, generate_secret,
+    software_agreement, xwing_attestation_challenge,
 };
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
 use pasejo_protocol::policy::Policy;
@@ -917,8 +919,17 @@ fn without_network(device: &Device, signer: &Arc<DeviceSigner>) -> Arc<Device> {
 }
 
 fn with_server(device: &Device, signer: &Arc<DeviceSigner>, server: &str) -> Arc<Device> {
+    with_state(device, signer, |state| state["server"] = server.into())
+}
+
+/// A device restored from `device`'s state after `change` edited it.
+fn with_state(
+    device: &Device,
+    signer: &Arc<DeviceSigner>,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> Arc<Device> {
     let mut state: serde_json::Value = serde_json::from_str(&device.state()).unwrap();
-    state["server"] = server.into();
+    change(&mut state);
     Device::restore(state.to_string(), Arc::clone(signer), vec![]).unwrap()
 }
 
@@ -1026,6 +1037,25 @@ async fn another_identity_cannot_open_the_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_copy_stays_closed_under_another_genesis() {
+    let mut w = world().await;
+    set_offline_reads(&mut w, true);
+    let phone = &w.phone.device;
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    sync(|| phone.reveal(w.store.to_string(), "example".into())).unwrap();
+    let away = without_network(phone, &w.phone.signer);
+    let mistyped = with_state(&away, &w.phone.signer, |state| {
+        state["genesis"] = b64(&[7; 32]).into();
+    });
+    assert_eq!(records(&mistyped), 1);
+    let error = sync(|| mistyped.unlock(Arc::clone(&w.phone.identity))).unwrap_err();
+    assert!(matches!(error, MobileError::Network { .. }), "{error}");
+    assert!(!mistyped.unlocked());
+    // The same copy opens under the genesis the phone pinned.
+    sync(|| away.unlock(Arc::clone(&w.phone.identity))).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn signing_out_reports_and_deletes_the_copy() {
     let mut w = world().await;
     set_offline_reads(&mut w, true);
@@ -1040,6 +1070,248 @@ async fn signing_out_reports_and_deletes_the_copy() {
     assert_eq!(records(&back), 0);
     assert_eq!(journal_len(&back), 0);
     assert_eq!(audited(&w, "object.read.offline"), 1);
+}
+
+/// `status()` of `device`, which has to leave its state as it was.
+fn status(device: &Device) -> ServerStatus {
+    let before = device.state();
+    let status = device.status();
+    assert_eq!(device.state(), before);
+    status
+}
+
+/// The verified part of `device`'s status.
+fn verified(device: &Device) -> Option<VerifiedOrg> {
+    status(device).organization.unwrap().verified
+}
+
+/// The organization of `w` as a verified status names it.
+fn acme(w: &World, active: bool) -> VerifiedOrg {
+    VerifiedOrg {
+        name: "Acme".into(),
+        fingerprint: org_fingerprint(&w.log.genesis_hash()),
+        active,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_of_a_new_device_names_no_session_and_no_organization() {
+    let harness = Harness::start().await;
+    let device = phone(&harness).device;
+    assert_eq!(
+        status(&device),
+        ServerStatus {
+            server: device.server_url(),
+            device: device.device_id(),
+            fingerprint: device.fingerprint(),
+            session_ends: None,
+            organization: None,
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_a_joined_organization_at_once() {
+    let mut w = world().await;
+    let phone = newcomer(&w.harness, "alice").await;
+    join(&w, &phone).unwrap();
+    assert_eq!(
+        status(&phone.device).organization,
+        Some(OrgStatus {
+            org: w.org.to_string(),
+            verified: Some(acme(&w, false)),
+        })
+    );
+    sync(|| phone.device.refresh()).unwrap();
+    assert_eq!(verified(&phone.device), Some(acme(&w, false)));
+    approve(&w.alice, &mut w.log, &phone);
+    sync(|| phone.device.refresh()).unwrap();
+    assert_eq!(verified(&phone.device), Some(acme(&w, true)));
+}
+
+/// A state can pin an organization without holding its log.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_a_pinned_organization_once_its_log_was_read() {
+    let w = world().await;
+    let restored = with_state(&w.phone.device, &w.phone.signer, |state| {
+        state["log"] = serde_json::json!([]);
+    });
+    assert_eq!(
+        status(&restored).organization,
+        Some(OrgStatus {
+            org: w.org.to_string(),
+            verified: None,
+        })
+    );
+    sync(|| restored.refresh()).unwrap();
+    assert_eq!(verified(&restored), Some(acme(&w, true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_a_founded_organization_at_once() {
+    let harness = Harness::start().await;
+    let phone = newcomer(&harness, "alice").await;
+    phone.device.begin_founding("Acme".into()).unwrap();
+    assert_eq!(status(&phone.device).organization, None);
+    sync(|| phone.device.finish_founding()).unwrap();
+    let organization = status(&phone.device).organization.unwrap();
+    assert_eq!(Some(organization.org), phone.device.organization());
+    let verified = organization.verified.unwrap();
+    assert_eq!(verified.name, "Acme");
+    assert!(verified.active);
+    let state: serde_json::Value = serde_json::from_str(&phone.device.state()).unwrap();
+    let genesis = serde_json::from_value(state["genesis"].clone()).unwrap();
+    assert_eq!(verified.fingerprint, org_fingerprint(&genesis));
+}
+
+/// The held log replays in every case here, so only the comparison with the
+/// pins keeps its name and fingerprint back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_no_log_of_another_genesis() {
+    let w = world().await;
+    sync(|| w.phone.device.refresh()).unwrap();
+    let restored = with_state(&w.phone.device, &w.phone.signer, |state| {
+        state["genesis"] = b64(&[7; 32]).into();
+    });
+    assert_eq!(
+        status(&restored).organization,
+        Some(OrgStatus {
+            org: w.org.to_string(),
+            verified: None,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_no_log_of_another_organization() {
+    let w = world().await;
+    sync(|| w.phone.device.refresh()).unwrap();
+    let other = Id::random().to_string();
+    let restored = with_state(&w.phone.device, &w.phone.signer, |state| {
+        state["org"] = other.clone().into();
+    });
+    assert_eq!(
+        status(&restored).organization,
+        Some(OrgStatus {
+            org: other,
+            verified: None,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_verifies_no_log_that_does_not_replay() {
+    let w = world().await;
+    sync(|| w.phone.device.refresh()).unwrap();
+    let headless = with_state(&w.phone.device, &w.phone.signer, |state| {
+        state["log"].as_array_mut().unwrap().remove(0);
+    });
+    assert_eq!(verified(&headless), None);
+    let unsigned = with_state(&w.phone.device, &w.phone.signer, |state| {
+        let last = state["log"].as_array_mut().unwrap().last_mut().unwrap();
+        assert!(!last["signatures"].as_array().unwrap().is_empty());
+        last["signatures"] = serde_json::json!([]);
+    });
+    assert_eq!(verified(&unsigned), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_survives_a_restore_and_a_refresh_without_network() {
+    let w = world().await;
+    sync(|| w.phone.device.refresh()).unwrap();
+    let before = status(&w.phone.device);
+    assert_eq!(
+        before.organization.as_ref().unwrap().verified,
+        Some(acme(&w, true))
+    );
+    let restored = with_state(&w.phone.device, &w.phone.signer, |_| {});
+    assert_eq!(status(&restored), before);
+
+    let away = without_network(&w.phone.device, &w.phone.signer);
+    let error = sync(|| away.refresh()).unwrap_err();
+    assert!(matches!(error, MobileError::Network { .. }), "{error}");
+    assert_eq!(
+        status(&away),
+        ServerStatus {
+            server: away.server_url(),
+            ..before
+        }
+    );
+}
+
+/// The phone learns of its revocation only from a log it can fetch, which
+/// takes a new sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_of_a_revoked_device_follows_the_log_it_holds() {
+    let mut w = world().await;
+    let phone = Arc::clone(&w.phone.device);
+    sync(|| phone.refresh()).unwrap();
+    let id: Id = phone.device_id().parse().unwrap();
+    sync(|| {
+        w.alice
+            .client
+            .append_fresh(&mut w.log, Body::DeviceRevoke { device: id })
+    })
+    .unwrap();
+    assert_eq!(verified(&phone), Some(acme(&w, true)));
+    assert!(status(&phone).session_ends.is_some());
+
+    assert_eq!(
+        sync(|| phone.refresh()).err(),
+        Some(MobileError::NotSignedIn)
+    );
+    assert_eq!(verified(&phone), Some(acme(&w, true)));
+    assert_eq!(status(&phone).session_ends, None);
+
+    sign_in(&w.harness, &w.phone, "alice").await;
+    sync(|| phone.refresh()).unwrap();
+    assert_eq!(verified(&phone), Some(acme(&w, false)));
+}
+
+/// The server hands a removed person no log, so the phone keeps the last
+/// one it read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_of_a_removed_members_device_stays_as_last_read() {
+    let mut w = world().await;
+    let (bob, user) = members_phone(&mut w, phone).await;
+    sync(|| bob.device.refresh()).unwrap();
+    sync(|| {
+        w.alice.client.append_fresh(
+            &mut w.log,
+            Body::MemberRole {
+                user,
+                role: RoleChange::None,
+            },
+        )
+    })
+    .unwrap();
+    assert!(sync(|| bob.device.refresh()).is_err());
+    sign_in(&w.harness, &bob, "bob").await;
+    assert!(sync(|| bob.device.refresh()).is_err());
+    assert_eq!(verified(&bob.device), Some(acme(&w, true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_reports_the_stored_end_of_the_session() {
+    let w = world().await;
+    let phone = &w.phone.device;
+    sync(|| phone.refresh()).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&phone.state()).unwrap();
+    let running = status(phone);
+    assert_eq!(running.session_ends, state["session"]["expires"].as_u64());
+    assert!(running.session_ends.is_some());
+    let token = state["session"]["token"].as_str().unwrap();
+    assert!(!token.is_empty() && !format!("{running:?}").contains(token));
+
+    let ended = with_state(phone, &w.phone.signer, |state| {
+        state["session"]["expires"] = 1.into();
+    });
+    assert_eq!(status(&ended).session_ends, Some(1));
+    assert!(!ended.signed_in());
+
+    sync(|| phone.sign_out()).unwrap();
+    assert_eq!(status(phone).session_ends, None);
+    assert_eq!(verified(phone), Some(acme(&w, true)));
 }
 
 struct Statements(Vec<&'static str>);

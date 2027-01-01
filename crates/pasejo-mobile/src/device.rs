@@ -11,6 +11,7 @@
 //! the device into an offline copy, which [`Device::unlock`] opens when the
 //! server cannot be reached and whose reads are reported on reconnection.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -443,27 +444,28 @@ impl Inner {
         ])
     }
 
+    /// The log this device holds, in memory or as the state keeps it, when
+    /// it replays and is the pinned organization's under the pinned genesis.
+    fn held_log(&self) -> Option<Cow<'_, OrgLog>> {
+        let (org, genesis) = self.org().ok()?;
+        self.log
+            .as_ref()
+            .map(Cow::Borrowed)
+            .or_else(|| OrgLog::replay(self.state.log.clone()).ok().map(Cow::Owned))
+            .filter(|log| log.genesis_hash() == genesis && log.state().org == org)
+    }
+
     /// The policy in force: under the verified log, or the cached one while
     /// the server cannot be reached.
     fn policy(&self) -> Policy {
-        self.log.as_ref().map_or_else(
+        self.held_log().map_or_else(
             || {
-                let cached = self.org().ok().and_then(|(_, genesis)| {
-                    OrgLog::replay(self.state.log.clone())
-                        .ok()
-                        .filter(|log| log.genesis_hash() == genesis)
-                });
-                cached.map_or_else(
-                    || {
-                        Policy::merge(&[
-                            self.device_layer.clone(),
-                            Policy::operator(&self.state.operator),
-                        ])
-                    },
-                    |log| self.merged(&log),
-                )
+                Policy::merge(&[
+                    self.device_layer.clone(),
+                    Policy::operator(&self.state.operator),
+                ])
             },
-            |log| self.merged(log),
+            |log| self.merged(&log),
         )
     }
 
@@ -688,20 +690,14 @@ impl Inner {
         values.remove(&key).ok_or(MobileError::NotFound)
     }
 
-    /// Whether the cached log, verified against the pinned genesis, lets
-    /// this device read the offline copy it holds.
+    /// Whether the log this device holds, verified against the pinned
+    /// genesis, lets it read the offline copy it holds.
     fn offline_allowed(&self) -> bool {
-        let Ok((_, genesis)) = self.org() else {
-            return false;
-        };
         !self.state.offline.is_empty()
-            && OrgLog::replay(self.state.log.clone())
-                .ok()
-                .filter(|log| log.genesis_hash() == genesis)
-                .is_some_and(|log| {
-                    self.merged(&log).offline_reads
-                        && log.state().active_device(self.state.device).is_some()
-                })
+            && self.held_log().is_some_and(|log| {
+                self.merged(&log).offline_reads
+                    && log.state().active_device(self.state.device).is_some()
+            })
     }
 
     /// Adds a value fetched from the server to the offline copy while the
@@ -2447,9 +2443,11 @@ impl Device {
 
 mod founding;
 mod joining;
+mod status;
 mod stores;
 
 use founding::PendingFounding;
+pub use status::{OrgStatus, ServerStatus, VerifiedOrg};
 pub use stores::{EntryKind, ExposedEntry, PurgeResult, RotationView};
 
 #[cfg(test)]
