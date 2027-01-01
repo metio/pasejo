@@ -14,6 +14,9 @@ use crate::models::configuration::ServerRegistration;
 /// placeholders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
+    /// The command giving the device a post-quantum key, which comes before
+    /// every other step.
+    ChangeKeys(String),
     /// The command founding an organization with its first store.
     CreateWithStore(String),
     /// The command founding an organization.
@@ -37,10 +40,13 @@ pub enum Step {
 
 /// The ways on for the account `me`, signed in from the registration
 /// `server` of a server that sells organizations when `checkout` is set.
-/// Machines and members of an organization get none.
+/// Machines get none, and neither does a person whose account the server
+/// lists in an organization: as a member, or waiting to be let in.
 ///
 /// Only the hosted service reports a founding request. It serves neither
 /// stores nor the redemption of invitations, so its steps mention neither.
+/// It also refuses every classic device, whatever the settings of an
+/// organization say.
 pub fn steps(me: &Me, checkout: bool, server: &ServerRegistration) -> Vec<Step> {
     if me.machine || server.is_machine() || !me.orgs.is_empty() {
         return Vec::new();
@@ -48,6 +54,13 @@ pub fn steps(me: &Me, checkout: bool, server: &ServerRegistration) -> Vec<Step> 
     let hosted = me.founding_request.is_some();
     let console = format!("{}/console/", server.url);
     let mut steps = Vec::new();
+    let classic = !post_quantum(DeviceKind::Age, &server.recipient);
+    if hosted && classic {
+        steps.push(Step::ChangeKeys(format!(
+            "pasejo server keys {} --recipient RECIPIENT",
+            server.url
+        )));
+    }
     if me.org_creation == Some(OrgCreation::Forbidden) {
         let sells = checkout && !me.invite_only;
         if sells {
@@ -63,11 +76,16 @@ pub fn steps(me: &Me, checkout: bool, server: &ServerRegistration) -> Vec<Step> 
             Some(FoundingRequestStatus::Granted) | None => {}
         }
     } else if hosted {
-        steps.push(Step::Create(create_command(server, "")));
+        steps.push(Step::Create(format!(
+            "pasejo org create NAME --server {}",
+            server.url
+        )));
     } else {
-        steps.push(Step::CreateWithStore(create_command(
-            server,
-            " --store LABEL",
+        // A classic device founds only without post-quantum wrappings.
+        let wrappings = if classic { " --pq-wrappings false" } else { "" };
+        steps.push(Step::CreateWithStore(format!(
+            "pasejo org create NAME --store LABEL --server {}{wrappings}",
+            server.url
         )));
     }
     let join = format!("pasejo org join {} ORG", server.url);
@@ -79,24 +97,11 @@ pub fn steps(me: &Me, checkout: bool, server: &ServerRegistration) -> Vec<Step> 
     steps
 }
 
-/// The command founding an organization on `server` with the arguments
-/// `extra`. A classic device founds only without post-quantum wrappings.
-fn create_command(server: &ServerRegistration, extra: &str) -> String {
-    let wrappings = if post_quantum(DeviceKind::Age, &server.recipient) {
-        ""
-    } else {
-        " --pq-wrappings false"
-    };
-    format!(
-        "pasejo org create NAME{extra} --server {}{wrappings}",
-        server.url
-    )
-}
-
 /// Logs one line per step.
 pub fn print(steps: &[Step]) {
     for step in steps {
         match step {
+            Step::ChangeKeys(command) => i18n::remote_next_change_keys(command),
             Step::CreateWithStore(command) => i18n::remote_next_create_with_store(command),
             Step::Create(command) => i18n::remote_next_create(command),
             Step::Buy(url) => i18n::remote_next_buy(url),
@@ -168,14 +173,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_classic_device_founds_without_post_quantum_wrappings() {
-        let classic = ServerRegistration {
+    fn classic() -> ServerRegistration {
+        ServerRegistration {
             recipient: age::x25519::Identity::generate().to_public().to_string(),
             ..server()
-        };
+        }
+    }
+
+    #[test]
+    fn a_classic_device_changes_its_keys_before_any_step_on_the_hosted_service() {
+        use FoundingRequestStatus::{Declined, Granted, None as Unasked, Pending};
+
+        let change = Step::ChangeKeys(format!("pasejo server keys {URL} --recipient RECIPIENT"));
+        for (creation, state) in [
+            (OrgCreation::Allowed, Granted),
+            (OrgCreation::Forbidden, Unasked),
+            (OrgCreation::Forbidden, Pending),
+            (OrgCreation::Forbidden, Declined),
+        ] {
+            let account = me(Some(creation), Some(state));
+            let mut expected = vec![change.clone()];
+            expected.extend(steps(&account, false, &server()));
+            assert_eq!(steps(&account, false, &classic()), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_classic_device_founds_without_post_quantum_wrappings() {
         assert_eq!(
-            steps(&me(Some(OrgCreation::Allowed), None), false, &classic)[0],
+            steps(&me(Some(OrgCreation::Allowed), None), false, &classic())[0],
             Step::CreateWithStore(format!(
                 "pasejo org create NAME --store LABEL --server {URL} --pq-wrappings false"
             ))

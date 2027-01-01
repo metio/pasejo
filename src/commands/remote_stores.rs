@@ -135,8 +135,9 @@ pub fn create_in(
             .remote
             .client
             .create_store_as(&mut context.log, &policy, facts, store, label);
+    let unanswered = created.as_ref().is_err_and(Error::outcome_unknown);
     if let Err(error) = context.administered(created) {
-        let left = remove_unfinished(context, &policy, facts, store);
+        let left = remove_unfinished(context, &policy, facts, store, unanswered);
         return Err(error.context(advice(&left)));
     }
     context
@@ -167,17 +168,20 @@ enum Left {
 /// Deletes `store` when a failed creation recorded it. Only this process
 /// knows its identifier and it holds no entry, so nothing is lost with it.
 /// The log is fetched first, because the answer to a recorded entry may be
-/// what got lost.
+/// what got lost. `unanswered` says that the failed request may still be
+/// carried out.
 fn remove_unfinished(
     context: &mut OrgContext,
     policy: &Policy,
     facts: ClientFacts,
     store: Id,
+    unanswered: bool,
 ) -> Left {
-    let left = delete_unfinished(context, policy, facts, store).unwrap_or_else(|error| {
-        log::debug!("{error:#}");
-        Left::Unknown
-    });
+    let left =
+        delete_unfinished(context, policy, facts, store, unanswered).unwrap_or_else(|error| {
+            log::debug!("{error:#}");
+            Left::Unknown
+        });
     if let Err(error) = context.remote.files.save_log(context.id(), &context.log) {
         log::debug!("{error:#}");
     }
@@ -189,6 +193,7 @@ fn delete_unfinished(
     policy: &Policy,
     facts: ClientFacts,
     store: Id,
+    unanswered: bool,
 ) -> pasejo_client::Result<Left> {
     let client = &context.remote.client;
     context.log = client.fetch_log(context.id(), Some(context.log.clone()), None)?;
@@ -199,7 +204,13 @@ fn delete_unfinished(
         .get(&store)
         .is_some_and(|state| !state.deleted);
     if !live {
-        return Ok(Left::Nothing);
+        // A server behind a proxy that gave up may record the store after
+        // this fetch.
+        return Ok(if unanswered {
+            Left::Unknown
+        } else {
+            Left::Nothing
+        });
     }
     let deletion = Operation::DeleteStore { store };
     Ok(
@@ -214,11 +225,16 @@ fn delete_unfinished(
 /// command to run next.
 fn advice(left: &Left, store: Id, label: &str, name: &str, default: bool, org: &str) -> String {
     let default = if default { " --default" } else { "" };
-    let name = quoted(name);
-    let retry = format!(
-        "pasejo store create-remote {} --name {name}{default} --org {org}",
-        quoted(label)
-    );
+    // A leading dash would make a name or label read as an option.
+    let separator = if name.starts_with('-') { '=' } else { ' ' };
+    let name = format!("--name{separator}{}", quoted(name));
+    let dashed = label.starts_with('-');
+    let label = quoted(label);
+    let retry = if dashed {
+        format!("pasejo store create-remote {name}{default} --org {org} -- {label}")
+    } else {
+        format!("pasejo store create-remote {label} {name}{default} --org {org}")
+    };
     let id = store.to_string();
     match left {
         Left::Nothing => i18n::error_remote_store_not_created(&retry),
@@ -231,7 +247,7 @@ fn advice(left: &Left, store: Id, label: &str, name: &str, default: bool, org: &
             &retry,
         ),
         Left::Store => i18n::error_remote_store_not_registered(&format!(
-            "pasejo store add-remote {id} --name {name}{default} --org {org}"
+            "pasejo store add-remote {id} {name}{default} --org {org}"
         )),
     }
 }
@@ -602,6 +618,25 @@ mod tests {
                 assert!(message.contains(part), "{part}: {message}");
             }
         }
+    }
+
+    #[test]
+    fn the_command_parses_with_a_leading_dash_in_label_and_name() {
+        use clap::Parser as _;
+
+        use crate::models::cli::{Cli, Commands, StoreCommands};
+
+        i18n::init_for_tests();
+        let message = advice(&Left::Nothing, Id([1; 16]), "-x y", "-x y", false, ORG);
+        let cli = Cli::try_parse_from(command(&message)).unwrap();
+        let Commands::Store { command } = cli.command else {
+            panic!("{message}");
+        };
+        let StoreCommands::CreateRemote(args) = command else {
+            panic!("{message}");
+        };
+        assert_eq!(args.label, "-x y");
+        assert_eq!(args.name.as_deref(), Some("-x y"));
     }
 
     #[test]

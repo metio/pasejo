@@ -4152,12 +4152,14 @@ fn words(command: &[String]) -> Vec<&str> {
 }
 
 /// What a front does to a request instead of passing it through.
-#[derive(Clone, Copy)]
 enum Fault {
     /// The server never sees the request.
     Refuse,
     /// The server carries the request out, and its answer is lost.
     LoseAnswer,
+    /// The front gives up, and the server carries the request out once
+    /// notified.
+    Late(Arc<tokio::sync::Notify>),
 }
 
 /// A front that answers a request with a gateway error when `fault` names
@@ -4175,6 +4177,16 @@ fn faulty(fault: impl Fn(&str, &str) -> Option<Fault> + Send + Sync + 'static) -
                     async move {
                         if matches!(fault, Some(Fault::Refuse)) {
                             return StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        if let Some(Fault::Late(release)) = fault {
+                            let (parts, body) = request.into_parts();
+                            let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                            let request = axum::extract::Request::from_parts(parts, body.into());
+                            tokio::spawn(async move {
+                                release.notified().await;
+                                next.run(request).await;
+                            });
+                            return StatusCode::GATEWAY_TIMEOUT.into_response();
                         }
                         let answer = next.run(request).await;
                         if fault.is_some() {
@@ -4316,6 +4328,15 @@ async fn the_hosted_service_names_the_console_until_founding_is_granted() {
     assert!(!granted.contains("--store"), "{granted}");
     let create = next_command(&granted, "To create your own");
     alice.ok(&fill(&create, &[("NAME", "acme")]));
+
+    let bob = Installation::new(&harness);
+    let classic = bob.login(&harness, "bob").await;
+    assert!(!classic.contains("--pq-wrappings"), "{classic}");
+    let keys = next_command(&classic, "this device's key is classic");
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    bob.ok(&fill(&keys, &[("RECIPIENT", &recipient)]));
+    let create = next_command(&classic, "To create your own");
+    bob.ok(&fill(&create, &[("NAME", "bravo")]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4444,6 +4465,39 @@ async fn a_store_whose_creation_lost_its_answer_is_found_and_deleted() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_the_server_may_still_create_is_named() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stalling = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&stalling);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let late = Arc::clone(&release);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (appends(method, path) && once.swap(false, Ordering::SeqCst))
+            .then(|| Fault::Late(Arc::clone(&late)))
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    stalling.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+    let store = between(&failed, "may still hold what is left of it, ", ".").unwrap();
+
+    release.notify_one();
+    let mut live = Vec::new();
+    for _ in 0..100 {
+        live = live_stores(&harness, &org).await;
+        if !live.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(live, [store.parse::<Id>().unwrap()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unfinished_store_that_cannot_be_deleted_is_named() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -4495,6 +4549,10 @@ async fn deleting_an_unfinished_store_waits_for_a_second_admin_under_two_admin()
     let store = between(&failed, "What is left of it, ", ",").unwrap();
     let store: Id = store.parse().unwrap();
     assert!(live_stores(&harness, &org).await.contains(&store));
+    assert!(
+        failed.contains("any other change to the organization before that voids the proposal"),
+        "{failed}"
+    );
     let proposal = between(&failed, "and proposal ", " to delete it").unwrap();
     bob.ok(&["org", "cosign", &proposal]);
     assert!(!live_stores(&harness, &org).await.contains(&store));

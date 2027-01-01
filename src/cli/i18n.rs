@@ -2217,6 +2217,12 @@ fl_log!(
     "remote-next-create-with-store",
     command
 );
+fl_log!(
+    info,
+    remote_next_change_keys,
+    "remote-next-change-keys",
+    command
+);
 fl_log!(info, remote_next_create, "remote-next-create", command);
 fl_log!(info, remote_next_buy, "remote-next-buy", url);
 fl_log!(
