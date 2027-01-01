@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod export;
 pub mod invitations;
+pub mod machines;
 pub mod orgs;
 pub mod reviews;
 pub mod sessions;

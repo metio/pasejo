@@ -131,10 +131,9 @@ fn users_link_only_from_their_issuer_and_deactivate() {
     let id = Id::random();
     ready(db.insert_user(user(id, "a", 1))).unwrap();
     ready(db.link_user(id, "https://other", "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), Some(id));
     ready(db.link_user(id, ISSUER, "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, "https://idp")).unwrap());
-    assert!(!ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), None);
     assert_eq!(
         ready(db.user_by_identity("https://idp", "x")).unwrap(),
         Some(id)

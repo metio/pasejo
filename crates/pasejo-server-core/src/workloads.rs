@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a session may do that a SPIFFE ID bound in an organization's log
-//! started.
+//! The machine users an organization creates, and what a session may do
+//! that a SPIFFE ID bound in the organization's log started.
 //!
 //! The admins of one organization decide which workload signs in as which
 //! machine user, and other organizations the user belongs to did not. The
@@ -27,6 +27,35 @@ const OUTSIDE: [(&str, &str); 3] = [
     ("GET", "/v1/me"),
     ("GET", "/v1/audit/trees"),
 ];
+
+/// The most machine users the admins of one organization create. Users are
+/// never deleted, so without a limit one organization could fill the
+/// server's user table.
+pub const MAX_MACHINES: usize = 1_000;
+
+const MAX_MACHINE_NAME_LEN: usize = 64;
+
+/// Checks the name of a machine user: 1 to 64 lowercase letters, digits,
+/// dots, dashes and underscores, the first a letter or digit.
+///
+/// # Errors
+///
+/// Fails with `bad_request`.
+pub fn check_machine_name(name: &str) -> ApiResult<()> {
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let valid = name.len() <= MAX_MACHINE_NAME_LEN
+        && name.bytes().next().is_some_and(alphanumeric)
+        && name
+            .bytes()
+            .all(|byte| alphanumeric(byte) || matches!(byte, b'.' | b'-' | b'_'));
+    if valid {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "a machine's name is 1 to 64 of a-z, 0-9, '.', '-' and '_', starting with a letter or digit",
+        ))
+    }
+}
 
 /// Whether a confined session may call `route`, the pattern the request
 /// matched, with `method`. Which organization a request names is not part
@@ -148,6 +177,26 @@ mod tests {
             org: org.log.state().org,
             spiffe_id: workload.spiffe_id.clone().unwrap(),
             seq: workload.bound_seq.unwrap(),
+        }
+    }
+
+    #[test]
+    fn machine_names_are_short_and_plain() {
+        for name in ["a", "0", "ci", "build-1.eu_west", &"x".repeat(64)] {
+            assert!(check_machine_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "-a",
+            ".a",
+            "_a",
+            "CI",
+            "a b",
+            "a/b",
+            "ä",
+            &"x".repeat(65),
+        ] {
+            assert!(check_machine_name(name).is_err(), "{name}");
         }
     }
 

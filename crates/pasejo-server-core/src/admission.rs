@@ -176,13 +176,15 @@ pub fn admit_network(entry: &Entry, address: IpAddr) -> ApiResult<()> {
     Ok(())
 }
 
-/// Refuses a `device.add` declaring a machine's protection for a person's
-/// device: only machine users' devices are exempt from `key_protection`.
+/// Refuses what only a machine user may have: a device with a machine's
+/// protection, which is exempt from `key_protection`, and a SPIFFE ID, so a
+/// workload's token never signs in as a person. A record without an ID
+/// passes for everybody, so unbinding always works.
 ///
 /// # Errors
 ///
-/// Fails with `policy`, naming `key_protection`, and with `internal` when
-/// storage fails.
+/// Fails with `policy`, naming `key_protection`, with `rejected` for the
+/// SPIFFE ID of a person, and with `internal` when storage fails.
 pub async fn admit_machine<S: MemberStorage>(storage: &S, entry: &Entry) -> ApiResult<()> {
     if let Body::DeviceAdd { device } = &entry.body
         && device.protection == Some(Protection::Machine)
@@ -191,6 +193,15 @@ pub async fn admit_machine<S: MemberStorage>(storage: &S, entry: &Entry) -> ApiR
         return Err(ApiError::policy(
             "key_protection",
             "only devices of machine users declare a machine's protection",
+        ));
+    }
+    if let Body::MemberWorkload(record) = &entry.body
+        && record.spiffe_id.is_some()
+        && !storage.machine_user(record.user).await?
+    {
+        return Err(ApiError::new(
+            ErrorCode::Rejected,
+            "only a machine user has a SPIFFE ID",
         ));
     }
     Ok(())

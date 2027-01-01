@@ -19,7 +19,7 @@ use sqlx::any::AnyRow;
 
 use crate::db::{self, Db, to_i64};
 
-fn summary(row: &AnyRow) -> anyhow::Result<UserSummary> {
+pub(super) fn summary(row: &AnyRow) -> anyhow::Result<UserSummary> {
     Ok(UserSummary {
         id: db::id(row, "id")?,
         name: row.try_get("name")?,
@@ -133,17 +133,6 @@ impl AccountStorage for Db {
         .execute(self.pool())
         .await?;
         Ok(())
-    }
-
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool> {
-        Ok(
-            sqlx::query(self.sql("SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2"))
-                .bind(user.to_string())
-                .bind(issuer.to_owned())
-                .fetch_optional(self.pool())
-                .await?
-                .is_some(),
-        )
     }
 
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool> {

@@ -155,13 +155,6 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2",
-            params![user, issuer],
-        )?)
-    }
-
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool> {
         Ok(self.db.exists(
             "UPDATE users SET active = $1 WHERE id = $2 RETURNING id",

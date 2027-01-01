@@ -13,6 +13,7 @@ mod archive;
 mod audit;
 pub mod billing;
 mod log;
+mod machines;
 mod members;
 pub mod passkeys;
 pub mod plans;
@@ -35,6 +36,7 @@ pub use self::archive::{
 };
 pub use self::audit::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
 pub use self::log::{LogStorage, NewEpoch, NewOrg};
+pub use self::machines::MachineStorage;
 pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
@@ -383,9 +385,6 @@ pub trait AccountStorage {
         subject: &str,
         name: &str,
     ) -> StorageResult<()>;
-
-    /// Whether `user` belongs to `issuer`.
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool>;
 
     /// Sets whether a user may sign in; answers whether the user exists.
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool>;

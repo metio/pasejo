@@ -10,16 +10,23 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{Harness, Member, Reply};
-use pasejo_protocol::api::{AuditPage, Enrollments, Me, OrgCreation, TokenResponse};
+use common::{Harness, Member, Options, Reply};
+use pasejo_protocol::api::{
+    Append, AuditPage, Cosign, CreateMachine, Enrollments, Me, OrgCreation, Proposal,
+    TokenResponse, UserSummary, Users,
+};
 use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::encoding::Hash;
-use pasejo_protocol::envelope::Signer as _;
+use pasejo_protocol::encoding::{Bytes, Hash};
+use pasejo_protocol::envelope::{Context, Signature, Signer as _, sign};
 use pasejo_protocol::log::{Approval, Body, MemberWorkload, RoleChange, Settings, SpiffeTrust};
 use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server::auth::{Binding, create_bound_session};
+use pasejo_server::plans::set_plan;
 use pasejo_server::users;
+use pasejo_server_core::plans::Status;
+use pasejo_server_core::storage::MachineStorage as _;
+use pasejo_server_core::workloads::MAX_MACHINES;
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
@@ -154,6 +161,8 @@ const ROUTES: &[(&str, &str, Class)] = &[
     ("GET", "/v1/orgs/{org}/invitations", Class::Own),
     ("POST", "/v1/orgs/{org}/invitations", Class::Own),
     ("DELETE", "/v1/orgs/{org}/invitations/{id}", Class::Own),
+    ("GET", "/v1/orgs/{org}/machines", Class::Own),
+    ("POST", "/v1/orgs/{org}/machines", Class::Own),
     ("GET", "/v1/orgs/{org}/actions", Class::Own),
     ("GET", "/v1/orgs/{org}/stores", Class::Own),
     ("GET", "/v1/orgs/{org}/recovery", Class::Own),
@@ -627,4 +636,181 @@ async fn ending_a_binding_deletes_the_waiting_enrollments_of_its_user() {
         );
         assert!(events(&admin, org).await.contains(&ended), "{end}");
     }
+}
+
+/// Has `admin` create the machine `name` of `org` through the server.
+async fn create_machine(admin: &Member, org: Id, name: &str) -> Reply {
+    let request = CreateMachine { name: name.into() };
+    admin
+        .client
+        .post(&format!("/v1/orgs/{org}/machines"), &request)
+        .await
+}
+
+async fn propose(author: &Member, org: Id, body: Body) -> Reply {
+    let entry = author.sealed(org, body).await;
+    author
+        .client
+        .post(&format!("/v1/orgs/{org}/log/proposals"), &Append { entry })
+        .await
+}
+
+#[tokio::test]
+async fn admins_create_machines_by_name_and_list_them() {
+    let harness = Harness::start().await;
+    let admin = harness.member("ada").await;
+    let org = harness.org(&admin, Settings::default()).await;
+    let created = create_machine(&admin, org, "ci").await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let machine: UserSummary = created.ok();
+    assert!(machine.machine && machine.active);
+    assert_eq!(machine.name, "ci");
+    let again = create_machine(&admin, org, "ci").await;
+    assert_eq!(again.status, StatusCode::OK);
+    assert_eq!(again.json::<UserSummary>(), machine);
+    let recorded = events(&admin, org).await;
+    let creations: Vec<_> = recorded
+        .iter()
+        .filter(|(action, ..)| action == "machine.create")
+        .collect();
+    assert_eq!(creations.len(), 1);
+    assert_eq!(creations[0].2, Some(format!("ci {}", machine.id)));
+
+    // The same name is another machine elsewhere and in the operator's
+    // rules.
+    let other = harness.org(&admin, Settings::default()).await;
+    let elsewhere: UserSummary = create_machine(&admin, other, "ci").await.ok();
+    let ruled = users::machine(&harness.state, "ci").await.unwrap();
+    assert_eq!(
+        BTreeSet::from([machine.id, elsewhere.id, ruled]).len(),
+        3,
+        "three machines named ci"
+    );
+
+    let listed: Users = admin
+        .client
+        .get(&format!("/v1/orgs/{org}/machines"))
+        .await
+        .ok();
+    assert_eq!(listed.users, [machine]);
+    for name in ["", "CI", "-ci", "a b"] {
+        create_machine(&admin, org, name)
+            .await
+            .expect(StatusCode::BAD_REQUEST, "bad_request");
+    }
+
+    let member = harness.member("grace").await;
+    harness.join(&admin, &member, org, RoleChange::Member).await;
+    create_machine(&member, org, "mine")
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    member
+        .client
+        .get(&format!("/v1/orgs/{org}/machines"))
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn an_organization_creates_at_most_a_thousand_machines() {
+    let harness = Harness::start().await;
+    let admin = harness.member("ada").await;
+    let org = harness.org(&admin, Settings::default()).await;
+    for number in 0..MAX_MACHINES {
+        let name = format!("m{number}");
+        let db = &harness.state.db;
+        assert!(
+            db.insert_machine(org, Id::random(), &name, 1)
+                .await
+                .unwrap()
+        );
+    }
+    create_machine(&admin, org, "more")
+        .await
+        .expect(StatusCode::CONFLICT, "conflict");
+    let kept = create_machine(&admin, org, "m7").await;
+    assert_eq!(kept.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_lapsed_organization_creates_no_machine() {
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"team\"\n[plans.catalog.team]\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let admin = harness.member("ada").await;
+    let org = harness.org(&admin, Settings::default()).await;
+    create_machine(&admin, org, "ci").await.ok::<UserSummary>();
+    set_plan(&harness.state, org, None, Some(Status::Lapsed))
+        .await
+        .unwrap();
+    create_machine(&admin, org, "cd")
+        .await
+        .expect(StatusCode::PAYMENT_REQUIRED, "plan_lapsed");
+    let listed: Users = admin
+        .client
+        .get(&format!("/v1/orgs/{org}/machines"))
+        .await
+        .ok();
+    assert_eq!(listed.users.len(), 1);
+}
+
+#[tokio::test]
+async fn only_machine_users_are_bound_to_a_spiffe_id() {
+    let harness = Harness::start().await;
+    let admin = harness.member("ada").await;
+    let second = harness.member("bob").await;
+    let person = harness.member("grace").await;
+    let org = harness.org(&admin, Settings::default()).await;
+    trust(&admin, org, true).await;
+    harness.join(&admin, &second, org, RoleChange::Admin).await;
+    role(&admin, org, person.user(), RoleChange::Member).await;
+    bind(&admin, org, person.user(), Some("ci"), &[])
+        .await
+        .expect(StatusCode::BAD_REQUEST, "rejected");
+    bind(&admin, org, person.user(), None, &[])
+        .await
+        .ok::<Value>();
+    let created: UserSummary = create_machine(&admin, org, "ci").await.ok();
+    let ruled = users::machine(&harness.state, "ci").await.unwrap();
+    for (machine, path) in [(created.id, "created"), (ruled, "ruled")] {
+        role(&admin, org, machine, RoleChange::Member).await;
+        bind(&admin, org, machine, Some(path), &[])
+            .await
+            .ok::<Value>();
+    }
+
+    let settings = Settings {
+        two_admin: true,
+        ..Settings::default()
+    };
+    let proposal: Proposal = propose(&admin, org, Body::OrgSettings { settings })
+        .await
+        .ok();
+    cosign(&second, org, &proposal).await.ok::<Value>();
+    let bind_person = Body::MemberWorkload(MemberWorkload {
+        user: person.user(),
+        spiffe_id: Some(spiffe_id("person")),
+        devices: Vec::new(),
+    });
+    propose(&admin, org, bind_person)
+        .await
+        .expect(StatusCode::BAD_REQUEST, "rejected");
+}
+
+/// Co-signs `proposal` with the device of `admin`.
+async fn cosign(admin: &Member, org: Id, proposal: &Proposal) -> Reply {
+    let payload = &proposal.entry.payload.0;
+    let signature = Signature {
+        device: admin.record.id,
+        signature: Bytes(sign(Context::LogEntry, payload, &admin.client.key).unwrap()),
+    };
+    admin
+        .client
+        .post(
+            &format!("/v1/orgs/{org}/log/proposals/{}/cosign", proposal.id),
+            &Cosign { signature },
+        )
+        .await
 }

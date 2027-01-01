@@ -340,6 +340,14 @@ pub struct CreateOrg {
     pub genesis: Envelope,
 }
 
+/// Creates a machine user of an organization: 1 to 64 of `a-z`, `0-9`, `.`,
+/// `-` and `_`, starting with a letter or digit. A name the organization
+/// used before answers the same user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMachine {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogPage {
     pub entries: Vec<Envelope>,

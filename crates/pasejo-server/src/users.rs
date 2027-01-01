@@ -66,15 +66,6 @@ pub async fn machine(state: &AppState, name: &str) -> ApiResult<Id> {
     insert(state, MACHINE, name, "", name, true).await
 }
 
-/// Whether `user` is a machine user.
-///
-/// # Errors
-///
-/// Fails when the database does.
-pub async fn is_machine(state: &AppState, user: Id) -> ApiResult<bool> {
-    Ok(state.db.user_has_issuer(user, MACHINE).await?)
-}
-
 /// Creates an unlinked user for SCIM.
 ///
 /// # Errors
