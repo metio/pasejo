@@ -248,6 +248,11 @@ pub fn check_commit(
     }
     let payload = log.check_index(&commit.index)?;
     require_fresh(payload.time, now)?;
+    if !payload.merges.is_empty() {
+        return Err(Refusal::bad_request(
+            "a server puts index versions in order, so none merges others",
+        ));
+    }
     check_placed(log, store, head, commit, payload)
 }
 
@@ -495,6 +500,7 @@ mod tests {
                 store: self.store,
                 version,
                 prev: None,
+                merges: Vec::new(),
                 epoch: 0,
                 log_head: self.log.state().head,
                 time: TIME,
@@ -906,6 +912,18 @@ mod tests {
         let error = check_serialized_commit(&org.log, org.store, &EMPTY, &commit).unwrap_err();
         assert_eq!(error.code, ErrorCode::BadRequest);
         assert!(error.message.contains("may not write"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_server_takes_no_commit_that_merges_versions() {
+        let org = Org::new(Settings::default());
+        let objects = vec![object(1)];
+        let mut payload = org.payload(1, &objects);
+        payload.merges = vec![Hash([3; 32])];
+        let commit = org.commit(&payload, objects);
+        let error = org.check(&commit, &EMPTY).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(error.message.contains("merges"), "{}", error.message);
     }
 
     #[test]

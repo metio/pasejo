@@ -223,6 +223,10 @@ pub struct IndexPayload {
     pub store: Id,
     pub version: u64,
     pub prev: Option<Hash>,
+    /// The sibling versions this one absorbs besides `prev`. Only file
+    /// stores have any: a server puts the versions of a store in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<Hash>,
     pub epoch: u64,
     pub log_head: Hash,
     pub time: Millis,
@@ -426,6 +430,23 @@ pub fn check_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payload_without_merges_keeps_its_bytes() {
+        let plain = payload(Id::random(), 1, None);
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("merges"));
+        assert_eq!(serde_json::from_str::<IndexPayload>(&text).unwrap(), plain);
+        let merging = IndexPayload {
+            merges: vec![Hash([1; 32])],
+            ..plain
+        };
+        let text = serde_json::to_string(&merging).unwrap();
+        assert_eq!(
+            serde_json::from_str::<IndexPayload>(&text).unwrap(),
+            merging
+        );
+    }
     use crate::composite::CompositeKey;
 
     fn otp() -> OtpParams {
@@ -687,6 +708,7 @@ mod tests {
             store,
             version,
             prev,
+            merges: Vec::new(),
             epoch: 0,
             log_head: Hash::default(),
             time: 0,

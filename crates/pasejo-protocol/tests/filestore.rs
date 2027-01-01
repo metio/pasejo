@@ -850,6 +850,7 @@ fn a_replayed_old_index_version_fails_the_index_pin() {
         store: store.ids.store,
         version,
         prev,
+        merges: Vec::new(),
         epoch: 0,
         log_head: store.log.head(),
         time: TIME,

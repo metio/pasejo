@@ -529,6 +529,33 @@ fn a_second_admin_co_signs_a_proposal_into_the_log() {
 }
 
 #[test]
+fn a_keyholder_is_neither_appended_nor_proposed() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    let store = Id::random();
+    let create = founded.entry(&founder, founded.device, Body::StoreCreate { store });
+    assert_eq!(founded.append(&founder, create).code, None);
+    for body in [
+        Body::KeyholderAdd {
+            store,
+            recipient: PQ_RECIPIENT.into(),
+            label: "host".into(),
+        },
+        Body::KeyholderRemove {
+            store,
+            keyholder: Id::random(),
+        },
+    ] {
+        let entry = founded.entry(&founder, founded.device, body);
+        let appended = founded.append(&founder, entry.clone());
+        assert_eq!(appended.code, Some(ErrorCode::Rejected));
+        let proposed = founded.post(&founder, "log/proposals", &Append { entry });
+        assert!(proposed.status >= 400, "{}", proposed.status);
+    }
+    assert_eq!(founded.log().state().next_seq, 2);
+}
+
+#[test]
 fn revoking_a_device_ends_its_sessions_and_removing_a_member_their_organization() {
     let founder = Person::new();
     let joiner = Person::new();

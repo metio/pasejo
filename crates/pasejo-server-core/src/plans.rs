@@ -752,6 +752,7 @@ mod tests {
             store: Id::random(),
             version: 2,
             prev: None,
+            merges: Vec::new(),
             epoch,
             log_head: Hash::of(b"head"),
             time: NOW,

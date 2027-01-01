@@ -2342,6 +2342,7 @@ fn store() -> Value {
             store,
             version,
             prev,
+            merges: Vec::new(),
             epoch,
             log_head: head,
             time,

@@ -265,11 +265,18 @@ pub fn admit_genesis(entry: &Entry, operator: &Policy) -> ApiResult<()> {
 ///
 /// # Errors
 ///
-/// Fails with `rejected` for an unknown key or value and with `policy`
-/// naming the policy otherwise.
+/// Fails with `rejected` for an unknown key or value and for the keyholder
+/// kinds, which only file stores have, and with `policy` naming the policy
+/// otherwise.
 pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     let org = Policy::from_log(log);
     match &entry.body {
+        Body::KeyholderAdd { .. } | Body::KeyholderRemove { .. } => {
+            return Err(ApiError::new(
+                ErrorCode::Rejected,
+                "only file stores have keyholders",
+            ));
+        }
         Body::OrgPolicy { set, .. } => {
             if let Some(key) = set
                 .iter()

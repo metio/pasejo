@@ -494,6 +494,44 @@ async fn only_devices_append_and_only_as_themselves() {
 }
 
 #[tokio::test]
+async fn a_keyholder_is_neither_appended_nor_proposed() {
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let store = Id::random();
+    alice
+        .append(org, Body::StoreCreate { store })
+        .await
+        .ok::<serde_json::Value>();
+    let recipient = alice.record.recipient.clone();
+    let keyholder = pasejo_protocol::device::keyholder_id(store, &recipient);
+    for body in [
+        Body::KeyholderAdd {
+            store,
+            recipient,
+            label: "host".into(),
+        },
+        Body::KeyholderRemove { store, keyholder },
+    ] {
+        alice
+            .append(org, body.clone())
+            .await
+            .expect(StatusCode::BAD_REQUEST, "rejected");
+        let entry = alice.sealed(org, body).await;
+        let proposed = alice
+            .client
+            .post(&format!("/v1/orgs/{org}/log/proposals"), &Append { entry })
+            .await;
+        assert_eq!(proposed.status, StatusCode::BAD_REQUEST);
+    }
+    assert!(
+        alice.log(org).await.state().stores[&store]
+            .keyholders
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn the_log_refuses_what_its_rules_forbid() {
     let harness = Harness::start().await;
     let alice = harness.member("alice").await;

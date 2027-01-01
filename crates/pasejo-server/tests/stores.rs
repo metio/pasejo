@@ -314,6 +314,23 @@ async fn commits_are_checked_against_the_store_and_the_log() {
         .await
         .ok::<Committed>();
     let head = Some(first_commit.index.hash());
+    let mut merging = draft(
+        &alice,
+        org,
+        store,
+        0,
+        &keys,
+        2,
+        head,
+        &first.plain,
+        &[],
+        &[],
+    )
+    .await;
+    merging.payload.merges = vec![Hash([1; 32])];
+    commit(&alice, org, store, &merging.sign(&alice))
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
     let next = |version, prev, writes: &'static [(&'static str, u64)]| {
         let alice = &alice;
         let keys = &keys;

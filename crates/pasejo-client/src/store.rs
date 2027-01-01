@@ -365,6 +365,7 @@ pub fn draft(
         store,
         version,
         prev: snapshot.head,
+        merges: Vec::new(),
         epoch,
         log_head: log.head(),
         time,
@@ -1498,7 +1499,7 @@ mod tests {
     #[test]
     fn keyholders_receive_full_wrappings_to_their_recipient() {
         let mut fixture = Fixture::new(1);
-        let holder = age::x25519::Identity::generate();
+        let holder = age::pq::Identity::generate();
         let recipient = holder.to_public().to_string();
         fixture.append(Body::KeyholderAdd {
             store: fixture.store,
@@ -1566,6 +1567,7 @@ mod tests {
             store,
             version: 1,
             prev: None,
+            merges: Vec::new(),
             epoch: 0,
             log_head: fixture.log.head(),
             time: TIME,
