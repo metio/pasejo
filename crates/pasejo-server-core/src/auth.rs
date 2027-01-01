@@ -5,7 +5,7 @@
 
 use std::str::FromStr;
 
-use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::api::{ErrorCode, purpose};
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, PublicKey, TokenClaim, verify_signature};
 use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
@@ -360,12 +360,13 @@ pub fn token_account(token: &str) -> Option<Id> {
 }
 
 /// Checks a `token/v1` claim: its signature by the key it names, its
-/// purpose and its freshness.
+/// purpose and its freshness, and that only a `workload` claim names an
+/// organization.
 ///
 /// # Errors
 ///
 /// Fails with `bad_request` or `invalid_proof`.
-pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult<TokenClaim> {
+pub fn check_claim(envelope: &Envelope, expected: &str, now: Millis) -> ApiResult<TokenClaim> {
     let claim: TokenClaim = envelope.open()?;
     let signature = envelope
         .signatures
@@ -382,8 +383,13 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
         signature,
     )
     .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
-    if claim.purpose != purpose {
+    if claim.purpose != expected {
         return Err(ApiError::bad_request("claim has another purpose"));
+    }
+    if claim.org.is_some() && expected != purpose::WORKLOAD {
+        return Err(ApiError::bad_request(
+            "only a workload claim names an organization",
+        ));
     }
     if claim.time.abs_diff(now) > MAX_SKEW_MILLIS {
         return Err(ApiError::new(ErrorCode::InvalidProof, "claim is stale"));
@@ -393,7 +399,6 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
 
 #[cfg(test)]
 mod tests {
-    use pasejo_protocol::api::purpose;
     use pasejo_protocol::composite::CompositeKey;
     use pasejo_protocol::envelope::Signer as _;
 
@@ -409,6 +414,7 @@ mod tests {
                 value: "code".to_owned(),
                 signing_key: key.public_key(),
                 time,
+                org: None,
             },
             Id::random(),
             key,
@@ -644,6 +650,7 @@ mod tests {
                 value: "code".to_owned(),
                 signing_key: PublicKey::MlDsa87P384(pasejo_protocol::Bytes(public)),
                 time: NOW,
+                org: None,
             },
             Id::random(),
             &key,

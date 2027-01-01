@@ -203,6 +203,12 @@ pub struct TokenResponse {
     pub token: String,
     pub expires: Millis,
     pub user: Option<Id>,
+    /// The only organization the session reaches, when a binding in its log
+    /// started the session. A client that named an organization refuses an
+    /// answer without it: a server that does not know the field may have
+    /// started a session that reaches every organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

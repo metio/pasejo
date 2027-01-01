@@ -531,7 +531,7 @@ async fn only_machine_sessions_name_a_tenant_and_labels_are_checked() {
         Duration::from_secs(20),
     );
     let token = std::fs::read_to_string(world.dir.path().join("token")).unwrap();
-    sync(|| machine.workload_login(&token)).unwrap();
+    sync(|| machine.workload_login(&token, None)).unwrap();
     let log = sync(|| machine.fetch_log(org, None, Some(world.log.genesis_hash()))).unwrap();
     let ring = sync(|| machine.keys(&log, world.store, &device.identities())).unwrap();
     let snapshot = sync(|| machine.index(&log, &ring, None)).unwrap();

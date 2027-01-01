@@ -2164,7 +2164,7 @@ fn client_founder(harness: &Harness) -> Client {
         "pasejo-server",
         600,
     );
-    client.workload_login(&jwt).unwrap();
+    client.workload_login(&jwt, None).unwrap();
     client
 }
 

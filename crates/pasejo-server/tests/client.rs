@@ -252,11 +252,16 @@ async fn machines_sign_in_with_workload_tokens() {
     let harness = Harness::start().await;
     let mut device = unsigned(&harness, "ci");
     let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
-    let session = sync(|| device.client.workload_login(&jwt)).unwrap();
+    let session = sync(|| device.client.workload_login(&jwt, None)).unwrap();
     assert!(session.user.is_some());
     assert!(sync(|| device.client.me()).unwrap().machine);
     let foreign = harness.workload_jwt("system:serviceaccount:other:x", "pasejo-server", 300);
-    let error = sync(|| unsigned(&harness, "x").client.workload_login(&foreign)).unwrap_err();
+    let error = sync(|| {
+        unsigned(&harness, "x")
+            .client
+            .workload_login(&foreign, None)
+    })
+    .unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Forbidden), "{error}");
 }
 
@@ -273,7 +278,7 @@ async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
     let machine = |label| {
         let mut device = unsigned(&harness, label);
         let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
-        sync(|| device.client.workload_login(&jwt)).unwrap();
+        sync(|| device.client.workload_login(&jwt, None)).unwrap();
         device
     };
     let (listed, unlisted) = (machine("listed"), machine("unlisted"));

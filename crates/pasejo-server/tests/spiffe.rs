@@ -10,25 +10,35 @@ mod common;
 
 use std::collections::BTreeSet;
 
+use common::stores::{Target, Write, commit, draft};
 use common::{Harness, Member, Options, Reply};
+use p256::ecdsa::SigningKey;
+use p256::ecdsa::signature::Signer as _;
 use pasejo_protocol::api::{
     Append, AuditPage, Cosign, CreateMachine, Enrollments, Me, OrgCreation, Proposal,
     TokenResponse, UserSummary, Users,
 };
+use pasejo_protocol::api::{Keys, ObjectRef, ObjectsRequest, ObjectsResponse, TokenRequest};
 use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::encoding::{Bytes, Hash};
-use pasejo_protocol::envelope::{Context, Signature, Signer as _, sign};
-use pasejo_protocol::log::{Approval, Body, MemberWorkload, RoleChange, Settings, SpiffeTrust};
+use pasejo_protocol::crypto::EpochKeys;
+use pasejo_protocol::encoding::{Bytes, Hash, b64, sha256};
+use pasejo_protocol::envelope::{Context, Envelope, Signature, Signer as _, TokenClaim, sign};
+use pasejo_protocol::log::{
+    Approval, Body, MemberWorkload, Principal, RoleChange, Settings, SpiffeTrust, StoreRoleChange,
+};
+use pasejo_protocol::spiffe::audience::{Origin, audience};
 use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
+use pasejo_protocol::store::{IndexPlain, ObjectPlain, open_object};
+use pasejo_protocol::wrapping::unwrap_age;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server::auth::{Binding, create_bound_session};
 use pasejo_server::plans::set_plan;
 use pasejo_server::users;
 use pasejo_server_core::plans::Status;
-use pasejo_server_core::storage::MachineStorage as _;
+use pasejo_server_core::storage::{AccountStorage as _, MachineStorage as _};
 use pasejo_server_core::workloads::MAX_MACHINES;
 use reqwest::{Method, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const DOMAIN: &str = "example.org";
 const HOUR: Millis = 3_600_000;
@@ -94,6 +104,7 @@ async fn bound(harness: &Harness, user: Id, binding: &Binding, key: &CompositeKe
             token,
             expires,
             user: Some(user),
+            org: None,
         },
     ))
 }
@@ -813,4 +824,461 @@ async fn cosign(admin: &Member, org: Id, proposal: &Proposal) -> Reply {
             &Cosign { signature },
         )
         .await
+}
+
+/// A scratch SPIFFE issuer with one P-256 key.
+struct Issuer {
+    key: SigningKey,
+    kid: &'static str,
+}
+
+impl Issuer {
+    fn new(kid: &'static str) -> Self {
+        let key = SigningKey::random(&mut rand_core::OsRng);
+        Self { key, kid }
+    }
+
+    fn jwk(&self, usage: &str) -> Value {
+        let point = self.key.verifying_key().to_encoded_point(false);
+        json!({
+            "kty": "EC", "crv": "P-256", "kid": self.kid, "use": usage,
+            "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
+        })
+    }
+
+    /// A JWT-SVID for `subject`; `exp` counts seconds.
+    fn token(&self, subject: &str, audience: &str, exp: u64) -> String {
+        let header = json!({"alg": "ES256", "kid": self.kid, "typ": "JWT"}).to_string();
+        let claims = json!({"sub": subject, "aud": [audience], "exp": exp}).to_string();
+        let signed = format!("{}.{}", b64(header.as_bytes()), b64(claims.as_bytes()));
+        let signature: p256::ecdsa::Signature = self.key.sign(signed.as_bytes());
+        format!("{signed}.{}", b64(&signature.to_bytes()))
+    }
+}
+
+/// A server that reads the bundles of two trust domains, and an
+/// organization trusting both with a machine bound to `ci`.
+struct Setup {
+    harness: Harness,
+    admin: Member,
+    org: Id,
+    machine: Id,
+    issuer: Issuer,
+    files: tempfile::TempDir,
+}
+
+const SECOND_DOMAIN: &str = "second.example";
+
+async fn setup() -> Setup {
+    setup_with(Options::default()).await
+}
+
+async fn setup_with(mut options: Options) -> Setup {
+    let files = tempfile::tempdir().unwrap();
+    for domain in [DOMAIN, SECOND_DOMAIN] {
+        options.extra.push_str(&format!(
+            "\n[[spiffe]]\ntrust_domain = \"{domain}\"\nbundle_file = \"{}\"\n",
+            files.path().join(domain).display()
+        ));
+    }
+    let harness = Harness::start_with(options).await;
+    let admin = harness.member("ada").await;
+    let org = harness.org(&admin, Settings::default()).await;
+    trust(&admin, org, true).await;
+    let second = SpiffeTrust {
+        trust_domain: TrustDomain::parse(SECOND_DOMAIN).unwrap(),
+        trusted: true,
+    };
+    admin
+        .append(org, Body::SpiffeTrust(second))
+        .await
+        .ok::<Value>();
+    let machine: UserSummary = create_machine(&admin, org, "ci").await.ok();
+    role(&admin, org, machine.id, RoleChange::Member).await;
+    bind(&admin, org, machine.id, Some("ci"), &[])
+        .await
+        .ok::<Value>();
+    let setup = Setup {
+        harness,
+        admin,
+        org,
+        machine: machine.id,
+        issuer: Issuer::new("one"),
+        files,
+    };
+    setup.bundle(DOMAIN, &[setup.issuer.jwk("jwt-svid")]);
+    setup
+}
+
+impl Setup {
+    fn file(&self, domain: &str, content: &[u8]) {
+        std::fs::write(self.files.path().join(domain), content).unwrap();
+    }
+
+    fn bundle(&self, domain: &str, keys: &[Value]) {
+        self.file(domain, json!({ "keys": keys }).to_string().as_bytes());
+    }
+
+    fn audience(&self, key: &CompositeKey) -> String {
+        audience(
+            &Origin::of_url(&self.harness.url).unwrap(),
+            &key.public_key(),
+        )
+    }
+
+    /// The server's time in seconds.
+    fn seconds(&self) -> u64 {
+        self.harness.now() / 1_000
+    }
+
+    /// A token for `ci` and `key` with five minutes left.
+    fn token(&self, key: &CompositeKey) -> String {
+        self.issuer.token(
+            spiffe_id("ci").as_str(),
+            &self.audience(key),
+            self.seconds() + 300,
+        )
+    }
+
+    async fn sign_in(&self, key: &CompositeKey, token: &str, org: Id) -> Reply {
+        exchange(&self.harness, key, "workload", token, Some(org)).await
+    }
+
+    /// Signs `ci` in with a fresh token.
+    async fn signed_in(&self, key: &CompositeKey) -> Member {
+        let response = self.sign_in(key, &self.token(key), self.org).await.ok();
+        Member::new(self.harness.client(key.clone(), response))
+    }
+
+    /// The detail of the newest event in the operator's chain, which must
+    /// be a refused workload sign-in.
+    async fn refusal(&self) -> String {
+        let state = &self.harness.state;
+        let events = pasejo_server::audit::events(state, "server", 0, 1000)
+            .await
+            .unwrap();
+        let event = events.last().unwrap();
+        assert_eq!(
+            (event.action.as_str(), event.outcome.as_str()),
+            ("auth.workload", "denied")
+        );
+        event.detail.clone().unwrap()
+    }
+}
+
+/// Posts a claim for `token` naming `org` to the exchange of `purpose`.
+async fn exchange(
+    harness: &Harness,
+    key: &CompositeKey,
+    purpose: &str,
+    token: &str,
+    org: Option<Id>,
+) -> Reply {
+    let claim = TokenClaim {
+        purpose: purpose.into(),
+        value: b64(&sha256(token.as_bytes())),
+        signing_key: key.public_key(),
+        time: harness.now(),
+        org,
+    };
+    let request = TokenRequest {
+        claim: Envelope::seal(Context::Token, &claim, Id::random(), key).unwrap(),
+        jwt: Some(token.into()),
+        verifier: None,
+    };
+    let path = match purpose {
+        "device" => "/v1/auth/token".to_owned(),
+        _ => format!("/v1/auth/{purpose}"),
+    };
+    let body = serde_json::to_value(request).unwrap();
+    harness.raw(Method::POST, &path, Some(body)).await
+}
+
+#[tokio::test]
+async fn a_bound_machine_signs_in_enrolls_and_reads_a_secret() {
+    let setup = setup().await;
+    let (admin, org) = (&setup.admin, setup.org);
+    let key = CompositeKey::generate();
+    let response: TokenResponse = setup.sign_in(&key, &setup.token(&key), org).await.ok();
+    assert_eq!(
+        (response.user, response.org),
+        (Some(setup.machine), Some(org))
+    );
+    let machine = Member::new(setup.harness.client(key, response));
+
+    let digest = machine.record.digest();
+    bind(admin, org, setup.machine, Some("ci"), &[digest])
+        .await
+        .ok::<Value>();
+    machine.enroll(org).await.ok::<Value>();
+    let waiting: Enrollments = admin
+        .client
+        .get(&format!("/v1/orgs/{org}/enrollments"))
+        .await
+        .ok();
+    assert_eq!(waiting.enrollments.len(), 1);
+    // The server makes the device a machine's, which changes no digest.
+    let device = waiting.enrollments[0].device.clone();
+    assert_eq!(device.digest(), digest);
+    admin
+        .append(org, Body::DeviceAdd { device })
+        .await
+        .ok::<Value>();
+
+    let store = admin.create_store(org).await;
+    let grant = Body::StoreGrant {
+        store,
+        principal: Principal::User(setup.machine),
+        role: StoreRoleChange::Reader,
+        expires: None,
+    };
+    admin.append(org, grant).await.ok::<Value>();
+    let keys = EpochKeys::generate();
+    let targets = [Target::Age(admin), Target::Age(&machine)];
+    admin
+        .start_epoch(org, store, 0, &keys, None, &targets)
+        .await
+        .ok::<Value>();
+    let id = Id::random();
+    let write = Write {
+        name: "db",
+        id,
+        version: 1,
+        value: "hunter2",
+    };
+    let empty = IndexPlain::default();
+    let draft = draft(admin, org, store, 0, &keys, 1, None, &empty, &[write], &[]).await;
+    commit(admin, org, store, &draft.sign(admin))
+        .await
+        .ok::<Value>();
+
+    let path = format!("/v1/orgs/{org}/stores/{store}");
+    let held: Keys = machine.client.get(&format!("{path}/keys")).await.ok();
+    let wrapping = &held.wrappings[0].ciphertext.0;
+    let opened = unwrap_age(store, 0, wrapping, &machine.identities()).unwrap();
+    let request = ObjectsRequest {
+        objects: vec![ObjectRef { id, version: 1 }],
+        tenant: Some("team-a".into()),
+    };
+    let objects: ObjectsResponse = machine
+        .client
+        .post(&format!("{path}/objects"), &request)
+        .await
+        .ok();
+    let ciphertext = &objects.objects[0].ciphertext.0;
+    let secret = open_object(store, 0, id, 1, opened.data().unwrap(), ciphertext).unwrap();
+    assert!(matches!(&secret, ObjectPlain::Secret { secret } if secret == "hunter2"));
+}
+
+#[tokio::test]
+async fn a_sign_in_is_recorded_with_the_digest_of_its_bundle() {
+    let setup = setup().await;
+    setup.signed_in(&CompositeKey::generate()).await;
+    let file = std::fs::read(setup.files.path().join(DOMAIN)).unwrap();
+    let digest = pasejo_protocol::attestation::hex(&sha256(&file));
+    let events = pasejo_server::audit::events(&setup.harness.state, &setup.org.to_string(), 0, 99)
+        .await
+        .unwrap();
+    let event = events.last().unwrap();
+    assert_eq!(event.action, "auth.session");
+    assert_eq!(event.actor_user, Some(setup.machine));
+    assert_eq!(
+        event.detail.as_deref(),
+        Some(format!("workload spiffe://example.org/ci bundle sha256:{digest}").as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_session_ends_with_its_token_and_after_twelve_hours() {
+    let setup = setup().await;
+    let key = CompositeKey::generate();
+    let subject = spiffe_id("ci");
+    let token = |exp| {
+        let audience = setup.audience(&key);
+        setup.issuer.token(subject.as_str(), &audience, exp)
+    };
+    // Between one and two seconds ahead.
+    let exp = setup.seconds() + 2;
+    let response: TokenResponse = setup.sign_in(&key, &token(exp), setup.org).await.ok();
+    assert_eq!(response.expires, exp * 1_000);
+    let machine = setup.harness.client(key.clone(), response);
+    machine.get("/v1/me").await.ok::<Me>();
+    setup.harness.advance(2_000);
+    machine
+        .get("/v1/me")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+
+    for exp in [setup.seconds(), setup.seconds() - 30] {
+        setup
+            .sign_in(&key, &token(exp), setup.org)
+            .await
+            .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+        assert!(setup.refusal().await.ends_with("the token has expired"));
+    }
+
+    let before = setup.harness.now();
+    let day = setup.seconds() + 86_400;
+    let response: TokenResponse = setup.sign_in(&key, &token(day), setup.org).await.ok();
+    let lasts = before + 12 * HOUR..=setup.harness.now() + 12 * HOUR;
+    assert!(lasts.contains(&response.expires));
+}
+
+#[tokio::test]
+async fn the_bundle_file_counts_at_the_next_sign_in() {
+    let setup = setup().await;
+    let key = CompositeKey::generate();
+    let next = Issuer::new("two");
+    let renewed = next.token(
+        spiffe_id("ci").as_str(),
+        &setup.audience(&key),
+        setup.seconds() + 300,
+    );
+    let refused = async |token: &str, reason: &str| {
+        setup
+            .sign_in(&key, token, setup.org)
+            .await
+            .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+        let detail = setup.refusal().await;
+        assert!(detail.contains(reason), "{detail}");
+    };
+    // The second domain's file is missing, which the first does not notice.
+    setup.signed_in(&key).await;
+    refused(&renewed, "no key for the token").await;
+    setup.bundle(DOMAIN, &[next.jwk("jwt-svid")]);
+    setup
+        .sign_in(&key, &renewed, setup.org)
+        .await
+        .ok::<TokenResponse>();
+    refused(&setup.token(&key), "no key for the token").await;
+
+    setup.bundle(DOMAIN, &[next.jwk("x509-svid")]);
+    refused(&renewed, "no usable JWT-SVID key").await;
+    setup.file(DOMAIN, b"{\"keys\": [");
+    refused(&renewed, "not a JWK set").await;
+    setup.file(DOMAIN, &vec![b' '; 256 * 1024 + 1]);
+    refused(&renewed, "longer than").await;
+    std::fs::remove_file(setup.files.path().join(DOMAIN)).unwrap();
+    refused(&renewed, "cannot be read").await;
+}
+
+#[tokio::test]
+async fn refusals_before_the_token_verifies_read_the_same_and_spare_the_organization() {
+    let setup = setup().await;
+    let key = CompositeKey::generate();
+    let untrusting = setup.harness.org(&setup.admin, Settings::default()).await;
+    let audience = setup.audience(&key);
+    let exp = setup.seconds() + 300;
+    let subject = spiffe_id("ci");
+    let good = setup.token(&key);
+    let other_server = audience.replace("http://", "https://");
+    let other_key = setup.audience(&CompositeKey::generate());
+    let chain = async |org: Id| {
+        pasejo_server::audit::events(&setup.harness.state, &org.to_string(), 0, 999)
+            .await
+            .unwrap()
+            .len()
+    };
+    let before = (chain(setup.org).await, chain(untrusting).await);
+    let mut answers = BTreeSet::new();
+    for (org, token) in [
+        (Id::random(), good.clone()),
+        (untrusting, good),
+        (
+            setup.org,
+            Issuer::new("one").token(subject.as_str(), &audience, exp),
+        ),
+        (
+            setup.org,
+            setup.issuer.token(subject.as_str(), &other_server, exp),
+        ),
+        (
+            setup.org,
+            setup.issuer.token(subject.as_str(), &other_key, exp),
+        ),
+        (setup.org, setup.issuer.token("ci", &audience, exp)),
+        (setup.org, "nonsense".into()),
+    ] {
+        let reply = setup.sign_in(&key, &token, org).await;
+        answers.insert((reply.status.as_u16(), reply.text()));
+        setup.refusal().await;
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers.first().unwrap().0, 401);
+    assert_eq!((chain(setup.org).await, chain(untrusting).await), before);
+}
+
+#[tokio::test]
+async fn a_verified_workload_that_may_not_sign_in_is_recorded_by_the_organization() {
+    let setup = setup().await;
+    let (admin, org) = (&setup.admin, setup.org);
+    let key = CompositeKey::generate();
+    let recorded = async |reply: Reply, status: StatusCode, code: &str, reason: &str| {
+        reply.expect(status, code);
+        let (action, outcome, detail) = events(admin, org).await.pop().unwrap();
+        assert_eq!(
+            (action.as_str(), outcome.as_str()),
+            ("auth.workload", "denied")
+        );
+        assert!(detail.unwrap().contains(reason));
+    };
+    let unbound = setup.issuer.token(
+        spiffe_id("unbound").as_str(),
+        &setup.audience(&key),
+        setup.seconds() + 300,
+    );
+    recorded(
+        setup.sign_in(&key, &unbound, org).await,
+        StatusCode::FORBIDDEN,
+        "forbidden",
+        "spiffe://example.org/unbound",
+    )
+    .await;
+
+    // Another organization trusting the domain binds the ID to nobody.
+    let other = setup.harness.org(admin, Settings::default()).await;
+    trust(admin, other, true).await;
+    setup
+        .sign_in(&key, &setup.token(&key), other)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+
+    let db = &setup.harness.state.db;
+    db.set_user_active(setup.machine, false).await.unwrap();
+    recorded(
+        setup.sign_in(&key, &setup.token(&key), org).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthorized",
+        "suspended",
+    )
+    .await;
+    db.set_user_active(setup.machine, true).await.unwrap();
+    setup.signed_in(&key).await;
+}
+
+#[tokio::test]
+async fn the_claim_alone_chooses_between_binding_and_rules() {
+    let setup = setup().await;
+    let key = CompositeKey::generate();
+    // A JWT-SVID without an organization meets the rules, which know no
+    // issuer for it.
+    exchange(&setup.harness, &key, "workload", &setup.token(&key), None)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let ruled =
+        setup
+            .harness
+            .workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600);
+    setup
+        .sign_in(&key, &ruled, setup.org)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
+    let response: TokenResponse = setup.harness.workload(&key, &ruled).await.ok();
+    assert_eq!(response.org, None);
+
+    for purpose in ["device", "web", "app", "emergency"] {
+        let reply = exchange(&setup.harness, &key, purpose, "token", Some(setup.org)).await;
+        reply.expect(StatusCode::BAD_REQUEST, "bad_request");
+        assert!(reply.text().contains("names an organization"), "{purpose}");
+    }
 }

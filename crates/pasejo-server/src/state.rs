@@ -241,6 +241,16 @@ impl AppState {
                 )
             })
             .collect();
+        for domain in &config.spiffe {
+            // Whatever delivers the bundle may start after the server.
+            if !domain.bundle_file.exists() {
+                tracing::warn!(
+                    "{} does not exist, so no workload of {} signs in",
+                    domain.bundle_file.display(),
+                    domain.trust_domain.as_str()
+                );
+            }
+        }
         let audit = crate::audit::Audit::new(&config.audit);
         let billing = crate::billing::Providers::from_config(&config)?;
         let paddle_portal = crate::billing::PaddlePortal::from_config(&config, http.clone())?;

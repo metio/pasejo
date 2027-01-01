@@ -424,6 +424,7 @@ impl Harness {
                 value: value.into(),
                 signing_key: key.public_key(),
                 time: self.now(),
+                org: None,
             },
             Id::random(),
             key,

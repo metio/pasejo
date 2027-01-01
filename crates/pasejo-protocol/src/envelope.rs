@@ -338,6 +338,11 @@ pub struct TokenClaim {
     pub value: String,
     pub signing_key: PublicKey,
     pub time: Millis,
+    /// The organization whose log binds the machine's SPIFFE ID. Only a
+    /// `workload` claim names one; without it, the server's configuration
+    /// decides which machine the token belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<Id>,
 }
 
 #[cfg(test)]

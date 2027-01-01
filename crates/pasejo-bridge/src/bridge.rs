@@ -136,7 +136,7 @@ impl Bridge {
             }
         };
         self.client
-            .workload_login(token.trim())
+            .workload_login(token.trim(), None)
             .map_err(Failure::unavailable)?;
         Ok(())
     }

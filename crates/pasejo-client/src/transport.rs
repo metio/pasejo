@@ -839,6 +839,59 @@ mod tests {
         );
     }
 
+    /// A loopback server that answers one request with the JSON `answer`.
+    fn answering(answer: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let line = line.trim().to_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.is_empty() {
+                    break;
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            write!(
+                &stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{answer}",
+                answer.len()
+            )
+            .unwrap();
+        });
+        base
+    }
+
+    #[test]
+    fn a_workload_session_is_kept_only_when_confined_as_asked() {
+        let org = Id::random();
+        for (asked, answered, kept) in [
+            (Some(org), Some(org), true),
+            (Some(org), None, false),
+            (Some(org), Some(Id::random()), false),
+            (None, None, true),
+        ] {
+            let answer = pasejo_protocol::api::TokenResponse {
+                token: "token".into(),
+                expires: 1,
+                user: Some(Id::random()),
+                org: answered,
+            };
+            let mut client = client(&answering(serde_json::to_string(&answer).unwrap()));
+            let result = client.workload_login("a.b.c", asked);
+            assert_eq!(result.is_ok(), kept);
+            assert!(kept || matches!(result, Err(Error::Verification(_))));
+            assert_eq!(client.session.is_some(), kept);
+        }
+    }
+
     #[test]
     fn a_repeated_founding_sends_the_same_genesis() {
         let org = Id::random();

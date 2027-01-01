@@ -355,6 +355,7 @@ impl<C: Connection> AccountDatabase<C> {
             token,
             expires,
             user: Some(request.user),
+            org: None,
         })
     }
 
