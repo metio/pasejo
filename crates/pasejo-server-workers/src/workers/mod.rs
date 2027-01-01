@@ -54,9 +54,7 @@ use std::cell::Cell;
 use std::net::IpAddr;
 
 use js_sys::{Function, Reflect, Uint8Array};
-use pasejo_protocol::api::{
-    ErrorBody, ErrorCode, Me, OrgCreation, OrgSummary, TokenRequest, purpose,
-};
+use pasejo_protocol::api::{ErrorBody, ErrorCode, Me, OrgSummary, TokenRequest, purpose};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Fixed, sha256};
 use pasejo_protocol::envelope::PublicKey;
@@ -105,7 +103,7 @@ use crate::serving::{
     ForwardedRequest, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache,
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
     PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, claim_founding,
-    client_address, founded_org, hosted_server_info, may_found, require_body_size, require_listed,
+    client_address, founded_org, hosted_server_info, require_body_size, require_listed,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -1121,7 +1119,9 @@ async fn to_organization(
 /// The object stores the genesis first, so the directory never lists an
 /// organization no object holds. When the directory write fails, the
 /// client's repeated request reaches the object again, which answers the
-/// organization it already holds, and the write is repeated.
+/// organization it already holds, and the write is repeated. The claim
+/// admits that repeat even when the first attempt used up what let the
+/// account found organizations.
 async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     let ip = client_ip(&request);
     let body = match read_body(&mut request).await? {
@@ -1138,15 +1138,6 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     }
     let authenticated: Authenticated = answer.json().await?;
     let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
-    match may_found(&directory, account, admission(env)).await {
-        Ok(OrgCreation::Allowed) => {}
-        Ok(OrgCreation::Forbidden) => {
-            let error = ApiError::forbidden("you may not create organizations");
-            Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
-            return respond(Reply::error(error));
-        }
-        Err(error) => return respond(Reply::error(error)),
-    }
     let org = match founded_org(&body) {
         Ok(org) => org,
         Err(error) => return respond(Reply::error(error)),

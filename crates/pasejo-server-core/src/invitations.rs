@@ -84,6 +84,12 @@ impl Invitation {
         }
     }
 
+    /// Whether `user` is the one who redeemed it.
+    #[must_use]
+    pub fn redeemed_by(&self, user: Id) -> bool {
+        self.used.is_some_and(|(_, redeemer)| redeemer == user)
+    }
+
     /// Refuses an invitation that cannot be redeemed at `now`.
     ///
     /// Every refusal answers `not_found`, so a token reveals nothing beyond
@@ -116,6 +122,7 @@ mod tests {
         let invitation = Invitation::new(Id::random(), Id::random(), NOW);
         assert_eq!(invitation.expires, NOW + 7 * DAY);
         assert_eq!(invitation.standing(NOW), Standing::Open);
+        assert!(!invitation.redeemed_by(invitation.created_by));
         assert!(invitation.require_open(NOW + 7 * DAY - 1).is_ok());
         assert_eq!(invitation.standing(NOW + 7 * DAY), Standing::Expired);
         assert_eq!(
@@ -130,6 +137,8 @@ mod tests {
         used.used = Some((NOW + 1, Id::random()));
         assert_eq!(used.standing(NOW + 2), Standing::Used);
         assert_eq!(used.standing(NOW + 8 * DAY), Standing::Used);
+        assert!(used.redeemed_by(used.used.unwrap().1));
+        assert!(!used.redeemed_by(used.created_by));
         let mut revoked = Invitation::new(Id::random(), Id::random(), NOW);
         revoked.revoked = true;
         assert_eq!(revoked.standing(NOW), Standing::Revoked);

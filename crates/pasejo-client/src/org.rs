@@ -12,7 +12,7 @@ use pasejo_protocol::api::{
     ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
 };
 use pasejo_protocol::encoding::Hash;
-use pasejo_protocol::envelope::{Context, Signature};
+use pasejo_protocol::envelope::{Context, Envelope, Signature};
 use pasejo_protocol::log::{Body, Entry, OrgLog, Settings, genesis, next_entry, seal_entry};
 
 use crate::error::{Error, Result};
@@ -26,23 +26,49 @@ impl Client {
     /// Fails when the server refuses, for instance because creation is
     /// restricted or the identifier is taken.
     pub fn create_org(&self, org: Id, name: &str, settings: Settings) -> Result<OrgLog> {
-        let user = self.user()?;
-        let envelope = genesis(
+        let envelope = self.org_genesis(org, name, settings)?;
+        self.found_org(&envelope)?;
+        Ok(OrgLog::genesis(envelope)?)
+    }
+
+    /// Signs the genesis entry of organization `org`, with this device as
+    /// its founding device and the signed-in user as its founder, and sends
+    /// nothing. A caller that keeps it can repeat [`Client::found_org`] with
+    /// the same organization after a lost answer.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a session.
+    pub fn org_genesis(&self, org: Id, name: &str, settings: Settings) -> Result<Envelope> {
+        Ok(genesis(
             org,
             name,
-            self.device.record(user),
+            self.device.record(self.user()?),
             settings,
             self.now(),
             &*self.device.signer,
-        )?;
+        )?)
+    }
+
+    /// Asks the server to found the organization `genesis` starts.
+    ///
+    /// A refusal does not mean that the organization is missing when an
+    /// earlier request with the same genesis may have arrived: a server may
+    /// answer `conflict`, a plan limit or `forbidden` although it holds
+    /// it. The organization's log tells.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Client::create_org`].
+    pub fn found_org(&self, genesis: &Envelope) -> Result<()> {
         let _: OrgSummary = self.call(
             "POST",
             "/v1/orgs",
             &CreateOrg {
-                genesis: envelope.clone(),
+                genesis: genesis.clone(),
             },
         )?;
-        Ok(OrgLog::genesis(envelope)?)
+        Ok(())
     }
 
     /// Fetches and verifies an organization's membership log.
