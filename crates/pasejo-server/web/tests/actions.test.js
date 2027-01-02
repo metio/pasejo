@@ -49,6 +49,16 @@ describe("planning actions", () => {
     assert.deepEqual(log.plan({ action: "approve-device", enrollment: enrollmentOf(recordJson(known)) }), { type: "skip", reason: "done" });
   });
 
+  test("a plan that asks for a comparison holds the approval only once somebody compared", async () => {
+    const { record } = await strangerDevice(53, WRITER);
+    const { record: other } = await strangerDevice(54, WRITER);
+    const action = { action: "approve-device", enrollment: enrollmentOf(record) };
+    const approve = (device) => ({ operation: "approve_device", device });
+    assert.equal(log.plans(action, approve(record), true), true);
+    assert.equal(log.plans(action, approve(record), false), false);
+    assert.equal(log.plans(action, approve(other), true), false);
+  });
+
   test("a malformed enrollment record is refused", () => {
     assert.throws(() => log.plan({ action: "approve-device", enrollment: enrollmentOf({ id: "x" }) }));
   });

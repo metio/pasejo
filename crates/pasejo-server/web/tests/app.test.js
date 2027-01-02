@@ -969,6 +969,71 @@ describe("pending actions", () => {
     assert.equal(server.state.log.state.devices.has(record.id), false);
   });
 
+  const enrollmentOf = (record, user_name = "Grace") => ({ device: record, fingerprint: "", requested: NOW, user_name, user_email: "" });
+  const approvalMode = (device_approval) => ({ operation: "change_settings", settings: { device_approval } });
+  const approve = (record) => ({ action: "approve-device", enrollment: enrollmentOf(record) });
+  const typedFingerprint = (record) => recordFingerprint(parseRecord(record));
+
+  test("an approval that became manual after a conflict is not made without a comparison", async () => {
+    const { record } = await strangerDevice(44, WRITER);
+    const context = await openedAfter([approvalMode("automatic")], { actions: [approve(record)] });
+    const { server, view } = context;
+    await click(view(), "Pending actions");
+    server.state.compete = approvalMode("manual");
+    await click(view(), "Run");
+    assert.equal(appends(server).length, 1, "only the one answered by the conflict");
+    assert.equal(server.state.log.state.devices.has(record.id), false);
+    assert.deepEqual(alerts(view()), [t("action-moved")]);
+
+    // The list now asks for the fingerprint.
+    await submit(view(), { fingerprint: await typedFingerprint(record) });
+    assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
+  });
+
+  test("an approval that became manual before the click asks for the fingerprint", async () => {
+    const { record } = await strangerDevice(45, WRITER);
+    const { server, view } = await openedAfter([approvalMode("automatic")], { actions: [approve(record)] });
+    await click(view(), "Pending actions");
+    await server.record(approvalMode("manual"));
+    await click(view(), "Run");
+    assert.equal(appends(server).length, 0);
+    assert.deepEqual(alerts(view()), [t("action-moved")]);
+    assert.ok(buttons(view()).some((node) => text(node) === t("approve-button")));
+  });
+
+  test("a compared approval stands when approval became automatic meanwhile", async () => {
+    const { record } = await strangerDevice(46, WRITER);
+    const { server, view } = await opened({ actions: [approve(record)], compete: approvalMode("automatic") });
+    await click(view(), "Pending actions");
+    await submit(view(), { fingerprint: await typedFingerprint(record) });
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(server.state.log.state.devices.get(record.id)?.active, true);
+  });
+
+  const TEAM_SYNCED = "7".repeat(32);
+  const sync = (changes) => ({ action: "sync-team", team: TEAM_SYNCED, name: "ops", exists: false, add: [], remove: [], ...changes });
+
+  test("a team sync of three changes completes across a conflict", async () => {
+    const { server, view } = await opened({ actions: [sync({ add: [WRITER, READER] })], compete: setRole("a7".repeat(16), "member") });
+    await click(view(), "Pending actions");
+    await click(view(), "Run");
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual([...server.state.log.state.teams.get(TEAM_SYNCED).members].sort(), [WRITER, READER]);
+    assert.equal(appends(server).length, 4);
+  });
+
+  test("a team sync somebody else settled stops", async () => {
+    const team = { operation: "create_team", team: TEAM_SYNCED, name: "ops" };
+    const joined = { operation: "set_team_member", team: TEAM_SYNCED, user: READER, member: true };
+    const { server, view } = await openedAfter([team], { actions: [sync({ exists: true, add: [READER] })] });
+    await click(view(), "Pending actions");
+    Object.assign(server.state, { compete: joined, actions: [] });
+    await click(view(), "Run");
+    assert.equal(appends(server).length, 1);
+    assert.deepEqual(alerts(view()), [t("action-moved")]);
+    assert.ok(text(view()).includes(t("no-actions")));
+  });
+
   test("leaves key actions to a device with full keys", async () => {
     const actions = [{ action: "rotate-epoch", store: STORE, epoch: 2 }];
     const { view } = await opened({ actions });

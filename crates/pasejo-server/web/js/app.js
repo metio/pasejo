@@ -62,6 +62,14 @@ class Moved extends Error {
   }
 }
 
+/** Stops a pending action on a `log` for which it no longer means what is about to be signed. */
+class Replanned extends Error {
+  constructor(log) {
+    super("the organization changed since the action was planned");
+    this.log = log;
+  }
+}
+
 const planDisabled = (error) => error instanceof ApiError && error.code === "plan_disabled";
 
 /**
@@ -1284,45 +1292,79 @@ export class Console {
     return log;
   }
 
+  /**
+   * Runs the pending action `index`, for a device to approve with the
+   * fingerprint or code the person `typed`. Every draft, the one after a
+   * conflict included, is planned again on its own log: an approval that
+   * needed no comparison when it was planned may need one by then.
+   */
   runAction(index, typed) {
     const item = this.model.actions?.[index];
     if (!item) {
       return Promise.resolve();
     }
+    const { model } = this;
     return this.attempt(async () => {
-      let log = await this.refreshLog();
-      const planned = log.plan(item.action);
-      let proposed = false;
-      const operations = planned.type === "approve" ? [{ operation: "approve_device", device: recordJson(planned.device) }] : planned.operations;
-      if (planned.type === "approve") {
-        // Every check runs before the fingerprint counts, so a device that
-        // may not be approved is refused for that reason.
-        draftChange(this.api, log, this.device, this.facts, operations[0], this.operator);
-        if (!(await confirmedBy(typed ?? "", planned.device))) {
-          throw localized(this.t, "approve-mismatch");
+      try {
+        return await this.runPlanned(item, typed);
+      } catch (error) {
+        if (!(error instanceof Replanned)) {
+          throw error;
         }
-      }
-      if (operations) {
-        for (const operation of operations) {
-          const result = await change(this.api, log, this.device, this.facts, operation, this.operator);
-          log = result.log;
-          proposed ||= result.proposal !== null;
+        if (this.model !== model) {
+          return null;
         }
-      } else if (planned.type === "cosign") {
-        await cosignCheckpoint(this.api, log, this.device, this.serverKey, planned.seq);
-      } else {
-        return null;
+        this.set({ log: error.log, fingerprints: await this.fingerprints(error.log) });
+        await this.loadActions();
+        throw localized(this.t, "action-moved");
       }
-      this.set({ log, fingerprints: await this.fingerprints(log), pendingDevices: await this.pendingDevices(this.model.org.id, log) });
-      await this.loadActions();
-      if (proposed) {
-        return this.t("action-proposed");
-      }
-      // The console holds names keys only, so a device it approves gets its
-      // store keys from a device that holds them.
-      const waiting = planned.type === "approve" && this.model.actions?.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
-      return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
     });
+  }
+
+  /** Carries `item` out and returns the notice; throws `Replanned` when its plan changed. */
+  async runPlanned(item, typed) {
+    let log = await this.refreshLog();
+    const planned = log.plan(item.action);
+    const compared = planned.type === "approve";
+    if (planned.type !== item.plan.type && (compared || planned.type === "skip")) {
+      // The list offered a click where a comparison is due, or something
+      // that is not to be done any more.
+      throw new Replanned(log);
+    }
+    let proposed = false;
+    const operations = planned.type === "approve" ? [{ operation: "approve_device", device: recordJson(planned.device) }] : planned.operations;
+    if (planned.type === "approve") {
+      // Every check runs before the fingerprint counts, so a device that
+      // may not be approved is refused for that reason.
+      draftChange(this.api, log, this.device, this.facts, operations[0], this.operator);
+      if (!(await confirmedBy(typed ?? "", planned.device))) {
+        throw localized(this.t, "approve-mismatch");
+      }
+    }
+    if (operations) {
+      for (const operation of operations) {
+        const result = await change(this.api, log, this.device, this.facts, operation, this.operator, (on) => {
+          if (!on.plans(item.action, operation, compared) || same(heldBefore(on.state, operation), heldAfter(operation))) {
+            throw new Replanned(on);
+          }
+        });
+        log = result.log;
+        proposed ||= result.proposal !== null;
+      }
+    } else if (planned.type === "cosign") {
+      await cosignCheckpoint(this.api, log, this.device, this.serverKey, planned.seq);
+    } else {
+      return null;
+    }
+    this.set({ log, fingerprints: await this.fingerprints(log), pendingDevices: await this.pendingDevices(this.model.org.id, log) });
+    await this.loadActions();
+    if (proposed) {
+      return this.t("action-proposed");
+    }
+    // The console holds names keys only, so a device it approves gets its
+    // store keys from a device that holds them.
+    const waiting = planned.type === "approve" && this.model.actions?.some(({ action }) => action.action === "wrap-keys" && action.devices.includes(planned.device.id));
+    return this.t(waiting ? "action-approved-keys-waiting" : "action-done");
   }
 
   /** The stores of `log` whose grants the person may change. */

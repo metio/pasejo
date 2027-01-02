@@ -177,6 +177,7 @@ export default {
   "action-run": "Exécuter",
   "action-done": "Terminé.",
   "action-proposed": "Proposé ; un autre administrateur le cosigne.",
+  "action-moved": "L’organisation a changé entre-temps, cette action n’a donc pas été menée à terme. Consultez à nouveau la liste.",
   "action-approved-keys-waiting": "Approuvé. L'appareil reçoit les clés de ses coffres dès qu'un appareil qui les détient exécute pasejo org actions --run, ou quand un administrateur qui détient ces clés l'approuve avec pasejo org approve.",
   "action-needs-keys": "Nécessite les clés du coffre : exécutez pasejo org actions --run sur un appareil disposant des clés complètes.",
   "action-skip-not-member": "L'utilisateur de l'appareil n'est pas membre.",

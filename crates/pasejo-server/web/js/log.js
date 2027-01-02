@@ -106,6 +106,9 @@ function stateOf(state) {
   };
 }
 
+/** Whether two parsed records are the same in every field. */
+const sameRecord = (left, right) => JSON.stringify(recordJson(left)) === JSON.stringify(recordJson(right));
+
 /** The active device `device`, if any. */
 export function activeDevice(state, device) {
   const found = state.devices.get(device);
@@ -283,6 +286,26 @@ export class OrgLog {
   plan(action) {
     const plan = this.ask("actions.plan", { action });
     return plan.type === "approve" ? { ...plan, device: parseRecord(plan.device) } : plan;
+  }
+
+  /**
+   * Whether running `action` on this log still means making `operation`.
+   * A plan that asks a person to compare the device's fingerprint holds its
+   * approval only when somebody `compared` it.
+   */
+  plans(action, operation, compared) {
+    const plan = this.plan(action);
+    if (plan.type === "approve") {
+      return compared && operation.operation === "approve_device" && sameRecord(plan.device, parseRecord(operation.device));
+    }
+    return (
+      plan.type === "changes" &&
+      plan.operations.some((planned) =>
+        planned.operation === "approve_device" && operation.operation === "approve_device"
+          ? sameRecord(parseRecord(planned.device), parseRecord(operation.device))
+          : JSON.stringify(planned) === JSON.stringify(operation),
+      )
+    );
   }
 }
 
