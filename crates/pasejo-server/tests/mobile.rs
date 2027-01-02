@@ -3170,11 +3170,18 @@ async fn a_phone_copies_and_moves_entries_between_server_stores_and_store_files(
             save: vec!["f".into()]
         }
     );
-    assert_eq!(
-        files.totp("f".into(), "example".into()).unwrap().code,
-        sync(|| phone.totp(work.clone(), "example".into()))
-            .unwrap()
-            .code
+    // Each code has its own reading of the clock. The server's is taken
+    // between the file's two, so it belongs to the step of one of them even
+    // when a step ends meanwhile.
+    let file_code = || files.totp("f".into(), "example".into()).unwrap().code;
+    let before = file_code();
+    let original = sync(|| phone.totp(work.clone(), "example".into()))
+        .unwrap()
+        .code;
+    let after = file_code();
+    assert!(
+        original == before || original == after,
+        "the server's code {original:?} is neither {before:?} nor {after:?}"
     );
 
     // A move into the store file keeps the server's copy until the file
