@@ -561,18 +561,47 @@ export class Console {
     if (row.current) {
       return this.signOut();
     }
-    return this.attempt(async () => {
-      await endSession(this.api, row.id);
-      await this.loadSessions();
-      return this.t("sessions-ended", { count: 1 });
+    return this.endSessions(async () => {
+      try {
+        await endSession(this.api, row.id);
+        return { text: this.t("sessions-ended", { count: 1 }), error: false };
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return { text: this.t("sessions-gone"), error: true };
+        }
+        throw error;
+      }
     });
   }
 
   endOtherSessions() {
-    return this.attempt(async () => {
+    return this.endSessions(async () => {
       const count = await endOtherSessions(this.api);
-      await this.loadSessions();
-      return this.t("sessions-ended", { count });
+      return { text: this.t("sessions-ended", { count }), error: false };
+    });
+  }
+
+  /**
+   * Runs `end`, lists the sessions again and shows the notice it answered.
+   * Once the person left the screen, only a lost session still shows.
+   */
+  endSessions(end) {
+    const { model } = this;
+    const here = () => this.model === model;
+    return this.attempt(async () => {
+      try {
+        const notice = await end();
+        if (here()) {
+          await this.loadSessions();
+        }
+        if (here()) {
+          this.set({ notice });
+        }
+      } catch (error) {
+        if (here() || unauthorized(error)) {
+          throw error;
+        }
+      }
     });
   }
 

@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "在此退出登录",
   "sessions-end-others": "结束所有其他会话",
   "sessions-ended": "已结束的会话：{count}",
+  "sessions-gone": "该会话此前已结束。",
   "sessions-unavailable": "此服务器不提供会话列表。",
   "col-device": "设备",
   "col-session": "会话",

@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "Cerrar sesión aquí",
   "sessions-end-others": "Finalizar todas las demás sesiones",
   "sessions-ended": "Sesiones finalizadas: {count}",
+  "sessions-gone": "Esta sesión ya había finalizado.",
   "sessions-unavailable": "Este servidor no muestra las sesiones.",
   "col-device": "Dispositivo",
   "col-session": "Sesión",

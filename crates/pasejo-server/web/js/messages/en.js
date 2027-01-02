@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "Sign out here",
   "sessions-end-others": "End all other sessions",
   "sessions-ended": "Sessions ended: {count}",
+  "sessions-gone": "This session had already ended.",
   "sessions-unavailable": "This server does not list sessions.",
   "col-device": "Device",
   "col-session": "Session",

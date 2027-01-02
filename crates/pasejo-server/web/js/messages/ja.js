@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "ここからサインアウト",
   "sessions-end-others": "他のすべてのセッションを終了",
   "sessions-ended": "終了したセッション: {count}",
+  "sessions-gone": "このセッションはすでに終了していました。",
   "sessions-unavailable": "このサーバーはセッションの一覧を提供していません。",
   "col-device": "デバイス",
   "col-session": "セッション",

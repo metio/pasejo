@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "여기서 로그아웃",
   "sessions-end-others": "다른 모든 세션 종료",
   "sessions-ended": "종료한 세션: {count}",
+  "sessions-gone": "이 세션은 이미 종료되어 있었습니다.",
   "sessions-unavailable": "이 서버는 세션 목록을 제공하지 않습니다.",
   "col-device": "기기",
   "col-session": "세션",

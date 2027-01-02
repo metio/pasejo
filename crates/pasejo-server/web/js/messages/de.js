@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "Hier abmelden",
   "sessions-end-others": "Alle anderen Sitzungen beenden",
   "sessions-ended": "Beendete Sitzungen: {count}",
+  "sessions-gone": "Diese Sitzung war bereits beendet.",
   "sessions-unavailable": "Dieser Server listet keine Sitzungen auf.",
   "col-device": "Gerät",
   "col-session": "Sitzung",

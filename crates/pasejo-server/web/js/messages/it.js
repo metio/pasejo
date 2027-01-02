@@ -510,6 +510,7 @@ export default {
   "sessions-end-current": "Esci da qui",
   "sessions-end-others": "Termina tutte le altre sessioni",
   "sessions-ended": "Sessioni terminate: {count}",
+  "sessions-gone": "Questa sessione era già terminata.",
   "sessions-unavailable": "Questo server non elenca le sessioni.",
   "col-device": "Dispositivo",
   "col-session": "Sessione",

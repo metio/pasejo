@@ -258,13 +258,76 @@ describe("the account's sessions", () => {
   });
 
   test("a list arriving after the person left changes nothing", async () => {
-    const { app } = await setup();
+    const { app, server } = await setup();
     await app.start();
+    const list = Promise.withResolvers();
+    server.on("GET /v1/me/sessions", () => list.promise);
     const loading = app.openSessions();
     await app.organizations();
+    list.resolve({ sessions: [] });
     await loading;
     assert.equal(app.model.screen, "orgs");
     assert.equal(app.model.sessions, undefined);
+  });
+
+  const endLaptop = (view, app) => buttons(row(view, "laptop", app))[0].attributes.on.click();
+  const endOthers = (view) => click(view(), "End all other sessions");
+  const lists = (server) => server.paths().filter((path) => path === "GET /v1/me/sessions").length;
+  for (const [name, route, end, answer] of [
+    ["one session", "DELETE /v1/me/sessions/laptop", endLaptop, () => new Response(null, { status: 204 })],
+    ["all others", "POST /v1/me/sessions/revoke-others", endOthers, () => ({ ended: 2 })],
+    ["a session that fails to end", "DELETE /v1/me/sessions/laptop", endLaptop, () => errorResponse(500, "internal", "broken")],
+  ]) {
+    test(`leaving while ending ${name} changes nothing on the next screen`, async () => {
+      const { sessions } = await others();
+      const { app, server, view } = await setup({ sessions });
+      await app.start();
+      await app.openSessions();
+      const ended = Promise.withResolvers();
+      server.on(route, () => ended.promise);
+      const ending = end(view, app);
+      await app.organizations();
+      const before = lists(server);
+      ended.resolve(answer());
+      await ending;
+      assert.ok(server.paths().includes(route));
+      assert.equal(app.model.screen, "orgs");
+      assert.equal(app.model.sessions, undefined);
+      assert.equal(app.model.notice, null);
+      assert.equal(lists(server), before);
+    });
+  }
+
+  test("leaving while the list is read again shows no notice on the next screen", async () => {
+    const { sessions } = await others();
+    const { app, server, view } = await setup({ sessions });
+    await app.start();
+    await app.openSessions();
+    const list = Promise.withResolvers();
+    const asked = Promise.withResolvers();
+    server.on("GET /v1/me/sessions", () => {
+      asked.resolve();
+      return list.promise;
+    });
+    const ending = endLaptop(view, app);
+    await asked.promise;
+    await app.organizations();
+    list.resolve({ sessions: [] });
+    await ending;
+    assert.equal(app.model.screen, "orgs");
+    assert.equal(app.model.notice, null);
+  });
+
+  test("a session that already ended leaves the list and is named as ended", async () => {
+    const { sessions } = await others();
+    const { app, server, view } = await setup({ sessions });
+    await app.start();
+    await app.openSessions();
+    const [button] = buttons(row(view, "laptop", app));
+    server.state.sessions = server.state.sessions.filter(({ id }) => id !== "laptop");
+    await button.attributes.on.click();
+    assert.deepEqual(app.model.sessions.rows.map(({ id }) => id), [OWN_SESSION, "stranger"]);
+    assert.deepEqual(app.model.notice, { text: "This session had already ended.", error: true });
   });
 });
 
