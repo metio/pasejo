@@ -232,12 +232,10 @@ pub struct ServerLoginArgs {
     #[arg(long, value_name = "COMMAND", conflicts_with = "workload_token")]
     pub workload_token_command: Option<String>,
 
-    /// Sign in to the organization with this identifier by the SPIFFE ID
-    /// of the workload token, which the organization's log binds to this
-    /// machine. Each organization gets a session of its own, and a token
-    /// command reads the audience the token must carry from
-    /// PASEJO_WORKLOAD_AUDIENCE
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Sign in to the organization with this identifier by the SPIFFE ID of the workload token, which the organization's log binds to this machine. Each organization gets a session of its own, and a token command reads the audience the token must carry from PASEJO_WORKLOAD_AUDIENCE"
+    )]
     pub org: Option<String>,
 
     /// The server's public origin, when this machine reaches the server
@@ -420,7 +418,7 @@ pub struct OrgWorkloadBindArgs {
     #[command(flatten)]
     pub org_selection: OrgSelectionArgs,
 
-    /// The SPIFFE ID of the workload, such as spiffe://example.org/ci
+    #[arg(help = "The SPIFFE ID of the workload, such as spiffe://example.org/ci")]
     pub spiffe_id: String,
 
     /// The machine user, as machine:NAME or by its identifier

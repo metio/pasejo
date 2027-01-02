@@ -337,7 +337,7 @@ impl ServerRegistration {
     /// done so yet. Such a registration is stored before its first sign-in,
     /// so that every attempt has the same key, and pins the server's
     /// checkpoint key once one succeeded.
-    pub fn never_signed_in(&self) -> bool {
+    pub const fn never_signed_in(&self) -> bool {
         self.checkpoint_key.is_none() && !self.workload_orgs.is_empty()
     }
 

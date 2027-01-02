@@ -240,13 +240,15 @@ fn end_session(remote: &Remote, file: SessionFile) -> Result<()> {
     remote.files.clear_session(file)
 }
 
-fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
-    if args.emergency {
-        return emergency_login(configuration, &args.url);
-    }
-    let url = normalize_url(&args.url);
-    let named = args.org.as_deref().map(parse_id).transpose()?;
-    let mut configuration = configuration.clone();
+/// Brings the registration of the server at `url` up to date with a login's
+/// options, `known` being its place, or adds one with a new device. Returns
+/// its place.
+fn register(
+    configuration: &mut Configuration,
+    args: &ServerLoginArgs,
+    url: &str,
+    known: Option<usize>,
+) -> Result<(usize, NewDevice)> {
     let mut new_device = NewDevice(None);
     let workload_token = args
         .workload_token
@@ -258,13 +260,6 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
         .as_deref()
         .map(split_workload_token_command)
         .transpose()?;
-    let known = configuration
-        .servers
-        .iter()
-        .position(|server| server.url == url);
-    // A session that reaches the account belongs to the sign-in this one
-    // replaces, unless the machine signs in to organizations already.
-    let converts = known.is_some_and(|index| configuration.servers[index].workload_orgs.is_empty());
     let settled = known.filter(|index| !configuration.servers[*index].never_signed_in());
     let index = if let Some(index) = settled {
         if workload_token.is_some() || workload_token_command.is_some() {
@@ -288,7 +283,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
         let registered = known.map(|index| configuration.servers[index].recipient.clone());
         let recipient = match (&args.recipient, &registered) {
             (Some(recipient), _) | (None, Some(recipient)) => recipient.clone(),
-            (None, None) => derive_recipient(&configuration)?,
+            (None, None) => derive_recipient(configuration)?,
         };
         crate::remote::funnel::validate_recipient(&recipient)?;
         let attestation = attestation(
@@ -323,7 +318,7 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             new_device = NewDevice(Some(files.clone()));
             files.create_signing_key()?;
             configuration.servers.push(ServerRegistration {
-                url: url.clone(),
+                url: url.to_owned(),
                 device: device.to_string(),
                 label: args.label.clone().unwrap_or_else(default_label),
                 recipient,
@@ -338,6 +333,24 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             configuration.servers.len() - 1
         }
     };
+    Ok((index, new_device))
+}
+
+fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
+    if args.emergency {
+        return emergency_login(configuration, &args.url);
+    }
+    let url = normalize_url(&args.url);
+    let named = args.org.as_deref().map(parse_id).transpose()?;
+    let mut configuration = configuration.clone();
+    let known = configuration
+        .servers
+        .iter()
+        .position(|server| server.url == url);
+    // A session that reaches the account belongs to the sign-in this one
+    // replaces, unless the machine signs in to organizations already.
+    let converts = known.is_some_and(|index| configuration.servers[index].workload_orgs.is_empty());
+    let (index, mut new_device) = register(&mut configuration, args, &url, known)?;
     let registration = &mut configuration.servers[index];
     let org = sign_in_org(registration, named)?;
     if let Some(origin) = &args.public_origin {
