@@ -17,6 +17,7 @@ use pasejo_protocol::policy::{self, ClientFacts, Policy};
 use pasejo_protocol::store::Pin;
 use pasejo_protocol::{Hash, Id};
 
+use crate::epochs::{LeftOut, Started};
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::store::{Changes, Snapshot};
@@ -26,9 +27,29 @@ use crate::transport::Client;
 #[derive(Debug)]
 pub enum Outcome {
     Done(Action),
+    /// Carried out for everybody but these devices, which this client
+    /// cannot wrap the store's keys to.
+    Incomplete(Action, Vec<LeftOut>),
     /// Left for a person, for the reason given.
     Skipped(Action, Skip),
     Failed(Action, Error),
+}
+
+/// How an action that did not fail ended.
+enum Ran {
+    Done,
+    Incomplete(Vec<LeftOut>),
+    Skipped(Skip),
+}
+
+impl Ran {
+    fn leaving_out(devices: Vec<LeftOut>) -> Self {
+        if devices.is_empty() {
+            Self::Done
+        } else {
+            Self::Incomplete(devices)
+        }
+    }
 }
 
 /// Why an action was left for a person.
@@ -155,8 +176,9 @@ impl Client {
             let result =
                 self.run_action(log, &action, rings, identities, server_key, policy, facts);
             outcomes.push(match result {
-                Ok(None) => Outcome::Done(action),
-                Ok(Some(skip)) => Outcome::Skipped(action, skip),
+                Ok(Ran::Done) => Outcome::Done(action),
+                Ok(Ran::Incomplete(left_out)) => Outcome::Incomplete(action, left_out),
+                Ok(Ran::Skipped(skip)) => Outcome::Skipped(action, skip),
                 Err(error) => Outcome::Failed(action, error),
             });
         }
@@ -293,32 +315,34 @@ impl Client {
         server_key: &PublicKey,
         policy: &Policy,
         facts: &ClientFacts,
-    ) -> Result<Option<Skip>> {
+    ) -> Result<Ran> {
         match plan(log.state(), action) {
             Plan::Changes(operations) => {
                 for operation in &operations {
                     match self.record(log, policy, *facts, operation) {
                         Ok(_) => {}
                         Err(Error::Declined(Refusal::Attestation(shortfall))) => {
-                            return Ok(Some(Skip::Attestation(shortfall)));
+                            return Ok(Ran::Skipped(Skip::Attestation(shortfall)));
                         }
                         // The list changed after the action was planned.
                         Err(Error::Declined(Refusal::UnlistedDevice(digest))) => {
-                            return Ok(Some(Skip::UnlistedDevice { digest }));
+                            return Ok(Ran::Skipped(Skip::UnlistedDevice { digest }));
                         }
                         Err(error) => return Err(error),
                     }
                 }
-                Ok(None)
+                Ok(Ran::Done)
             }
-            Plan::Approve(device) => Ok(Some(Skip::CompareFingerprint {
+            Plan::Approve(device) => Ok(Ran::Skipped(Skip::CompareFingerprint {
                 fingerprint: device.fingerprint(),
             })),
-            Plan::Cosign { seq } => self.cosign_due(log, seq, server_key),
+            Plan::Cosign { seq } => Ok(self
+                .cosign_due(log, seq, server_key)?
+                .map_or(Ran::Done, Ran::Skipped)),
             Plan::NeedsKeys => self
                 .settle_keys(log, action, rings, identities)
-                .map(|()| None),
-            Plan::Skip(SkipReason::NotMember) => Ok(Some(match action {
+                .map(Ran::leaving_out),
+            Plan::Skip(SkipReason::NotMember) => Ok(Ran::Skipped(match action {
                 // Under manual approval a person looks at the device first,
                 // whether or not its user joined yet.
                 Action::ApproveDevice { enrollment }
@@ -330,35 +354,36 @@ impl Client {
                 }
                 _ => Skip::NotMember,
             })),
-            Plan::Skip(SkipReason::Done) => Ok(None),
+            Plan::Skip(SkipReason::Done) => Ok(Ran::Done),
             Plan::Skip(SkipReason::ReplaceDevice { device }) => {
-                Ok(Some(Skip::ReplaceDevice { device }))
+                Ok(Ran::Skipped(Skip::ReplaceDevice { device }))
             }
             Plan::Skip(SkipReason::UnlistedDevice { digest }) => {
-                Ok(Some(Skip::UnlistedDevice { digest }))
+                Ok(Ran::Skipped(Skip::UnlistedDevice { digest }))
             }
         }
     }
 
-    /// Runs an action that needs a store's keys.
+    /// Runs an action that needs a store's keys and answers the devices it
+    /// left out.
     fn settle_keys(
         &self,
         log: &mut OrgLog,
         action: &Action,
         rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
-    ) -> Result<()> {
+    ) -> Result<Vec<LeftOut>> {
         match action {
             Action::RotateEpoch { store, epoch } => {
                 self.rotate(log, *store, *epoch, rings, identities)
             }
             Action::WrapKeys { store, devices, .. } => {
                 let ring = self.current_ring(log, *store, rings, identities)?;
-                self.wrap(log, &ring, devices)?;
+                let left_out = self.wrap(log, &ring, devices)?;
                 rings.insert(*store, ring);
-                Ok(())
+                Ok(left_out)
             }
-            _ => Ok(()),
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -373,19 +398,23 @@ impl Client {
         epoch: u64,
         rings: &mut BTreeMap<Id, KeyRing>,
         identities: &[Box<dyn age::Identity>],
-    ) -> Result<()> {
+    ) -> Result<Vec<LeftOut>> {
         if epoch == 0 {
-            rings.insert(store, self.start_epoch(log, store, None)?);
-            return Ok(());
+            let started = self.start_epoch(log, store, None)?;
+            rings.insert(store, started.ring);
+            return Ok(started.left_out);
         }
         let ring = self.current_ring(log, store, rings, identities)?;
         let snapshot = self.index(log, &ring, None)?;
-        let next = self.start_epoch(log, store, Some(&ring))?;
+        let Started {
+            ring: next,
+            left_out,
+        } = self.start_epoch(log, store, Some(&ring))?;
         rings.insert(store, next.clone());
         if snapshot.version > 0 {
             self.commit(log, &next, &snapshot, &Changes::default())?;
         }
-        Ok(())
+        Ok(left_out)
     }
 
     /// Co-signs checkpoint `seq` when the server signed it and its log head

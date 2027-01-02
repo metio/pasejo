@@ -13,14 +13,14 @@ use pasejo_admin::stores::{ClassicKey, EntryKind, exposed, needs_lookup};
 use pasejo_admin::{Operation, Refusal};
 use pasejo_client::Error;
 use pasejo_client::admin::Changed;
-use pasejo_client::store::Changes;
+use pasejo_client::store::{Changes, Created};
 use pasejo_protocol::Id;
 use pasejo_protocol::log::StoreRoleChange;
 use pasejo_protocol::policy::{ClientFacts, Policy};
 use pasejo_protocol::store::StoreSettings;
 
 use crate::cli::{i18n, prompts};
-use crate::commands::org::{Applied, OrgContext, declined, report};
+use crate::commands::org::{Applied, OrgContext, declined, report, report_left_out};
 use crate::commands::store_op::{open_file_store, require_file_store, require_store};
 use crate::models::cli::{
     StoreAddRemoteArgs, StoreCreateRemoteArgs, StoreDeleteRemoteArgs, StoreGrantArgs,
@@ -136,10 +136,14 @@ pub fn create_in(
             .client
             .create_store_as(&mut context.log, &policy, facts, store, label);
     let unanswered = created.as_ref().is_err_and(Error::outcome_unknown);
-    if let Err(error) = context.administered(created) {
-        let left = remove_unfinished(context, &policy, facts, store, unanswered);
-        return Err(error.context(advice(&left)));
-    }
+    let created = match context.administered(created) {
+        Ok(created) => created,
+        Err(error) => {
+            let left = remove_unfinished(context, &policy, facts, store, unanswered);
+            return Err(error.context(advice(&left)));
+        }
+    };
+    report_left_out(context, &created.left_out);
     context
         .remote
         .files
@@ -514,7 +518,12 @@ pub fn migrate(
         .remote
         .client
         .create_store(&mut context.log, &policy, facts, &name);
-    let (ring, snapshot) = context.administered(created)?;
+    let Created {
+        ring,
+        snapshot,
+        left_out,
+    } = context.administered(created)?;
+    report_left_out(&context, &left_out);
     context.remote.files.save_log(context.id(), &context.log)?;
     let mut changes = Changes::default();
     for (secret, value) in &migrated_store.secrets {

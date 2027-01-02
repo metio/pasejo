@@ -441,7 +441,10 @@ impl Client {
                 .keys(log, *store, identities)
                 .and_then(|ring| self.wrap(log, &ring, &[device]))
             {
-                Ok(()) => handover.wrapped.push(*store),
+                Ok(left_out) => match left_out.into_iter().next() {
+                    None => handover.wrapped.push(*store),
+                    Some(left_out) => handover.missed.push((*store, left_out.error)),
+                },
                 Err(error) => handover.missed.push((*store, error)),
             }
         }

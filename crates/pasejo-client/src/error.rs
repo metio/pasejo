@@ -40,6 +40,9 @@ pub enum Error {
     /// know, so the organization uses a newer pasejo.
     #[error("the organization uses a newer pasejo: this release does not know {0} entries")]
     Outdated(String),
+    /// The server cannot store an epoch together with its wrappings.
+    #[error("the server is too old to start an epoch of a store's keys: upgrade it")]
+    ServerOutdated,
     /// The change needs a second admin's signature; propose it instead.
     #[error("this change needs a second admin's signature")]
     NeedsSecondAdmin,
@@ -159,6 +162,14 @@ pub enum Unavailable {
     /// The log entitles the device to no keys of the store.
     #[error("device {0} is not entitled")]
     DeviceNotEntitled(pasejo_protocol::Id),
+    /// An epoch would leave out the device that starts it, for the reason
+    /// given.
+    #[error("this device cannot open the keys it would start: {0}")]
+    RotatingDevice(String),
+    /// An epoch would leave out the organization's recovery recipient, for
+    /// the reason given.
+    #[error("the recovery recipient cannot receive keys: {0}")]
+    RecoveryRecipient(String),
     /// Full keys cannot be wrapped from names-only keys.
     #[error("this device holds names-only keys")]
     NamesOnlyKeys,
@@ -171,9 +182,9 @@ pub enum Unavailable {
     /// The changes write a passkey whose fields do not check.
     #[error("the passkey {0} is unusable: {1}")]
     InvalidPasskey(String, pasejo_protocol::passkey::PasskeyError),
-    /// The organization requires post-quantum wrappings and a recipient is
-    /// classic.
-    #[error("the organization requires post-quantum wrappings")]
+    /// The organization or its server requires post-quantum wrappings and a
+    /// recipient is classic.
+    #[error("the recipient is classic and post-quantum wrappings are required")]
     ClassicWrapping,
 }
 
@@ -211,6 +222,7 @@ mod tests {
             Error::NoSession,
             Error::Unavailable(Unavailable::NoWrapping),
             Error::Outdated("org.future".into()),
+            Error::ServerOutdated,
             Error::NeedsSecondAdmin,
             Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
             Error::Declined(pasejo_admin::Refusal::Unchanged),

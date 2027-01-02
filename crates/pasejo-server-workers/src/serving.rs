@@ -192,6 +192,7 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         operator: &OperatorTable::new(),
         checkout: false,
         billing_portal: false,
+        require_pq_wrappings: true,
     })
 }
 
@@ -199,9 +200,11 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
 /// server's default `[limits] body_bytes`.
 pub const BODY_LIMIT: usize = 1 << 20;
 
-/// The largest commit body the front accepts: below the 32 MiB cap on what
-/// a stub's call to an object may carry, which the forwarded commit has to
-/// fit.
+/// The largest body the front accepts of a commit, or of an epoch with a
+/// wrapping for every device.
+///
+/// It lies below the 32 MiB cap on what a stub's call to an object may carry,
+/// which the forwarded request has to fit.
 pub const COMMIT_BODY_LIMIT: usize = 16 << 20;
 
 /// The body limit of a request to `path`.
@@ -210,7 +213,7 @@ pub fn body_limit(path: &str) -> usize {
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     if matches!(
         segments.as_slice(),
-        ["v1", "orgs", _, "stores", _, "commits"]
+        ["v1", "orgs", _, "stores", _, "commits" | "epochs"]
     ) {
         COMMIT_BODY_LIMIT
     } else {
@@ -414,6 +417,10 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
     // The hosted service takes post-quantum recipients only, so no
     // organization on it can let a classic key open a store key, whatever
     // its settings say.
+    fn entry_limit(&self) -> usize {
+        BODY_LIMIT
+    }
+
     fn post_quantum_only(&self) -> bool {
         true
     }

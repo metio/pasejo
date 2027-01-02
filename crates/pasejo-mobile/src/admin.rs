@@ -20,6 +20,7 @@ use pasejo_admin::{ChangeWarning, Operation, Refusal, SettingsPatch, SettingsWar
 use pasejo_client::Client;
 use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
+use pasejo_client::epochs::LeftOut;
 use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text, parse_digest};
@@ -518,6 +519,12 @@ pub enum ChangeOutcome {
 /// domains, which are named here.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AdminRefusal {
+    /// This device could not open the store's keys it would create: its key
+    /// is classic or a policy excludes it. Nothing was changed.
+    RotatingDevice,
+    /// The store's keys cannot be encrypted to the organization's recovery
+    /// recipient. Nothing was changed.
+    RecoveryRecipient,
     /// The change leaves everything as it is.
     Unchanged,
     UnknownDevice {
@@ -940,11 +947,53 @@ impl ActionFailure {
     }
 }
 
+/// Why a device was left out of a store's keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UnwrappedReason {
+    /// Its recipient belongs to an age plugin this device does not have.
+    Plugin,
+    /// Its recipient is classic while post-quantum ones are required.
+    Classic,
+    /// Nobody can encrypt to its recipient as it is recorded.
+    Unusable,
+}
+
+/// A device, or the recovery recipient, that is entitled to a store's keys and
+/// did not receive them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LeftOutDevice {
+    pub device: String,
+    /// Whether this is the organization's recovery recipient, which an admin
+    /// replaces, and no device of a person.
+    pub recovery: bool,
+    pub reason: UnwrappedReason,
+}
+
+impl From<&LeftOut> for LeftOutDevice {
+    fn from(left_out: &LeftOut) -> Self {
+        use pasejo_client::{Error, Unavailable};
+        Self {
+            device: left_out.device.to_string(),
+            recovery: left_out.recovery,
+            reason: match left_out.error {
+                Error::Unavailable(Unavailable::AgePlugin(_)) => UnwrappedReason::Plugin,
+                Error::Unavailable(Unavailable::ClassicWrapping) => UnwrappedReason::Classic,
+                _ => UnwrappedReason::Unusable,
+            },
+        }
+    }
+}
+
 /// How running a pending action ended. `reason` is an English diagnostic
 /// for logs; apps word the codes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ActionResult {
     Done,
+    /// Carried out for everybody but these devices. The action stays
+    /// pending for them.
+    Incomplete {
+        left_out: Vec<LeftOutDevice>,
+    },
     /// Left for a person.
     Skipped {
         skip: ActionSkip,
@@ -969,6 +1018,12 @@ impl From<Outcome> for ActionOutcome {
             Outcome::Done(action) => Self {
                 action: (&action).into(),
                 result: ActionResult::Done,
+            },
+            Outcome::Incomplete(action, left_out) => Self {
+                action: (&action).into(),
+                result: ActionResult::Incomplete {
+                    left_out: left_out.iter().map(LeftOutDevice::from).collect(),
+                },
             },
             Outcome::Skipped(action, skip) => Self {
                 action: (&action).into(),
@@ -1868,6 +1923,44 @@ mod tests {
                 recovery: true
             }
         );
+    }
+
+    #[test]
+    fn left_out_devices_cross_with_a_reason_code() {
+        use pasejo_client::Unavailable;
+        let store = Id::random();
+        let reasons = [
+            (
+                Unavailable::AgePlugin("x".into()),
+                false,
+                UnwrappedReason::Plugin,
+            ),
+            (Unavailable::ClassicWrapping, true, UnwrappedReason::Classic),
+            (
+                Unavailable::UnsupportedRecipient("x".into()),
+                false,
+                UnwrappedReason::Unusable,
+            ),
+        ];
+        for (missing, recovery, reason) in reasons {
+            let device = Id::random();
+            let left_out = vec![LeftOut {
+                device,
+                recovery,
+                error: missing.into(),
+            }];
+            let action = Action::RotateEpoch { store, epoch: 1 };
+            assert_eq!(
+                ActionOutcome::from(Outcome::Incomplete(action, left_out)).result,
+                ActionResult::Incomplete {
+                    left_out: vec![LeftOutDevice {
+                        device: device.to_string(),
+                        recovery,
+                        reason,
+                    }]
+                }
+            );
+        }
     }
 
     #[test]

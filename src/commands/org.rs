@@ -11,6 +11,7 @@ use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::Error;
 use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
+use pasejo_client::epochs::LeftOut;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
 use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::envelope::PublicKey;
@@ -1028,6 +1029,29 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
     }
 }
 
+/// Warns about every device, and the recovery recipient, that did not receive
+/// a store's keys.
+pub fn report_left_out(context: &OrgContext, left_out: &[LeftOut]) {
+    for LeftOut {
+        device,
+        recovery,
+        error,
+    } in left_out
+    {
+        let reason = crate::remote::errors::left_out_reason(error);
+        if *recovery {
+            i18n::remote_recovery_left_out(reason);
+        } else {
+            let name = context.log.state().devices.get(device).map_or_else(
+                || device.to_string(),
+                |state| format!("{} ({device})", state.record.label),
+            );
+            i18n::remote_device_left_out(&name, reason);
+        }
+        log::debug!("{error}");
+    }
+}
+
 /// Prints the outcome of every action run.
 pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary]) {
     for outcome in outcomes {
@@ -1037,6 +1061,10 @@ pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary])
                 if let Action::ApproveDevice { enrollment } = action {
                     i18n::remote_device_approved_automatically(&enrollment.device.label);
                 }
+            }
+            Outcome::Incomplete(action, left_out) => {
+                i18n::remote_action_done(&describe_action(context, action, users));
+                report_left_out(context, left_out);
             }
             Outcome::Skipped(action, reason) => {
                 i18n::remote_action_skipped(

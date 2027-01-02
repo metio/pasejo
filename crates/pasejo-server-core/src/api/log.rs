@@ -21,7 +21,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::log::cosign_proposal;
 use crate::orgs::require_fresh;
 use crate::policy::operator;
-use crate::storage::{LogStorage, MemberStorage};
+use crate::storage::{LogStorage, MemberStorage, NewEpoch};
+use crate::stores::{check_post_quantum, post_quantum_required};
 
 /// Where [`store_entry`] stored an entry.
 struct Stored {
@@ -89,20 +90,35 @@ fn admit_recipients<B: Backend>(backend: &B, entry: &Entry, log: &OrgLog) -> Api
 }
 
 /// Replays `envelope` against the current log, checks what replay does not
-/// and stores it with the effects it asks for, holding the backend's append
-/// guard throughout.
-async fn store_entry<B: Backend>(backend: &B, org: Id, envelope: &Envelope) -> ApiResult<Stored> {
+/// and stores it, with the `keys` of the epoch it starts or the effects it
+/// asks for, holding the backend's append guard throughout.
+async fn store_entry<B: Backend>(
+    backend: &B,
+    org: Id,
+    envelope: &Envelope,
+    keys: Option<NewEpoch<'_>>,
+) -> ApiResult<Stored> {
     let _guard = backend.lock_appends(org).await;
     let before = backend.log(org).await?;
     let mut after = (*before).clone();
     let entry = after.append(envelope.clone())?;
     admit(&entry, &before, &operator(backend.operator()))?;
     admit_recipients(backend, &entry, &before)?;
-    let effects = effects_of(backend.storage(), org, &entry, &after).await?;
-    if !backend
-        .commit_entry(org, entry.seq, envelope, entry.time, effects)
-        .await?
-    {
+    let stored = if let Some(keys) = keys {
+        check_post_quantum(
+            post_quantum_required(&before, backend.require_pq_wrappings()),
+            keys.wrappings,
+        )?;
+        backend
+            .commit_epoch(org, entry.seq, envelope, entry.time, keys)
+            .await?
+    } else {
+        let effects = effects_of(backend.storage(), org, &entry, &after).await?;
+        backend
+            .commit_entry(org, entry.seq, envelope, entry.time, effects)
+            .await?
+    };
+    if !stored {
         return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
     }
     Ok(Stored {
@@ -170,17 +186,44 @@ async fn admit_paper<B: Backend>(
     }
 }
 
+/// Refuses an entry that starts an epoch without the keys to open it: once
+/// the log held it, nobody could read or rotate the store until its author
+/// uploaded them, which they may never do.
+fn admit_epoch(entry: &Entry, keys: Option<&NewEpoch<'_>>) -> ApiResult<()> {
+    if matches!(entry.body, Body::StoreEpoch { .. }) && keys.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::Rejected,
+            "an epoch starts together with its wrappings; upgrade pasejo to rotate or create stores on this server",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks, stores and audits an entry, then carries out what it asks.
-async fn append_entry<B: Backend>(
+/// `keys` are what opens the epoch a `store.epoch` entry starts.
+pub(super) async fn append_entry<B: Backend>(
     backend: &B,
     authed: &Authed,
     org: Id,
     envelope: Envelope,
+    keys: Option<NewEpoch<'_>>,
 ) -> ApiResult<Appended> {
     let entry: Entry = envelope.open()?;
-    let kind = describe(&entry.body);
+    let kind = keys.as_ref().map_or_else(
+        || describe(&entry.body),
+        |keys| {
+            format!(
+                "{}: epoch {}, {} wrappings",
+                describe(&entry.body),
+                keys.epoch,
+                keys.wrappings.len()
+            )
+        },
+    );
     let store = entry.body.store();
-    let admitted = match admit_network(&entry, authed.ctx.ip) {
+    let admitted = match admit_epoch(&entry, keys.as_ref())
+        .and_then(|()| admit_network(&entry, authed.ctx.ip))
+    {
         Ok(()) => admit_machine(backend.storage(), &entry).await,
         Err(error) => Err(error),
     };
@@ -211,7 +254,7 @@ async fn append_entry<B: Backend>(
         Err(error) => Err(error),
     };
     let result = match admitted {
-        Ok(()) => store_entry(backend, org, &envelope).await,
+        Ok(()) => store_entry(backend, org, &envelope, keys).await,
         Err(error) => Err(error),
     };
     let mut event = match &result {
@@ -236,22 +279,32 @@ async fn append_entry<B: Backend>(
     })
 }
 
-/// The entry of a request, refused unless the session's active device
+/// The entry in `envelope`, refused unless the session's active device
 /// authored it at about the server's time.
-fn authored_entry<B: Backend>(
+pub(super) fn authored<B: Backend>(
     backend: &B,
-    authed: &Authed,
     access: &OrgAccess,
-) -> ApiResult<(Envelope, Entry)> {
+    envelope: &Envelope,
+) -> ApiResult<Entry> {
     let device = access.device()?;
-    let request: Append = authed.json()?;
-    let entry: Entry = request.entry.open()?;
+    let entry: Entry = envelope.open()?;
     require_fresh(entry.time, backend.now())?;
     if entry.author != device.id {
         return Err(ApiError::forbidden(
             "entries must be authored by this device",
         ));
     }
+    Ok(entry)
+}
+
+/// The [`authored`] entry of an [`Append`] request.
+fn authored_entry<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    access: &OrgAccess,
+) -> ApiResult<(Envelope, Entry)> {
+    let request: Append = authed.json()?;
+    let entry = authored(backend, access, &request.entry)?;
     Ok((request.entry, entry))
 }
 
@@ -260,13 +313,14 @@ fn authored_entry<B: Backend>(
 ///
 /// # Errors
 ///
-/// Fails with `rejected` when replay refuses the entry, `conflict` when
+/// Fails with `rejected` when replay refuses the entry and for a
+/// `store.epoch`, which [`super::start_epoch`] appends, `conflict` when
 /// another entry took its sequence number, and `policy` or `forbidden` as
 /// the checks beyond replay decide.
 pub async fn append<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiResult<Appended> {
     let access = OrgAccess::load(backend, authed, org).await?;
     let (envelope, _) = authored_entry(backend, authed, &access)?;
-    append_entry(backend, authed, org, envelope).await
+    append_entry(backend, authed, org, envelope, None).await
 }
 
 /// `POST /v1/orgs/{org}/log/proposals`: keeps an entry that needs a second
@@ -383,7 +437,7 @@ pub async fn cosign<B: Backend>(
             ))
         }
         _ => {
-            let appended = append_entry(backend, authed, org, envelope).await?;
+            let appended = append_entry(backend, authed, org, envelope, None).await?;
             storage.delete_proposal(id).await?;
             Ok(appended)
         }

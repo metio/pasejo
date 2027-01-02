@@ -914,7 +914,7 @@ pub mod stores {
     //! crate, as a client builds them.
 
     use pasejo_protocol::Id;
-    use pasejo_protocol::api::{ChainLink, Commit, EpochUpload, WrappingUpload};
+    use pasejo_protocol::api::{ChainLink, Commit, EpochStart, WrappingUpload, WrappingsUpload};
     use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment, seal_chain};
     use pasejo_protocol::encoding::{Bytes, Hash};
     use pasejo_protocol::log::Body;
@@ -949,8 +949,7 @@ pub mod stores {
             store
         }
 
-        /// Appends a `store.epoch` entry for the devices entitled now and
-        /// uploads wrappings to `targets`.
+        /// Starts an epoch whose entry names exactly `targets`.
         pub async fn start_epoch(
             &self,
             org: Id,
@@ -960,22 +959,20 @@ pub mod stores {
             previous: Option<&EpochKeys>,
             targets: &[Target<'_>],
         ) -> Reply {
-            let log = self.log(org).await;
-            let entitled = log.state().entitled(store, self.client.clock.now());
-            let body = Body::StoreEpoch {
-                store,
-                epoch,
-                names_commit: names_commitment(store, epoch, &keys.names),
-                data_commit: data_commitment(store, epoch, keys.data().unwrap()),
-                full: entitled.full.into_iter().collect(),
-                names_only: entitled.names_only.into_iter().collect(),
-            };
-            self.append(org, body).await.ok::<serde_json::Value>();
-            self.upload_epoch(org, store, epoch, keys, previous, targets)
+            let start = self
+                .epoch_start(org, store, epoch, keys, previous, targets)
+                .await;
+            self.send_epoch(org, store, &start).await
+        }
+
+        pub async fn send_epoch(&self, org: Id, store: Id, start: &EpochStart) -> Reply {
+            self.client
+                .post(&format!("/v1/orgs/{org}/stores/{store}/epochs"), start)
                 .await
         }
 
-        pub async fn upload_epoch(
+        /// The request of [`Self::start_epoch`], for tests that alter it.
+        pub async fn epoch_start(
             &self,
             org: Id,
             store: Id,
@@ -983,7 +980,22 @@ pub mod stores {
             keys: &EpochKeys,
             previous: Option<&EpochKeys>,
             targets: &[Target<'_>],
-        ) -> Reply {
+        ) -> EpochStart {
+            let (full, names_only): (Vec<_>, Vec<_>) = wrappings(store, epoch, keys, targets)
+                .into_iter()
+                .partition(|wrapping| wrapping.full);
+            let devices = |wrappings: &[WrappingUpload]| {
+                wrappings.iter().map(|wrapping| wrapping.device).collect()
+            };
+            let body = Body::StoreEpoch {
+                store,
+                epoch,
+                names_commit: names_commitment(store, epoch, &keys.names),
+                data_commit: data_commitment(store, epoch, keys.data().unwrap()),
+                full: devices(&full),
+                names_only: devices(&names_only),
+            };
+            let entry = self.sealed(org, body).await;
             let chain = previous.map(|previous| {
                 let chain = seal_chain(store, epoch, keys, previous).unwrap();
                 ChainLink {
@@ -992,15 +1004,28 @@ pub mod stores {
                     prev_data: Bytes(chain.prev_data),
                 }
             });
-            let upload = EpochUpload {
+            EpochStart {
+                entry,
                 chain,
+                wrappings: full.into_iter().chain(names_only).collect(),
+            }
+        }
+
+        /// Wraps the keys of the current epoch for `targets`.
+        pub async fn wrap(
+            &self,
+            org: Id,
+            store: Id,
+            epoch: u64,
+            keys: &EpochKeys,
+            targets: &[Target<'_>],
+        ) -> Reply {
+            let upload = WrappingsUpload {
+                epoch,
                 wrappings: wrappings(store, epoch, keys, targets),
             };
             self.client
-                .put(
-                    &format!("/v1/orgs/{org}/stores/{store}/epochs/{epoch}"),
-                    &upload,
-                )
+                .post(&format!("/v1/orgs/{org}/stores/{store}/wrappings"), &upload)
                 .await
         }
     }
@@ -1015,12 +1040,14 @@ pub mod stores {
             .iter()
             .map(|target| match target {
                 Target::Age(member) => {
-                    let recipient: age::x25519::Recipient =
-                        member.record.recipient.parse().unwrap();
+                    let recipient =
+                        pasejo_client::recipient::parse(&member.record.recipient).unwrap();
                     WrappingUpload {
                         device: member.record.id,
                         full: true,
-                        ciphertext: Bytes(wrap_age(store, epoch, keys, &recipient).unwrap()),
+                        ciphertext: Bytes(
+                            wrap_age(store, epoch, keys, recipient.as_ref()).unwrap(),
+                        ),
                     }
                 }
                 Target::Hpke(device, public) => WrappingUpload {
@@ -1187,5 +1214,6 @@ impl NewStore for pasejo_client::Client {
             FACTS,
             label,
         )
+        .map(|created| (created.ring, created.snapshot))
     }
 }

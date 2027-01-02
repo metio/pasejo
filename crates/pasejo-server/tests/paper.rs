@@ -658,9 +658,10 @@ mod shared_session {
                     protection: Protection::Hardware,
                     machine: false,
                 };
-                let (ring, _) = client
+                let ring = client
                     .create_store(&mut log, &Policy::default(), facts, "team")
-                    .unwrap();
+                    .unwrap()
+                    .ring;
                 let (key, record) = PaperKey::generate(&harness.url, &log, alice.user(), "paper");
                 assert_eq!(client.paper_exclusion(&log, &record).unwrap(), None);
                 client

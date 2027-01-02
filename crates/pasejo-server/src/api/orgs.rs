@@ -37,6 +37,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         operator: &state.config.policy,
         checkout: state.config.billing.checkout().is_some(),
         billing_portal: state.paddle_portal.is_some(),
+        require_pq_wrappings: state.config.orgs.require_pq_wrappings,
     })))
 }
 

@@ -364,6 +364,9 @@ error-remote-no-server = No server is registered. Run 'pasejo server login URL'.
 error-remote-no-session = This device is not signed in.
 error-remote-not-found = The server does not know what was asked for.
 error-remote-outdated = This organization uses a newer pasejo than this one. Upgrade pasejo to work with it.
+error-remote-server-outdated = This server is too old to store a store's new keys safely, so nothing was changed. Its operator has to upgrade pasejo-server first.
+error-remote-rotating-device = This device could not open the keys it would create, so nothing was changed. Give it another key with 'pasejo server keys', or use the device of another admin of the store.
+error-remote-recovery-recipient = The store's keys cannot be encrypted to the organization's recovery recipient, so nothing was changed. Run this where its age plugin is installed, or replace it with 'pasejo org recovery set'.
 error-remote-policy = The organization's policy { $policy } forbids this.
 error-remote-plan-limit = The organization's plan allows no more of this. An admin can change the plan.
 error-remote-plan-lapsed = The organization's subscription lapsed. It is read-only, apart from revoking and removing access and updating existing entries one at a time, until it is paid again.
@@ -552,6 +555,16 @@ remote-paper-device-created = Wrote the paper device { $device } with fingerprin
 remote-paper-device-approved = Approved { $device } with the paper device and wrapped the keys of { $count } stores for it.
 remote-paper-device-revoked = Revoked { $device } with the paper device.
 remote-device-keys-waiting = { $count } stores have not handed { $device } their keys yet; run 'pasejo org actions --run' on a device that holds them.
+remote-device-left-out = { $device } did not receive the store's keys: { $reason ->
+        [plugin] the age plugin of its recipient is not installed here. Run 'pasejo org actions --run' on a device that has the plugin.
+        [classic] its recipient is classic, and post-quantum ones are required. Its owner sets another one with 'pasejo server keys'.
+       *[unusable] pasejo cannot encrypt to its recipient. Its owner sets another one with 'pasejo server keys'.
+    }
+remote-recovery-left-out = The organization's recovery recipient did not receive the store's keys, so 'pasejo org recover' cannot open this store: { $reason ->
+        [plugin] its age plugin is not installed here. Run 'pasejo org actions --run' on a device that has the plugin.
+        [classic] it is classic, and post-quantum ones are required. Replace it with 'pasejo org recovery set'.
+       *[unusable] pasejo cannot encrypt to it. Replace it with 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = The keys of store { $store } were not wrapped for { $device }; run 'pasejo org actions --run' on a device that holds them.
 remote-paper-keys-excluded = The paper device holds no current keys of store { $store }, because the policy key_protection excludes paper devices. { $device } receives them when a device that holds them runs 'pasejo org actions --run'. If no such device is left, an admin decrypts the store with the recovery identity: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } already exists; a paper key is never written over another file.

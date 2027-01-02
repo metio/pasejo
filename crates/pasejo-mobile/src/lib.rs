@@ -40,10 +40,10 @@ mod xwing;
 
 pub use admin::{
     ActionFailure, ActionOutcome, ActionResult, ActionSkip, AdminRefusal, ChangeOutcome,
-    DeviceApproval, DeviceView, GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange,
-    OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice,
-    SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind, TeamView,
-    WorkloadNotice, WorkloadView,
+    DeviceApproval, DeviceView, GrantHolder, GrantView, LeftOutDevice, MemberView, OrgAdminView,
+    OrgChange, OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView,
+    RoleChoice, SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind,
+    TeamView, UnwrappedReason, WorkloadNotice, WorkloadView,
 };
 pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};

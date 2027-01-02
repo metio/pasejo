@@ -15,6 +15,7 @@ pub mod actions;
 pub mod admin;
 pub mod archive;
 pub mod audit;
+pub mod epochs;
 pub mod error;
 #[cfg(test)]
 mod fixtures;

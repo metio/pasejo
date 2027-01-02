@@ -72,3 +72,8 @@ paths = ['''^crates/pasejo-protocol/tests/(rfc9964/ml-dsa-87|spiffe/svids)\.json
 [[allowlists]]
 description = "Paper key files that pin the format, generated for the tests; their devices belong to no organization"
 paths = ['''^crates/pasejo-client/tests/fixtures/paper-v2(-x25519)?\.toml$''']
+
+[[allowlists]]
+description = "Public recipient of a YubiKey, used by the recipient and attestation tests; a recipient only encrypts"
+regexTarget = "line"
+regexes = ['''age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu''']

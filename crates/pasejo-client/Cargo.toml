@@ -17,6 +17,7 @@ categories = ["api-bindings"]
 age = { version = "0.13.0", default-features = false, features = ["legacy", "plugin", "ssh"] }
 pasejo-admin = { path = "../pasejo-admin", version = "=1.0.0" }
 pasejo-protocol = { path = "../pasejo-protocol", version = "=1.0.0" }
+pasejo-store = { path = "../pasejo-store", version = "=1.0.0" }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }

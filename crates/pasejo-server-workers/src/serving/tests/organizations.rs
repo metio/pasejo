@@ -8,11 +8,12 @@
 use std::cell::{Cell, RefCell};
 
 use pasejo_protocol::api::{
-    Append, Appended, Cosign, Enrollment, EnrollmentRequest, Enrollments, PlanLimits, PlanPhase,
-    PlanStatus, PlanView, Proposal, Proposals, Users,
+    Append, Appended, Cosign, Enrollment, EnrollmentRequest, Enrollments, EpochStart, PlanLimits,
+    PlanPhase, PlanStatus, PlanView, Proposal, Proposals, Users, WrappingUpload,
 };
 use pasejo_protocol::envelope::{Context, Envelope, Signature, sign};
 use pasejo_protocol::log::{Body, Role, RoleChange, next_entry, seal_entry};
+use pasejo_protocol::wrapping::{hpke_keypair, wrap_hpke, xwing_keypair};
 use pasejo_server_core::analytics::Metric;
 use pasejo_server_core::plans::{DAY, PlanRecord, Status};
 use pasejo_server_core::storage::OrgStorage;
@@ -449,6 +450,94 @@ fn an_entry_at_a_taken_sequence_number_answers_conflict() {
             .is_some(),
         "the appended store.create created its store"
     );
+}
+
+#[test]
+fn an_epoch_is_taken_with_post_quantum_wrappings_only() {
+    let founder = Person::new();
+    let founded = Founded::new(&founder);
+    let store = Id::random();
+    let create = founded.entry(&founder, founded.device, Body::StoreCreate { store });
+    assert_eq!(founded.append(&founder, create).status, 200);
+    let entry = || {
+        founded.entry(
+            &founder,
+            founded.device,
+            Body::StoreEpoch {
+                store,
+                epoch: 0,
+                names_commit: pasejo_protocol::Hash([1; 32]),
+                data_commit: pasejo_protocol::Hash([2; 32]),
+                full: vec![founded.device],
+                names_only: Vec::new(),
+            },
+        )
+    };
+    let stored = || {
+        (
+            founded.log().state().stores[&store].current_epoch(),
+            ready(founded.object.db.all_wrappings(store)).unwrap().len(),
+        )
+    };
+    let bare = founded.append(&founder, entry());
+    assert_eq!(bare.code, Some(ErrorCode::Rejected));
+    assert!(error(&bare).message.contains("upgrade pasejo"));
+    assert_eq!(stored(), (None, 0));
+
+    // The room for wrappings is none for the entry.
+    let naming = |full: Vec<Id>| {
+        let body = Body::StoreEpoch {
+            store,
+            epoch: 0,
+            names_commit: pasejo_protocol::Hash([1; 32]),
+            data_commit: pasejo_protocol::Hash([2; 32]),
+            full,
+            names_only: Vec::new(),
+        };
+        founded.post(
+            &founder,
+            &format!("stores/{store}/epochs"),
+            &EpochStart {
+                entry: founded.entry(&founder, founded.device, body),
+                chain: None,
+                wrappings: Vec::new(),
+            },
+        )
+    };
+    let large = naming(vec![founded.device; 30_000]);
+    assert_eq!(large.code, Some(ErrorCode::TooLarge));
+    let twice = naming(vec![founded.device; 2]);
+    assert_eq!(twice.code, Some(ErrorCode::BadRequest));
+    assert!(error(&twice).message.contains("twice"));
+    assert_eq!(stored(), (None, 0));
+
+    let start = |public: &[u8]| {
+        let keys = pasejo_protocol::crypto::EpochKeys::generate().names_only();
+        let ciphertext = wrap_hpke(store, 0, founded.device, public, &keys).unwrap();
+        founded.post(
+            &founder,
+            &format!("stores/{store}/epochs"),
+            &EpochStart {
+                entry: entry(),
+                chain: None,
+                wrappings: vec![WrappingUpload {
+                    device: founded.device,
+                    full: true,
+                    ciphertext: pasejo_protocol::encoding::Bytes(ciphertext),
+                }],
+            },
+        )
+    };
+    assert_eq!(start(&hpke_keypair().1).code, Some(ErrorCode::Rejected));
+    assert_eq!(stored(), (None, 0));
+    let reply = start(&xwing_keypair().1);
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(stored(), (Some(0), 1));
 }
 
 #[test]

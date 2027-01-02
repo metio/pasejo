@@ -364,6 +364,9 @@ error-remote-no-server = Aucun serveur n'est enregistré. Lancez 'pasejo server 
 error-remote-no-session = Cet appareil n'est pas connecté.
 error-remote-not-found = Le serveur ne connaît pas ce qui a été demandé.
 error-remote-outdated = Cette organisation utilise une version de pasejo plus récente que celle-ci. Mettez pasejo à jour pour travailler avec elle.
+error-remote-server-outdated = Ce serveur est trop ancien pour enregistrer en sécurité les nouvelles clés d'un coffre ; rien n'a été modifié. Son exploitant doit d'abord mettre à jour pasejo-server.
+error-remote-rotating-device = Cet appareil ne pourrait pas ouvrir les clés qu'il créerait ; rien n'a été modifié. Donnez-lui une autre clé avec 'pasejo server keys', ou utilisez l'appareil d'un autre administrateur du coffre.
+error-remote-recovery-recipient = Les clés du coffre ne peuvent pas être chiffrées pour le destinataire de récupération de l'organisation ; rien n'a été modifié. Exécutez ceci là où son plugin age est installé, ou remplacez-le avec 'pasejo org recovery set'.
 error-remote-policy = La politique { $policy } de l'organisation l'interdit.
 error-remote-plan-limit = Le forfait de l'organisation n'en permet pas davantage. Un administrateur peut changer de forfait.
 error-remote-plan-lapsed = L'abonnement de l'organisation a expiré. Elle est en lecture seule, sauf pour retirer et révoquer des accès et modifier des entrées existantes une à une, jusqu'à un nouveau paiement.
@@ -552,6 +555,16 @@ remote-paper-device-created = L'appareil papier { $device } d'empreinte { $finge
 remote-paper-device-approved = { $device } a été approuvé avec l'appareil papier et les clés de { $count } coffres ont été enveloppées pour lui.
 remote-paper-device-revoked = { $device } a été révoqué avec l'appareil papier.
 remote-device-keys-waiting = { $count } coffres n'ont pas encore remis leurs clés à { $device } ; exécutez 'pasejo org actions --run' sur un appareil qui les détient.
+remote-device-left-out = { $device } n'a pas reçu les clés du coffre : { $reason ->
+        [plugin] le plugin age de son destinataire n'est pas installé ici. Exécutez 'pasejo org actions --run' sur un appareil qui le possède.
+        [classic] son destinataire est classique, alors que des destinataires post-quantiques sont exigés. Son propriétaire en définit un autre avec 'pasejo server keys'.
+       *[unusable] pasejo ne peut pas chiffrer pour son destinataire. Son propriétaire en définit un autre avec 'pasejo server keys'.
+    }
+remote-recovery-left-out = Le destinataire de récupération de l'organisation n'a pas reçu les clés du coffre, 'pasejo org recover' ne peut donc pas ouvrir ce coffre : { $reason ->
+        [plugin] son plugin age n'est pas installé ici. Exécutez 'pasejo org actions --run' sur un appareil qui le possède.
+        [classic] il est classique, alors que des destinataires post-quantiques sont exigés. Remplacez-le avec 'pasejo org recovery set'.
+       *[unusable] pasejo ne peut pas chiffrer pour lui. Remplacez-le avec 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Les clés du coffre { $store } n'ont pas été enveloppées pour { $device } ; exécutez 'pasejo org actions --run' sur un appareil qui les détient.
 remote-paper-keys-excluded = L'appareil papier ne détient aucune clé actuelle du coffre { $store }, car la politique key_protection exclut les appareils papier. { $device } les reçoit lorsqu'un appareil qui les détient exécute 'pasejo org actions --run'. S'il n'en reste aucun, un administrateur déchiffre le coffre avec l'identité de récupération : 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } existe déjà ; une clé papier n'écrase jamais un autre fichier.

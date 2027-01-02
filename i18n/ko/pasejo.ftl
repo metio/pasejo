@@ -364,6 +364,9 @@ error-remote-no-server = 등록된 서버가 없습니다. 'pasejo server login 
 error-remote-no-session = 이 기기는 로그인되어 있지 않습니다.
 error-remote-not-found = 서버가 요청한 대상을 알지 못합니다.
 error-remote-outdated = 이 조직은 이것보다 새로운 pasejo를 사용합니다. 이 조직에서 작업하려면 pasejo를 업데이트하세요.
+error-remote-server-outdated = 이 서버는 너무 오래되어 저장소의 새 키를 안전하게 저장할 수 없으므로 아무것도 변경되지 않았습니다. 먼저 서버 운영자가 pasejo-server를 업데이트해야 합니다.
+error-remote-rotating-device = 이 장치는 자신이 만들 키를 열 수 없으므로 아무것도 변경되지 않았습니다. 'pasejo server keys'로 다른 키를 지정하거나 저장소의 다른 관리자의 장치를 사용하세요.
+error-remote-recovery-recipient = 조직의 복구 수신자에 대해 저장소의 키를 암호화할 수 없으므로 아무것도 변경되지 않았습니다. 해당 age 플러그인이 설치된 곳에서 실행하거나 'pasejo org recovery set'으로 교체하세요.
 error-remote-policy = 조직의 정책 { $policy }에 의해 금지되어 있습니다.
 error-remote-plan-limit = 조직의 요금제로는 더 이상 추가할 수 없습니다. 관리자가 요금제를 변경할 수 있습니다.
 error-remote-plan-lapsed = 조직의 구독이 만료되었습니다. 다시 결제될 때까지 접근 권한 취소와 제거, 기존 항목을 하나씩 수정하는 것을 제외하고 읽기 전용입니다.
@@ -552,6 +555,16 @@ remote-paper-device-created = 지문이 { $fingerprint }인 종이 장치 { $dev
 remote-paper-device-approved = 종이 장치로 { $device }를 승인하고 { $count }개 저장소의 키를 감쌌습니다.
 remote-paper-device-revoked = 종이 장치로 { $device }를 폐기했습니다.
 remote-device-keys-waiting = { $count }개 저장소가 아직 { $device }에 키를 넘기지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
+remote-device-left-out = { $device }이(가) 저장소의 키를 받지 못했습니다: { $reason ->
+        [plugin] 수신자의 age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
+        [classic] 수신자가 기존 방식이지만 포스트 양자 수신자가 필요합니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+       *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+    }
+remote-recovery-left-out = 조직의 복구 수신자가 저장소의 키를 받지 못해 'pasejo org recover'로 이 저장소를 열 수 없습니다: { $reason ->
+        [plugin] age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
+        [classic] 기존 방식이지만 포스트 양자 수신자가 필요합니다. 'pasejo org recovery set'으로 교체하세요.
+       *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 'pasejo org recovery set'으로 교체하세요.
+    }
 remote-paper-keys-not-wrapped = 저장소 { $store }의 키가 { $device }용으로 감싸지지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
 remote-paper-keys-excluded = 정책 key_protection이 종이 장치를 제외하므로 종이 장치에는 저장소 { $store }의 현재 키가 없습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하면 { $device }이(가) 키를 받습니다. 그런 장치가 남아 있지 않으면 관리자가 복구 신원으로 저장소를 복호화합니다: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path }이(가) 이미 있습니다. 종이 키는 다른 파일을 덮어쓰지 않습니다.
