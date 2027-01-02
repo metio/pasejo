@@ -49,6 +49,7 @@ pub fn message(error: &Error) -> String {
         },
         Error::PurgePending(_) => i18n::error_remote_conflict(),
         Error::ConcurrentChange(name) => i18n::error_remote_concurrent_change(name),
+        Error::FileStore(refusal) => i18n::error_file_store(refusal),
         Error::Api { code: None, .. } => i18n::error_remote_server_failed(),
         Error::Transport(_) => i18n::error_remote_unreachable(),
         Error::Verification(_) | Error::Audit(_) | Error::Protocol(_) => {
@@ -152,6 +153,7 @@ mod tests {
             Error::PurgePending("older entries".into()),
             Error::Refused(Rejection::WorkloadRole),
             Error::ConcurrentChange("db".into()),
+            pasejo_client::files::Refusal::NotAStore.into(),
             Error::ServerOutdated,
             Error::Unavailable(pasejo_client::Unavailable::RotatingDevice("x".into())),
             Error::Unavailable(pasejo_client::Unavailable::RecoveryRecipient("x".into())),

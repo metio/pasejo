@@ -789,3 +789,44 @@ store-ack-nothing = L'archivio '{ $store }' corrisponde a quanto questo disposit
 error-store-ack-declined = L'archivio '{ $store }' resta non affidabile
 error-store-ack-needs-yes = Senza terminale, passa --yes per fidarti dell'archivio '{ $store }'
 store-add-unconfirmed = Il file dell'archivio esiste già: conferma i suoi destinatari con 'pasejo store ack --store { $store }' prima di usarlo
+error-file-store-not-a-store = Qui non c'è alcun archivio di file.
+error-file-store-unknown-format = Questo archivio di file ha un formato che questa versione di pasejo non conosce. Aggiorna pasejo.
+error-file-store-format-changed = Il file FORMAT di questo archivio è stato rimosso o sostituito dall'ultima volta che questo dispositivo lo ha aperto. Qualcuno potrebbe aver manomesso l'archivio: ripristina il file da un backup o da un altro dispositivo.
+error-file-store-occupied = { $path } esiste già e non è una directory vuota. Scegli un altro posto per l'archivio.
+error-file-store-missing-keys = Questo dispositivo non ha chiavi per l'archivio{ $known ->
+        [yes] { " " }(epoca delle chiavi { $epoch })
+       *[no] { "" }
+    }. Attendi che siano arrivati tutti i file dell'archivio. Se non basta, chiedi alla persona che ti ha dato accesso di dare di nuovo le chiavi a questo dispositivo.
+error-file-store-genesis-mismatch = L'archivio è stato fondato da qualcuno diverso da quello che questo dispositivo si aspetta. Non usarlo prima di averne confrontato l'impronta con la persona che lo ha fondato.
+error-file-store-ambiguous-genesis = I file contengono l'inizio di più di un archivio. Chiedi l'impronta di quello giusto alla persona che lo ha fondato.
+error-file-store-forked = Il registro degli accessi dell'archivio ha { $count } rami che si contraddicono. Chiedi alle persone che hanno modificato gli accessi per ultime quale ramo è quello giusto e continua su quello.
+error-file-store-pin-gone = La voce { $seq } del registro degli accessi era presente quando questo dispositivo ha aperto l'archivio l'ultima volta e ora manca. O l'ha ritirata chi l'ha creata, o qualcuno ha riportato l'archivio a uno stato precedente. Chiedi prima di accettare l'archivio così com'è.
+error-file-store-pinned-version-gone = Manca una versione dell'archivio che questo dispositivo aveva già visto. Qualcuno potrebbe aver riportato l'archivio a uno stato precedente: ripristina i file mancanti oppure accetta l'archivio così com'è dopo aver chiesto alle altre persone che lo usano.
+error-file-store-withheld = Mancano voci precedenti alla voce { $seq } del registro degli accessi. Attendi che siano arrivati tutti i file. Se non basta, la persona che usa il dispositivo { $device } deve fornire i file mancanti.
+error-file-store-keys-differ = Le chiavi dell'epoca { $epoch } non sono quelle indicate dal registro degli accessi. Chiedi a un amministratore dell'archivio di dare di nuovo le chiavi a questo dispositivo.
+error-file-store-not-entitled = Questo dispositivo non ha più accesso all'archivio. Un amministratore dell'archivio può darglielo di nuovo.
+error-file-store-read-only = { $reason ->
+        [keyholder] Queste chiavi aprono l'archivio solo in lettura. Per modificarlo usa il dispositivo di una persona con accesso in scrittura.
+        [names] Questo dispositivo può leggere i nomi nell'archivio, ma nessun valore. Usa un altro dispositivo per modificare l'archivio.
+        [paper] Una chiave cartacea non modifica un archivio. Usa un altro dispositivo.
+       *[role] Puoi leggere questo archivio ma non modificarlo. Un amministratore dell'archivio può darti l'accesso in scrittura.
+    }
+error-file-store-foreign-branch = Qualcun altro ha modificato gli accessi all'archivio nello stesso momento e le due modifiche si contraddicono. L'archivio si può leggere, ma nessuno dovrebbe scriverci finché una delle due modifiche non viene ritirata.
+error-file-store-files-missing = Alcuni file dell'archivio non sono ancora arrivati. Attendi la fine della sincronizzazione e riprova.
+error-file-store-rotation-due = Qualcuno che ha perso l'accesso all'archivio potrebbe averne ancora le chiavi, quindi non viene scritto nulla finché non sono sostituite. Possono farlo queste persone: { $people }.
+error-file-store-rotation-due-no-admin = Qualcuno che ha perso l'accesso all'archivio potrebbe averne ancora le chiavi, e l'archivio non ha un amministratore che possa sostituirle. Queste persone possono nominarne uno: { $people }.
+error-file-store-unseen-rotation = { $count ->
+        [one] Un file dell'archivio usa
+       *[other] { $count } file dell'archivio usano
+    } chiavi più recenti di quelle di questo dispositivo, quindi non viene scritto nulla: qualcuno potrebbe aver perso l'accesso senza che questo dispositivo lo sappia. Attendi che siano arrivati tutti i file oppure chiedi a un amministratore dell'archivio di dare le chiavi a questo dispositivo.
+error-file-store-only-waiting = Le persone che hanno scritto in questo archivio non hanno più il diritto di farlo e nessuno ha ancora ripreso le loro versioni. Scegli la versione da cui continuare.
+error-file-store-not-waiting = La versione scelta non è in attesa di essere ripresa. Apri di nuovo l'archivio.
+error-file-store-lookup-missing = Il valore di '{ $name }' non è ancora arrivato e scrivere ora farebbe perdere i suoi campi di ricerca. Attendi la fine della sincronizzazione e riprova.
+error-file-store-object-missing = Il valore di '{ $name }' non è ancora arrivato. Attendi la fine della sincronizzazione e riprova.
+error-file-store-open-again = Le chiavi dell'archivio sono state sostituite mentre era aperto. Apri di nuovo l'archivio.
+error-file-store-unsafe = { $path } nell'archivio è un collegamento o un altro file speciale. pasejo non ne segue nessuno: scopri chi l'ha messo lì e rimuovilo.
+error-file-store-too-many-files = L'archivio contiene più file di quanti pasejo ne legga. { $junk } di questi non possono mai contare e { $unproven } non appartengono a nessuno che questo dispositivo conosca. Rimuovi i primi dopo averli esaminati e gli altri solo dopo aver chiesto a tutti quelli che usano l'archivio.
+error-file-store-outgrown = L'archivio è cresciuto oltre ciò che questa versione di pasejo legge. Aggiorna pasejo.
+error-file-store-too-many-wrappings = { $count } file di chiavi per questo dispositivo non danno alcuna chiave. Rimuovili se nessuno sa dire da dove vengono, poi riprova.
+error-file-store-too-large = { $part } arriverebbe a { $size } byte, e un archivio ne accetta lì al massimo { $limit }. Non è stato scritto nulla.
+error-file-store-io = Impossibile leggere o scrivere il file { $path } dell'archivio: { $reason }

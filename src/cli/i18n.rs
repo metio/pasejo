@@ -23,6 +23,8 @@ use i18n_embed::fluent::{FluentLanguageLoader, fluent_language_loader};
 use i18n_embed::{DesktopLanguageRequester, LanguageLoader};
 use i18n_embed_fl::fl;
 use log::{debug, error, info, warn};
+use pasejo_client::files::{Person, Refusal};
+use pasejo_client::opened::ReadOnly;
 use rust_embed::RustEmbed;
 use unic_langid::LanguageIdentifier;
 
@@ -3173,6 +3175,138 @@ mod secret_service_messages {
 }
 pub use secret_service_messages::*;
 
+/// Why a file store does not open or takes no write, and who can end it.
+pub fn error_file_store(refusal: &Refusal) -> String {
+    file_store_refusal(&LANGUAGE_LOADER, refusal)
+}
+
+/// [`error_file_store`] in the languages `loader` holds.
+#[allow(clippy::too_many_lines)]
+fn file_store_refusal(loader: &FluentLanguageLoader, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::NotAStore => fl!(loader, "error-file-store-not-a-store"),
+        Refusal::UnknownFormat => fl!(loader, "error-file-store-unknown-format"),
+        Refusal::FormatChanged => fl!(loader, "error-file-store-format-changed"),
+        Refusal::Occupied(path) => {
+            fl!(loader, "error-file-store-occupied", path = path.as_str())
+        }
+        Refusal::MissingKeys { epoch } => fl!(
+            loader,
+            "error-file-store-missing-keys",
+            known = if epoch.is_some() { "yes" } else { "no" },
+            epoch = epoch.unwrap_or_default().to_string()
+        ),
+        Refusal::GenesisMismatch => fl!(loader, "error-file-store-genesis-mismatch"),
+        Refusal::AmbiguousGenesis => fl!(loader, "error-file-store-ambiguous-genesis"),
+        Refusal::Forked(heads) => {
+            fl!(loader, "error-file-store-forked", count = heads.len())
+        }
+        Refusal::PinGone { seq, .. } => {
+            fl!(loader, "error-file-store-pin-gone", seq = seq.to_string())
+        }
+        Refusal::PinnedVersionGone(_) => fl!(loader, "error-file-store-pinned-version-gone"),
+        Refusal::Withheld { seq, signer } => fl!(
+            loader,
+            "error-file-store-withheld",
+            seq = seq.to_string(),
+            device = signer.to_string()
+        ),
+        Refusal::KeysDiffer { epoch } => fl!(
+            loader,
+            "error-file-store-keys-differ",
+            epoch = epoch.to_string()
+        ),
+        Refusal::NotEntitled => fl!(loader, "error-file-store-not-entitled"),
+        Refusal::ReadOnly(reason) => fl!(
+            loader,
+            "error-file-store-read-only",
+            reason = match reason {
+                ReadOnly::Keyholder => "keyholder",
+                ReadOnly::Role => "role",
+                ReadOnly::NamesOnly => "names",
+                ReadOnly::PaperDevice => "paper",
+            }
+        ),
+        Refusal::ForeignBranch => fl!(loader, "error-file-store-foreign-branch"),
+        Refusal::FilesMissing(_) => fl!(loader, "error-file-store-files-missing"),
+        Refusal::RotationDue { rotators, rescuers } if rotators.is_empty() => fl!(
+            loader,
+            "error-file-store-rotation-due-no-admin",
+            people = people(rescuers)
+        ),
+        Refusal::RotationDue { rotators, .. } => fl!(
+            loader,
+            "error-file-store-rotation-due",
+            people = people(rotators)
+        ),
+        Refusal::UnseenRotation(entries) => fl!(
+            loader,
+            "error-file-store-unseen-rotation",
+            count = entries.len()
+        ),
+        Refusal::OnlyWaiting(_) => fl!(loader, "error-file-store-only-waiting"),
+        Refusal::NotWaiting(_) => fl!(loader, "error-file-store-not-waiting"),
+        Refusal::LookupMissing(name) => fl!(
+            loader,
+            "error-file-store-lookup-missing",
+            name = name.as_str()
+        ),
+        Refusal::ObjectMissing(name) => fl!(
+            loader,
+            "error-file-store-object-missing",
+            name = name.as_str()
+        ),
+        Refusal::OpenAgain => fl!(loader, "error-file-store-open-again"),
+        Refusal::Unsafe(path) => {
+            fl!(loader, "error-file-store-unsafe", path = path.as_str())
+        }
+        Refusal::TooManyFiles(listed) if listed.junk.is_empty() && listed.unproven.is_empty() => {
+            fl!(loader, "error-file-store-outgrown")
+        }
+        Refusal::TooManyFiles(listed) => fl!(
+            loader,
+            "error-file-store-too-many-files",
+            junk = listed.junk.len(),
+            unproven = listed.unproven.len()
+        ),
+        Refusal::TooManyWrappings(files) => fl!(
+            loader,
+            "error-file-store-too-many-wrappings",
+            count = files.len()
+        ),
+        Refusal::TooLarge { part, size, limit } => fl!(
+            loader,
+            "error-file-store-too-large",
+            part = part.as_str(),
+            size = size.to_string(),
+            limit = limit.to_string()
+        ),
+        Refusal::Io { path, reason } => fl!(
+            loader,
+            "error-file-store-io",
+            path = path.as_str(),
+            reason = reason.as_str()
+        ),
+    }
+}
+
+/// People as the log of a file store knows them: by their devices, and by
+/// the start of their identifier.
+fn people(people: &[Person]) -> String {
+    people
+        .iter()
+        .map(|person| {
+            let user: String = person.user.to_string().chars().take(8).collect();
+            if person.devices.is_empty() {
+                user
+            } else {
+                format!("{} ({user})", person.devices.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, HashMap};
@@ -3314,6 +3448,128 @@ mod tests {
             .unwrap();
         let message = super::fl!(loader, "error-remote-outdated");
         assert!(message.contains("neuere Version von pasejo"), "{message}");
+    }
+
+    #[test]
+    fn every_refusal_of_a_file_store_has_its_own_message_with_its_arguments() {
+        use std::collections::BTreeSet;
+
+        use i18n_embed::LanguageLoader;
+        use pasejo_client::files::{Person, Refusal, Removable, UnreadEntry};
+        use pasejo_client::opened::ReadOnly;
+        use pasejo_protocol::Id;
+        use pasejo_protocol::encoding::Hash;
+        use pasejo_protocol::filestore::names::FilePath;
+
+        let hash = Hash([7; 32]);
+        let person = Person {
+            user: Id([0xab; 16]),
+            devices: vec!["Laptop".into(), "Phone".into()],
+        };
+        let listed = |junk, unproven| {
+            Refusal::TooManyFiles(Removable {
+                junk: vec![FilePath::Format; junk],
+                unproven: vec![FilePath::Format; unproven],
+            })
+        };
+        let unread = UnreadEntry {
+            position: 4,
+            epoch: 2,
+            file: hash,
+        };
+        let cases: Vec<(Refusal, Vec<&str>)> = vec![
+            (Refusal::NotAStore, vec![]),
+            (Refusal::UnknownFormat, vec![]),
+            (Refusal::FormatChanged, vec!["FORMAT"]),
+            (Refusal::Occupied("/a/b".into()), vec!["/a/b"]),
+            (Refusal::MissingKeys { epoch: Some(31) }, vec!["31"]),
+            (Refusal::MissingKeys { epoch: None }, vec![]),
+            (Refusal::GenesisMismatch, vec![]),
+            (Refusal::AmbiguousGenesis, vec![]),
+            (Refusal::Forked(vec![]), vec!["0"]),
+            (
+                Refusal::PinGone {
+                    seq: 41,
+                    heads: vec![],
+                },
+                vec!["41"],
+            ),
+            (Refusal::PinnedVersionGone(hash), vec![]),
+            (
+                Refusal::Withheld {
+                    seq: 42,
+                    signer: Id([0xcd; 16]),
+                },
+                vec!["42", "cdcdcdcd"],
+            ),
+            (Refusal::KeysDiffer { epoch: 43 }, vec!["43"]),
+            (Refusal::NotEntitled, vec![]),
+            (Refusal::ReadOnly(ReadOnly::Keyholder), vec![]),
+            (Refusal::ReadOnly(ReadOnly::Role), vec![]),
+            (Refusal::ReadOnly(ReadOnly::NamesOnly), vec![]),
+            (Refusal::ReadOnly(ReadOnly::PaperDevice), vec![]),
+            (Refusal::ForeignBranch, vec![]),
+            (Refusal::FilesMissing(None), vec![]),
+            (
+                Refusal::RotationDue {
+                    rotators: vec![person.clone()],
+                    rescuers: vec![],
+                },
+                vec!["Laptop, Phone (abababab)"],
+            ),
+            (
+                Refusal::RotationDue {
+                    rotators: vec![],
+                    rescuers: vec![person],
+                },
+                vec!["Laptop, Phone (abababab)"],
+            ),
+            (Refusal::UnseenRotation(vec![unread]), vec![]),
+            (Refusal::UnseenRotation(vec![unread; 3]), vec!["3"]),
+            (Refusal::OnlyWaiting(vec![hash]), vec![]),
+            (Refusal::NotWaiting(hash), vec![]),
+            (Refusal::LookupMissing("web/mail".into()), vec!["web/mail"]),
+            (Refusal::ObjectMissing("web/mail".into()), vec!["web/mail"]),
+            (Refusal::OpenAgain, vec![]),
+            (Refusal::Unsafe("objects/ab".into()), vec!["objects/ab"]),
+            (listed(5, 6), vec!["5", "6"]),
+            (listed(0, 0), vec![]),
+            (
+                Refusal::TooManyWrappings(vec![FilePath::Format; 4]),
+                vec!["4"],
+            ),
+            (
+                Refusal::TooLarge {
+                    part: "objects/x".into(),
+                    size: 99,
+                    limit: 77,
+                },
+                vec!["objects/x", "99", "77"],
+            ),
+            (
+                Refusal::Io {
+                    path: "log/x".into(),
+                    reason: "disk full".into(),
+                },
+                vec!["log/x", "disk full"],
+            ),
+        ];
+        let mut seen = BTreeSet::new();
+        for language in ["en", "de"] {
+            let loader: super::FluentLanguageLoader = super::fluent_language_loader!();
+            loader
+                .load_languages(&super::Localizations, &[language.parse().unwrap()])
+                .unwrap();
+            loader.set_use_isolating(false);
+            for (refusal, arguments) in &cases {
+                let text = super::file_store_refusal(&loader, refusal);
+                assert!(!text.contains("No localization"), "{text}");
+                for argument in arguments {
+                    assert!(text.contains(argument), "{argument} in {text}");
+                }
+                assert!(seen.insert(text.clone()), "{language} repeats {text}");
+            }
+        }
     }
 
     #[test]

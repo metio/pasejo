@@ -789,3 +789,44 @@ store-ack-nothing = Le coffre '{ $store }' correspond à ce que cet appareil a v
 error-store-ack-declined = Le coffre '{ $store }' reste non approuvé
 error-store-ack-needs-yes = Sans terminal, passez --yes pour faire confiance au coffre '{ $store }'
 store-add-unconfirmed = Le fichier du coffre existe déjà : confirmez ses destinataires avec 'pasejo store ack --store { $store }' avant de l'utiliser
+error-file-store-not-a-store = Il n'y a pas de coffre de fichiers ici.
+error-file-store-unknown-format = Ce coffre de fichiers a un format que cette version de pasejo ne connaît pas. Mettez pasejo à jour.
+error-file-store-format-changed = Le fichier FORMAT de ce coffre a été supprimé ou remplacé depuis la dernière ouverture sur cet appareil. Quelqu'un a peut-être altéré le coffre : restaurez le fichier depuis une sauvegarde ou depuis un autre appareil.
+error-file-store-occupied = { $path } existe déjà et n'est pas un répertoire vide. Choisissez un autre emplacement pour le coffre.
+error-file-store-missing-keys = Cet appareil n'a pas de clés pour le coffre{ $known ->
+        [yes] { " " }(époque de clés { $epoch })
+       *[no] { "" }
+    }. Attendez que tous les fichiers du coffre soient arrivés. Si cela ne suffit pas, demandez à la personne qui vous a donné accès de redonner les clés à cet appareil.
+error-file-store-genesis-mismatch = Le coffre a été fondé par quelqu'un d'autre que ce que cet appareil attend. Ne l'utilisez pas avant d'avoir comparé son empreinte avec la personne qui l'a fondé.
+error-file-store-ambiguous-genesis = Les fichiers contiennent le début de plusieurs coffres. Demandez l'empreinte du bon coffre à la personne qui l'a fondé.
+error-file-store-forked = Le registre des accès du coffre a { $count } branches qui se contredisent. Demandez aux personnes qui ont modifié les accès en dernier quelle branche est la bonne, et continuez sur celle-ci.
+error-file-store-pin-gone = L'entrée { $seq } du registre des accès était présente lors de la dernière ouverture du coffre sur cet appareil et a disparu. Soit la personne qui l'a créée l'a retirée, soit quelqu'un a ramené le coffre à un état antérieur. Posez la question avant d'accepter le coffre tel quel.
+error-file-store-pinned-version-gone = Une version du coffre que cet appareil avait vue a disparu. Quelqu'un a peut-être ramené le coffre à un état antérieur : restaurez les fichiers manquants, ou acceptez le coffre tel quel après avoir demandé aux autres personnes qui l'utilisent.
+error-file-store-withheld = Des entrées antérieures à l'entrée { $seq } du registre des accès manquent. Attendez que tous les fichiers soient arrivés. Si cela ne suffit pas, la personne qui utilise l'appareil { $device } doit fournir les fichiers manquants.
+error-file-store-keys-differ = Les clés de l'époque { $epoch } ne sont pas celles que nomme le registre des accès. Demandez à un administrateur du coffre de redonner les clés à cet appareil.
+error-file-store-not-entitled = Cet appareil n'a plus accès au coffre. Un administrateur du coffre peut le lui redonner.
+error-file-store-read-only = { $reason ->
+        [keyholder] Ces clés n'ouvrent le coffre qu'en lecture. Pour le modifier, utilisez l'appareil d'une personne qui a le droit d'écrire.
+        [names] Cet appareil peut lire les noms du coffre, mais aucune valeur. Utilisez un autre appareil pour modifier le coffre.
+        [paper] Une clé papier ne modifie pas un coffre. Utilisez un autre appareil.
+       *[role] Vous pouvez lire ce coffre, mais pas le modifier. Un administrateur du coffre peut vous donner le droit d'écrire.
+    }
+error-file-store-foreign-branch = Quelqu'un d'autre a modifié les accès au coffre au même moment, et les deux modifications se contredisent. Le coffre peut être lu, mais personne ne devrait y écrire tant que l'une des deux modifications n'est pas retirée.
+error-file-store-files-missing = Des fichiers du coffre ne sont pas encore arrivés. Attendez la fin de la synchronisation, puis réessayez.
+error-file-store-rotation-due = Quelqu'un qui a perdu l'accès au coffre a peut-être encore ses clés ; rien n'est écrit tant qu'elles ne sont pas remplacées. Ces personnes peuvent le faire : { $people }.
+error-file-store-rotation-due-no-admin = Quelqu'un qui a perdu l'accès au coffre a peut-être encore ses clés, et le coffre n'a aucun administrateur qui pourrait les remplacer. Ces personnes peuvent en désigner un : { $people }.
+error-file-store-unseen-rotation = { $count ->
+        [one] Un fichier du coffre utilise
+       *[other] { $count } fichiers du coffre utilisent
+    } des clés plus récentes que celles de cet appareil ; rien n'est écrit, car quelqu'un a peut-être perdu l'accès sans que cet appareil le sache. Attendez que tous les fichiers soient arrivés, ou demandez à un administrateur du coffre de donner les clés à cet appareil.
+error-file-store-only-waiting = Les personnes qui ont écrit dans ce coffre n'en ont plus le droit, et personne n'a encore repris leurs versions. Choisissez la version à partir de laquelle continuer.
+error-file-store-not-waiting = La version choisie n'attend pas d'être reprise. Ouvrez à nouveau le coffre.
+error-file-store-lookup-missing = La valeur de '{ $name }' n'est pas encore arrivée, et écrire maintenant ferait perdre ses champs de recherche. Attendez la fin de la synchronisation, puis réessayez.
+error-file-store-object-missing = La valeur de '{ $name }' n'est pas encore arrivée. Attendez la fin de la synchronisation, puis réessayez.
+error-file-store-open-again = Les clés du coffre ont été remplacées pendant qu'il était ouvert. Ouvrez à nouveau le coffre.
+error-file-store-unsafe = { $path } dans le coffre est un lien ou un autre fichier spécial. pasejo n'en suit aucun : cherchez qui l'a placé là et supprimez-le.
+error-file-store-too-many-files = Le coffre contient plus de fichiers que pasejo n'en lit. { $junk } d'entre eux ne peuvent jamais compter, et { $unproven } n'appartiennent à personne que cet appareil connaisse. Supprimez les premiers après les avoir examinés, et les autres seulement après avoir demandé à toutes les personnes qui utilisent le coffre.
+error-file-store-outgrown = Le coffre a dépassé ce que cette version de pasejo lit. Mettez pasejo à jour.
+error-file-store-too-many-wrappings = { $count } fichiers de clés pour cet appareil ne donnent aucune clé. Supprimez-les si personne ne peut dire d'où ils viennent, puis réessayez.
+error-file-store-too-large = { $part } atteindrait { $size } octets, alors qu'un coffre en accepte au plus { $limit } à cet endroit. Rien n'a été écrit.
+error-file-store-io = Le fichier { $path } du coffre n'a pas pu être lu ou écrit : { $reason }

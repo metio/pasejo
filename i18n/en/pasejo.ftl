@@ -789,3 +789,44 @@ store-ack-nothing = The store '{ $store }' matches what this device saw last; no
 error-store-ack-declined = The store '{ $store }' stays untrusted
 error-store-ack-needs-yes = Without a terminal, pass --yes to trust the store '{ $store }'
 store-add-unconfirmed = The store file exists already: confirm its recipients with 'pasejo store ack --store { $store }' before using it
+error-file-store-not-a-store = There is no file store here.
+error-file-store-unknown-format = This file store has a format this release of pasejo does not know. Upgrade pasejo.
+error-file-store-format-changed = The FORMAT file of this store was removed or replaced since this device last opened it. Somebody may have tampered with the store: restore the file from a backup or from another device.
+error-file-store-occupied = { $path } exists already and is not an empty directory. Choose another place for the store.
+error-file-store-missing-keys = This device has no keys for the store{ $known ->
+        [yes] { " " }(key epoch { $epoch })
+       *[no] { "" }
+    }. Wait until all files of the store have arrived. If that does not help, ask the person who gave you access to give this device the keys again.
+error-file-store-genesis-mismatch = The store was founded by somebody else than this device expects. Do not use it before you compared its fingerprint with the person who founded it.
+error-file-store-ambiguous-genesis = The files hold the beginnings of more than one store. Get the fingerprint of the right one from the person who founded it.
+error-file-store-forked = The store's record of who has access has { $count } branches that contradict each other. Ask the people who changed access last which branch is right, and continue on that one.
+error-file-store-pin-gone = Entry { $seq } of the store's record of who has access was there when this device last opened the store, and is gone. Either its author withdrew it or somebody rolled the store back. Ask them before you accept the store as it is.
+error-file-store-pinned-version-gone = A version of the store this device has seen is gone. Somebody may have rolled the store back: restore the missing files, or accept the store as it is after you asked the others who use it.
+error-file-store-withheld = Entries before entry { $seq } of the store's record of who has access are missing. Wait until all files have arrived. If that does not help, the person using device { $device } has to bring the missing files.
+error-file-store-keys-differ = The store's keys of epoch { $epoch } are not the ones its record of who has access names. Ask an admin of the store to give this device the keys again.
+error-file-store-not-entitled = This device has no access to the store any more. An admin of the store can give it access again.
+error-file-store-read-only = { $reason ->
+        [keyholder] These keys open the store for reading only. Use a device of a person with write access to change it.
+        [names] This device may read the names in the store, but no values. Use another device to change the store.
+        [paper] A paper key does not change a store. Use another device.
+       *[role] You may read this store but not change it. An admin of the store can give you write access.
+    }
+error-file-store-foreign-branch = Somebody else changed who has access to the store at the same time, and both changes contradict each other. The store can be read, and nobody should write to it until one of the two authors withdraws their change.
+error-file-store-files-missing = Files of the store have not arrived yet. Wait until the sync has finished, then try again.
+error-file-store-rotation-due = Somebody who lost access to the store may still have its keys, so nothing is written until they are replaced. These people can do that: { $people }.
+error-file-store-rotation-due-no-admin = Somebody who lost access to the store may still have its keys, and the store has no admin who could replace them. These people can appoint one: { $people }.
+error-file-store-unseen-rotation = { $count ->
+        [one] One file of the store uses
+       *[other] { $count } files of the store use
+    } newer keys than this device has, so nothing is written: somebody may have lost access without this device knowing it. Wait until all files have arrived, or ask an admin of the store to give this device the keys.
+error-file-store-only-waiting = The people who wrote this store have lost the right to do so, and nobody has taken over their versions yet. Choose the version to continue from.
+error-file-store-not-waiting = The chosen version does not wait to be taken over. Open the store again.
+error-file-store-lookup-missing = The value of '{ $name }' has not arrived yet, and writing now would lose its search fields. Wait until the sync has finished, then try again.
+error-file-store-object-missing = The value of '{ $name }' has not arrived yet. Wait until the sync has finished, then try again.
+error-file-store-open-again = The store's keys were replaced while it was open. Open the store again.
+error-file-store-unsafe = { $path } in the store is a link or another special file. pasejo follows none of them: find out who put it there and remove it.
+error-file-store-too-many-files = The store holds more files than pasejo reads. { $junk } of them can never count, and { $unproven } belong to nobody this device knows. Remove the first after you looked at them, and the others only after you asked everybody who uses the store.
+error-file-store-outgrown = The store has outgrown what this release of pasejo reads. Upgrade pasejo.
+error-file-store-too-many-wrappings = { $count } key files for this device give no keys. Remove them if nobody can say where they come from, then try again.
+error-file-store-too-large = { $part } would grow to { $size } bytes, and a store takes at most { $limit } there. Nothing was written.
+error-file-store-io = The store's file { $path } could not be read or written: { $reason }

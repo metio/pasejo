@@ -5,6 +5,8 @@
 
 use pasejo_protocol::api::ErrorCode;
 
+use crate::files::Refusal;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The server refused the request.
@@ -61,6 +63,9 @@ pub enum Error {
     /// writing now would undo that change.
     #[error("{0} changed in the store since it was read")]
     ConcurrentChange(String),
+    /// A store kept as files does not open, or takes no write.
+    #[error(transparent)]
+    FileStore(Box<Refusal>),
 }
 
 impl Error {
@@ -235,6 +240,7 @@ mod tests {
             Error::Declined(pasejo_admin::Refusal::Unchanged),
             Error::PurgePending("older entries".into()),
             Error::ConcurrentChange("db".into()),
+            crate::files::Refusal::NotAStore.into(),
         ] {
             assert!(!error.outcome_unknown(), "{error}");
         }

@@ -789,3 +789,44 @@ store-ack-nothing = Der Speicher '{ $store }' entspricht dem, was dieses Gerät 
 error-store-ack-declined = Dem Speicher '{ $store }' wird weiterhin nicht vertraut
 error-store-ack-needs-yes = Übergeben Sie ohne Terminal --yes, um dem Speicher '{ $store }' zu vertrauen
 store-add-unconfirmed = Die Speicherdatei existiert bereits: Bestätigen Sie ihre Empfänger mit 'pasejo store ack --store { $store }', bevor Sie den Speicher verwenden
+error-file-store-not-a-store = Hier gibt es keinen Dateispeicher.
+error-file-store-unknown-format = Dieser Dateispeicher hat ein Format, das diese Version von pasejo nicht kennt. Aktualisieren Sie pasejo.
+error-file-store-format-changed = Die Datei FORMAT dieses Speichers wurde entfernt oder ersetzt, seit dieses Gerät ihn zuletzt geöffnet hat. Jemand könnte den Speicher manipuliert haben: Stellen Sie die Datei aus einer Sicherung oder von einem anderen Gerät wieder her.
+error-file-store-occupied = { $path } existiert bereits und ist kein leeres Verzeichnis. Wählen Sie einen anderen Ort für den Speicher.
+error-file-store-missing-keys = Dieses Gerät hat keine Schlüssel für den Speicher{ $known ->
+        [yes] { " " }(Schlüsselepoche { $epoch })
+       *[no] { "" }
+    }. Warten Sie, bis alle Dateien des Speichers angekommen sind. Hilft das nicht, bitten Sie die Person, die Ihnen Zugriff gegeben hat, diesem Gerät die Schlüssel erneut zu geben.
+error-file-store-genesis-mismatch = Der Speicher wurde von jemand anderem gegründet, als dieses Gerät erwartet. Verwenden Sie ihn erst, wenn Sie seinen Fingerabdruck mit der Person verglichen haben, die ihn gegründet hat.
+error-file-store-ambiguous-genesis = Die Dateien enthalten die Anfänge mehrerer Speicher. Erfragen Sie den Fingerabdruck des richtigen bei der Person, die ihn gegründet hat.
+error-file-store-forked = Das Verzeichnis der Zugriffsrechte dieses Speichers hat { $count } Zweige, die einander widersprechen. Fragen Sie die Personen, die zuletzt Zugriffsrechte geändert haben, welcher Zweig gilt, und arbeiten Sie auf diesem weiter.
+error-file-store-pin-gone = Eintrag { $seq } im Verzeichnis der Zugriffsrechte war vorhanden, als dieses Gerät den Speicher zuletzt geöffnet hat, und fehlt jetzt. Entweder wurde er von der Person, die ihn erstellt hat, zurückgezogen, oder jemand hat den Speicher zurückgesetzt. Fragen Sie nach, bevor Sie den Speicher so übernehmen.
+error-file-store-pinned-version-gone = Eine Version des Speichers, die dieses Gerät gesehen hat, fehlt. Jemand könnte den Speicher zurückgesetzt haben: Stellen Sie die fehlenden Dateien wieder her, oder übernehmen Sie den Speicher so, nachdem Sie die anderen gefragt haben, die ihn verwenden.
+error-file-store-withheld = Im Verzeichnis der Zugriffsrechte fehlen Einträge vor Eintrag { $seq }. Warten Sie, bis alle Dateien angekommen sind. Hilft das nicht, muss die Person mit dem Gerät { $device } die fehlenden Dateien beisteuern.
+error-file-store-keys-differ = Die Schlüssel der Epoche { $epoch } sind nicht die, die das Verzeichnis der Zugriffsrechte nennt. Bitten Sie eine Person mit Adminrechten für den Speicher, diesem Gerät die Schlüssel erneut zu geben.
+error-file-store-not-entitled = Dieses Gerät hat keinen Zugriff mehr auf den Speicher. Eine Person mit Adminrechten für den Speicher kann ihn wieder gewähren.
+error-file-store-read-only = { $reason ->
+        [keyholder] Diese Schlüssel öffnen den Speicher nur zum Lesen. Verwenden Sie zum Ändern das Gerät einer Person mit Schreibzugriff.
+        [names] Dieses Gerät darf die Namen im Speicher lesen, aber keine Werte. Verwenden Sie zum Ändern ein anderes Gerät.
+        [paper] Ein Papierschlüssel ändert keinen Speicher. Verwenden Sie ein anderes Gerät.
+       *[role] Sie dürfen diesen Speicher lesen, aber nicht ändern. Eine Person mit Adminrechten für den Speicher kann Ihnen Schreibzugriff geben.
+    }
+error-file-store-foreign-branch = Jemand anderes hat die Zugriffsrechte des Speichers gleichzeitig geändert, und beide Änderungen widersprechen einander. Der Speicher lässt sich lesen; schreiben sollte niemand, bis eine der beiden Änderungen zurückgezogen ist.
+error-file-store-files-missing = Dateien des Speichers sind noch nicht angekommen. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.
+error-file-store-rotation-due = Jemand, der keinen Zugriff mehr auf den Speicher hat, könnte noch seine Schlüssel haben; es wird nichts geschrieben, bis sie ersetzt sind. Das können diese Personen tun: { $people }.
+error-file-store-rotation-due-no-admin = Jemand, der keinen Zugriff mehr auf den Speicher hat, könnte noch seine Schlüssel haben, und der Speicher hat niemanden mit Adminrechten, der sie ersetzen könnte. Diese Personen können jemanden ernennen: { $people }.
+error-file-store-unseen-rotation = { $count ->
+        [one] Eine Datei des Speichers verwendet
+       *[other] { $count } Dateien des Speichers verwenden
+    } neuere Schlüssel, als dieses Gerät hat; es wird nichts geschrieben, denn jemand könnte den Zugriff verloren haben, ohne dass dieses Gerät es weiß. Warten Sie, bis alle Dateien angekommen sind, oder bitten Sie eine Person mit Adminrechten für den Speicher um die Schlüssel.
+error-file-store-only-waiting = Die Personen, die in diesen Speicher geschrieben haben, dürfen es nicht mehr, und niemand hat ihre Versionen bisher übernommen. Wählen Sie die Version, von der aus es weitergeht.
+error-file-store-not-waiting = Die gewählte Version wartet nicht darauf, übernommen zu werden. Öffnen Sie den Speicher erneut.
+error-file-store-lookup-missing = Der Wert von '{ $name }' ist noch nicht angekommen, und beim Schreiben gingen jetzt seine Suchfelder verloren. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.
+error-file-store-object-missing = Der Wert von '{ $name }' ist noch nicht angekommen. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.
+error-file-store-open-again = Die Schlüssel des Speichers wurden ersetzt, während er geöffnet war. Öffnen Sie den Speicher erneut.
+error-file-store-unsafe = { $path } im Speicher ist ein Link oder eine andere besondere Datei. pasejo folgt keiner davon: Finden Sie heraus, wer sie dort abgelegt hat, und entfernen Sie sie.
+error-file-store-too-many-files = Der Speicher enthält mehr Dateien, als pasejo liest. { $junk } davon können nie zählen, und { $unproven } gehören niemandem, den dieses Gerät kennt. Entfernen Sie die ersten, nachdem Sie sie angesehen haben, und die anderen erst, wenn Sie alle gefragt haben, die den Speicher verwenden.
+error-file-store-outgrown = Der Speicher ist größer geworden, als diese Version von pasejo lesen kann. Aktualisieren Sie pasejo.
+error-file-store-too-many-wrappings = { $count } Schlüsseldateien für dieses Gerät ergeben keine Schlüssel. Entfernen Sie sie, wenn niemand sagen kann, woher sie stammen, und versuchen Sie es erneut.
+error-file-store-too-large = { $part } würde auf { $size } Bytes wachsen, und ein Speicher fasst dort höchstens { $limit }. Es wurde nichts geschrieben.
+error-file-store-io = Die Datei { $path } des Speichers konnte nicht gelesen oder geschrieben werden: { $reason }

@@ -12,12 +12,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::filestore::entries::RotationDue;
 use pasejo_protocol::filestore::merge::NameConflict;
 use pasejo_protocol::log::{OrgState, StoreRole};
 use pasejo_protocol::store::{IndexPlain, LookupPlain, ObjectPlain, Pin};
 use pasejo_protocol::{Id, Millis};
 
 use crate::error::Result;
+use crate::files::{Memory, UnreadEntry};
 use crate::store::{Changes, Kind};
 
 /// A store whose keys are open.
@@ -83,11 +85,33 @@ pub struct WaitingVersion {
 pub enum Access {
     Writable,
     ReadOnly(ReadOnly),
+    /// The device may write, and the store takes no write until every one of
+    /// these is settled. Only a file store is blocked.
+    Blocked(Vec<Block>),
+}
+
+/// What keeps everybody from writing a file store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// The files hold another branch of the store's log.
+    ForeignBranch,
+    /// Files have not arrived that this index version rests on.
+    FilesMissing(Hash),
+    /// Somebody who lost access holds the current keys.
+    RotationDue(RotationDue),
+    /// Log files are sealed under keys this device lacks, so somebody may
+    /// have lost access without this device knowing.
+    UnseenRotation(Vec<UnreadEntry>),
+    /// Every version is by somebody who may no longer write. A commit that
+    /// adopts one of them passes.
+    OnlyWaiting(Vec<Hash>),
 }
 
 /// Why a store is open for reading only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnly {
+    /// The store is open with the keys of a keyholder, who cannot sign.
+    Keyholder,
     /// The device's user holds no writer or admin grant.
     Role,
     /// The device holds keys to the names and none to the values.
@@ -117,6 +141,8 @@ pub struct Committed {
 pub enum Remembered {
     /// The last index version seen on a server; `None` before the first.
     Server(Option<Pin>),
+    /// What the device remembers of a file store.
+    Files(Box<Memory>),
 }
 
 /// What keeps `device` from writing `store` at `now`, going by its rights

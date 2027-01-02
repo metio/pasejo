@@ -570,7 +570,7 @@ impl From<pasejo_client::Error> for MobileError {
                     },
                     Self::from,
                 ),
-            Error::Api { .. } | Error::NeedsSecondAdmin => Self::Refused {
+            Error::Api { .. } | Error::NeedsSecondAdmin | Error::FileStore(_) => Self::Refused {
                 reason: error.to_string(),
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
