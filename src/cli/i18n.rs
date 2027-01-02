@@ -1551,6 +1551,28 @@ pub fn error_provider_register_write_failed(path: &Path) -> String {
     )
 }
 
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_writable_directory,
+    "provider-register-writable-directory",
+    path
+);
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_foreign_directory,
+    "provider-register-foreign-directory",
+    path
+);
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_writable_executable,
+    "provider-register-writable-executable",
+    path
+);
+
 pub fn provider_registered(scheme: &str, path: &Path) {
     let path = path_string(path);
     info!(

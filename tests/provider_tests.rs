@@ -378,3 +378,73 @@ fn register_writes_the_claim_secretspec_reads() {
         json!(["PASEJO_*", "PINENTRY_PROGRAM"])
     );
 }
+
+/// The directory secretspec reads claims from when `XDG_CONFIG_HOME` and
+/// `HOME` are both `base`.
+#[cfg(unix)]
+fn claim_directory(base: &std::path::Path) -> std::path::PathBuf {
+    base.join(if cfg!(target_os = "macos") {
+        "Library/Application Support/SecretSpec/providers.d"
+    } else {
+        "secretspec/providers.d"
+    })
+}
+
+#[cfg(unix)]
+fn permissions(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn register_creates_private_directories_under_a_permissive_umask() {
+    let scaffold = StoreScaffold::new();
+    let base = scaffold.path().join("base");
+    assert_cmd::Command::new("sh")
+        .args(["-c", "umask 002; exec \"$0\" provider register"])
+        .arg(assert_cmd::cargo::cargo_bin("pasejo"))
+        .env("PASEJO_CONFIG", &scaffold.config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&scaffold.config))
+        .env_remove("LANGUAGE")
+        .env("LANG", "en")
+        .env("LC_ALL", "en")
+        .env("XDG_CONFIG_HOME", &base)
+        .env("HOME", &base)
+        .assert()
+        .success();
+    let directory = claim_directory(&base);
+    assert!(directory.join("pasejo.secretspec.json").is_file());
+    for created in directory
+        .ancestors()
+        .take_while(|path| path.starts_with(&base))
+    {
+        assert_eq!(permissions(created), 0o700, "{}", created.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn register_warns_about_a_group_writable_ancestor_and_leaves_it_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scaffold = StoreScaffold::new();
+    let base = scaffold.path().join("base");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let canonical = std::fs::canonicalize(&base).unwrap();
+    let canonical = canonical.display();
+    pasejo(&scaffold.config)
+        .args(["provider", "register"])
+        .env("LANG", "de")
+        .env("LC_ALL", "de")
+        .env("XDG_CONFIG_HOME", &base)
+        .env("HOME", &base)
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(format!(
+            "secretspec lehnt diese Registrierung ab, solange {canonical} für die Gruppe oder \
+             andere beschreibbar ist; 'chmod go-w \"{canonical}\"' behebt das."
+        )));
+    assert_eq!(permissions(&base), 0o775);
+}
