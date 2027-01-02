@@ -35,6 +35,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
     match command {
         OrgCommands::Actions(args) => actions(configuration, args),
         OrgCommands::Approve(args) => approve(configuration, args),
+        OrgCommands::Billing(args) => {
+            crate::commands::org_billing::show(configuration, args.org.as_deref())
+        }
         OrgCommands::Cosign(args) => cosign(configuration, args),
         OrgCommands::Create(args) => create(configuration, args),
         OrgCommands::Devices(args) => devices(configuration, args.org.as_deref()),

@@ -272,6 +272,10 @@ pub enum OrgCommands {
     /// Approve a pending device
     Approve(OrgApproveArgs),
 
+    /// Show the links into the payment provider's customer portal (admins
+    /// only)
+    Billing(OrgSelectionArgs),
+
     /// Co-sign a change proposed by another admin
     Cosign(OrgCosignArgs),
 

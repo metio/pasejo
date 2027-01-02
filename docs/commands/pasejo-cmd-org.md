@@ -11,6 +11,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -64,16 +65,20 @@ While the device waits, `org join` prints its fingerprint and its approval code,
 
 ## Plans
 
-A server that holds organizations to plans refuses what a plan does not allow. pasejo names the reason: the plan's limit on seats, devices per person, stores or storage is reached; the subscription lapsed, which leaves the organization read-only apart from revoking devices, removing members, taking access away, rotating store keys and updating existing entries one at a time, up to a number of updates a day the server sets, so HOTP codes keep working; once those are used up, pasejo says so; or the organization is disabled a week after the lapse, after which only `org export`, `org recover` and `org plan` keep working. A payment returns the organization to normal.
+A server that holds organizations to plans refuses what a plan does not allow. pasejo names the reason: the plan's limit on seats, devices per person, stores or storage is reached; the subscription lapsed, which leaves the organization read-only apart from revoking devices, removing members, taking access away, rotating store keys and updating existing entries one at a time, up to a number of updates a day the server sets, so HOTP codes keep working; once those are used up, pasejo says so; or the organization is disabled a week after the lapse, after which only `org export`, `org recover`, `org plan` and `org billing` keep working. A payment returns the organization to normal.
 
 `org plan` shows admins where the organization stands; the server refuses everybody else. It prints:
 
 - the plan's name as the server's operator chose it, or that the organization has no plan and so no limits. When the server's catalog does not contain the plan, every limit is zero and nothing can be added until the operator corrects it.
-- the status: active, payment overdue (nothing is restricted yet), lapsed or disabled, with the times since when, from when the organization is disabled and from when its data may be deleted. Whether the server deletes it is its operator's choice.
+- the status: active, payment overdue (nothing is restricted yet), lapsed or disabled, with the times since when, from when the organization is disabled and from when its data may be deleted. For an overdue or lapsed subscription, `org billing` leads to the place where it is paid. Whether the server deletes it is its operator's choice.
 - what is used of each limit: seats, devices, stores and storage. The number of devices is the most that one person holds, not a total, because the limit applies to each person. Storage counts every kept version of every entry, also those of deleted stores, so deleting a store frees none.
 - the people who hold as many devices as the plan allows. In a disabled organization they appear by identifier, because the server no longer gives out their names.
 
 A server that does not report plans makes the command fail.
+
+`org billing` prints the links into the payment provider's customer portal: the overview with invoices and payment methods and, when the provider gives them, the links that show the subscription, change its payment method and cancel it. Changes of the plan or the number of seats happen in the portal as well. Only admins get the links, and only from a server that opens a portal; otherwise the command says that the server opens none or that no subscription pays for the organization. The portal is that of the customer who bought the subscription, so it may list other subscriptions of theirs.
+
+The links sign in without a password until they expire, so open one right away and keep them out of chats and tickets. pasejo prints them to standard output only and opens no browser. Every run opens a session at the provider and records `billing.portal` in the organization's audit chain.
 
 ## Devices and members
 

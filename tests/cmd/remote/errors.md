@@ -25,6 +25,10 @@ $ pasejo org plan --org nope
 ? 1
 Error: No registered organization matches 'nope'.
 
+$ pasejo org billing --org nope
+? 1
+Error: No registered organization matches 'nope'.
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: No server is registered at https://other.example. Run 'pasejo server login https://other.example'.

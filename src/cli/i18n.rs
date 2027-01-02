@@ -1766,6 +1766,32 @@ fl_string!(
     "error-remote-plan-not-reported",
     url
 );
+fl_string!(
+    error_remote_billing_no_portal,
+    "error-remote-billing-no-portal",
+    url
+);
+fl_string!(
+    error_remote_billing_no_subscription,
+    "error-remote-billing-no-subscription"
+);
+fl_string!(
+    error_remote_billing_unavailable,
+    "error-remote-billing-unavailable"
+);
+fl_string!(remote_billing_overview, "remote-billing-overview", url);
+fl_string!(
+    remote_billing_subscription,
+    "remote-billing-subscription",
+    url
+);
+fl_string!(
+    remote_billing_payment_method,
+    "remote-billing-payment-method",
+    url
+);
+fl_string!(remote_billing_cancel, "remote-billing-cancel", url);
+fl_log!(info, remote_billing_notice, "remote-billing-notice");
 fl_string!(remote_plan_name, "remote-plan-name", plan);
 fl_string!(remote_plan_none, "remote-plan-none");
 fl_string!(remote_plan_unknown, "remote-plan-unknown");
