@@ -46,7 +46,11 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let mut logger = env_logger::builder();
-    logger.filter_level(cli.verbose.log_level_filter());
+    let level = cli.verbose.log_level_filter();
+    logger.filter_level(level);
+    // At trace level ureq-proto dumps every byte sent and received, session
+    // tokens and links that sign somebody in included.
+    logger.filter_module("ureq_proto", level.min(log::LevelFilter::Debug));
     // The yubikey crate logs its PC/SC steps in English at info level,
     // between the localized lines this logger prints.
     #[cfg(feature = "yubikey")]
