@@ -6,13 +6,36 @@ import { describe, test } from "node:test";
 import { ApiError } from "../js/api.js";
 import { translator } from "../js/i18n.js";
 import { Rejection, parseEntry } from "../js/log.js";
-import { LOG_REFUSALS, changeErrorText, errorText, organizations, pending, startOrganization } from "../js/views.js";
+import { LOG_REFUSALS, changeErrorText, errorText, header, organizations, pending, signIn, startOrganization } from "../js/views.js";
 import { Refused } from "../js/core.js";
 import { findAll } from "../js/view.js";
-import { alerts, submit, text } from "./tree.js";
+import { alerts, buttons, submit, text } from "./tree.js";
 import "./helpers.js";
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
+
+describe("the emergency sign-in", () => {
+  const t = translator("en");
+  const until = 1_800_000_000_000;
+
+  test("shows only while a window is open", () => {
+    assert.equal(buttons(signIn(t)).length, 0);
+    assert.doesNotMatch(text(signIn(t)), /Emergency sign-in/);
+    const open = signIn(t, { emergencyUntil: until }, () => {});
+    assert.match(text(open), /Emergency sign-in/);
+    assert.ok(text(open).includes(t.date(until)));
+    assert.equal(buttons(open).length, 1);
+  });
+
+  test("a refusal is an alert", () => {
+    assert.deepEqual(alerts(signIn(t, { notice: { text: "no", error: true } })), ["no"]);
+  });
+
+  test("the header marks an emergency session", () => {
+    assert.ok(text(header(t, "Ada", () => {}, [], until)).includes(`Emergency session, ends ${t.date(until)}`));
+    assert.doesNotMatch(text(header(t, "Ada", () => {})), /Emergency session/);
+  });
+});
 
 describe("pending", () => {
   const ID = "0f".repeat(16);
