@@ -7,6 +7,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -47,6 +48,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -87,6 +89,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments

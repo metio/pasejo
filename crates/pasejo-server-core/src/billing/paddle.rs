@@ -461,9 +461,15 @@ fn portal_link(url: String) -> ApiResult<String> {
 /// carries a link that is not `https`.
 pub fn portal(body: &[u8], subscription: &str) -> ApiResult<BillingPortal> {
     let answer: PortalAnswer = serde_json::from_slice(body).map_err(|error| {
+        // serde quotes a string in the wrong place, which may be a link
+        // that signs the customer in.
         ApiError::new(
             ErrorCode::Unavailable,
-            format!("Paddle answered no portal session: {error}"),
+            format!(
+                "Paddle answered no portal session (line {}, column {})",
+                error.line(),
+                error.column()
+            ),
         )
     })?;
     let urls = answer.data.urls;
@@ -930,6 +936,16 @@ mod tests {
                 "{broken}"
             );
         }
+    }
+
+    #[test]
+    fn a_misplaced_portal_link_stays_out_of_the_refusal() {
+        let link = "https://customer-portal.paddle.com/cpl_1?token=pga_secret";
+        let body = format!(r#"{{"data":{{"urls":{{"general":"{link}"}}}}}}"#);
+        let error = portal(body.as_bytes(), "sub_1").unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(!format!("{error:?}").contains("pga_secret"), "{error:?}");
+        assert!(error.message.contains("line 1, column"), "{error:?}");
     }
 
     #[test]

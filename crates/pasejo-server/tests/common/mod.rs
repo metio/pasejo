@@ -906,6 +906,7 @@ pub fn totp_now(harness: &Harness, secret: &str, steps: i64) -> String {
 
 pub mod faults;
 pub mod hosted;
+pub mod paddle;
 pub mod passkeys;
 pub mod phones;
 
