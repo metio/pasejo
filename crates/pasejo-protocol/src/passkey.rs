@@ -56,6 +56,13 @@ pub fn select(offered: &[i64]) -> Option<i64> {
         .find(|algorithm| CREATED.contains(algorithm))
 }
 
+/// Whether a signature of COSE algorithm `algorithm` resists a quantum
+/// adversary. An identifier pasejo does not know counts as classic.
+#[must_use]
+pub const fn post_quantum(algorithm: i64) -> bool {
+    matches!(algorithm, ML_DSA_65 | ML_DSA_87)
+}
+
 /// The COSE key type of algorithm key pairs (RFC 9964).
 const KTY_AKP: i64 = 7;
 /// The length of an ML-DSA seed, the private key a passkey keeps.
@@ -990,6 +997,20 @@ mod tests {
         assert_eq!(select(&[-48, ML_DSA_87]), Some(ML_DSA_87));
         assert_eq!(select(&[EDDSA, -257]), None);
         assert_eq!(select(&[]), None);
+    }
+
+    #[test]
+    fn only_ml_dsa_counts_as_post_quantum() {
+        for (algorithm, expected) in [
+            (ML_DSA_87, true),
+            (ML_DSA_65, true),
+            (ES256, false),
+            (EDDSA, false),
+            (-257, false),
+            (0, false),
+        ] {
+            assert_eq!(post_quantum(algorithm), expected, "{algorithm}");
+        }
     }
 
     /// An ML-DSA passkey of `algorithm` with a fixed seed.

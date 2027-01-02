@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use pasejo_client::store::Kind;
-use pasejo_protocol::passkey::Passkey;
+use pasejo_protocol::passkey::{self, Passkey};
 use pasejo_protocol::store::{ObjectPlain, StoreSettings};
 use pasejo_store::integrity::{self, Changes, Pin, StoreKeyChange};
 use pasejo_store::merge::{Conflict, EntryKind, merge_stores};
@@ -235,6 +235,10 @@ pub struct FilePasskey {
     /// The credential identifier, base64url, which relying parties list in
     /// `allowCredentials` and `excludeCredentials`.
     pub credential_id: String,
+    /// The COSE identifier of the algorithm the passkey signs with.
+    pub algorithm: i64,
+    /// Whether that algorithm resists a quantum adversary.
+    pub post_quantum: bool,
 }
 
 /// A recipient of a store file.
@@ -1188,12 +1192,14 @@ impl FileStores {
             .store
             .passkeys
             .iter()
-            .map(|(name, passkey)| FilePasskey {
+            .map(|(name, stored)| FilePasskey {
                 name: name.clone(),
-                rp_id: passkey.rp_id.clone(),
-                user_name: passkey.user_name.clone(),
-                user_display_name: passkey.user_display_name.clone(),
-                credential_id: passkey.credential_id.clone(),
+                rp_id: stored.rp_id.clone(),
+                user_name: stored.user_name.clone(),
+                user_display_name: stored.user_display_name.clone(),
+                credential_id: stored.credential_id.clone(),
+                algorithm: stored.algorithm,
+                post_quantum: passkey::post_quantum(stored.algorithm),
             })
             .collect())
     }
@@ -2412,16 +2418,46 @@ mod tests {
         );
     }
 
+    fn passkey_of(algorithm: i64) -> Passkey {
+        Passkey::generate("app.pasejo.org", "BQUFBQ", "Alice", "Alice", algorithm, 1).unwrap()
+    }
+
     fn account_passkey() -> Passkey {
-        Passkey::generate(
-            "app.pasejo.org",
-            "BQUFBQ",
-            "Alice",
-            "Alice",
-            pasejo_protocol::passkey::ES256,
-            1,
-        )
-        .unwrap()
+        passkey_of(passkey::ES256)
+    }
+
+    #[test]
+    fn listed_passkeys_name_their_algorithm_and_whether_it_is_post_quantum() {
+        let phone = phone();
+        // EdDSA passkeys come only from imports, and listing reads no key.
+        let mut imported = account_passkey();
+        imported.algorithm = passkey::EDDSA;
+        let mut held = store(&[&phone.recipient], &[]);
+        held.passkeys = [
+            ("eddsa", imported),
+            ("es256", account_passkey()),
+            ("ml-dsa-65", passkey_of(passkey::ML_DSA_65)),
+            ("ml-dsa-87", passkey_of(passkey::ML_DSA_87)),
+        ]
+        .into_iter()
+        .map(|(name, stored)| (name.to_owned(), stored))
+        .collect();
+        let (files, _) = opened(&phone, &held);
+        let listed: Vec<_> = files
+            .passkeys("f".into())
+            .unwrap()
+            .into_iter()
+            .map(|listed| (listed.name, listed.algorithm, listed.post_quantum))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("eddsa".to_owned(), passkey::EDDSA, false),
+                ("es256".to_owned(), passkey::ES256, false),
+                ("ml-dsa-65".to_owned(), passkey::ML_DSA_65, true),
+                ("ml-dsa-87".to_owned(), passkey::ML_DSA_87, true),
+            ]
+        );
     }
 
     #[test]
@@ -2447,6 +2483,8 @@ mod tests {
                 user_name: "Alice".into(),
                 user_display_name: "Alice".into(),
                 credential_id: passkey.credential_id.clone(),
+                algorithm: passkey::ES256,
+                post_quantum: false,
             }]
         );
         let written = written(files.save("f".into(), bytes, None).unwrap());

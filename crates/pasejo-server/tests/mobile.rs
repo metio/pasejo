@@ -42,6 +42,7 @@ use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
 use pasejo_protocol::device::org_fingerprint;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange};
+use pasejo_protocol::passkey::ML_DSA_87;
 use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::{ObjectPlain, OtpParams};
 use pasejo_server_core::auth::SessionKind;
@@ -2726,6 +2727,8 @@ async fn a_phone_signs_up_with_a_passkey_it_keeps_founds_and_signs_in_again() {
     assert_eq!(passkeys[0].name, "account");
     assert_eq!(passkeys[0].rp_id, "127.0.0.1");
     assert_eq!(passkeys[0].user_name, "Alice");
+    assert_eq!(passkeys[0].algorithm, ML_DSA_87);
+    assert!(passkeys[0].post_quantum);
 
     assert_eq!(phone.device.begin_founding("Acme".into()).unwrap(), "Acme");
     let founded = sync(|| phone.device.finish_founding()).unwrap();
