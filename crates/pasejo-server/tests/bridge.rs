@@ -41,6 +41,7 @@ use pasejo_protocol::log::{
 };
 use pasejo_protocol::policy::Policy;
 use pasejo_server::audit;
+use pasejo_server_core::storage::AccountStorage as _;
 use reqwest::StatusCode;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -645,6 +646,23 @@ async fn each_credential_reads_only_the_stores_it_lists() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
+/// A world whose server sits behind `faults`.
+async fn faulty_world(faults: &Faults) -> World {
+    let options = Options {
+        wrap: Some(faults.wrap()),
+        ..Options::default()
+    };
+    world_on(Harness::start_with(options).await, BridgeDevice::generate()).await
+}
+
+/// How many of `requests` were sign-ins.
+fn sign_ins(requests: &[String]) -> usize {
+    requests
+        .iter()
+        .filter(|request| request.starts_with("POST /v1/auth/workload "))
+        .count()
+}
+
 const READ: &str = "/v1/secrets/prod/db?line=1";
 
 impl World {
@@ -671,6 +689,111 @@ impl World {
         self.url = serve(&self.harness, Settings::parse(&text).unwrap()).await;
         self.settings_text = text;
     }
+
+    async fn revoke_sessions(&self) {
+        let device = BridgeDevice::load(&self.dir.path().join("device.json")).unwrap();
+        let revoked = self
+            .harness
+            .state
+            .db
+            .revoke_sessions_of_key(&device.signer().public_key(), self.log.state().org)
+            .await
+            .unwrap();
+        assert!(revoked > 0);
+    }
+
+    /// Reads, and then asks for readiness, each with a session the server
+    /// revoked.
+    async fn replaces_revoked_sessions(&self, faults: &Faults) {
+        let reads = self.tenant_reads().await.len();
+        self.revoke_sessions().await;
+        faults.take();
+        assert_eq!(self.value(READ).await, "hunter2");
+        assert_eq!(sign_ins(&faults.take()), 1);
+        assert_eq!(self.tenant_reads().await.len(), reads + 1);
+
+        self.revoke_sessions().await;
+        let (status, body) = self.get("/readyz", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(sign_ins(&faults.take()), 1);
+        assert_eq!(self.value(READ).await, "hunter2");
+        assert_eq!(sign_ins(&faults.take()), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_the_server_revoked_is_replaced_within_the_request() {
+    let faults = Faults::default();
+    let mut world = faulty_world(&faults).await;
+    world.admit().await;
+    world.replaces_revoked_sessions(&faults).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_request_of_a_read_renews_an_ended_session_once() {
+    let faults = Faults::default();
+    let mut world = faulty_world(&faults).await;
+
+    // A bridge that waits for approval learns of its ended session from the
+    // enrollment as well.
+    world.unavailable(READ).await;
+    let device = world.device_id.to_string().leak();
+    faults.take();
+    faults.add("GET", device, Fault::Coded(ErrorCode::Unauthorized));
+    let message = world.unavailable("/readyz").await;
+    assert!(message.contains("waits for approval"), "{message}");
+    assert_eq!(sign_ins(&faults.take()), 1);
+
+    sync(|| world.approve());
+    assert_eq!(world.value(READ).await, "hunter2");
+    let requests = [
+        ("GET", "/log"),
+        ("GET", "/stores"),
+        ("GET", "/keys"),
+        ("GET", "/index"),
+        ("POST", "/objects"),
+    ];
+    for (method, suffix) in requests {
+        faults.take();
+        faults.add(method, suffix, Fault::Coded(ErrorCode::Unauthorized));
+        assert_eq!(world.value(READ).await, "hunter2", "{suffix}");
+        assert_eq!(sign_ins(&faults.take()), 1, "{suffix}");
+    }
+
+    // Looking for a label in every store stops at the ended session too.
+    for suffix in ["/keys", "/index"] {
+        world.restart(world.settings_text.clone()).await;
+        assert_eq!(world.get("/readyz", None).await.0, StatusCode::OK);
+        faults.take();
+        faults.add("GET", suffix, Fault::Coded(ErrorCode::Unauthorized));
+        assert_eq!(world.value(READ).await, "hunter2", "{suffix}");
+        assert_eq!(sign_ins(&faults.take()), 1, "{suffix}");
+    }
+
+    // A session the server refuses right after it started it is not
+    // replaced, and the bridge pauses.
+    for _ in 0..2 {
+        faults.add("GET", "/stores", Fault::Coded(ErrorCode::Unauthorized));
+    }
+    let message = world.unavailable(READ).await;
+    assert_eq!(sign_ins(&faults.take()), 1);
+    assert_eq!(world.unavailable("/readyz").await, message);
+    assert_eq!(faults.take(), [""; 0]);
+    world.harness.advance(10_000);
+    assert_eq!(world.value(READ).await, "hunter2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_request_proof_is_no_reason_to_sign_in_again() {
+    let faults = Faults::default();
+    let mut world = faulty_world(&faults).await;
+    world.admit().await;
+    faults.take();
+    faults.add("GET", "/log", Fault::Coded(ErrorCode::InvalidProof));
+    world.unavailable(READ).await;
+    assert_eq!(sign_ins(&faults.take()), 0);
+    assert_eq!(world.value(READ).await, "hunter2");
+    assert_eq!(sign_ins(&faults.take()), 0);
 }
 
 /// A front that answers every request for a whole log with its first

@@ -101,7 +101,7 @@ async fn serve(path: &std::path::Path) -> Result<()> {
                 return;
             };
             match bridge.ready() {
-                Ok(_) => tracing::info!("signed in; the device is active"),
+                Ok(()) => tracing::info!("signed in; the device is active"),
                 Err(failure) => tracing::warn!(?failure, "not ready yet"),
             }
         });

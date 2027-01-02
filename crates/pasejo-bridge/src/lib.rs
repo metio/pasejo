@@ -13,6 +13,7 @@ pub mod bridge;
 pub mod config;
 pub mod device;
 pub mod http;
+pub mod session;
 
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};

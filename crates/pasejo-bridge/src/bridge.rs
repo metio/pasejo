@@ -6,13 +6,12 @@
 //! keeps the plaintext only for the duration of the request.
 
 use std::collections::HashMap;
-use std::fs;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fs, mem};
 
 use pasejo_client::keys::KeyRing;
-use pasejo_client::session::session_valid;
 use pasejo_client::store::{Kind, Snapshot};
 use pasejo_client::transport::{Client, Clock, system_clock};
 use pasejo_client::workload::{DEFAULT_TOKEN_COMMAND_TIMEOUT, run_token_command};
@@ -25,6 +24,7 @@ use zeroize::Zeroizing;
 use crate::access::Authorized;
 use crate::config::{Settings, TokenSource};
 use crate::device::Device;
+use crate::session::{Event, Need, State};
 
 /// Which part of a secret a caller asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +69,29 @@ impl Failure {
 
 type Outcome<T> = std::result::Result<T, Failure>;
 
+/// Why an attempt with a session failed.
+enum Fault {
+    /// The server does not accept the session, for the reason given.
+    SessionEnded(String),
+    Failed(Failure),
+}
+
+impl From<pasejo_client::Error> for Fault {
+    fn from(error: pasejo_client::Error) -> Self {
+        if error.is(ErrorCode::Unauthorized) {
+            Self::SessionEnded(error.to_string())
+        } else {
+            Self::Failed(Failure::unavailable(error))
+        }
+    }
+}
+
+impl From<Failure> for Fault {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
 /// The bridge's connection to its organization.
 pub struct Bridge {
     client: Client,
@@ -76,6 +99,7 @@ pub struct Bridge {
     org: Id,
     genesis: Hash,
     token: TokenSource,
+    state: State,
     /// The newest log verified.
     log: Option<Arc<OrgLog>>,
     /// Store labels resolved before, checked again on every use.
@@ -107,6 +131,7 @@ impl Bridge {
             org: settings.org,
             genesis: settings.genesis,
             token: settings.token.clone(),
+            state: State::default(),
             log: None,
             labels: HashMap::new(),
             pins: HashMap::new(),
@@ -119,42 +144,98 @@ impl Bridge {
         self.client.device.fingerprint()
     }
 
-    /// Signs in with the workload token unless the session is still valid.
-    fn session(&mut self) -> Outcome<()> {
+    /// Takes `event` into the state. The client holds a session exactly
+    /// while the state is `SignedIn`.
+    fn apply(&mut self, event: Event) {
         let now = self.client.now();
-        if self
-            .client
-            .session()
-            .is_some_and(|session| session_valid(session, now))
-        {
-            return Ok(());
+        self.state = mem::take(&mut self.state).after(event, now);
+        if !matches!(self.state, State::SignedIn { .. }) {
+            self.client.set_session(None);
         }
-        let token = match &self.token {
+    }
+
+    fn token(&self) -> Outcome<Zeroizing<String>> {
+        match &self.token {
             TokenSource::File(path) => {
-                Zeroizing::new(fs::read_to_string(path).map_err(|error| {
-                    Failure::Unavailable(format!(
-                        "cannot read the workload token {}: {error}",
-                        path.display()
-                    ))
-                })?)
+                fs::read_to_string(path)
+                    .map(Zeroizing::new)
+                    .map_err(|error| {
+                        Failure::Unavailable(format!(
+                            "cannot read the workload token {}: {error}",
+                            path.display()
+                        ))
+                    })
             }
             TokenSource::Command(command) => {
                 run_token_command(command, DEFAULT_TOKEN_COMMAND_TIMEOUT)
-                    .map_err(Failure::unavailable)?
+                    .map_err(Failure::unavailable)
+            }
+        }
+    }
+
+    /// Obtains a session unless one is held, and answers whether it is a new
+    /// one.
+    fn session(&mut self) -> Outcome<bool> {
+        match self.state.need(self.client.now()) {
+            Need::Nothing => return Ok(false),
+            Need::Wait(message) => return Err(Failure::Unavailable(message)),
+            Need::SignIn => {}
+        }
+        let token = match self.token() {
+            Ok(token) => token,
+            Err(failure) => {
+                self.apply(Event::SignInFailed);
+                return Err(failure);
             }
         };
-        self.client
-            .workload_login(token.trim(), None)
-            .map_err(Failure::unavailable)?;
-        Ok(())
+        match self.client.workload_login(token.trim(), None) {
+            Ok(session) => {
+                self.apply(Event::SignedIn {
+                    expires: session.expires,
+                });
+                Ok(true)
+            }
+            Err(error @ pasejo_client::Error::Transport(_)) => {
+                self.apply(Event::SignInFailed);
+                Err(Failure::unavailable(error))
+            }
+            Err(error) => {
+                let message = format!("the server refused the sign-in: {error}");
+                self.apply(Event::SignInRefused {
+                    message: message.clone(),
+                });
+                Err(Failure::Unavailable(message))
+            }
+        }
+    }
+
+    /// Runs `attempt` with a session. When the server refuses a session held
+    /// from an earlier request, signs in once and repeats the attempt, so an
+    /// attempt only reads or does what may be done twice.
+    fn with_session<T>(&mut self, attempt: impl Fn(&mut Self) -> Result<T, Fault>) -> Outcome<T> {
+        let mut fresh = self.session()?;
+        loop {
+            let message = match attempt(self) {
+                Ok(value) => return Ok(value),
+                Err(Fault::Failed(failure)) => return Err(failure),
+                Err(Fault::SessionEnded(message)) => message,
+            };
+            self.apply(Event::SessionRefused {
+                fresh,
+                message: message.clone(),
+            });
+            if fresh {
+                return Err(Failure::Unavailable(message));
+            }
+            fresh = self.session()?;
+        }
     }
 
     /// Asks to join the organization; an existing enrollment counts.
-    fn enroll(&self) -> Outcome<()> {
+    fn enroll(&self) -> Result<(), Fault> {
         match self.client.enroll(self.org) {
-            Ok(()) => Ok(()),
-            Err(error) if error.is(ErrorCode::Conflict) => Ok(()),
-            Err(error) => Err(Failure::unavailable(error)),
+            Err(error) if !error.is(ErrorCode::Conflict) => Err(error.into()),
+            _ => Ok(()),
         }
     }
 
@@ -173,8 +254,12 @@ impl Bridge {
     ///
     /// `Unavailable` while the device waits for approval or the server
     /// cannot be reached.
-    pub fn ready(&mut self) -> Outcome<Arc<OrgLog>> {
-        self.session()?;
+    pub fn ready(&mut self) -> Outcome<()> {
+        self.with_session(|bridge| bridge.active_log().map(drop))
+    }
+
+    /// The current membership log, in which the device is active.
+    fn active_log(&mut self) -> Result<Arc<OrgLog>, Fault> {
         let fetched = match self.fetch_log() {
             Err(error) if error.is(ErrorCode::Forbidden) => {
                 // Only members and enrolling devices read the log.
@@ -183,35 +268,33 @@ impl Bridge {
             }
             other => other,
         };
-        let log = Arc::new(fetched.map_err(Failure::unavailable)?);
+        let log = Arc::new(fetched?);
         self.log = Some(Arc::clone(&log));
-        if log.state().active_device(self.device.id).is_none() {
-            let pending = self
-                .client
-                .enrollment_status(self.org)
-                .is_ok_and(|status| status.pending);
-            if !pending {
-                self.enroll()?;
-            }
-            return Err(Failure::Unavailable(format!(
-                "device {} waits for approval (fingerprint {})",
-                self.device.id,
-                self.fingerprint()
-            )));
+        if log.state().active_device(self.device.id).is_some() {
+            return Ok(log);
         }
-        Ok(log)
+        let pending = match self.client.enrollment_status(self.org).map_err(Fault::from) {
+            Ok(status) => status.pending,
+            Err(ended @ Fault::SessionEnded(_)) => return Err(ended),
+            Err(Fault::Failed(_)) => false,
+        };
+        if !pending {
+            self.enroll()?;
+        }
+        Err(Failure::Unavailable(format!(
+            "device {} waits for approval (fingerprint {})",
+            self.device.id,
+            self.fingerprint()
+        ))
+        .into())
     }
 
     /// Opens `store`'s keys and verified index.
-    fn open(&mut self, log: &OrgLog, store: Id) -> Outcome<(KeyRing, Snapshot)> {
-        let ring = self
-            .client
-            .keys(log, store, &self.device.identities())
-            .map_err(Failure::unavailable)?;
+    fn open(&mut self, log: &OrgLog, store: Id) -> Result<(KeyRing, Snapshot), Fault> {
+        let ring = self.client.keys(log, store, &self.device.identities())?;
         let snapshot = self
             .client
-            .index(log, &ring, self.pins.get(&store).copied())
-            .map_err(Failure::unavailable)?;
+            .index(log, &ring, self.pins.get(&store).copied())?;
         if let Some(pin) = snapshot.pin() {
             self.pins.insert(store, pin);
         }
@@ -221,8 +304,8 @@ impl Bridge {
     /// The store named by identifier or label. A label resolved before is
     /// checked against its store's current index; otherwise every store the
     /// device sees is opened.
-    fn resolve(&mut self, log: &OrgLog, store: &str) -> Outcome<(KeyRing, Snapshot)> {
-        let visible = self.client.stores(self.org).map_err(Failure::unavailable)?;
+    fn resolve(&mut self, log: &OrgLog, store: &str) -> Result<(KeyRing, Snapshot), Fault> {
+        let visible = self.client.stores(self.org)?;
         if let Ok(id) = Id::from_str(store)
             && visible.iter().any(|summary| summary.id == id)
         {
@@ -247,6 +330,7 @@ impl Bridge {
                         found = Some(opened);
                     }
                 }
+                Err(ended @ Fault::SessionEnded(_)) => return Err(ended),
                 Err(error) => failure = Some(error),
             }
         }
@@ -255,7 +339,8 @@ impl Bridge {
             (None, Some(failure)) => Err(failure),
             (None, None) => Err(Failure::Unavailable(format!(
                 "no store this device holds keys for is called '{store}'"
-            ))),
+            ))
+            .into()),
         }
     }
 
@@ -273,29 +358,33 @@ impl Bridge {
         name: &str,
         part: &Part,
     ) -> Outcome<Zeroizing<String>> {
-        let tenant = authorized.tenant();
-        let log = self.ready()?;
+        self.with_session(|bridge| bridge.value(authorized, name, part))
+    }
+
+    fn value(
+        &mut self,
+        authorized: &Authorized,
+        name: &str,
+        part: &Part,
+    ) -> Result<Zeroizing<String>, Fault> {
+        let log = self.active_log()?;
         let (ring, snapshot) = self.resolve(&log, authorized.store())?;
         if !snapshot.plain.secrets.contains_key(name) {
-            return Err(Failure::NotFound);
+            return Err(Failure::NotFound.into());
         }
-        let mut objects = self
-            .client
-            .objects_for(
-                &log,
-                &ring,
-                &snapshot,
-                &[(Kind::Secret, name.to_owned())],
-                Some(tenant),
-            )
-            .map_err(Failure::unavailable)?;
+        let mut objects = self.client.objects_for(
+            &log,
+            &ring,
+            &snapshot,
+            &[(Kind::Secret, name.to_owned())],
+            Some(authorized.tenant()),
+        )?;
         let object = objects.remove(&(Kind::Secret, name.to_owned()));
         let Some(ObjectPlain::Secret { secret }) = object.as_ref() else {
-            return Err(Failure::Unavailable(
-                "the server returned no secret".to_owned(),
-            ));
+            return Err(Failure::Unavailable("the server returned no secret".to_owned()).into());
         };
-        part.extract(secret).ok_or(Failure::NoSuchPart)
+        part.extract(secret)
+            .ok_or_else(|| Failure::NoSuchPart.into())
     }
 }
 
