@@ -14,7 +14,8 @@
 //! differs, and [`AppOrigin`] names the platforms the core knows.
 
 use pasejo_protocol::encoding::{b64, sha256};
-use pasejo_protocol::passkey::{self, AppOrigin, Passkey};
+use pasejo_protocol::passkey::{self, AppOrigin, Passkey, prf};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::error::{MobileError, PasskeyRefusal};
@@ -40,6 +41,9 @@ pub struct Creation {
     pub timeout: Option<u64>,
     /// Whether `authenticatorSelection.userVerification` is `required`.
     pub verification_required: bool,
+    /// The input of the `prf` extension, when the relying party asks for
+    /// it.
+    pub prf: Option<prf::Request>,
 }
 
 /// What request options ask the authenticator for.
@@ -52,6 +56,9 @@ pub struct Request {
     pub allow: Vec<String>,
     /// Whether `userVerification` is `required`.
     pub verification_required: bool,
+    /// The input of the `prf` extension, when the relying party asks for
+    /// it.
+    pub prf: Option<prf::Request>,
 }
 
 fn malformed() -> MobileError {
@@ -65,6 +72,17 @@ fn public_key(options: &Value) -> &Value {
 
 fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, MobileError> {
     value.get(key).and_then(Value::as_str).ok_or_else(malformed)
+}
+
+/// The input of the `prf` extension in `options`.
+fn prf_input(options: &Value) -> Result<Option<prf::Request>, MobileError> {
+    options
+        .get("extensions")
+        .and_then(|extensions| extensions.get("prf"))
+        .filter(|input| !input.is_null())
+        .map(prf::Request::deserialize)
+        .transpose()
+        .map_err(|_| malformed())
 }
 
 /// Reads creation options, choosing the first algorithm they offer that
@@ -102,6 +120,7 @@ pub fn creation(options: &Value) -> Result<Creation, MobileError> {
         challenge: text(options, "challenge")?.to_owned(),
         timeout: options.get("timeout").and_then(Value::as_u64),
         verification_required: requires_verification(options.get("authenticatorSelection")),
+        prf: prf_input(options)?,
     })
 }
 
@@ -118,6 +137,7 @@ pub fn request(options: &Value) -> Result<Request, MobileError> {
         challenge: text(options, "challenge")?.to_owned(),
         allow,
         verification_required: requires_verification(Some(options)),
+        prf: prf_input(options)?,
     })
 }
 
@@ -225,7 +245,8 @@ impl ClientData<'_> {
 /// The registration of `passkey` for `client_data`, as
 /// `PublicKeyCredential.toJSON()` writes it. Attestation `none` signs
 /// nothing, so only the answer's `clientDataJSON` depends on the client
-/// data.
+/// data. A new passkey holds a PRF secret exactly when its relying party
+/// asked for the `prf` extension, and the answer then says it is enabled.
 ///
 /// # Errors
 ///
@@ -242,6 +263,11 @@ pub fn registration(
         .attestation_object(user_verified)
         .map_err(|error| unusable(&error))?;
     let public_key = passkey.public_key_der().map_err(|error| unusable(&error))?;
+    let extensions = if passkey.prf.is_some() {
+        json!({"prf": {"enabled": true}})
+    } else {
+        json!({})
+    };
     Ok(json!({
         "id": passkey.credential_id,
         "rawId": passkey.credential_id,
@@ -254,13 +280,25 @@ pub fn registration(
             "publicKeyAlgorithm": passkey.algorithm,
             "transports": ["internal"],
         },
-        "clientExtensionResults": {},
+        "clientExtensionResults": extensions,
         "authenticatorAttachment": "platform",
     }))
 }
 
+/// The `clientExtensionResults` of an assertion: nothing unless the request
+/// asked for the `prf` extension, and `results` only with `outputs`.
+#[must_use]
+pub fn assertion_extensions(requested: bool, outputs: Option<&prf::Outputs>) -> Value {
+    match outputs {
+        _ if !requested => json!({}),
+        None => json!({"prf": {}}),
+        Some(outputs) => json!({"prf": {"results": outputs}}),
+    }
+}
+
 /// The assertion of `passkey` over `client_data`, as
-/// `PublicKeyCredential.toJSON()` writes it.
+/// `PublicKeyCredential.toJSON()` writes it, with `extensions` as its
+/// `clientExtensionResults`.
 ///
 /// # Errors
 ///
@@ -269,6 +307,7 @@ pub fn assertion(
     passkey: &Passkey,
     client_data: ClientData<'_>,
     user_verified: bool,
+    extensions: &Value,
 ) -> Result<Value, MobileError> {
     let signed = passkey
         .assert(&client_data.hash(), user_verified)
@@ -283,7 +322,7 @@ pub fn assertion(
             "signature": b64(&signed.signature),
             "userHandle": passkey.user_handle,
         },
-        "clientExtensionResults": {},
+        "clientExtensionResults": extensions,
         "authenticatorAttachment": "platform",
     }))
 }
@@ -359,6 +398,7 @@ mod tests {
                 challenge: "Y2hhbGxlbmdl".into(),
                 timeout: Some(300_000),
                 verification_required: false,
+                prf: None,
             }
         );
         let mut required = options.clone();
@@ -392,11 +432,42 @@ mod tests {
                 challenge: "Yw".into(),
                 allow: Vec::new(),
                 verification_required: true,
+                prf: None,
             }
         );
         let listed = json!({"rpId": "a.org", "challenge": "Yw", "allowCredentials": [{"type": "public-key", "id": "AQ"}]});
         assert_eq!(request(&listed).unwrap().allow, vec!["AQ"]);
         assert!(!request(&listed).unwrap().verification_required);
+    }
+
+    #[test]
+    fn options_carry_the_prf_extension_s_input() {
+        let mut create = json!({
+            "rp": {"id": "a.org"},
+            "user": {"id": "BQUF", "name": "Alice"},
+            "challenge": "Yw",
+            "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+            "extensions": {"prf": {}},
+        });
+        assert_eq!(
+            creation(&create).unwrap().prf,
+            Some(prf::Request::default())
+        );
+        create["extensions"] = json!({"credProps": true});
+        assert_eq!(creation(&create).unwrap().prf, None);
+        let mut get = json!({
+            "rpId": "a.org",
+            "challenge": "Yw",
+            "extensions": {"prf": {"eval": {"first": "AQ"}, "evalByCredential": {"BQ": {"first": "Ag", "second": "Aw"}}}},
+        });
+        let input = request(&get).unwrap().prf.unwrap();
+        assert_eq!(input.eval.unwrap().first, [1]);
+        assert_eq!(input.eval_by_credential["BQ"].second, Some(vec![3]));
+        get["extensions"] = json!({"prf": {"eval": {"first": "not base64!"}}});
+        assert!(matches!(
+            request(&get),
+            Err(MobileError::Verification { .. })
+        ));
     }
 
     #[test]
@@ -471,7 +542,7 @@ mod tests {
         .unwrap();
         let public_key = key(&field(&registered, &["response", "publicKey"]));
         let data = client_data("webauthn.get", "Zg", origin());
-        let response = assertion(&passkey, ClientData::Json(&data), false).unwrap();
+        let response = assertion(&passkey, ClientData::Json(&data), false, &json!({})).unwrap();
         let authenticator_data = field(&response, &["response", "authenticatorData"]);
         assert_eq!(authenticator_data.len(), 37);
         assert_eq!(authenticator_data[..32], sha256(b"app.pasejo.org"));
@@ -498,7 +569,7 @@ mod tests {
         let browser_data =
             br#"{"type":"webauthn.get","challenge":"Yw","origin":"https://example.com"}"#;
         let hash = sha256(browser_data);
-        let response = assertion(&passkey, ClientData::Hash(&hash), true).unwrap();
+        let response = assertion(&passkey, ClientData::Hash(&hash), true, &json!({})).unwrap();
         assert_eq!(response["response"]["clientDataJSON"], "");
         let authenticator_data = field(&response, &["response", "authenticatorData"]);
         assert_eq!(authenticator_data[32], UP | UV | BE | BS);
@@ -508,7 +579,7 @@ mod tests {
         let mut message = authenticator_data;
         message.extend(hash);
         assert!(public_key.verify(&message, &signature).is_ok());
-        let same = assertion(&passkey, ClientData::Json(browser_data), true).unwrap();
+        let same = assertion(&passkey, ClientData::Json(browser_data), true, &json!({})).unwrap();
         assert_eq!(
             same["response"]["authenticatorData"],
             response["response"]["authenticatorData"]

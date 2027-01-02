@@ -17,6 +17,7 @@ use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
 use pasejo_protocol::log::{Approval, Body, Entry, OrgLog, Settings};
 use pasejo_protocol::policy::{self, ApprovalPolicy, Policy, Protection, Scope, Source};
 
+use crate::auth::{Session, SessionKind};
 use crate::error::{ApiError, ApiResult};
 use crate::policy::{OperatorTable, networks};
 use crate::storage::MemberStorage;
@@ -30,6 +31,7 @@ pub fn parse_server(key: &str, value: &serde_json::Value) -> bool {
         "attestation_required" => Level::parse(value).is_some(),
         "attestation_boot_keys" => parse_boot_keys(value).is_some(),
         "attestation_max_age_seconds" => max_age(value).is_some(),
+        "machine_sign_in" => value == SPIFFE,
         _ => false,
     }
 }
@@ -52,6 +54,90 @@ fn organization_value<'a>(log: &'a OrgLog, key: &str) -> Option<&'a serde_json::
         .get(key)
         .filter(|held| held.scope == Scope::Server)
         .map(|held| &held.value)
+}
+
+/// The one value of `machine_sign_in`.
+const SPIFFE: &str = "spiffe";
+
+/// Whether machines reach the organization `log` describes only through a
+/// binding in its log: either the organization or the operator set
+/// `machine_sign_in`.
+#[must_use]
+pub fn binding_required(operator: &OperatorTable, log: &OrgLog) -> bool {
+    organization_value(log, "machine_sign_in").is_some_and(|value| value == SPIFFE)
+        || operator_requires_binding(operator)
+}
+
+/// Whether the operator set `machine_sign_in`, which closes the
+/// `[[workload]]` sign-in to everybody.
+#[must_use]
+pub fn operator_requires_binding(operator: &OperatorTable) -> bool {
+    operator
+        .get("machine_sign_in")
+        .is_some_and(|value| value == SPIFFE)
+}
+
+/// The refusal of a machine that did not sign in through a binding.
+#[must_use]
+pub fn binding_refusal() -> ApiError {
+    ApiError::policy(
+        "machine_sign_in",
+        "machines sign in through a SPIFFE ID the organization binds to them",
+    )
+}
+
+/// Whether `session` is a machine's that no binding started. An emergency
+/// session has a kind of its own, so its user decides.
+async fn unbound_machine<S: MemberStorage>(storage: &S, session: &Session) -> ApiResult<bool> {
+    Ok(match (session.kind, session.user) {
+        (SessionKind::Machine, _) => true,
+        (SessionKind::Emergency, Some(user)) => storage.machine_user(user).await?,
+        _ => false,
+    })
+}
+
+/// Refuses a machine's `session` that no binding started where
+/// `machine_sign_in` is in force.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `machine_sign_in`, and with `internal` when
+/// storage fails.
+pub async fn require_binding_session<S: MemberStorage>(
+    storage: &S,
+    operator: &OperatorTable,
+    log: &OrgLog,
+    session: &Session,
+) -> ApiResult<()> {
+    if binding_required(operator, log) && unbound_machine(storage, session).await? {
+        Err(binding_refusal())
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuses an `org.policy` entry that sets `machine_sign_in` from a session
+/// it would lock out.
+///
+/// # Errors
+///
+/// Fails with `policy`, naming `machine_sign_in`, and with `internal` when
+/// storage fails.
+pub async fn admit_machine_sign_in<S: MemberStorage>(
+    storage: &S,
+    session: &Session,
+    entry: &Entry,
+) -> ApiResult<()> {
+    let sets = matches!(&entry.body, Body::OrgPolicy { set, .. } if set
+        .get("machine_sign_in")
+        .is_some_and(|setting| setting.scope == Scope::Server));
+    if sets && unbound_machine(storage, session).await? {
+        return Err(ApiError::policy(
+            "machine_sign_in",
+            "machine_sign_in would lock out the session this change comes from",
+        ));
+    }
+    Ok(())
 }
 
 /// The longest a person's device may stay before it is listed for
@@ -176,13 +262,17 @@ pub fn admit_network(entry: &Entry, address: IpAddr) -> ApiResult<()> {
     Ok(())
 }
 
-/// Refuses a `device.add` declaring a machine's protection for a person's
-/// device: only machine users' devices are exempt from `key_protection`.
+/// Refuses a person what only a machine user may have.
+///
+/// That is a device with a machine's protection, which is exempt from
+/// `key_protection`, and a SPIFFE ID, so a workload's token never signs in
+/// as a person. A record without an ID
+/// passes for everybody, so unbinding always works.
 ///
 /// # Errors
 ///
-/// Fails with `policy`, naming `key_protection`, and with `internal` when
-/// storage fails.
+/// Fails with `policy`, naming `key_protection`, with `rejected` for the
+/// SPIFFE ID of a person, and with `internal` when storage fails.
 pub async fn admit_machine<S: MemberStorage>(storage: &S, entry: &Entry) -> ApiResult<()> {
     if let Body::DeviceAdd { device } = &entry.body
         && device.protection == Some(Protection::Machine)
@@ -191,6 +281,15 @@ pub async fn admit_machine<S: MemberStorage>(storage: &S, entry: &Entry) -> ApiR
         return Err(ApiError::policy(
             "key_protection",
             "only devices of machine users declare a machine's protection",
+        ));
+    }
+    if let Body::MemberWorkload(record) = &entry.body
+        && record.spiffe_id.is_some()
+        && !storage.machine_user(record.user).await?
+    {
+        return Err(ApiError::new(
+            ErrorCode::Rejected,
+            "only a machine user has a SPIFFE ID",
         ));
     }
     Ok(())
@@ -265,11 +364,18 @@ pub fn admit_genesis(entry: &Entry, operator: &Policy) -> ApiResult<()> {
 ///
 /// # Errors
 ///
-/// Fails with `rejected` for an unknown key or value and with `policy`
-/// naming the policy otherwise.
+/// Fails with `rejected` for an unknown key or value and for the keyholder
+/// kinds, which only file stores have, and with `policy` naming the policy
+/// otherwise.
 pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     let org = Policy::from_log(log);
     match &entry.body {
+        Body::KeyholderAdd { .. } | Body::KeyholderRemove { .. } => {
+            return Err(ApiError::new(
+                ErrorCode::Rejected,
+                "only file stores have keyholders",
+            ));
+        }
         Body::OrgPolicy { set, .. } => {
             if let Some(key) = set
                 .iter()
@@ -339,9 +445,10 @@ pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     Ok(())
 }
 
-/// Refuses an entry that would give an organization a recipient whose
-/// wrappings a classic key opens: a founder or added device with a classic
-/// recipient, a device changing to one, or a classic recovery recipient.
+/// Refuses an entry that brings in a recipient a classic key opens.
+///
+/// Such an entry founds with or adds a device with a classic recipient,
+/// changes a device to one, or sets a classic recovery recipient.
 /// A backend that requires post-quantum recipients of every organization
 /// applies it to every entry and enrollment, whatever the organization's
 /// own `pq_wrappings` setting says, so no device or recovery recipient it
@@ -423,6 +530,30 @@ mod tests {
                 })
                 .collect(),
             unset: unset.iter().map(|key| (*key).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn machines_need_a_binding_where_either_layer_says_so() {
+        for (organization, operator) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut org = crate::fixtures::Org::new();
+            if organization {
+                org.append(patch(
+                    &[("machine_sign_in", Scope::Server, json!("spiffe"))],
+                    &[],
+                ));
+            }
+            let mut table = OperatorTable::new();
+            if operator {
+                table.insert("machine_sign_in".into(), json!("spiffe"));
+            }
+            assert_eq!(binding_required(&table, &org.log), organization || operator);
+            assert_eq!(operator_requires_binding(&table), operator);
+        }
+        assert!(parse_server("machine_sign_in", &json!("spiffe")));
+        for value in [json!("any"), json!(true), json!(["spiffe"]), json!(null)] {
+            assert!(!parse_server("machine_sign_in", &value), "{value}");
         }
     }
 

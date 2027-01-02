@@ -22,7 +22,16 @@ export function click(tree, label) {
   return buttonNamed(tree, label).attributes.on.click();
 }
 
-/** Submits the `index`th form of the tree with the given control values. */
+/** Clicks `label` in the one table row that contains `content`. */
+export function clickInRow(tree, content, label) {
+  const found = rows(tree).filter((row) => textOf(row).includes(content));
+  if (found.length !== 1) {
+    throw new Error(`expected one row with "${content}", found ${found.length}`);
+  }
+  return click(found[0], label);
+}
+
+/** Submits the `index`th form of the tree with the given control values; a boolean ticks or clears a checkbox. */
 export function submit(tree, values, index = 0) {
   const forms = findAll(tree, (node) => node.tag === "form");
   const form = forms[index];
@@ -30,7 +39,7 @@ export function submit(tree, values, index = 0) {
     throw new Error(`no form ${index}`);
   }
   let prevented = false;
-  const elements = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value }]));
+  const elements = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, typeof value === "boolean" ? { checked: value } : { value }]));
   const result = form.attributes.on.submit({ preventDefault: () => (prevented = true), target: { elements } });
   if (!prevented) {
     throw new Error("the form did not prevent the default submission");

@@ -10,7 +10,7 @@ use crate::cli::atomic_write;
 use crate::cli::i18n;
 use crate::commands::store_op::{
     OpenStore, StoreMutation, open_or_create_store, push, require_file_store, require_store,
-    with_store,
+    with_file_store,
 };
 use crate::models::cli::RecipientCommands;
 use crate::models::configuration::{
@@ -65,7 +65,7 @@ pub fn dispatch(
 /// Recipient `add` is the bootstrap path: if the store file does not yet
 /// exist on disk we cannot pull or decrypt, so we start from an empty
 /// `PasswordStore`. This makes it the one command that can't use
-/// [`with_store`]; it goes through [`open_or_create_store`] so both the
+/// [`with_file_store`]; it goes through [`open_or_create_store`] so both the
 /// bootstrap and the update of an existing store happen under the store
 /// lock.
 ///
@@ -142,14 +142,19 @@ fn add(
     }
 
     if replace {
+        if !replaced.is_empty() {
+            pasejo_store::integrity::rotate_store_key(&mut store);
+        }
+        let prepared = crate::integrity::prepare(registration.path(), &store)?;
         let encrypted =
-            encrypt_store_to_bytes(&store).context(i18n::error_cannot_encrypt_store())?;
+            encrypt_store_to_bytes(&prepared).context(i18n::error_cannot_encrypt_store())?;
         let identities = configuration
             .read_identities(registration)
             .context(i18n::error_replacement_locks_identities_out())?;
         decrypt_store_bytes(&encrypted, &identities)
             .context(i18n::error_replacement_locks_identities_out())?;
         atomic_write::write(registration.path(), &encrypted)?;
+        crate::integrity::record(registration.path(), &prepared)?;
     } else {
         encrypt_store(registration, &store).context(i18n::error_cannot_encrypt_store())?;
     }
@@ -183,7 +188,7 @@ fn remove(
     let public_key = public_key::normalize(public_key);
     let matches =
         |recipient: &Recipient| public_key::normalize(&recipient.public_key) == public_key;
-    with_store(configuration, store_name, offline, |_, store| {
+    with_file_store(configuration, store_name, offline, |_, store| {
         if !store.recipients.is_empty() && store.recipients.iter().all(matches) {
             anyhow::bail!(i18n::error_cannot_remove_last_recipient())
         }
@@ -195,13 +200,16 @@ fn remove(
             anyhow::bail!(i18n::error_recipient_not_found_in_store());
         }
         store.recipients.retain(|recipient| !matches(recipient));
+        // The removed recipient knows the current store key; the next
+        // version carries a fresh one.
+        pasejo_store::integrity::rotate_store_key(store);
         i18n::recipient_removed(&public_key);
         Ok(((), StoreMutation::Modified))
     })
 }
 
 fn list(configuration: &Configuration, store_name: Option<&String>, offline: bool) -> Result<()> {
-    with_store(configuration, store_name, offline, |_, store| {
+    with_file_store(configuration, store_name, offline, |_, store| {
         for recipient in &store.recipients {
             println!(
                 "{}",

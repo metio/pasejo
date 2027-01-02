@@ -10,6 +10,7 @@ use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::{DeviceKind, yubikey_agreement_key};
 
 use crate::cli::i18n;
+use crate::recipients::read::abbreviate;
 
 /// Why no YubiKey attestation of a recipient could be recorded.
 #[derive(Debug)]
@@ -46,7 +47,7 @@ impl Problem {
     }
 
     fn into_error(self, recipient: &str) -> anyhow::Error {
-        let message = i18n::error_remote_attestation_yubikey(self.reason(), recipient);
+        let message = i18n::error_remote_attestation_yubikey(self.reason(), &abbreviate(recipient));
         match self {
             Self::Chain(super::attestation::Problem::Invalid(error)) => {
                 anyhow::Error::new(error).context(message)
@@ -57,7 +58,8 @@ impl Problem {
 }
 
 /// The first of `keys` (a slot and the SEC1 bytes of the P-256 key it
-/// holds) whose key is the one of the age-plugin-yubikey `recipient`.
+/// holds) whose key is the one of the age-plugin-yubikey `recipient`, of a
+/// hybrid one its P-256 half.
 #[cfg_attr(not(feature = "yubikey"), allow(dead_code))]
 fn slot_for<S>(recipient: &str, keys: impl IntoIterator<Item = (S, Vec<u8>)>) -> Option<S> {
     let wanted = yubikey_agreement_key(DeviceKind::Age, recipient)?;
@@ -68,7 +70,8 @@ fn slot_for<S>(recipient: &str, keys: impl IntoIterator<Item = (S, Vec<u8>)>) ->
 
 /// Records the attestation of `recipient` from the connected YubiKey
 /// holding its key: the attestation certificate of that slot and the
-/// YubiKey's `f9` certificate, verified as an `--attestation` file is.
+/// YubiKey's `f9` certificate, verified as an `--attestation` file is. The
+/// ML-KEM half of a hybrid recipient is neither compared nor attested.
 ///
 /// # Errors
 ///
@@ -203,6 +206,16 @@ mod tests {
     fn the_slot_holding_the_recipients_key_is_chosen() {
         for (slot, _, recipient) in SLOTS {
             assert_eq!(slot_for(recipient, keys()), Some(slot));
+        }
+    }
+
+    #[test]
+    fn the_slot_holding_the_p256_half_of_a_hybrid_recipient_is_chosen() {
+        for (slot, key) in keys() {
+            let key = p256::PublicKey::from_sec1_bytes(&key).unwrap();
+            let recipient =
+                pasejo_protocol::attestation::testing::hybrid_recipient(&[3; 1184], &key);
+            assert_eq!(slot_for(&recipient, keys()), Some(slot));
         }
     }
 

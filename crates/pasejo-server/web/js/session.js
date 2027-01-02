@@ -45,6 +45,21 @@ export async function signOut(api) {
   }
 }
 
+/** The live sessions of the signed-in account, this one first. */
+export async function listSessions(api) {
+  return (await api.get("/v1/me/sessions")).sessions;
+}
+
+/** Ends the account's session `id`; its device has to sign in again. */
+export async function endSession(api, id) {
+  await api.delete(`/v1/me/sessions/${encodeURIComponent(id)}`);
+}
+
+/** Ends every session of the account but this one and answers how many. */
+export async function endOtherSessions(api) {
+  return (await api.post("/v1/me/sessions/revoke-others")).ended;
+}
+
 /**
  * The server's checkpoint key, pinned in `store` on first use. A later
  * change is refused, as the CLI refuses it.
@@ -96,7 +111,9 @@ export async function enrollmentStatus(api, org, device) {
 
 /**
  * Enrolls the device unless it is active or waiting for approval already.
- * An enrollment that races with another counts as success.
+ * An enrollment that races with another counts as success. `retired` is
+ * true when the server refuses the device's keys without holding a request
+ * of it: the log held them before, so they can never be approved again.
  */
 export async function enroll(api, org, device) {
   const status = await enrollmentStatus(api, org, device.id);
@@ -109,6 +126,7 @@ export async function enroll(api, org, device) {
     if (!(error instanceof ApiError && error.code === "conflict")) {
       throw error;
     }
+    return (await enrollmentStatus(api, org, device.id)) ?? { pending: false, active: false, retired: true };
   }
   return { pending: true, active: false };
 }

@@ -26,7 +26,12 @@ use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, StoreRoleCha
 use pasejo_protocol::policy::Policy;
 use pasejo_protocol::store::ObjectPlain;
 use pasejo_protocol::{Hash, Id};
+use pasejo_server::import::{Imported, import, plan_lines};
+use pasejo_server::plans::set_plan;
 use pasejo_server_core::export::{self, OrgArchive};
+use pasejo_server_core::plans::{Limited, PlanRecord, excess};
+use pasejo_server_core::storage::Directory as _;
+use pasejo_server_core::storage::plans::PlanStorage as _;
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -292,9 +297,15 @@ async fn source() -> Source {
 }
 
 async fn target(source: &Harness) -> Harness {
+    target_with(source, "").await
+}
+
+/// A target server with `extra` in its configuration.
+async fn target_with(source: &Harness, extra: &str) -> Harness {
     Harness::start_with(Options {
         master_key: Some([7; 32]),
         idp: Some(Arc::clone(&source.idp)),
+        extra: extra.into(),
         ..Options::default()
     })
     .await
@@ -369,7 +380,7 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     assert_ne!(source_key, target_key);
 
     // The import refuses another server's key and a changed archive.
-    let error = pasejo_server::import::import(&target.state, &bytes, &target_key)
+    let error = import(&target.state, &bytes, &target_key, None)
         .await
         .unwrap_err();
     assert!(
@@ -379,19 +390,19 @@ async fn an_organization_moves_and_clients_keep_their_pins() {
     let mut changed = bytes.clone();
     let position = text.find("\"Acme\"").unwrap();
     changed[position + 1] = b'X';
-    let error = pasejo_server::import::import(&target.state, &changed, &source_key)
+    let error = import(&target.state, &changed, &source_key, None)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("signature"), "{error:#}");
 
-    let imported = pasejo_server::import::import(&target.state, &bytes, &source_key)
+    let imported = import(&target.state, &bytes, &source_key, None)
         .await
         .unwrap();
     assert_eq!(imported.org, org);
     assert_eq!(imported.genesis, source.genesis);
     assert_eq!(imported.stores, 2);
     assert_eq!(imported.checkpoint_key, target_key);
-    let error = pasejo_server::import::import(&target.state, &bytes, &source_key)
+    let error = import(&target.state, &bytes, &source_key, None)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("exists"), "{error:#}");
@@ -509,9 +520,7 @@ async fn signed_archives_with_inconsistent_content_are_refused() {
         let state = target.state.clone();
         let source_key = source_key.clone();
         async move {
-            let error = pasejo_server::import::import(&state, &bytes, &source_key)
-                .await
-                .unwrap_err();
+            let error = import(&state, &bytes, &source_key, None).await.unwrap_err();
             assert!(
                 format!("{error:#}").contains(expected),
                 "{expected}: {error:#}"
@@ -570,9 +579,14 @@ async fn signed_archives_with_inconsistent_content_are_refused() {
 
     // Nothing of the refused archives was written.
     assert!(
-        pasejo_server::import::import(&target.state, &resealed(&source, &archive), &source_key)
-            .await
-            .is_ok()
+        import(
+            &target.state,
+            &resealed(&source, &archive),
+            &source_key,
+            None
+        )
+        .await
+        .is_ok()
     );
 }
 
@@ -581,12 +595,12 @@ async fn an_identity_taken_by_another_user_refuses_the_import() {
     let source = source().await;
     let source_key = key_of(&source.harness);
     let bytes = sync(|| source.alice.client.export_org(source.org, LIMIT)).unwrap();
-    let target = target(&source.harness).await;
+    let target = target_with(&source.harness, PLANS).await;
     // Bob signs in at the new server before the move and gets a user of
     // his own there, which the imported log does not name.
     let early = signed_in(&target, "bob").await;
     assert_ne!(early.user(), source.bob.user());
-    let error = pasejo_server::import::import(&target.state, &bytes, &source_key)
+    let error = import(&target.state, &bytes, &source_key, None)
         .await
         .unwrap_err();
     assert!(
@@ -595,4 +609,170 @@ async fn an_identity_taken_by_another_user_refuses_the_import() {
     );
     let orgs = sync(|| early.client.me()).unwrap().orgs;
     assert!(orgs.is_empty());
+    assert_eq!(target.state.db.plan(source.org).await.unwrap(), None);
+}
+
+/// Plans the source's organization of two people and two stores exactly
+/// fills (`team`), exceeds (`tiny`) and is free under (`big`).
+const PLANS: &str = "[plans]
+default = \"team\"
+[plans.catalog.team]
+seats = 2
+stores = 2
+[plans.catalog.big]
+[plans.catalog.tiny]
+seats = 1
+stores = 1
+storage_bytes = 1
+";
+
+/// Exports the source's organization and imports it into `target`.
+async fn imported(
+    source: &Source,
+    target: &Harness,
+    plan: Option<&str>,
+) -> anyhow::Result<Imported> {
+    let bytes = sync(|| source.alice.client.export_org(source.org, LIMIT)).unwrap();
+    import(&target.state, &bytes, &key_of(&source.harness), plan).await
+}
+
+async fn stored_plan(target: &Harness, org: Id) -> Option<PlanRecord> {
+    target.state.db.plan(org).await.unwrap()
+}
+
+/// Alice's device at `target`, and the organization's log there.
+async fn alice_at(source: &Source, target: &Harness) -> (Device, OrgLog) {
+    let alice = moved(target, &source.alice, "alice").await;
+    let log = sync(|| {
+        alice
+            .client
+            .fetch_log(source.org, None, Some(source.genesis))
+    })
+    .unwrap();
+    (alice, log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_organization_gets_the_default_plan() {
+    let source = source().await;
+    let target = target_with(&source.harness, PLANS).await;
+    let imported = imported(&source, &target, None).await.unwrap();
+    assert_eq!(plan_lines(source.org, &imported.plan), ["plan: team"]);
+    let record = stored_plan(&target, source.org).await.unwrap();
+    assert_eq!(record, PlanRecord::active("team", record.updated));
+
+    let (alice, mut log) = alice_at(&source, &target).await;
+    let events = sync(|| alice.client.audit_events(source.org, 0)).unwrap();
+    let import = events
+        .iter()
+        .find(|event| event.action == "org.import")
+        .unwrap();
+    let detail = import.detail.as_deref().unwrap();
+    assert!(detail.ends_with(", plan team"), "{detail}");
+    assert!(!events.iter().any(|event| event.action == "plan.set"));
+    let error = sync(|| alice.client.new_store(&mut log, "third")).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::PlanLimit), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_plan_wins_over_the_default_and_must_be_in_the_catalog() {
+    let source = source().await;
+    let target = target_with(&source.harness, PLANS).await;
+    let error = imported(&source, &target, Some("gold")).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("plans.catalog names no plan gold"),
+        "{error:#}"
+    );
+    assert!(!target.state.db.org_exists(source.org).await.unwrap());
+    assert_eq!(stored_plan(&target, source.org).await, None);
+
+    imported(&source, &target, Some("big")).await.unwrap();
+    let record = stored_plan(&target, source.org).await.unwrap();
+    assert_eq!(record.plan, "big");
+    let (alice, mut log) = alice_at(&source, &target).await;
+    let events = sync(|| alice.client.audit_events(source.org, 0)).unwrap();
+    let import = events
+        .iter()
+        .find(|event| event.action == "org.import")
+        .unwrap();
+    let detail = import.detail.as_deref().unwrap();
+    assert!(detail.ends_with(", plan big"), "{detail}");
+    sync(|| alice.client.new_store(&mut log, "third")).unwrap();
+
+    // A repeated import is refused and leaves the record alone.
+    let error = imported(&source, &target, Some("tiny")).await.unwrap_err();
+    assert!(format!("{error:#}").contains("exists"), "{error:#}");
+    assert_eq!(stored_plan(&target, source.org).await, Some(record));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_plans_an_imported_organization_is_unlimited() {
+    let source = source().await;
+    let target = target(&source.harness).await;
+    let imported = imported(&source, &target, None).await.unwrap();
+    assert_eq!(stored_plan(&target, source.org).await, None);
+    assert_eq!(imported.plan.plan, None);
+    assert_eq!(
+        plan_lines(source.org, &imported.plan),
+        ["plan: none; the organization is unlimited"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_above_its_plan_is_imported_and_held_to_it() {
+    let source = source().await;
+    let target = target_with(&source.harness, PLANS).await;
+    let imported = imported(&source, &target, Some("tiny")).await.unwrap();
+    let above: Vec<Limited> = excess(&imported.plan)
+        .iter()
+        .map(|excess| excess.limited)
+        .collect();
+    assert_eq!(
+        above,
+        [Limited::Seats, Limited::Stores, Limited::StorageBytes]
+    );
+
+    let (alice, log) = alice_at(&source, &target).await;
+    let ring = sync(|| alice.client.keys(&log, source.shared, &alice.identities())).unwrap();
+    let view = sync(|| alice.client.index(&log, &ring, None)).unwrap();
+    let mut changes = Changes::default();
+    changes.secrets.insert("api".into(), Some("changed".into()));
+    let error = sync(|| alice.client.commit(&log, &ring, &view, &changes)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::PlanLimit), "{error}");
+    let (_, held) = sync(|| values(&alice, &log, source.shared, None));
+    assert!(held.contains(&secret("token")));
+
+    set_plan(&target.state, source.org, Some("big"), None)
+        .await
+        .unwrap();
+    sync(|| alice.client.commit(&log, &ring, &view, &changes)).unwrap();
+    let (_, held) = sync(|| values(&alice, &log, source.shared, None));
+    assert!(held.contains(&secret("changed")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_counts_usage_as_the_server_does() {
+    let source = source().await;
+    let mut archive = archive(&source).await;
+    let bob = source.bob.user();
+    archive
+        .users
+        .iter_mut()
+        .find(|user| user.id == bob)
+        .unwrap()
+        .machine = true;
+    let target = target_with(&source.harness, PLANS).await;
+    let imported = import(
+        &target.state,
+        &resealed(&source, &archive),
+        &key_of(&source.harness),
+        Some("tiny"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported.plan.usage.seats, 1);
+    assert!(imported.plan.usage.storage_bytes > 0);
+    let (alice, _) = alice_at(&source, &target).await;
+    let served = sync(|| alice.client.plan(source.org)).unwrap();
+    assert_eq!(served, Some(imported.plan));
 }

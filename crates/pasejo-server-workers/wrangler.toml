@@ -5,7 +5,14 @@
 # top level is for `wrangler dev` on one machine; [env.staging] and
 # [env.production] below describe the deployments. No section holds the
 # account, which comes from CLOUDFLARE_ACCOUNT_ID, or the server's
-# secrets, which are set with `wrangler secret put`.
+# secrets. Both environments are deployed, for the first time and again
+# later, with
+#   breto run --dir crates/pasejo-server-workers deploy staging|production
+# which reads the database id and the Access audience from the outputs of
+# the environment's OpenTofu stack in metio/infrastructure, keeps the keys
+# in the pasejo store and sets every secret (deploy/main.mjs; --check
+# changes nothing). It deploys a copy of this file without [build] and with
+# those values filled in, and expects each table and key it edits once.
 
 name = "pasejo"
 main = "build/worker/shim.mjs"
@@ -65,14 +72,13 @@ jurisdiction = "eu"
 [triggers]
 crons = ["23 * * * *"]
 
-# Staging, deployed with `wrangler deploy --env staging`. Bindings do not
-# inherit into an environment, so each is repeated here. The file names
-# resources only; the account comes from CLOUDFLARE_ACCOUNT_ID, and the
-# D1 database_id is filled in once the database exists. Secrets are set
-# with `wrangler secret put --env staging`:
+# Staging. Bindings do not inherit into an environment, so each is repeated
+# here. Its resources belong to the stack
+# stacks/projects/pasejo-hosted-staging, and the deployment takes the D1
+# database_id from there. The secrets of either environment:
 #   MASTER_KEY        the server's master key, base64url of 32 bytes; it
 #                     also seals the secrets of organization webhooks
-#   TURNSTILE_SECRET  the secret of the staging Turnstile widget
+#   TURNSTILE_SECRET  the secret of the environment's Turnstile widget
 #   SNAPSHOT_KEY      the key snapshots are sealed with, base64url of 32
 #                     bytes, kept apart from MASTER_KEY; without it no
 #                     snapshot is written or restored
@@ -126,10 +132,10 @@ FOUNDING = "invite-only"
 # PADDLE_API_URL = "https://sandbox-api.paddle.com"
 # The Cloudflare Access application in front of /_operator/: the team
 # domain (<team>.cloudflareaccess.com) and the application's audience tag.
-# Unset, the operator's routes answer 404. Fill both in once the
-# application exists.
+# While either is unset the operator's routes answer 404. The deployment
+# fills in both: the audience from the stack's output access_audience, the
+# team domain from --team-domain or, when it is set here, from this file.
 # ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
-# ACCESS_AUDIENCE = "<audience tag>"
 
 [[env.staging.durable_objects.bindings]]
 name = "ORGANIZATIONS"
@@ -180,25 +186,15 @@ name = "RATE_LIMIT_REDEEM"
 namespace_id = "1004"
 simple = { limit = 10, period = 60 }
 
-# Production at app.pasejo.org, deployed with `wrangler deploy --env
-# production`. Bindings do not inherit into an environment, so each is
-# repeated here. The D1 database, the R2 bucket, the Access application on
-# app.pasejo.org/_operator/* and the custom domain app.pasejo.org belong to
-# OpenTofu (metio/infrastructure, stacks/projects/pasejo-hosted), so this
-# section declares no route: the custom domain is attached by OpenTofu once
-# the Worker exists. Until then the Worker answers on no hostname, since
-# workers_dev is off and app.pasejo.org is the passkeys' relying party.
-#
-# The first deployment, run by the maintainer from this directory with
-# CLOUDFLARE_ACCOUNT_ID and an API token for the metio account:
-#   1. wrangler d1 migrations apply pasejo-directory --env production --remote
-#   2. wrangler secret put --env production <NAME> for each secret:
-#        OPERATOR_TOKEN_SHA256, MASTER_KEY, SNAPSHOT_KEY, TURNSTILE_SECRET
-#      (their meaning is listed above [env.staging]; TURNSTILE_SECRET is
-#      the secret of the production Turnstile widget)
-#   3. ACCESS_TEAM_DOMAIN and ACCESS_AUDIENCE below, filled in
-#   4. wrangler deploy --env production
-#   5. an infra-change that turns on the custom domain in OpenTofu
+# Production at app.pasejo.org. Bindings do not inherit into an environment,
+# so each is repeated here. The D1 database, the R2 bucket, the Access
+# application on app.pasejo.org/_operator/* and the custom domain
+# app.pasejo.org belong to OpenTofu (metio/infrastructure,
+# stacks/projects/pasejo-hosted), so this section declares no route: the
+# custom domain is attached by OpenTofu once the Worker exists. Until then
+# the Worker answers on no hostname, since workers_dev is off and
+# app.pasejo.org is the passkeys' relying party. The deployment refuses a
+# stack whose database is not the one named below.
 # Paddle stays unset: /v1/billing/paddle answers 404 and no subscription
 # is reconciled.
 [env.production]
@@ -218,14 +214,9 @@ PASSKEY_ORIGINS = "https://app.pasejo.org"
 APP_REDIRECT_URIS = "wtf.metio.pasejo:/auth"
 SNAPSHOT_TIME = "02:00"
 FOUNDING = "invite-only"
-# FILL IN before the first deploy. The Zero Trust team domain of the metio
-# account (<team>.cloudflareaccess.com) and the audience tag of the Access
-# application, which the pasejo-hosted stack outputs as access_audience.
-# While either is unset the operator's routes answer 404. The Worker reads
-# both with env.var, which also returns a secret of the same name, so
-# `wrangler secret put --env production` works in place of these lines.
+# The team domain and the audience tag of the Access application, filled in
+# by the deployment as in [env.staging.vars].
 # ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
-# ACCESS_AUDIENCE = "<audience tag>"
 
 [[env.production.durable_objects.bindings]]
 name = "ORGANIZATIONS"

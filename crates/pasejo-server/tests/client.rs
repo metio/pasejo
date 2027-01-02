@@ -15,18 +15,21 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::faults::{Fault, Faults};
 use common::{Harness, NewStore, Options, between};
-use pasejo_client::actions::Outcome;
+use pasejo_client::actions::{Outcome, Skip};
+use pasejo_client::keys::KeyRing;
 use pasejo_client::session::Poll;
 use pasejo_client::store::{Changes, Kind};
-use pasejo_client::{Client, Clock, DeviceIdentity};
+use pasejo_client::{Client, Clock, DeviceIdentity, Error, Unavailable};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{Action, Decision, ErrorCode, OfflineRead};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, Principal, RoleChange, Settings, StoreRoleChange,
+    Approval, Body, MemberWorkload, OrgLog, Principal, RoleChange, Settings, SpiffeTrust,
+    StoreRoleChange,
 };
 use pasejo_protocol::passkey::{ES256, Passkey};
 use pasejo_protocol::policy::Policy;
@@ -249,12 +252,110 @@ async fn machines_sign_in_with_workload_tokens() {
     let harness = Harness::start().await;
     let mut device = unsigned(&harness, "ci");
     let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
-    let session = sync(|| device.client.workload_login(&jwt)).unwrap();
+    let session = sync(|| device.client.workload_login(&jwt, None)).unwrap();
     assert!(session.user.is_some());
     assert!(sync(|| device.client.me()).unwrap().machine);
     let foreign = harness.workload_jwt("system:serviceaccount:other:x", "pasejo-server", 300);
-    let error = sync(|| unsigned(&harness, "x").client.workload_login(&foreign)).unwrap_err();
+    let error = sync(|| {
+        unsigned(&harness, "x")
+            .client
+            .workload_login(&foreign, None)
+    })
+    .unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Forbidden), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_approval_adds_only_the_listed_devices_of_a_machine() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let org = Id::random();
+    let settings = Settings {
+        device_approval: Approval::Automatic,
+        ..Settings::default()
+    };
+    let mut log = sync(|| alice.client.create_org(org, "Acme", settings)).unwrap();
+    let machine = |label| {
+        let mut device = unsigned(&harness, label);
+        let jwt = harness.workload_jwt("system:serviceaccount:ci:deployer", "pasejo-server", 300);
+        sync(|| device.client.workload_login(&jwt, None)).unwrap();
+        device
+    };
+    let (listed, unlisted) = (machine("listed"), machine("unlisted"));
+    let user = listed.user();
+    assert_eq!(unlisted.user(), user);
+    let bob = harness.member("bob").await;
+    for body in [
+        Body::MemberRole {
+            user,
+            role: RoleChange::Member,
+        },
+        Body::SpiffeTrust(SpiffeTrust {
+            trust_domain: "example.org".parse().unwrap(),
+            trusted: true,
+        }),
+        Body::MemberWorkload(MemberWorkload {
+            user,
+            spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
+            devices: vec![listed.client.device.record(user).digest()],
+        }),
+        Body::MemberRole {
+            user: bob.record.user,
+            role: RoleChange::Admin,
+        },
+        Body::DeviceAdd {
+            device: bob.record.clone(),
+        },
+    ] {
+        sync(|| alice.client.append(&mut log, body)).unwrap();
+    }
+    for device in [&listed, &unlisted] {
+        sync(|| device.client.enroll(org)).unwrap();
+    }
+    let outcomes = sync(|| {
+        alice.client.run_actions(
+            &mut log,
+            &alice.identities(),
+            &common::unpinned_server_key(),
+            &Policy::default(),
+            &common::FACTS,
+        )
+    })
+    .unwrap();
+    let digest = unlisted.client.device.record(user).digest();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(
+            outcome,
+            Outcome::Skipped(Action::ApproveDevice { enrollment }, Skip::UnlistedDevice { digest: named })
+                if *named == digest && enrollment.device.id == unlisted.client.device.id
+        )),
+        "{outcomes:?}"
+    );
+    assert!(log.state().active_device(listed.client.device.id).is_some());
+    assert!(
+        log.state()
+            .active_device(unlisted.client.device.id)
+            .is_none()
+    );
+
+    // The server replays the same rule: bob's test client signs and sends the
+    // entry without trying it on a log of its own.
+    bob.append(
+        org,
+        Body::DeviceAdd {
+            device: unlisted.client.device.record(user),
+        },
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST, "rejected");
+    let fetched = sync(|| alice.client.fetch_log(org, None, None)).unwrap();
+    assert_eq!(fetched.head(), log.head());
+    assert!(
+        fetched
+            .state()
+            .active_device(unlisted.client.device.id)
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -556,6 +657,30 @@ async fn passkeys_round_trip_and_follow_the_store_setting() {
         snapshot.plain.passkeys.keys().collect::<Vec<_>>(),
         ["gitlab"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rekeying_a_store_keeps_a_passkey_s_prf_secret() {
+    let harness = Harness::start().await;
+    let alice = signed_in(&harness, "alice").await;
+    let mut log = sync(|| {
+        alice
+            .client
+            .create_org(Id::random(), "Acme", Settings::default())
+    })
+    .unwrap();
+    let (ring, snapshot) = sync(|| alice.client.new_store(&mut log, "personal")).unwrap();
+    let passkey = passkey("github.com").with_new_prf();
+    let mut changes = Changes::default();
+    changes
+        .passkeys
+        .insert("github".into(), Some(passkey.clone()));
+    let snapshot = sync(|| alice.client.commit(&log, &ring, &snapshot, &changes)).unwrap();
+    let rekeyed = sync(|| alice.client.rekey(&log, &ring, &snapshot)).unwrap();
+    assert_eq!(rekeyed.plain.passkeys["github"].version, 2);
+    let wanted = [(Kind::Passkey, "github".into())];
+    let values = sync(|| alice.client.objects(&log, &ring, &rekeyed, &wanted)).unwrap();
+    assert_eq!(values[&wanted[0]], ObjectPlain::Passkey { passkey });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2291,4 +2416,475 @@ async fn a_server_without_the_plan_route_has_no_plan_to_show() {
         (StatusCode::NOT_FOUND, "")
     );
     assert_eq!(sync(|| alice.client.plan(org)).unwrap(), None);
+}
+
+/// A store of alice, its admin, that bob reads in epoch 0.
+struct Rotating {
+    harness: Harness,
+    alice: Device,
+    bob: Device,
+    org: Id,
+    log: OrgLog,
+    ring: KeyRing,
+}
+
+impl Rotating {
+    async fn start(options: Options) -> Self {
+        let harness = Harness::start_with(options).await;
+        let alice = signed_in(&harness, "alice").await;
+        let bob = signed_in(&harness, "bob").await;
+        let org = Id::random();
+        let (log, ring) = sync(|| {
+            let mut log = alice
+                .client
+                .create_org(org, "Acme", Settings::default())
+                .unwrap();
+            let (ring, _) = alice.client.new_store(&mut log, "shared").unwrap();
+            join(&alice, &mut log, &bob, RoleChange::Member);
+            let reader = Principal::User(bob.user());
+            alice
+                .client
+                .grant(&mut log, ring.store, reader, StoreRoleChange::Reader, None)
+                .unwrap();
+            let left_out = alice
+                .client
+                .wrap(&log, &ring, &[bob.client.device.id])
+                .unwrap();
+            assert!(left_out.is_empty(), "{left_out:?}");
+            (log, ring)
+        });
+        let rotating = Self {
+            harness,
+            alice,
+            bob,
+            org,
+            log,
+            ring,
+        };
+        rotating.everybody_opens(0);
+        rotating
+    }
+
+    /// Everything the server stores of the log, the chain and the wrappings.
+    async fn stored(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        stored(&self.harness, self.org, self.ring.store).await
+    }
+
+    fn everybody_opens(&self, epoch: u64) {
+        for device in [&self.alice, &self.bob] {
+            assert_eq!(
+                opened(device, &device.identities(), self.org, self.ring.store).unwrap(),
+                epoch,
+                "{}",
+                device.client.device.id
+            );
+        }
+    }
+
+    /// Alice, with nothing but her identity, rotates and everybody follows.
+    fn rotates_again(&self, epoch: u64) {
+        let store = self.ring.store;
+        sync(|| {
+            let client = &self.alice.client;
+            let mut log = client.fetch_log(self.org, None, None).unwrap();
+            let ring = client.keys(&log, store, &self.alice.identities()).unwrap();
+            let started = client.start_epoch(&mut log, store, Some(&ring)).unwrap();
+            assert!(started.left_out.is_empty(), "{:?}", started.left_out);
+            assert_eq!(started.ring.current, epoch);
+        });
+        self.everybody_opens(epoch);
+    }
+}
+
+async fn stored(harness: &Harness, org: Id, store: Id) -> impl PartialEq + std::fmt::Debug + use<> {
+    use pasejo_server_core::storage::{LogStorage, OrgStorage};
+
+    let db = &harness.state.db;
+    (
+        db.log_last_seq(org).await.unwrap(),
+        db.chain(store).await.unwrap(),
+        db.all_wrappings(store).await.unwrap(),
+    )
+}
+
+/// The newest epoch whose full keys `identities` open on `device`, from
+/// what the server answers now.
+fn opened(
+    device: &Device,
+    identities: &[Box<dyn age::Identity>],
+    org: Id,
+    store: Id,
+) -> pasejo_client::Result<u64> {
+    sync(|| {
+        let log = device.client.fetch_log(org, None, None)?;
+        let ring = device.client.keys(&log, store, identities)?;
+        assert!(ring.full());
+        assert_eq!(
+            Some(ring.current),
+            log.state().stores[&store].current_epoch()
+        );
+        Ok(ring.current)
+    })
+}
+
+/// A front that takes `field` out of what the server says about itself
+/// while the flag is set.
+fn hiding(field: &'static str) -> (common::Wrap, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::response::IntoResponse;
+
+    let hidden = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&hidden);
+    let wrap: common::Wrap = Arc::new(move |router: axum::Router| {
+        let flag = Arc::clone(&flag);
+        router.layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let hide = flag.load(Ordering::SeqCst) && request.uri().path() == "/v1/server";
+                async move {
+                    let answer = next.run(request).await;
+                    if !hide {
+                        return answer;
+                    }
+                    let body = axum::body::to_bytes(answer.into_body(), 1 << 20)
+                        .await
+                        .unwrap();
+                    let mut info: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert!(info.as_object_mut().unwrap().remove(field).is_some());
+                    axum::Json(info).into_response()
+                }
+            },
+        ))
+    });
+    (wrap, hidden)
+}
+
+const UNREADABLE: &str = "age1unreadable";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_leaves_out_a_device_nobody_can_wrap_to() {
+    let mut rotating = Rotating::start(Options::default()).await;
+    let store = rotating.ring.store;
+    let bob = rotating.bob.client.device.id;
+    let mut own = rotating.log.clone();
+    sync(|| rotating.bob.client.change_keys(&mut own, UNREADABLE, None)).unwrap();
+
+    let run = |rotating: &mut Rotating| {
+        sync(|| {
+            rotating.alice.client.run_actions(
+                &mut rotating.log,
+                &rotating.alice.identities(),
+                &common::unpinned_server_key(),
+                &Policy::default(),
+                &common::FACTS,
+            )
+        })
+        .unwrap()
+    };
+    let left_bob_out = |outcomes: &[Outcome], matches: &dyn Fn(&Action) -> bool| {
+        outcomes.iter().any(|outcome| match outcome {
+            Outcome::Incomplete(action, left_out) => {
+                matches(action)
+                    && matches!(
+                        left_out.as_slice(),
+                        [left] if left.device == bob && matches!(
+                            left.error,
+                            Error::Unavailable(Unavailable::UnsupportedRecipient(_))
+                        )
+                    )
+            }
+            _ => false,
+        })
+    };
+    let outcomes = run(&mut rotating);
+    assert!(
+        left_bob_out(&outcomes, &|action| matches!(
+            action,
+            Action::RotateEpoch { epoch: 1, .. }
+        )),
+        "{outcomes:?}"
+    );
+    let record = rotating.log.epoch(store, 1).unwrap();
+    assert!(!record.full.contains(&bob) && !record.names_only.contains(&bob));
+    let alice = &rotating.alice;
+    assert_eq!(
+        opened(alice, &alice.identities(), rotating.org, store).unwrap(),
+        1
+    );
+
+    // His device stays in a pending action, which changes nothing either.
+    let before = rotating.stored().await;
+    let outcomes = run(&mut rotating);
+    assert!(
+        left_bob_out(&outcomes, &|action| matches!(
+            action,
+            Action::WrapKeys { .. }
+        )),
+        "{outcomes:?}"
+    );
+    assert_eq!(rotating.stored().await, before);
+
+    // A usable recipient ends the exception.
+    let recipient = rotating.bob.identity.to_public().to_string();
+    let mut own = rotating.log.clone();
+    sync(|| rotating.bob.client.change_keys(&mut own, &recipient, None)).unwrap();
+    run(&mut rotating);
+    rotating.everybody_opens(1);
+    rotating.rotates_again(2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_stops_when_its_own_device_or_the_recovery_would_be_left_out() {
+    let mut rotating = Rotating::start(Options::default()).await;
+    let store = rotating.ring.store;
+    let set_recovery = |rotating: &mut Rotating, recipient: Option<String>| {
+        sync(|| {
+            rotating
+                .alice
+                .client
+                .append_fresh(&mut rotating.log, Body::RecoverySet { recipient })
+        })
+        .unwrap();
+    };
+    set_recovery(&mut rotating, Some(UNREADABLE.into()));
+    let before = rotating.stored().await;
+    let client = &rotating.alice.client;
+    let error =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring))).unwrap_err();
+    assert!(
+        matches!(error, Error::Unavailable(Unavailable::RecoveryRecipient(_))),
+        "{error}"
+    );
+    let error = sync(|| client.new_store(&mut rotating.log, "second")).unwrap_err();
+    assert!(
+        matches!(error, Error::Unavailable(Unavailable::RecoveryRecipient(_))),
+        "{error}"
+    );
+    assert_eq!(rotating.stored().await, before);
+    rotating.everybody_opens(0);
+    set_recovery(&mut rotating, None);
+
+    let change = |rotating: &mut Rotating, recipient: &str| {
+        sync(|| {
+            rotating
+                .alice
+                .client
+                .change_keys(&mut rotating.log, recipient, None)
+        })
+        .unwrap();
+    };
+    change(&mut rotating, UNREADABLE);
+    let before = rotating.stored().await;
+    let client = &rotating.alice.client;
+    let error =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring))).unwrap_err();
+    assert!(
+        matches!(error, Error::Unavailable(Unavailable::RotatingDevice(_))),
+        "{error}"
+    );
+    assert_eq!(rotating.stored().await, before);
+    rotating.everybody_opens(0);
+    let recipient = rotating.alice.identity.to_public().to_string();
+    change(&mut rotating, &recipient);
+    rotating.rotates_again(1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_rotation_changes_nothing() {
+    use std::sync::atomic::Ordering;
+
+    let (wrap, hidden) = hiding("require_pq_wrappings");
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        wrap: Some(wrap),
+        ..Options::default()
+    })
+    .await;
+    let identity = age::pq::Identity::generate();
+    let mut alice = unsigned(&harness, "laptop");
+    alice.client.device.recipient = identity.to_public().to_string();
+    let alice = sign_in(&harness, "alice", alice).await;
+    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(identity)];
+    let bob = signed_in(&harness, "bob").await;
+    let classic = bob.client.device.id;
+    let org = Id::random();
+    let mut log = sync(|| alice.client.create_org(org, "Acme", Settings::default())).unwrap();
+    let (ring, _) = sync(|| alice.client.new_store(&mut log, "shared")).unwrap();
+    let store = ring.store;
+    sync(|| {
+        join(&alice, &mut log, &bob, RoleChange::Member);
+        let reader = Principal::User(bob.user());
+        alice
+            .client
+            .grant(&mut log, store, reader, StoreRoleChange::Reader, None)
+            .unwrap();
+    });
+
+    let before = stored(&harness, org, store).await;
+    let error = sync(|| alice.client.start_epoch(&mut log, store, Some(&ring))).unwrap_err();
+    assert!(error.is(ErrorCode::Rejected), "{error}");
+    assert_eq!(stored(&harness, org, store).await, before);
+    assert_eq!(opened(&alice, &identities, org, store).unwrap(), 0);
+
+    // A server that announces its rule gets a rotation that follows it.
+    hidden.store(false, Ordering::SeqCst);
+    let started = sync(|| alice.client.start_epoch(&mut log, store, Some(&ring))).unwrap();
+    let left_classic_out = |left_out: &[pasejo_client::epochs::LeftOut]| {
+        matches!(
+            left_out,
+            [left] if left.device == classic && matches!(
+                left.error,
+                Error::Unavailable(Unavailable::ClassicWrapping)
+            )
+        )
+    };
+    assert!(left_classic_out(&started.left_out), "{started:?}");
+    let left_out = sync(|| alice.client.wrap(&log, &started.ring, &[classic])).unwrap();
+    assert!(left_classic_out(&left_out), "{left_out:?}");
+    assert_eq!(opened(&alice, &identities, org, store).unwrap(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_that_never_arrives_changes_nothing() {
+    let faults = Faults::default();
+    let mut rotating = Rotating::start(Options {
+        wrap: Some(faults.wrap()),
+        ..Options::default()
+    })
+    .await;
+    let store = rotating.ring.store;
+    let before = rotating.stored().await;
+    faults.add(
+        "POST",
+        "/epochs",
+        Fault::Plain(StatusCode::SERVICE_UNAVAILABLE),
+    );
+    let client = &rotating.alice.client;
+    let error =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring))).unwrap_err();
+    assert!(error.outcome_unknown(), "{error}");
+    faults.take();
+    assert_eq!(rotating.stored().await, before);
+    rotating.everybody_opens(0);
+    rotating.rotates_again(1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_whose_answer_is_lost_still_opens_for_everybody() {
+    let faults = Faults::default();
+    let mut rotating = Rotating::start(Options {
+        wrap: Some(faults.wrap()),
+        ..Options::default()
+    })
+    .await;
+    let store = rotating.ring.store;
+    let client = &rotating.alice.client;
+    faults.add("POST", "/epochs", Fault::Lost);
+    let started =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring))).unwrap();
+    assert_eq!(started.ring.current, 1);
+    assert_eq!(
+        rotating.log.state().stores[&store].current_epoch(),
+        Some(1),
+        "the log in hand holds the epoch"
+    );
+    faults.take();
+    rotating.everybody_opens(1);
+
+    // Without the log the client cannot tell, and says so.
+    faults.add("POST", "/epochs", Fault::Lost);
+    faults.add("GET", "/log", Fault::Plain(StatusCode::SERVICE_UNAVAILABLE));
+    let error =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&started.ring))).unwrap_err();
+    assert!(error.outcome_unknown(), "{error}");
+    faults.take();
+    rotating.everybody_opens(2);
+    rotating.rotates_again(3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_wraps_for_the_recipient_that_got_into_the_log_first() {
+    let mut rotating = Rotating::start(Options::default()).await;
+    let store = rotating.ring.store;
+    let new = age::x25519::Identity::generate();
+    let mut own = rotating.log.clone();
+    sync(|| {
+        rotating
+            .bob
+            .client
+            .change_keys(&mut own, &new.to_public().to_string(), None)
+    })
+    .unwrap();
+    // Alice's log does not hold that entry yet.
+    let client = &rotating.alice.client;
+    let started =
+        sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring))).unwrap();
+    assert!(started.left_out.is_empty(), "{started:?}");
+    let old = rotating.bob.identities();
+    assert!(opened(&rotating.bob, &old, rotating.org, store).is_err());
+    rotating.bob.identity = new;
+    rotating.everybody_opens(1);
+    rotating.rotates_again(2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_admins_rotating_at_once_the_loser_changes_nothing() {
+    let mut rotating = Rotating::start(Options::default()).await;
+    let store = rotating.ring.store;
+    let admin = Principal::User(rotating.bob.user());
+    sync(|| {
+        rotating.alice.client.grant(
+            &mut rotating.log,
+            store,
+            admin,
+            StoreRoleChange::Admin,
+            None,
+        )
+    })
+    .unwrap();
+    let mut log = rotating.log.clone();
+    let bob = &rotating.bob;
+    let ring = sync(|| bob.client.keys(&log, store, &bob.identities())).unwrap();
+    let alice = &rotating.alice;
+    sync(|| {
+        alice
+            .client
+            .start_epoch(&mut rotating.log, store, Some(&rotating.ring))
+    })
+    .unwrap();
+    let winner = rotating.stored().await;
+    let error = sync(|| bob.client.start_epoch(&mut log, store, Some(&ring))).unwrap_err();
+    assert!(
+        matches!(error, Error::Unavailable(Unavailable::CurrentEpochKeys)),
+        "{error}"
+    );
+    assert_eq!(rotating.stored().await, winner);
+    rotating.everybody_opens(1);
+    let ring = sync(|| bob.client.keys(&log, store, &bob.identities())).unwrap();
+    sync(|| bob.client.start_epoch(&mut log, store, Some(&ring))).unwrap();
+    rotating.everybody_opens(2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_the_epoch_request_is_asked_for_nothing() {
+    use std::sync::atomic::Ordering;
+
+    let (wrap, hidden) = hiding("epoch_start");
+    hidden.store(false, Ordering::SeqCst);
+    let mut rotating = Rotating::start(Options {
+        wrap: Some(wrap),
+        ..Options::default()
+    })
+    .await;
+    let store = rotating.ring.store;
+    let before = rotating.stored().await;
+    hidden.store(true, Ordering::SeqCst);
+    let client = &rotating.alice.client;
+    let rotated = sync(|| client.start_epoch(&mut rotating.log, store, Some(&rotating.ring)));
+    assert!(matches!(rotated, Err(Error::ServerOutdated)), "{rotated:?}");
+    let created = sync(|| client.new_store(&mut rotating.log, "second"));
+    assert!(matches!(created, Err(Error::ServerOutdated)), "{created:?}");
+    assert_eq!(rotating.stored().await, before);
+    hidden.store(false, Ordering::SeqCst);
+    rotating.rotates_again(1);
 }

@@ -25,6 +25,8 @@ pub struct ServerFacts<'a> {
     pub checkout: bool,
     /// Whether the server opens customer portal sessions.
     pub billing_portal: bool,
+    /// Whether every organization's wrappings must be post-quantum.
+    pub require_pq_wrappings: bool,
 }
 
 /// `GET /v1/server`
@@ -40,5 +42,7 @@ pub fn server_info(facts: ServerFacts<'_>) -> ServerInfo {
         policy: operator_settings(facts.operator),
         checkout: facts.checkout,
         billing_portal: facts.billing_portal,
+        epoch_start: true,
+        require_pq_wrappings: facts.require_pq_wrappings,
     }
 }

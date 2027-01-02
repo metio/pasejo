@@ -9,13 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, post_quantum};
-use pasejo_protocol::log::{Approval, Body, OrgState, PolicySetting, Role, Settings};
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, check_age_recipient, post_quantum};
+use pasejo_protocol::log::{
+    Approval, Body, OrgState, PolicySetting, Rejection, Role, RoleChange, Settings,
+};
 use pasejo_protocol::policy::{self, KEYS, Known, Policy, Scope, valid_key};
 use serde::{Deserialize, Serialize};
 
 use crate::change::Refusal;
 use crate::operation::Operation;
+use crate::workload;
 
 /// Checks one key an `org.policy` entry sets. A server policy is checked
 /// for its key's shape only, since the server, not this release, reads
@@ -94,7 +97,7 @@ pub fn settings_warnings(state: &OrgState, settings: &Settings) -> Vec<SettingsW
     warnings
 }
 
-/// What an admin should know before a settings or policy change is signed.
+/// What an admin should know before a change is signed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "warning", rename_all = "snake_case")]
 pub enum ChangeWarning {
@@ -110,6 +113,12 @@ pub enum ChangeWarning {
     /// The change needs a second admin's signature, and fewer than two
     /// admins hold a device that can give one.
     NoSecondAdmin,
+    /// The log holds no entry about SPIFFE yet, and releases that know none
+    /// refuse the whole log once it does.
+    OlderReleases,
+    /// The change removes a recorded machine, and its record with it: the
+    /// user is an ordinary one when they return.
+    DropsWorkload,
 }
 
 impl From<SettingsWarning> for ChangeWarning {
@@ -124,7 +133,10 @@ impl From<SettingsWarning> for ChangeWarning {
 
 /// The warnings for making `operation` in an organization held to
 /// `policy`, its own merged with the operator's, in the order a client
-/// shows them. Only settings and policy changes have any.
+/// shows them.
+///
+/// Changes of settings, policies, trusted domains and machine
+/// records have some, and so has the removal of a recorded machine.
 #[must_use]
 pub fn change_warnings(
     state: &OrgState,
@@ -150,6 +162,18 @@ pub fn change_warnings(
             }
         }
         Operation::UnsetPolicy { .. } => {}
+        Operation::TrustDomain { .. }
+        | Operation::DistrustDomain { .. }
+        | Operation::BindWorkload { .. }
+        | Operation::UnbindWorkload { .. } => {
+            if state.spiffe_since.is_none() {
+                warnings.push(ChangeWarning::OlderReleases);
+            }
+        }
+        Operation::SetRole {
+            user,
+            role: RoleChange::None,
+        } if state.workloads.contains_key(user) => return vec![ChangeWarning::DropsWorkload],
         _ => return warnings,
     }
     if two_admin && signing_admins(state) < 2 {
@@ -178,8 +202,8 @@ fn newly_short(state: &OrgState, policy: &Policy, set: &BTreeMap<String, PolicyS
         .count()
 }
 
-/// How many admins hold an active device that may sign a settings or policy
-/// change. The log takes no such signature from a paper device.
+/// How many admins hold an active device that may sign a change needing two
+/// admins. The log takes no such signature from a paper device.
 fn signing_admins(state: &OrgState) -> usize {
     state
         .members
@@ -319,17 +343,28 @@ pub fn body(
             role: *role,
             expires: *expires,
         },
-        Operation::SetRecovery { recipient } => Body::RecoverySet {
-            recipient: recipient.clone(),
-        },
+        Operation::SetRecovery { recipient } => recovery(state, recipient.as_deref())?,
+        Operation::TrustDomain { trust_domain } => workload::trust(state, trust_domain, true)?,
+        Operation::DistrustDomain { trust_domain } => workload::trust(state, trust_domain, false)?,
+        Operation::BindWorkload {
+            user,
+            spiffe_id,
+            add,
+            remove,
+        } => workload::bind(state, *user, spiffe_id.as_deref(), add, remove)?,
+        Operation::UnbindWorkload { user } => workload::unbind(state, *user)?,
     })
 }
 
-/// The entry approving `device`, whose user must be a member and which
-/// must meet the attestation the organization requires.
+/// The entry approving `device`, whose user must be a member, which an admin
+/// must have listed when that user is a recorded machine, and which must
+/// meet the attestation the organization requires.
 fn approval(state: &OrgState, now: Millis, device: &DeviceRecord) -> Result<Body, Refusal> {
     if !state.members.contains_key(&device.user) {
         return Err(Refusal::NotMember(device.user));
+    }
+    if let Some(digest) = workload::unlisted(state, device) {
+        return Err(Refusal::UnlistedDevice(digest));
     }
     requirement::check(
         &Requirement::of_organization(state),
@@ -357,6 +392,21 @@ fn paper(
     }
     Ok(Body::DeviceAdd {
         device: device.clone(),
+    })
+}
+
+/// The entry making `recipient` the recovery recipient, or removing it. The
+/// log checks a recipient's shape only, and store keys wrapped to a mistyped
+/// one open for nobody.
+fn recovery(state: &OrgState, recipient: Option<&str>) -> Result<Body, Refusal> {
+    if state.recovery.as_deref() == recipient {
+        return Err(Refusal::Unchanged);
+    }
+    if let Some(recipient) = recipient {
+        check_age_recipient(recipient).map_err(|_| Refusal::Log(Rejection::InvalidRecovery))?;
+    }
+    Ok(Body::RecoverySet {
+        recipient: recipient.map(ToOwned::to_owned),
     })
 }
 

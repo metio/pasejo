@@ -712,8 +712,10 @@ mod tests {
             user: None,
             signing_key: &crate::memory::test_key(2),
             kind: SessionKind::Person,
+            source: None,
             created: T0,
             expires: T0 + MINUTE,
+            binding: None,
         }))
         .unwrap();
         let (_, next) = ready(db.alarm(T0)).unwrap();

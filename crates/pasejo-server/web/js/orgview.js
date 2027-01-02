@@ -5,7 +5,8 @@
 // directory and the store indexes this browser could open. Pure functions:
 // they take data and return data.
 
-import { parseRecord, validRecord } from "./device.js";
+import { orgFingerprint, parseRecord, postQuantum, validRecord } from "./device.js";
+import { unb64 } from "./encoding.js";
 import { activeDevice, parsePrincipalKey, principalKey, storeRoleRank } from "./log.js";
 
 /** How a user is named: `machine:NAME` for machines, else name or email. */
@@ -30,6 +31,35 @@ const byText = (key) => (left, right) => key(left).localeCompare(key(right));
 /** Whether `user` is an admin in the verified log. */
 export function isAdmin(state, user) {
   return state.members.get(user) === "admin";
+}
+
+/** The command that joins an organization; the quotes hold the spaces of the grouped fingerprint. */
+export function joinCommand(origin, org, fingerprint) {
+  return `pasejo org join ${origin} ${org} --fingerprint "${fingerprint}"`;
+}
+
+/**
+ * What another device needs to join the organization of the verified `log`
+ * on the server at `origin`. The CLI signs in to a server before it joins
+ * an organization there.
+ */
+export function connection(log, origin) {
+  const { org } = log.state;
+  const fingerprint = orgFingerprint(unb64(log.fingerprintHash));
+  return { url: origin, org, fingerprint, commands: `pasejo server login ${origin}\n${joinCommand(origin, org, fingerprint)}` };
+}
+
+/**
+ * Whether the server lets a new device ask to join: `open`, or the plan
+ * phase, `lapsed` or `disabled`, that refuses it. Only admins read the
+ * plan; anybody else learns of a disabled organization from the refused
+ * user list.
+ */
+export function deviceAdmission({ plan, usersError }) {
+  if (plan?.phase === "disabled" || usersError?.code === "plan_disabled") {
+    return "disabled";
+  }
+  return plan?.phase === "lapsed" ? "lapsed" : "open";
 }
 
 /**
@@ -88,10 +118,40 @@ export function removalOf(state, user) {
 }
 
 /**
- * What `operation` changes, as `state` holds it: a member's role or the
- * direct grant of a person or team as `{role, expires}`; null for none.
+ * A team as its deletion ends it: name, member identifiers and the grants
+ * on stores that still exist as `[store, role, expires]`, both sorted so
+ * that equal teams compare equal. Null for a team that does not exist.
+ */
+function heldTeam(state, id) {
+  const team = state.teams.get(id);
+  if (!team) {
+    return null;
+  }
+  const grants = [...state.stores]
+    .filter(([, store]) => !store.deleted && store.grants.has(`team:${id}`))
+    .map(([store, { grants: held }]) => {
+      const { role, expires } = held.get(`team:${id}`);
+      return [store, role, expires];
+    })
+    .sort(([left], [right]) => (left < right ? -1 : 1));
+  return { name: team.name, members: [...team.members].sort(), grants };
+}
+
+/**
+ * What `operation` changes, as `state` holds it: a member's role, the
+ * direct grant of a person or team as `{role, expires}`, whether a person
+ * is in a team, or a team with its members and grants; null for none.
  */
 export function heldBefore(state, operation) {
+  if (operation.operation === "create_team") {
+    return null;
+  }
+  if (operation.operation === "set_team_member") {
+    return state.teams.get(operation.team)?.members.has(operation.user) ?? null;
+  }
+  if (operation.operation === "delete_team") {
+    return heldTeam(state, operation.team);
+  }
   if (operation.operation === "grant_store") {
     const grant = state.stores.get(operation.store)?.grants.get(principalKey(operation.principal));
     return grant ? { role: grant.role, expires: grant.expires } : null;
@@ -101,6 +161,15 @@ export function heldBefore(state, operation) {
 
 /** What `operation` leaves in place of `heldBefore`. */
 export function heldAfter(operation) {
+  if (operation.operation === "create_team") {
+    return operation.name;
+  }
+  if (operation.operation === "set_team_member") {
+    return operation.member;
+  }
+  if (operation.operation === "delete_team") {
+    return null;
+  }
   if (operation.role === "none") {
     return null;
   }
@@ -108,8 +177,9 @@ export function heldAfter(operation) {
 }
 
 /**
- * When a grant whose last day is `text` (YYYY-MM-DD) expires: the end of
- * that UTC day, in milliseconds. Null for anything but a day that exists.
+ * When something whose last day is `text` (YYYY-MM-DD) ends, such as a grant
+ * or the time to decide a review: the end of that UTC day, in milliseconds.
+ * Null for anything but a day that exists.
  */
 export function dueDay(text) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
@@ -158,26 +228,74 @@ export function warningsOf(consequences) {
   return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
 }
 
-export function deviceRows(state, users, fingerprints, me) {
+/** The protections that set a device apart from the ones people work on. */
+const MARKS = new Set(["paper", "machine"]);
+
+/**
+ * The organization's devices as `user` sees them on device `me`. A row is
+ * `revocable` where the log lets `user` revoke the device: members their
+ * own, admins every one.
+ */
+export function deviceRows(state, users, fingerprints, me, user) {
   const names = directory(users);
+  const admin = isAdmin(state, user);
   return [...state.devices.values()]
     .map(({ record, active }) => ({
       id: record.id,
       label: record.label,
       kind: record.kind,
       user: nameOf(names, record.user),
+      userId: record.user,
+      mark: MARKS.has(record.protection) ? record.protection : null,
       active,
+      revocable: active && state.members.has(user) && (admin || record.user === user),
       fingerprint: fingerprints.get(record.id) ?? "",
       mine: record.id === me,
     }))
     .sort((left, right) => Number(right.active) - Number(left.active) || left.user.localeCompare(right.user));
 }
 
-export function teamRows(state, users) {
+/**
+ * What revoking `device` from the browser `me` costs beyond the device
+ * itself, most severe first: `locks-out` when no active device of an admin
+ * or approver remains, `last-device` when its owner keeps none but paper
+ * devices, `this-browser`, `paper` and `machine`. An admin's paper device
+ * approves a device of its owner, so it prevents a lockout.
+ */
+export function revocationWarnings(state, device, me) {
+  const { record } = state.devices.get(device);
+  const others = [...state.devices.values()].filter((held) => held.active && held.record.id !== device).map((held) => held.record);
+  const lockedOut = !others.some((other) => ["admin", "approver"].includes(state.members.get(other.user)));
+  const last = !others.some((other) => other.user === record.user && other.protection !== "paper");
+  return [
+    lockedOut ? "locks-out" : null,
+    last && !lockedOut ? "last-device" : null,
+    device === me ? "this-browser" : null,
+    MARKS.has(record.protection) ? record.protection : null,
+  ].filter((warning) => warning !== null);
+}
+
+/** The people `ids` as `{id, name}`, by name. */
+function people(ids, users) {
   const names = directory(users);
+  return [...ids].map((id) => ({ id, name: nameOf(names, id) })).sort(byText((person) => person.name));
+}
+
+export function teamRows(state, users) {
   return [...state.teams]
-    .map(([id, team]) => ({ id, name: team.name, members: [...team.members].map((user) => nameOf(names, user)).sort() }))
+    .map(([id, team]) => ({ id, name: team.name, members: people(team.members, users) }))
     .sort(byText((row) => row.name));
+}
+
+/** The members of the organization who are not in `team`. */
+export function joinable(state, users, team) {
+  const members = state.teams.get(team)?.members ?? new Set();
+  return people([...state.members.keys()].filter((user) => !members.has(user)), users);
+}
+
+/** Everybody who may review access: the members of the organization. */
+export function reviewers(state, users) {
+  return people([...state.members.keys()], users);
 }
 
 /** How a grant's holder is named. */
@@ -216,6 +334,16 @@ export function storeRows(state, users, labels, now) {
         .sort((left, right) => storeRoleRank(right.role) - storeRoleRank(left.role) || left.name.localeCompare(right.name)),
     }))
     .sort((left, right) => Number(left.deleted) - Number(right.deleted) || (left.label ?? left.id).localeCompare(right.label ?? right.id));
+}
+
+/**
+ * The stores `user` may open an access review of, as the server decides it:
+ * an organization admin of every store, anybody else of those they
+ * administer, which `administered` holds.
+ */
+export function reviewableStores(state, user, administered) {
+  const admin = isAdmin(state, user);
+  return [...state.stores].filter(([id, store]) => !store.deleted && (admin || administered.has(id))).map(([id]) => id);
 }
 
 /** Stores whose current epoch gave this device a names-only wrapping. */
@@ -299,6 +427,7 @@ export const POLICY_FIELDS = [
   { key: "attestation_required", scope: "server", input: "choice", options: ["none", "hardware", "verified_boot"] },
   { key: "attestation_boot_keys", scope: "server", input: "list" },
   { key: "attestation_max_age_seconds", scope: "server", input: "integer", min: 3600, max: 31_536_000 },
+  { key: "machine_sign_in", scope: "server", input: "choice", options: ["spiffe"] },
 ];
 
 const WHOLE_NUMBER = /^\d+$/;
@@ -408,11 +537,48 @@ export function policyProblem(state, form, serverVersion) {
   return null;
 }
 
+/** The key under which `entryChanges` lists the recovery recipient. */
+const RECOVERY = "recovery";
+
+/** An age secret key of any kind, as an identity file holds it. */
+const SECRET_KEY = /age-secret-key-/i;
+
+/** An SSH key, or a Bech32 recipient of any age plugin: `age1NAME1DATA`. */
+const OTHER_RECIPIENT = /^(ssh-|age1(?!pq1)[a-z0-9+._-]{1,20}1[02-9ac-hj-np-z]*$)/;
+
 /**
- * What a settings or policy entry changes in `state`, as
- * `{key, from, to}` with `null` for a policy that is not set. Every policy
- * key the entry names is listed, also one that keeps its value. Entries of
- * other kinds have no list.
+ * The recovery recipient `text` names, as `{recipient}`, or why the console
+ * does not draft it, as `{problem}`, a message key. core.wasm checks that
+ * the recipient decodes. An SSH key carries no checksum, and only a machine
+ * with the plugin can wrap keys to a plugin's recipient, so the CLI, which
+ * checks both, takes those.
+ */
+export function recoveryInput(text) {
+  if (SECRET_KEY.test(text)) {
+    return { problem: "recovery-secret" };
+  }
+  const recipient = text.trim();
+  return OTHER_RECIPIENT.test(recipient) ? { problem: "recovery-cli-only" } : { recipient };
+}
+
+/** Whether a recovery change brings in a classic key, which a person accepts explicitly. */
+export function bringsClassic(changes) {
+  return changes.some(({ key, to }) => key === RECOVERY && to !== null && !postQuantum("age", to));
+}
+
+/** The message key of what follows from changing the recovery recipient. */
+export function recoveryEffect({ from, to }) {
+  if (to === null) {
+    return "recovery-effect-remove";
+  }
+  return from === null ? "recovery-effect-first" : "recovery-effect-replace";
+}
+
+/**
+ * What a settings, policy or recovery entry changes in `state`, as
+ * `{key, from, to}` with `null` for a policy or recipient that is not set.
+ * Every policy key the entry names is listed, also one that keeps its value.
+ * Entries of other kinds have no list.
  */
 export function entryChanges(entry, state) {
   const { body } = entry;
@@ -430,6 +596,8 @@ export function entryChanges(entry, state) {
         ...body.unset.map((key) => ({ key, from: held(key), to: null })),
       ];
     }
+    case "recovery.set":
+      return [{ key: RECOVERY, from: state.recovery ?? null, to: body.recipient ?? null }];
     default:
       return [];
   }
@@ -476,9 +644,31 @@ export function describeEntry(entry, state, names, labels) {
       return { key: "entry-store-epoch", args: { store: storeName(body.store, labels) } };
     case "store.delete":
       return { key: "entry-store-delete", args: { store: storeName(body.store, labels) } };
+    case "spiffe.trust":
+      return { key: body.trusted ? "entry-spiffe-trust" : "entry-spiffe-distrust", args: { domain: body.trust_domain } };
+    case "member.workload":
+      return body.spiffe_id === null
+        ? { key: "entry-workload-unbind", args: { user: user(body.user), count: body.devices.length } }
+        : { key: "entry-workload-bind", args: { user: user(body.user), id: body.spiffe_id, count: body.devices.length } };
     default:
       return { key: "entry-unknown", args: { kind: entry.kind } };
   }
+}
+
+/**
+ * What `user`'s place in the organization means for approving a new device
+ * of theirs: whether they are a `member`, hold an active device of their
+ * `own` (paper devices included) and a `paper` device among those, and
+ * whether the organization approves devices in `automatic` mode.
+ */
+export function approvalStanding(state, user) {
+  const active = [...state.devices.values()].filter((device) => device.active && device.record.user === user);
+  return {
+    member: state.members.has(user),
+    own: active.length > 0,
+    paper: active.some(({ record }) => record.protection === "paper"),
+    automatic: state.settings.device_approval === "automatic",
+  };
 }
 
 /**
@@ -500,6 +690,66 @@ export function ownPending(state, device, enrollments) {
     }
     return record.user === current.user && record.id !== device && validRecord(record) ? [{ record, requested }] : [];
   });
+}
+
+/** What the server's invitation tokens look like: a prefix and base64url. */
+const INVITATION_TOKEN = /^pasejo-invite-[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The invitation token in `text`, which is the token itself or holds a
+ * link carrying it as `invitation=` in its query or fragment; `null` when
+ * there is none.
+ */
+export function invitationToken(text) {
+  const token = text.match(/[?#&]invitation=([^&#\s]*)/)?.[1] ?? text.trim();
+  return INVITATION_TOKEN.test(token) ? token : null;
+}
+
+/** What an invitation is at `now`, decided in the server's order. */
+function invitationState(invitation, now) {
+  if (invitation.used !== undefined && invitation.used !== null) {
+    return "used";
+  }
+  if (invitation.revoked) {
+    return "revoked";
+  }
+  return now >= invitation.expires ? "expired" : "open";
+}
+
+/** The invitations in the server's order, newest first, with their state at `now`. */
+export function invitationRows(invitations, users, now) {
+  const names = directory(users);
+  return invitations.map((invitation) => ({
+    id: invitation.id,
+    createdBy: nameOf(names, invitation.created_by),
+    created: invitation.created,
+    expires: invitation.expires,
+    state: invitationState(invitation, now),
+    usedBy: invitation.used_by ? nameOf(names, invitation.used_by) : null,
+  }));
+}
+
+/**
+ * What an admin passes on to the invited person: the organization, the
+ * fingerprint this browser verified, and the ways to use the token. A
+ * sign-up spends the token, so whoever signs up joins without it. The
+ * server does not publish whether it admits invited sign-ups, so that way
+ * is worded as a condition.
+ */
+export function invitationMessage(t, { origin, org, name, fingerprint, token, passkeys }) {
+  const join = joinCommand(origin, org, fingerprint);
+  return [
+    t("invitation-message-intro", { org: name }),
+    t("invitation-message-server", { url: origin }),
+    t("invitation-message-org", { id: org }),
+    t("invitation-message-fingerprint", { fingerprint }),
+    "",
+    t("invitation-message-account"),
+    `${join} --invitation ${token}`,
+    ...(passkeys
+      ? ["", t("invitation-message-sign-up"), `${origin}/auth/signup?invitation=${token}`, t("invitation-message-signed-up"), join]
+      : []),
+  ].join("\n");
 }
 
 /** A message key and arguments describing a pending action. */
@@ -531,6 +781,30 @@ export function describeAction(action, state, names, labels) {
     default:
       return { key: "action-unknown", args: { action: action.action } };
   }
+}
+
+/**
+ * The account's sessions in the server's order, each with the device its
+ * signing key belongs to. `devices` maps a base64url signing key to
+ * `{label, org}`; `ownKey` is this browser's.
+ */
+export function sessionRows(sessions, devices, ownKey) {
+  return sessions.map((session) => {
+    const { key } = session.signing_key;
+    const known = devices.get(key);
+    return {
+      id: session.id,
+      current: session.current,
+      own: key === ownKey,
+      device: known?.label ?? null,
+      org: known?.org ?? "",
+      kind: session.kind,
+      source: session.source ?? null,
+      created: session.created,
+      expires: session.expires,
+      lastUsed: session.last_used ?? null,
+    };
+  });
 }
 
 /**

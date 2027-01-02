@@ -9,9 +9,9 @@
 //! lapsed organization is read-only except for writes that protect what it
 //! holds and a limited number of commits a day that each replace one
 //! existing object, which keeps HOTP counters advancing, seven days later it is
-//! disabled except for its data export, and thirty days after lapsing its data
-//! may be deleted. A `past_due` subscription has not lapsed; the payment
-//! provider is still retrying.
+//! disabled except for the requests behind [`Gate::Export`], and thirty days
+//! after lapsing its data may be deleted. A `past_due` subscription has not
+//! lapsed; the payment provider is still retrying.
 //!
 //! Every rule takes the time as an input, so the rules run anywhere,
 //! `wasm32-unknown-unknown` included, and tests drive them with any clock.
@@ -283,25 +283,26 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
         | ["log", "proposals"]
         | ["log", "proposals", _, "cosign"]
         | ["stores", _, "commits"] => Gate::Inspect,
-        ["stores", _, "epochs", _]
-        | ["stores", _, "wrappings"]
+        ["stores", _, "epochs" | "wrappings"]
         | ["audit", "checkpoints", _, "cosign"]
         | ["reviews", _, "decisions"]
         | ["enrollments" | "invitations" | "scim-tokens", _] => Gate::Protect,
-        ["enrollments" | "invitations"] => Gate::Grow,
+        ["enrollments" | "invitations" | "machines"] => Gate::Grow,
         _ => Gate::Change,
     }
 }
 
 /// Whether an entry protects what the organization holds: it revokes a
-/// device, removes a member, takes access to a store or a team away, or
-/// rotates a store's keys.
+/// device, removes a member, takes access to a store or a team away,
+/// rotates a store's keys, distrusts a SPIFFE domain or unbinds a machine.
 const fn protects(body: &Body) -> bool {
     match body {
         Body::DeviceRevoke { .. } | Body::StoreEpoch { .. } => true,
         Body::MemberRole { role, .. } => role.role().is_none(),
         Body::StoreGrant { role, .. } => matches!(role, StoreRoleChange::None),
         Body::TeamMember { member, .. } => !*member,
+        Body::SpiffeTrust(trust) => !trust.trusted,
+        Body::MemberWorkload(record) => record.spiffe_id.is_none(),
         _ => false,
     }
 }
@@ -530,6 +531,54 @@ pub fn view(
     }
 }
 
+/// A limit of a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limited {
+    Seats,
+    DevicesPerPerson,
+    Stores,
+    StorageBytes,
+}
+
+/// A limit an organization uses more of than its plan allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Excess {
+    pub limited: Limited,
+    /// What is used; for devices, what the person with the most holds.
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// The limits `view`'s organization is above. Usage at a limit is no
+/// excess.
+#[must_use]
+pub fn excess(view: &PlanView) -> Vec<Excess> {
+    let PlanView { limits, usage, .. } = view;
+    [
+        (Limited::Seats, usage.seats, limits.seats),
+        (
+            Limited::DevicesPerPerson,
+            usage.devices_per_person.most,
+            limits.devices_per_person,
+        ),
+        (Limited::Stores, usage.stores, limits.stores),
+        (
+            Limited::StorageBytes,
+            usage.storage_bytes,
+            limits.storage_bytes,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(limited, used, limit)| {
+        limit.filter(|limit| used > *limit).map(|limit| Excess {
+            limited,
+            used,
+            limit,
+        })
+    })
+    .collect()
+}
+
 /// Refuses taking another seat when `used` seats fill the plan.
 pub fn require_free_seat(limits: &Limits, used: u64) -> ApiResult<()> {
     match limits.seats {
@@ -638,7 +687,7 @@ impl ApiError {
     pub fn plan_disabled() -> Self {
         Self::new(
             ErrorCode::PlanDisabled,
-            "the organization is disabled; only its data export remains",
+            "the organization is disabled until its subscription is paid again",
         )
     }
 }
@@ -649,7 +698,9 @@ mod tests {
     use pasejo_protocol::device::{DeviceKind, DeviceRecord};
     use pasejo_protocol::encoding::{Bytes, Hash};
     use pasejo_protocol::envelope::Signer as _;
-    use pasejo_protocol::log::{OrgLog, Principal, RoleChange, Settings, genesis};
+    use pasejo_protocol::log::{
+        MemberWorkload, OrgLog, Principal, RoleChange, Settings, SpiffeTrust, genesis,
+    };
 
     use super::*;
 
@@ -700,6 +751,7 @@ mod tests {
             store: Id::random(),
             version: 2,
             prev: None,
+            merges: Vec::new(),
             epoch,
             log_head: Hash::of(b"head"),
             time: NOW,
@@ -729,6 +781,76 @@ mod tests {
         );
         assert_eq!(record.limits(None), Limits::none());
         assert_eq!(record.with_status(Status::Lapsed, NOW + 1).seats, Some(12));
+    }
+
+    #[test]
+    fn an_excess_is_usage_above_a_limit_and_never_at_it() {
+        let (state, _) = state();
+        let used = |limits: Limits| {
+            let mut view = view(
+                Some(&PlanRecord::active("team", NOW)),
+                Some(limits),
+                &state,
+                &BTreeSet::new(),
+                40,
+                NOW,
+            );
+            view.usage.seats = 10;
+            view.usage.devices_per_person.most = 20;
+            view.usage.stores = 30;
+            excess(&view)
+        };
+        let at = Limits {
+            seats: Some(10),
+            devices_per_person: Some(20),
+            stores: Some(30),
+            storage_bytes: Some(40),
+        };
+        assert_eq!(used(Limits::default()), []);
+        assert_eq!(used(at), []);
+        for (limits, limited, used_now) in [
+            (
+                Limits {
+                    seats: Some(9),
+                    ..at
+                },
+                Limited::Seats,
+                10,
+            ),
+            (
+                Limits {
+                    devices_per_person: Some(19),
+                    ..at
+                },
+                Limited::DevicesPerPerson,
+                20,
+            ),
+            (
+                Limits {
+                    stores: Some(29),
+                    ..at
+                },
+                Limited::Stores,
+                30,
+            ),
+            (
+                Limits {
+                    storage_bytes: Some(39),
+                    ..at
+                },
+                Limited::StorageBytes,
+                40,
+            ),
+        ] {
+            assert_eq!(
+                used(limits),
+                [Excess {
+                    limited,
+                    used: used_now,
+                    limit: used_now - 1,
+                }]
+            );
+        }
     }
 
     #[test]
@@ -838,7 +960,7 @@ mod tests {
             assert_eq!(route_gate("POST", rest), Gate::Inspect);
         }
         assert_eq!(
-            route_gate("PUT", &["stores", "s", "epochs", "1"]),
+            route_gate("POST", &["stores", "s", "epochs"]),
             Gate::Protect
         );
         assert_eq!(
@@ -858,6 +980,8 @@ mod tests {
         assert_eq!(route_gate("POST", &["enrollments"]), Gate::Grow);
         assert_eq!(route_gate("DELETE", &["enrollments", "d"]), Gate::Protect);
         assert_eq!(route_gate("POST", &["invitations"]), Gate::Grow);
+        assert_eq!(route_gate("POST", &["machines"]), Gate::Grow);
+        assert_eq!(route_gate("GET", &["machines"]), Gate::Read);
         assert_eq!(route_gate("POST", &["reviews"]), Gate::Change);
         assert_eq!(route_gate("POST", &["scim-tokens"]), Gate::Change);
         assert_eq!(route_gate("POST", &["something", "new"]), Gate::Change);
@@ -950,6 +1074,28 @@ mod tests {
         );
         assert_eq!(gate(Body::StoreDelete { store }), Gate::Change);
         assert_eq!(gate(Body::RecoverySet { recipient: None }), Gate::Change);
+        for (trusted, expected) in [(true, Gate::Change), (false, Gate::Protect)] {
+            assert_eq!(
+                gate(Body::SpiffeTrust(SpiffeTrust {
+                    trust_domain: "example.org".parse().unwrap(),
+                    trusted
+                })),
+                expected
+            );
+        }
+        for (spiffe_id, expected) in [
+            (Some("spiffe://example.org/ci"), Gate::Change),
+            (None, Gate::Protect),
+        ] {
+            assert_eq!(
+                gate(Body::MemberWorkload(MemberWorkload {
+                    user: founder,
+                    spiffe_id: spiffe_id.map(|id| id.parse().unwrap()),
+                    devices: vec![],
+                })),
+                expected
+            );
+        }
     }
 
     #[test]

@@ -25,6 +25,15 @@ Its main features are:
 
 Checkout the [docs](./docs/README.md) if you want to learn more about `pasejo` and how to use it.
 
+## Development
+
+[breto](https://github.com/metio/breto) provides the toolchain, and `.breto.edn` defines two gates:
+
+- `breto run ci-local` runs before every push: format check, clippy, a type check of every target, the unit tests and the CLI snapshot suites. It takes 1 to 7 minutes in a warm worktree, depending on the change and the load of the machine, and 45 to 70 minutes on a busy 12-core Mac mini when nothing is compiled yet.
+- `breto run ci-full` runs `ci-local` and every other check of CI that one host can run. Run it when a change adds or alters a long-running test, or to analyse a CI failure.
+
+Only CI runs the server on PostgreSQL, the Windows tests, the release targets, the container images and the web extension suite. On macOS the D-Bus, polkit and systemd tests compile to nothing. On Linux `ci-full` needs `dbus`, `libsecret-tools` and `libpcsclite-dev`.
+
 ## License
 
 [0BSD](LICENSES/0BSD.txt).

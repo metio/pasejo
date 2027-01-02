@@ -27,7 +27,7 @@ Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv
 Le coffre accepte les clés d'accès.
 
 $ pasejo import bitwarden vault.json
-Attention : plus d'une personne lit ce coffre, et chacune peut se connecter avec ces clés d'accès : work/Mail, Forge. Retirer un lecteur ne reprend pas une clé d'accès ; seul l'enregistrement d'une nouvelle clé auprès de la partie de confiance et la suppression de l'ancienne là-bas le font.
+Attention : plus d'une personne lit ce coffre, et chacune peut se connecter avec ces clés d'accès : work/Mail, Forge. Retirer un lecteur ne reprend pas une clé d'accès ; seul l'enregistrement d'une nouvelle clé auprès de la partie de confiance et la suppression de l'ancienne là-bas le font. Chaque lecteur obtient aussi les mêmes résultats PRF d'une clé d'accès ; les données qu'un site a chiffrées avec une telle clé s'ouvrent donc pour chacun d'eux.
 Le coffre 'something' est chiffré pour le destinataire classique 'age1fdalwkzzv0vztxm0…qssxx8qd' : quiconque casse sa clé avec un ordinateur quantique pourrait déchiffrer le coffre. Passez le coffre à des destinataires post-quantiques avec 'pasejo recipient add --replace ...'.
 Secrets importés : 3
 Attention : ces identifiants ont été importés sans leurs clés d'accès, qui ne sont pas des clés ES256 uniques : Old

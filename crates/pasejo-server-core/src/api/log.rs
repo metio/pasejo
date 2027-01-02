@@ -4,6 +4,8 @@
 //! Appending to the membership log, and the proposals that wait for a
 //! second admin.
 
+use std::collections::BTreeSet;
+
 use pasejo_protocol::api::{Append, Appended, Cosign, ErrorCode, Proposal, Proposals};
 use pasejo_protocol::envelope::{Context, Envelope, verify_signature};
 use pasejo_protocol::log::{Body, Entry, OrgLog, Rejection, Role};
@@ -13,7 +15,8 @@ use super::enrollments::membership_of;
 use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, OrgAccess};
 use crate::admission::{
-    admit, admit_attestation, admit_machine, admit_network, admit_post_quantum, describe,
+    admit, admit_attestation, admit_machine, admit_machine_sign_in, admit_network,
+    admit_post_quantum, describe,
 };
 use crate::audit::Event;
 use crate::auth::SessionKind;
@@ -21,12 +24,17 @@ use crate::error::{ApiError, ApiResult};
 use crate::log::cosign_proposal;
 use crate::orgs::require_fresh;
 use crate::policy::operator;
-use crate::storage::{LogStorage, MemberStorage};
+use crate::storage::{LogStorage, MemberStorage, NewEpoch};
+use crate::stores::{check_post_quantum, post_quantum_required};
+use crate::workloads::ended;
 
-/// Where [`store_entry`] stored an entry.
+/// Where [`store_entry`] stored an entry, and what it made of the log.
 struct Stored {
     seq: u64,
     head: Hash,
+    log: OrgLog,
+    /// The machine users whose binding the entry ended.
+    unbound: BTreeSet<Id>,
 }
 
 /// What an accepted entry asks of the accounts it concerns, session
@@ -51,6 +59,7 @@ async fn effects_of<S: MemberStorage>(
             if let Some(revoked) = log.state().devices.get(device) {
                 effects.push(Effect::RevokeSessions {
                     user: revoked.record.user,
+                    org,
                     signing_keys: vec![revoked.record.signing_key.clone()],
                 });
             }
@@ -66,6 +75,7 @@ async fn effects_of<S: MemberStorage>(
                     .collect();
                 effects.push(Effect::RevokeSessions {
                     user: *user,
+                    org,
                     signing_keys,
                 });
             }
@@ -89,38 +99,96 @@ fn admit_recipients<B: Backend>(backend: &B, entry: &Entry, log: &OrgLog) -> Api
 }
 
 /// Replays `envelope` against the current log, checks what replay does not
-/// and stores it with the effects it asks for, holding the backend's append
-/// guard throughout.
-async fn store_entry<B: Backend>(backend: &B, org: Id, envelope: &Envelope) -> ApiResult<Stored> {
+/// and stores it, with the `keys` of the epoch it starts or the effects it
+/// asks for, holding the backend's append guard throughout.
+async fn store_entry<B: Backend>(
+    backend: &B,
+    org: Id,
+    envelope: &Envelope,
+    keys: Option<NewEpoch<'_>>,
+) -> ApiResult<Stored> {
     let _guard = backend.lock_appends(org).await;
     let before = backend.log(org).await?;
     let mut after = (*before).clone();
     let entry = after.append(envelope.clone())?;
     admit(&entry, &before, &operator(backend.operator()))?;
     admit_recipients(backend, &entry, &before)?;
-    let effects = effects_of(backend.storage(), org, &entry, &after).await?;
-    if !backend
-        .commit_entry(org, entry.seq, envelope, entry.time, effects)
-        .await?
-    {
+    let stored = if let Some(keys) = keys {
+        check_post_quantum(
+            post_quantum_required(&before, backend.require_pq_wrappings()),
+            keys.wrappings,
+        )?;
+        backend
+            .commit_epoch(org, entry.seq, envelope, entry.time, keys)
+            .await?
+    } else {
+        let effects = effects_of(backend.storage(), org, &entry, &after).await?;
+        backend
+            .commit_entry(org, entry.seq, envelope, entry.time, effects)
+            .await?
+    };
+    if !stored {
         return Err(ApiError::new(ErrorCode::Conflict, "the log moved on"));
     }
     Ok(Stored {
         seq: entry.seq,
         head: envelope.hash(),
+        unbound: ended(&before, &after),
+        log: after,
     })
 }
 
 /// What the organization's storage drops or creates once an entry is
-/// accepted: the enrollment or join request the entry settled, and the
-/// store it names.
-async fn after_append<B: Backend>(backend: &B, org: Id, entry: &Entry) -> ApiResult<()> {
+/// accepted: the enrollment or join request the entry settled, the store
+/// it names, and the enrollments of the machines it unbound.
+async fn after_append<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    org: Id,
+    entry: &Entry,
+    stored: &Stored,
+) -> ApiResult<()> {
     let storage = backend.storage();
     match &entry.body {
         Body::DeviceAdd { device } => storage.delete_enrollment(org, device.id).await?,
         Body::MemberRole { user, .. } => storage.delete_join_request(org, *user).await?,
         Body::StoreCreate { store } => storage.create_store(org, *store, entry.time).await?,
         _ => {}
+    }
+    drop_enrollments(backend, authed, org, stored).await
+}
+
+/// Deletes the enrollments still waiting of the machine users whose binding
+/// an entry ended: the sign-in that asked for them no longer counts.
+async fn drop_enrollments<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    org: Id,
+    stored: &Stored,
+) -> ApiResult<()> {
+    if stored.unbound.is_empty() {
+        return Ok(());
+    }
+    let storage = backend.storage();
+    let devices = &stored.log.state().devices;
+    for enrollment in storage.enrollments(org).await? {
+        let record = enrollment.record;
+        if !stored.unbound.contains(&record.user) || devices.contains_key(&record.id) {
+            continue;
+        }
+        storage.delete_enrollment(org, record.id).await?;
+        backend
+            .record(
+                &authed.ctx,
+                Event::ok("device.enrollment.end")
+                    .org(org)
+                    .detail(record.id.to_string()),
+            )
+            .await?;
+        let change = membership_of(storage, &stored.log, org, record.user).await?;
+        if !change.member {
+            backend.carry_out(Effect::Membership(change)).await?;
+        }
     }
     Ok(())
 }
@@ -170,18 +238,49 @@ async fn admit_paper<B: Backend>(
     }
 }
 
+/// Refuses an entry that starts an epoch without the keys to open it: once
+/// the log held it, nobody could read or rotate the store until its author
+/// uploaded them, which they may never do.
+fn admit_epoch(entry: &Entry, keys: Option<&NewEpoch<'_>>) -> ApiResult<()> {
+    if matches!(entry.body, Body::StoreEpoch { .. }) && keys.is_none() {
+        return Err(ApiError::new(
+            ErrorCode::Rejected,
+            "an epoch starts together with its wrappings; upgrade pasejo to rotate or create stores on this server",
+        ));
+    }
+    Ok(())
+}
+
 /// Checks, stores and audits an entry, then carries out what it asks.
-async fn append_entry<B: Backend>(
+/// `keys` are what opens the epoch a `store.epoch` entry starts.
+pub(super) async fn append_entry<B: Backend>(
     backend: &B,
     authed: &Authed,
     org: Id,
     envelope: Envelope,
+    keys: Option<NewEpoch<'_>>,
 ) -> ApiResult<Appended> {
     let entry: Entry = envelope.open()?;
-    let kind = describe(&entry.body);
+    let kind = keys.as_ref().map_or_else(
+        || describe(&entry.body),
+        |keys| {
+            format!(
+                "{}: epoch {}, {} wrappings",
+                describe(&entry.body),
+                keys.epoch,
+                keys.wrappings.len()
+            )
+        },
+    );
     let store = entry.body.store();
-    let admitted = match admit_network(&entry, authed.ctx.ip) {
+    let admitted = match admit_epoch(&entry, keys.as_ref())
+        .and_then(|()| admit_network(&entry, authed.ctx.ip))
+    {
         Ok(()) => admit_machine(backend.storage(), &entry).await,
+        Err(error) => Err(error),
+    };
+    let admitted = match admitted {
+        Ok(()) => admit_machine_sign_in(backend.storage(), &authed.session, &entry).await,
         Err(error) => Err(error),
     };
     let admitted = match admitted {
@@ -211,7 +310,7 @@ async fn append_entry<B: Backend>(
         Err(error) => Err(error),
     };
     let result = match admitted {
-        Ok(()) => store_entry(backend, org, &envelope).await,
+        Ok(()) => store_entry(backend, org, &envelope, keys).await,
         Err(error) => Err(error),
     };
     let mut event = match &result {
@@ -229,29 +328,39 @@ async fn append_entry<B: Backend>(
     }
     backend.record(&authed.ctx, event).await?;
     let stored = result?;
-    after_append(backend, org, &entry).await?;
+    after_append(backend, authed, org, &entry, &stored).await?;
     Ok(Appended {
         seq: stored.seq,
         head: stored.head,
     })
 }
 
-/// The entry of a request, refused unless the session's active device
+/// The entry in `envelope`, refused unless the session's active device
 /// authored it at about the server's time.
-fn authored_entry<B: Backend>(
+pub(super) fn authored<B: Backend>(
     backend: &B,
-    authed: &Authed,
     access: &OrgAccess,
-) -> ApiResult<(Envelope, Entry)> {
+    envelope: &Envelope,
+) -> ApiResult<Entry> {
     let device = access.device()?;
-    let request: Append = authed.json()?;
-    let entry: Entry = request.entry.open()?;
+    let entry: Entry = envelope.open()?;
     require_fresh(entry.time, backend.now())?;
     if entry.author != device.id {
         return Err(ApiError::forbidden(
             "entries must be authored by this device",
         ));
     }
+    Ok(entry)
+}
+
+/// The [`authored`] entry of an [`Append`] request.
+fn authored_entry<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    access: &OrgAccess,
+) -> ApiResult<(Envelope, Entry)> {
+    let request: Append = authed.json()?;
+    let entry = authored(backend, access, &request.entry)?;
     Ok((request.entry, entry))
 }
 
@@ -260,13 +369,14 @@ fn authored_entry<B: Backend>(
 ///
 /// # Errors
 ///
-/// Fails with `rejected` when replay refuses the entry, `conflict` when
+/// Fails with `rejected` when replay refuses the entry and for a
+/// `store.epoch`, which [`super::start_epoch`] appends, `conflict` when
 /// another entry took its sequence number, and `policy` or `forbidden` as
 /// the checks beyond replay decide.
 pub async fn append<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiResult<Appended> {
     let access = OrgAccess::load(backend, authed, org).await?;
     let (envelope, _) = authored_entry(backend, authed, &access)?;
-    append_entry(backend, authed, org, envelope).await
+    append_entry(backend, authed, org, envelope, None).await
 }
 
 /// `POST /v1/orgs/{org}/log/proposals`: keeps an entry that needs a second
@@ -293,6 +403,7 @@ pub async fn propose<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRe
     admit_recipients(backend, &entry, &access.log)?;
     admit_network(&entry, authed.ctx.ip)?;
     admit_machine(backend.storage(), &entry).await?;
+    admit_machine_sign_in(backend.storage(), &authed.session, &entry).await?;
     admit_attestation(
         backend.operator(),
         backend.anchors(),
@@ -383,7 +494,7 @@ pub async fn cosign<B: Backend>(
             ))
         }
         _ => {
-            let appended = append_entry(backend, authed, org, envelope).await?;
+            let appended = append_entry(backend, authed, org, envelope, None).await?;
             storage.delete_proposal(id).await?;
             Ok(appended)
         }

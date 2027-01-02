@@ -5,6 +5,11 @@
 # kem 0.3.0 while age 0.12's ml-kem 0.2 needs kem 0.3.0-pre.0, and one lockfile
 # cannot hold both. The crate knows repositories and bytes only, so it needs
 # neither age nor any pasejo crate.
+#
+# Its own workspace root: from a worktree inside another checkout, cargo would
+# otherwise walk up to that checkout's workspace and refuse the crate.
+[workspace]
+
 [package]
 name = "pasejo-git"
 description = "Git sync over SSH for the pasejo apps' store files, exported to Kotlin and Swift through UniFFI"

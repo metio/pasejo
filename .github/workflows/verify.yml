@@ -16,25 +16,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests run the jobs their changed files reach, as
-  # dev/ci_changes.py maps them; merge-queue runs run every job, so main
-  # only ever receives commits that passed all of them.
+  # The jobs that compile, test or build the code run in the merge queue
+  # only, once per change: developers run the local gate before a push, and
+  # main only ever receives commits that passed every job. Pull requests run
+  # the dependency checks and the macOS job, each when the changed files
+  # reach it, as dev/ci_changes.py maps them.
   changes:
     name: Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       check: ${{ steps.detect.outputs.check }}
-      server: ${{ steps.detect.outputs.server }}
-      wasm: ${{ steps.detect.outputs.wasm }}
-      model: ${{ steps.detect.outputs.model }}
       dependencies: ${{ steps.detect.outputs.dependencies }}
-      git: ${{ steps.detect.outputs.git }}
-      container: ${{ steps.detect.outputs.container }}
       build: ${{ steps.detect.outputs.build }}
-      web-extension-e2e: ${{ steps.detect.outputs.web-extension-e2e }}
-      build-targets: ${{ steps.targets.outputs.build }}
-      windows-e2e-targets: ${{ steps.targets.outputs.windows-e2e }}
     steps:
       # A pull request checks out its merge commit, whose first parent is
       # the base branch it merges into.
@@ -53,42 +47,10 @@ jobs:
           else
             python3 dev/ci_changes.py --all
           fi
-      # The release targets of the build and windows-e2e jobs. A pull
-      # request builds one target per operating system (macOS in the macos
-      # job) and runs the Windows one end to end; the merge queue builds
-      # every target the release ships, so a target that no longer builds
-      # still blocks the merge.
-      - name: Select the release targets
-        id: targets
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          build='[
-            {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-latest"},
-            {"target": "aarch64-unknown-linux-musl", "os": "ubuntu-latest"},
-            {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-latest", "pull_request": true},
-            {"target": "x86_64-unknown-linux-musl", "os": "ubuntu-latest"},
-            {"target": "x86_64-pc-windows-gnu", "os": "windows-latest"},
-            {"target": "aarch64-pc-windows-msvc", "os": "windows-latest"},
-            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "pull_request": true}
-          ]'
-          e2e='[
-            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "pull_request": true},
-            {"target": "x86_64-pc-windows-gnu", "os": "windows-latest"},
-            {"target": "aarch64-pc-windows-msvc", "os": "windows-11-arm"}
-          ]'
-          pick() {
-            jq -c --arg event "${EVENT}" \
-              '[.[] | select($event != "pull_request" or .pull_request) | del(.pull_request)]'
-          }
-          {
-            echo "build=$(echo "${build}" | pick)"
-            echo "windows-e2e=$(echo "${e2e}" | pick)"
-          } | tee -a "${GITHUB_OUTPUT}"
   check:
     name: Check ${{ matrix.target }}
     needs: changes
-    if: needs.changes.outputs.check == 'true'
+    if: github.event_name == 'merge_group'
     strategy:
       fail-fast: false
       matrix:
@@ -139,10 +101,39 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: ./dev/verify-windows-install-manifest.ps1
+  # The gate a developer runs before a push, as .breto.edn defines it. It is
+  # the only job that formats and lints the workspace.
+  ci-local:
+    name: Local gate
+    needs: changes
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The gate only type-checks and tests, so it leaves out what makes a
+    # target directory large.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Cache
+        uses: ./.github/actions/cargo-cache # zizmor: ignore[self-repository] this commit's own action
+        with:
+          name: ci-local
+      - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
+        with:
+          registries: github:metio/toolchains
+      - name: Install clippy
+        run: rustup component add clippy
+      - name: Run the local gate
+        run: breto run ci-local
   server:
     name: Server on ${{ matrix.database }}
     needs: changes
-    if: needs.changes.outputs.server == 'true'
+    if: github.event_name == 'merge_group'
     strategy:
       fail-fast: false
       matrix:
@@ -178,6 +169,9 @@ jobs:
       - name: Test the console
         working-directory: crates/pasejo-server/web
         run: node --test tests/
+      - name: Test the deployment command
+        working-directory: crates/pasejo-server-workers/deploy
+        run: node --test "tests/*.test.mjs"
       - name: Test the server
         run: cargo test --package pasejo-server
         env:
@@ -188,7 +182,7 @@ jobs:
   wasm:
     name: Server core on wasm32
     needs: changes
-    if: needs.changes.outputs.wasm == 'true'
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -222,7 +216,7 @@ jobs:
   model:
     name: Mobile core models
     needs: changes
-    if: needs.changes.outputs.model == 'true'
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -252,19 +246,9 @@ jobs:
         working-directory: crates/pasejo-mobile/model
         run: npm run simulate
       - name: Replay fresh file-store traces against the core
-        run: |
-          set -eu
-          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
-          echo "Replaying traces of seed ${seed}"
-          crates/pasejo-mobile/model/traces.sh files "${RUNNER_TEMP}/traces" "${seed}" 300
-          PASEJO_MODEL_TRACES="${RUNNER_TEMP}/traces" cargo test --package pasejo-mobile --test model_replay
+        run: crates/pasejo-mobile/model/replay.sh files 300
       - name: Replay fresh device traces against the core and the server
-        run: |
-          set -eu
-          seed="0x$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')"
-          echo "Replaying traces of seed ${seed}"
-          crates/pasejo-mobile/model/traces.sh device "${RUNNER_TEMP}/device-traces" "${seed}" 100
-          PASEJO_DEVICE_TRACES="${RUNNER_TEMP}/device-traces" cargo test --package pasejo-server --test device_model
+        run: crates/pasejo-mobile/model/replay.sh device 100
   # RustSec advisories, banned crates, licences and sources, as deny.toml
   # configures them, for the workspace and for pasejo-git with its own
   # Cargo.lock. The scheduled Advisories workflow runs the advisory check on
@@ -298,7 +282,7 @@ jobs:
   git:
     name: Git sync library
     needs: changes
-    if: needs.changes.outputs.git == 'true'
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -315,20 +299,18 @@ jobs:
       - uses: metio/ci/breto@07236db4ab0856cd25373ba97f526103b3a777ba # 2026.12.18203606
         with:
           registries: github:metio/toolchains
-      - name: Install rustfmt and clippy
-        run: |
-          rustup toolchain install nightly --profile minimal --component rustfmt
-          rustup component add clippy
+      - name: Install clippy
+        run: rustup component add clippy
       - name: Check formatting
-        run: cargo +nightly fmt --manifest-path crates/pasejo-git/Cargo.toml --check
+        run: breto run ci-git-format
       - name: Lint
-        run: cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- -D warnings -W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used
+        run: breto run ci-git-clippy
       - name: Test
-        run: cargo test --manifest-path crates/pasejo-git/Cargo.toml --locked
+        run: breto run ci-git-test
   container:
     name: Container ${{ matrix.image }}
     needs: changes
-    if: needs.changes.outputs.container == 'true'
+    if: github.event_name == 'merge_group'
     strategy:
       fail-fast: false
       matrix:
@@ -351,11 +333,25 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: [changes, check]
-    if: needs.changes.outputs.build == 'true'
+    if: github.event_name == 'merge_group'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.build-targets) }}
+        include:
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: x86_64-pc-windows-gnu
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -409,8 +405,7 @@ jobs:
   # test the workspace on aarch64-apple-darwin as the check job does on its
   # targets; the build steps build the Apple targets in release mode as the
   # build job does: aarch64-apple-darwin always, and x86_64-apple-darwin,
-  # cross-compiled on the arm64 runner, outside pull requests, which build
-  # one target per operating system.
+  # cross-compiled on the arm64 runner, outside pull requests.
   # One target directory holds all three, so the release builds share their
   # build scripts and procedural macros, and one cache keeps it.
   macos:
@@ -458,15 +453,21 @@ jobs:
   # runner of its architecture: file stores, secrets, exec, and the
   # native-messaging host started through the .cmd wrapper that
   # install-manifest writes for Chrome, Edge and Firefox. What still needs a
-  # person is listed in docs/windows-verification-checklist.md. It runs
-  # whenever the build does, for the Windows targets the build builds.
+  # person is listed in docs/windows-verification-checklist.md.
   windows-e2e:
     name: Windows end-to-end ${{ matrix.target }}
     needs: [changes, build]
+    if: github.event_name == 'merge_group'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.windows-e2e-targets) }}
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-pc-windows-gnu
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -487,7 +488,7 @@ jobs:
   web-extension-e2e:
     name: Web extension e2e
     needs: changes
-    if: needs.changes.outputs.web-extension-e2e == 'true'
+    if: github.event_name == 'merge_group'
     # The Playwright release the extension pins installs Chromium only on
     # the Ubuntu versions it knows.
     runs-on: ubuntu-26.04
@@ -541,26 +542,32 @@ jobs:
           name: web-extension-e2e-report
           path: web-extension/playwright-report/
           if-no-files-found: ignore
-  # The one required check of this workflow. A job may be skipped only when
-  # the change detection left it out (Windows end-to-end follows the build);
-  # every other result than success fails, including a failed or cancelled
-  # detection, after which every job is skipped.
+  # The one required check of this workflow. In the merge queue every job has
+  # to succeed. On a pull request the merge-queue jobs may be skipped, and the
+  # dependency checks when the change detection left them out; every other
+  # result than success fails, including a failed or cancelled detection. A
+  # job missing from the merge-queue list below fails when it is skipped.
   verify:
     name: Verify
-    needs: [changes, check, server, wasm, model, dependencies, git, container, build, windows-e2e, web-extension-e2e]
+    needs: [changes, check, ci-local, server, wasm, model, dependencies, git, container, build, windows-e2e, web-extension-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Verify every job succeeded or was left out
         env:
+          EVENT: ${{ github.event_name }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          bad=$(echo "$NEEDS" | jq -r '
+          bad=$(echo "$NEEDS" | jq -r --arg event "$EVENT" '
             (.changes.outputs // {}) as $wanted
+            | ["check", "ci-local", "server", "wasm", "model", "git", "container",
+               "build", "windows-e2e", "web-extension-e2e"] as $merge_queue
             | to_entries[]
-            | (if .key == "windows-e2e" then "build" else .key end) as $job
+            | .key as $job
             | select(.value.result != "success")
-            | select(.value.result != "skipped" or ($wanted[$job] // "true") != "false")
+            | select(($event == "pull_request" and .value.result == "skipped"
+                and (any($merge_queue[]; . == $job)
+                  or ($job == "dependencies" and $wanted[$job] == "false"))) | not)
             | "\(.key)=\(.value.result)"')
           [ -z "$bad" ] || { echo "::error::$bad"; exit 1; }

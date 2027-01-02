@@ -22,7 +22,7 @@ use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRoleChange, genesis};
 use pasejo_protocol::store::IndexPlain;
-use pasejo_server::auth::{SessionKind, create_session};
+use pasejo_server::auth::{SessionKind, SessionSource, create_session};
 use pasejo_server::plans::set_plan;
 use pasejo_server_core::auth::PERSON_LIFETIME;
 use pasejo_server_core::plans::{DAY, Status};
@@ -73,6 +73,7 @@ async fn refresh(harness: &Harness, member: &mut Member) {
         Some(member.user()),
         &member.record.signing_key,
         SessionKind::Person,
+        SessionSource::DeviceCode,
         PERSON_LIFETIME,
         None,
     )
@@ -99,7 +100,7 @@ async fn store_with_secret(
     let reply = admin
         .start_epoch(org, store, 0, &keys, None, &[Target::Age(admin)])
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.text());
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     let first = draft(
         admin,
         org,
@@ -817,7 +818,7 @@ async fn a_lapsed_organization_still_reads_and_completes_revocations() {
     let reply = alice
         .start_epoch(org, store, 1, &next, Some(&keys), &[Target::Age(&alice)])
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.text());
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     let reseal = draft(
         &alice,
         org,

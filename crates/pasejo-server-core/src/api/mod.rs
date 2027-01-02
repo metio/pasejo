@@ -13,6 +13,7 @@
 mod access;
 mod effects;
 mod enrollments;
+mod epochs;
 pub mod grants;
 mod log;
 pub mod logins;
@@ -22,6 +23,7 @@ mod plan;
 mod refusal;
 mod reply;
 mod server;
+pub mod sessions;
 
 use std::sync::Arc;
 
@@ -35,18 +37,19 @@ use serde::de::DeserializeOwned;
 pub use self::access::OrgAccess;
 pub use self::effects::{Effect, MembershipChange};
 pub use self::enrollments::{enroll, enrollments, membership_of, refuse_enrollment, users};
+pub use self::epochs::start_epoch;
 pub use self::log::{append, cosign, proposals, propose};
 pub use self::plan::plan;
 pub use self::refusal::{audited_path, org_in_path, refusal};
 pub use self::reply::Reply;
 pub use self::server::{ServerFacts, server_info};
 use crate::audit::Event;
-use crate::auth::{Session, SessionKind};
+use crate::auth::{Session, SessionKind, admit_route};
 use crate::context::RequestCtx;
 use crate::error::{ApiError, ApiResult};
 use crate::plans::{Limits, PlanRecord};
 use crate::policy::OperatorTable;
-use crate::storage::{LogStorage, MemberStorage, NewOrg, ScimStorage};
+use crate::storage::{LogStorage, MemberStorage, NewEpoch, NewOrg, ScimStorage};
 
 /// What the shared handlers run against.
 ///
@@ -112,13 +115,23 @@ pub trait Backend {
     /// recipients only, whatever its own `pq_wrappings` setting says: its
     /// handlers then refuse an entry or enrollment that brings in a device
     /// or recovery recipient whose wrappings a classic key opens (see
-    /// [`crate::admission::admit_post_quantum`]), and its wrapping uploads
-    /// pass [`crate::stores::check_post_quantum`] as required. The
-    /// self-hosted server leaves this to its `require_pq_wrappings` setting
-    /// at wrapping uploads and to each organization's log.
+    /// [`crate::admission::admit_post_quantum`]). The self-hosted server
+    /// leaves recipients to each organization's log.
     fn post_quantum_only(&self) -> bool {
         false
     }
+
+    /// Whether every organization's wrappings must be post-quantum, whatever
+    /// its own `pq_wrappings` setting says: uploads then pass
+    /// [`crate::stores::check_post_quantum`] as required.
+    fn require_pq_wrappings(&self) -> bool {
+        self.post_quantum_only()
+    }
+
+    /// The largest body of a request that carries a log entry alone. An
+    /// entry that arrives with its epoch's wrappings, in a body that may be
+    /// larger, keeps to it as well.
+    fn entry_limit(&self) -> usize;
 
     /// The roots and revocations device attestations are checked against.
     fn anchors(&self) -> &Anchors;
@@ -165,6 +178,27 @@ pub trait Backend {
         time: Millis,
         effects: Vec<Effect>,
     ) -> ApiResult<bool>;
+
+    /// Stores an accepted `store.epoch` entry at `seq` together with the
+    /// chain link and the wrappings of its epoch. Answers `false` and stores
+    /// none of them when another entry holds `seq`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when storage does; nothing is stored then.
+    async fn commit_epoch(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        epoch: NewEpoch<'_>,
+    ) -> ApiResult<bool> {
+        Ok(self
+            .storage()
+            .append_epoch(org, seq, envelope, time, epoch)
+            .await?)
+    }
 
     /// Creates an organization with its genesis together with the effects
     /// the founding asks for, as [`Backend::commit_entry`] stores an entry.
@@ -248,11 +282,13 @@ pub enum OrgRoute {
     Users,
     /// `GET /v1/orgs/{org}/plan`
     Plan,
+    /// `POST /v1/orgs/{org}/stores/{store}/epochs`
+    StartEpoch { store: Id },
 }
 
 impl OrgRoute {
     /// The method and route pattern the self-hosted server mounts this
-    /// route at, the form `paper::in_scope` compares.
+    /// route at, the form `auth::admit_route` compares.
     #[must_use]
     pub const fn pattern(self) -> (&'static str, &'static str) {
         match self {
@@ -267,6 +303,7 @@ impl OrgRoute {
             Self::RefuseEnrollment { .. } => ("DELETE", "/v1/orgs/{org}/enrollments/{device}"),
             Self::Users => ("GET", "/v1/orgs/{org}/users"),
             Self::Plan => ("GET", "/v1/orgs/{org}/plan"),
+            Self::StartEpoch { .. } => ("POST", "/v1/orgs/{org}/stores/{store}/epochs"),
         }
     }
 }
@@ -296,6 +333,9 @@ pub fn route_org(method: &str, path: &str) -> Option<(Id, OrgRoute)> {
         },
         ("GET", ["users"]) => OrgRoute::Users,
         ("GET", ["plan"]) => OrgRoute::Plan,
+        ("POST", ["stores", store, "epochs"]) => OrgRoute::StartEpoch {
+            store: crate::parse_id(store).ok()?,
+        },
         _ => return None,
     };
     Some((org, route))
@@ -325,10 +365,8 @@ pub async fn serve_org<B: Backend>(
     query: Option<&str>,
 ) -> Reply {
     let (method, pattern) = route.pattern();
-    if authed.session.kind == SessionKind::Paper && !crate::paper::in_scope(method, pattern) {
-        return Reply::error(ApiError::forbidden(
-            "a paper device's session may not do this",
-        ));
+    if let Err(error) = admit_route(authed.session.kind, method, pattern) {
+        return Reply::error(error);
     }
     match route {
         OrgRoute::Log => {
@@ -351,6 +389,9 @@ pub async fn serve_org<B: Backend>(
         }
         OrgRoute::Users => Reply::from_result(users(backend, authed, org).await),
         OrgRoute::Plan => Reply::from_result(plan(backend, authed, org).await),
+        OrgRoute::StartEpoch { store } => {
+            Reply::from_result(start_epoch(backend, authed, org, store).await)
+        }
     }
 }
 
@@ -388,6 +429,11 @@ mod tests {
             ("GET", "enrollments".to_owned(), OrgRoute::Enrollments),
             ("GET", "users".to_owned(), OrgRoute::Users),
             ("GET", "plan".to_owned(), OrgRoute::Plan),
+            (
+                "POST",
+                format!("stores/{device}/epochs"),
+                OrgRoute::StartEpoch { store: device },
+            ),
         ] {
             assert_eq!(
                 route_org(method, &format!("/v1/orgs/{org}/{path}")),

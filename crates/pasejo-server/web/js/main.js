@@ -8,6 +8,7 @@ import { Console } from "./app.js";
 import { browserName, loadOrCreateDevice, signerOf } from "./devicekeys.js";
 import { chooseLanguage, translator } from "./i18n.js";
 import { openStore } from "./kv.js";
+import { saver } from "./save.js";
 import { mount } from "./view.js";
 import { storageUnavailable } from "./views.js";
 
@@ -29,5 +30,7 @@ if (kv === null) {
   const device = await loadOrCreateDevice(kv, t("device-label", { browser: browserName(navigator.userAgent) }));
   const api = new Api({ signingKey: signerOf(device) });
   const copy = (text) => navigator.clipboard.writeText(text);
-  await new Console({ t, api, kv, device, show, copy }).start();
+  const fragment = location.hash;
+  const clearFragment = () => history.replaceState(null, "", location.pathname + location.search);
+  await new Console({ t, api, kv, device, show, copy, save: saver(document, URL), fragment, clearFragment }).start();
 }

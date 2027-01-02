@@ -26,6 +26,7 @@ pub mod oidc;
 pub mod plans;
 pub mod policy;
 pub mod scim;
+pub mod spiffe;
 pub mod state;
 pub mod storage;
 pub mod tls;

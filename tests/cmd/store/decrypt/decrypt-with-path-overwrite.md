@@ -25,6 +25,9 @@ Added secret at 'secretD'
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 
 $ pasejo store decrypt --store-path store --yes-i-know
+store_key = "[..]"
+generation = 5
+
 [[recipients]]
 name = ""
 public_key = "age1fdalwkzzv0vztxm08gmh6geddk095x0ww9ztfjdtlf673ynwugqssxx8qd"

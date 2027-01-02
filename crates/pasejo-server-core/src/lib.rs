@@ -50,6 +50,7 @@ pub mod testing;
 pub mod time;
 pub mod users;
 pub mod webhook;
+pub mod workloads;
 
 use std::str::FromStr;
 

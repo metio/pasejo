@@ -22,17 +22,20 @@ use pasejo_protocol::request::{
 use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::api::{Authed, OrgAccess};
 pub use pasejo_server_core::auth::{
-    BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
-    SessionKind, check_claim,
+    BREAK_GLASS_LIFETIME, Binding, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
+    SessionKind, SessionSource, check_claim,
 };
-use pasejo_server_core::auth::{SessionGrant, load_session, start_session, verify_proof};
+use pasejo_server_core::auth::{
+    SessionGrant, admit_route, load_session, start_session, verify_proof,
+};
 use pasejo_server_core::storage::{AccountStorage, ScimStorage};
 
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
 
-/// Creates a session bound to `key` and returns its token. The
-/// session lasts `lifetime`, and never past `ends_by`.
+/// Creates a session bound to `key` for the sign-in route `source` and
+/// returns its token. The session lasts `lifetime`, and never past
+/// `ends_by`.
 ///
 /// # Errors
 ///
@@ -42,6 +45,7 @@ pub async fn create_session(
     user: Option<Id>,
     key: &PublicKey,
     kind: SessionKind,
+    source: SessionSource,
     lifetime: Millis,
     ends_by: Option<Millis>,
 ) -> ApiResult<(String, Millis)> {
@@ -50,8 +54,40 @@ pub async fn create_session(
         user,
         key,
         kind,
+        source: Some(source),
         lifetime,
         ends_by,
+        binding: None,
+    };
+    let expires = start_session(&state.db, &token, grant, state.now()).await?;
+    Ok((token, expires))
+}
+
+/// Creates the session `binding` starts for the machine `user`, bound to
+/// `key` and confined to the binding's organization, and returns its token.
+///
+/// It ends with the workload's token at `expires`, and no later than any
+/// other session.
+///
+/// # Errors
+///
+/// Fails when the database does.
+pub async fn create_bound_session(
+    state: &AppState,
+    user: Id,
+    key: &PublicKey,
+    binding: &Binding,
+    expires: Millis,
+) -> ApiResult<(String, Millis)> {
+    let token = b64(&random::<32>());
+    let grant = SessionGrant {
+        user: Some(user),
+        key,
+        kind: SessionKind::Workload,
+        source: Some(SessionSource::Workload),
+        lifetime: PERSON_LIFETIME,
+        ends_by: Some(expires),
+        binding: Some(binding),
     };
     let expires = start_session(&state.db, &token, grant, state.now()).await?;
     Ok((token, expires))
@@ -64,15 +100,6 @@ pub async fn create_session(
 /// Fails when the database does.
 pub async fn revoke_sessions_of(state: &AppState, user: Id) -> ApiResult<u64> {
     Ok(state.db.revoke_sessions_of_user(user).await?)
-}
-
-/// Revokes every session bound to `signing_key`.
-///
-/// # Errors
-///
-/// Fails when the database does.
-pub async fn revoke_sessions_of_key(state: &AppState, signing_key: &PublicKey) -> ApiResult<u64> {
-    Ok(state.db.revoke_sessions_of_key(signing_key).await?)
 }
 
 fn header<'a>(parts: &'a axum::http::request::Parts, name: &str) -> &'a str {
@@ -99,16 +126,12 @@ impl FromRequest<AppState> for Authed {
         let session = load_session(&state.db, &sha256(token.as_bytes()), state.now()).await?;
         ctx.set_user(session.user, session.kind.label());
         let method = parts.method.as_str().to_owned();
-        if session.kind == SessionKind::Paper
-            && !parts
-                .extensions
-                .get::<axum::extract::MatchedPath>()
-                .is_some_and(|route| pasejo_server_core::paper::in_scope(&method, route.as_str()))
-        {
-            return Err(ApiError::forbidden(
-                "a paper device's session may not do this",
-            ));
-        }
+        let route = parts.extensions.get::<axum::extract::MatchedPath>();
+        admit_route(
+            session.kind,
+            &method,
+            route.map_or("", axum::extract::MatchedPath::as_str),
+        )?;
         // Nested routers see the URI without their prefix; the proof covers
         // the URI the client sent.
         let uri = parts

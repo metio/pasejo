@@ -42,6 +42,7 @@ pub fn operator_scope(key: &str) -> Scope {
             | "attestation_required"
             | "attestation_boot_keys"
             | "attestation_max_age_seconds"
+            | "machine_sign_in"
     ) {
         Scope::Server
     } else {

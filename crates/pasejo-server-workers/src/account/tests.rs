@@ -3,9 +3,13 @@
 
 #![allow(clippy::unwrap_used)]
 
+use pasejo_protocol::spiffe::SpiffeId;
+use pasejo_server_core::auth::Binding;
 use pasejo_server_core::flows::GrantStatus;
-use pasejo_server_core::passkeys::{AccountEventDraft, action, verify_chain};
-use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
+use pasejo_server_core::passkeys::{
+    AccountEventDraft, AccountRefusal, Authority, action, verify_chain,
+};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 
 use super::*;
 use crate::memory::{Memory, ready, test_key};
@@ -35,6 +39,13 @@ fn draft(action: &'static str, time: Millis) -> AccountEventDraft {
         credential: None,
     }
 }
+
+/// A signed-in grant; while the account accepts classic passkeys, no rule
+/// looks at the passkey it names.
+const BY: Authority<'_> = Authority::Passkey {
+    credential: "a2V5LTE",
+    signed: true,
+};
 
 fn passkey(id: &[u8], user: Id, created: Millis) -> NewPasskey<'_> {
     NewPasskey {
@@ -75,8 +86,10 @@ fn session<'a>(
         user,
         signing_key,
         kind,
+        source: None,
         created: 1,
         expires: 100,
+        binding: None,
     }
 }
 
@@ -118,10 +131,9 @@ fn users_link_only_from_their_issuer_and_deactivate() {
     let id = Id::random();
     ready(db.insert_user(user(id, "a", 1))).unwrap();
     ready(db.link_user(id, "https://other", "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), Some(id));
     ready(db.link_user(id, ISSUER, "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, "https://idp")).unwrap());
-    assert!(!ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), None);
     assert_eq!(
         ready(db.user_by_identity("https://idp", "x")).unwrap(),
         Some(id)
@@ -154,8 +166,14 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
     assert!(ready(db.session(b"t1")).unwrap().unwrap().revoked);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 1);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 0);
-    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 1);
-    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 0);
+    assert_eq!(
+        ready(db.revoke_sessions_of_key(&key_2, Id::random())).unwrap(),
+        1
+    );
+    assert_eq!(
+        ready(db.revoke_sessions_of_key(&key_2, Id::random())).unwrap(),
+        0
+    );
     assert_eq!(
         ready(db.revoke_sessions_of_kind(SessionKind::BreakGlass)).unwrap(),
         1
@@ -164,6 +182,91 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
         ready(db.revoke_sessions_of_kind(SessionKind::Machine)).unwrap(),
         0
     );
+}
+
+/// Without columns for the binding the session would span the account's
+/// organizations.
+#[test]
+fn a_session_confined_to_an_organization_is_not_stored() {
+    let db = open();
+    let key = test_key(1);
+    let binding = Binding {
+        org: Id::random(),
+        spiffe_id: SpiffeId::parse("spiffe://example.org/ci").unwrap(),
+        seq: 3,
+    };
+    let confined = NewSession {
+        binding: Some(&binding),
+        ..session(b"t1", None, &key, SessionKind::Workload)
+    };
+    assert!(ready(db.insert_session(confined)).is_err());
+    assert!(ready(db.session(b"t1")).unwrap().is_none());
+}
+
+#[test]
+fn an_account_lists_and_ends_its_live_sessions_only() {
+    let db = open();
+    let (id, other) = (Id::random(), Id::random());
+    ready(db.insert_user(user(id, "a", 1))).unwrap();
+    ready(db.insert_user(user(other, "b", 1))).unwrap();
+    let key = test_key(1);
+    let insert = |hash: &[u8], user, created, expires| {
+        ready(db.insert_session(NewSession {
+            source: Some(SessionSource::Console),
+            created,
+            expires,
+            ..session(hash, Some(user), &key, SessionKind::Person)
+        }))
+        .unwrap();
+    };
+    insert(b"old", id, 1, 100);
+    insert(b"new", id, 2, 100);
+    insert(b"ended", id, 3, 100);
+    insert(b"expired", id, 4, 50);
+    insert(b"theirs", other, 5, 100);
+    ready(db.revoke_session(b"ended")).unwrap();
+    ready(db.touch_session(b"old", 7)).unwrap();
+
+    let listed = ready(db.sessions_of_user(id, 50)).unwrap();
+    let hashes: Vec<_> = listed
+        .iter()
+        .map(|session| session.token_hash.as_slice())
+        .collect();
+    assert_eq!(hashes, [b"new", b"old"]);
+    assert_eq!(listed[1].source, Some(SessionSource::Console));
+    assert_eq!(listed[1].last_used, Some(7));
+    assert_eq!(listed[0].last_used, None);
+    assert_eq!(
+        ready(db.session(b"old")).unwrap().unwrap().last_used,
+        Some(7)
+    );
+
+    assert_eq!(ready(db.revoke_other_sessions(id, b"old", 50)).unwrap(), 1);
+    assert_eq!(ready(db.sessions_of_user(id, 50)).unwrap().len(), 1);
+    assert!(!ready(db.session(b"theirs")).unwrap().unwrap().revoked);
+}
+
+#[test]
+fn sessions_stored_before_their_route_and_use_keep_working() {
+    let db = Database::new(Memory::new());
+    let before: Vec<_> = schema::ACCOUNT
+        .iter()
+        .copied()
+        .filter(|(version, _)| *version < 12)
+        .collect();
+    schema::apply(&db, &before).unwrap();
+    let id = Id::random();
+    db.run(
+        "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, 'person', 1, 100, 0)",
+        crate::params![b"t1".as_slice(), id, test_key(1).bytes()],
+    )
+    .unwrap();
+    schema::apply(&db, schema::ACCOUNT).unwrap();
+    let account = AccountDatabase { db };
+    let listed = ready(account.sessions_of_user(id, 2)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].source, None);
+    assert_eq!(listed[0].last_used, None);
 }
 
 #[test]
@@ -400,13 +503,14 @@ fn an_account_with_a_taken_passkey_writes_nothing() {
 #[test]
 fn a_second_passkey_is_added_once_and_recorded_in_the_chain() {
     let (db, id) = account();
-    let event = ready(db.add_passkey(passkey(b"key-2", id, 5), &draft(action::PASSKEY_ADD, 5)))
+    let event = ready(db.add_passkey(passkey(b"key-2", id, 5), BY, &draft(action::PASSKEY_ADD, 5)))
         .unwrap()
         .unwrap();
     assert_eq!(event.seq, 2);
     assert_eq!(
-        ready(db.add_passkey(passkey(b"key-2", id, 6), &draft(action::PASSKEY_ADD, 6),)).unwrap(),
-        None
+        ready(db.add_passkey(passkey(b"key-2", id, 6), BY, &draft(action::PASSKEY_ADD, 6),))
+            .unwrap(),
+        Err(AccountRefusal::Registered)
     );
     assert_eq!(ready(db.account_events(id)).unwrap().len(), 2);
     ready(db.record_passkey_use(b"key-2", Some(b"moved"), 7)).unwrap();
@@ -456,9 +560,11 @@ fn recovery_codes_are_replaced_as_a_whole() {
     let event = ready(db.replace_recovery_codes(
         id,
         &[[4; 32], [5; 32], [6; 32]],
+        BY,
         &draft(action::RECOVERY_CODES, 5),
         5,
     ))
+    .unwrap()
     .unwrap();
     assert_eq!(event.seq, 2);
     assert_eq!(ready(db.recovery_codes_left(id)).unwrap(), 3);
@@ -497,29 +603,56 @@ fn account_events_chain_onto_each_other() {
 fn a_passkey_is_removed_unless_it_is_the_last_or_unknown() {
     let (db, id) = account();
     assert_eq!(
-        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 3))).unwrap(),
-        Removal::Last
+        ready(db.remove_passkey(id, b"key-1", BY, &draft(action::PASSKEY_REMOVE, 3))).unwrap(),
+        Err(AccountRefusal::LastPasskey)
     );
-    ready(db.add_passkey(passkey(b"key-2", id, 4), &draft(action::PASSKEY_ADD, 4)))
+    ready(db.add_passkey(passkey(b"key-2", id, 4), BY, &draft(action::PASSKEY_ADD, 4)))
         .unwrap()
         .unwrap();
     assert_eq!(
-        ready(db.remove_passkey(id, b"key-3", &draft(action::PASSKEY_REMOVE, 5))).unwrap(),
-        Removal::Unknown
+        ready(db.remove_passkey(id, b"key-3", BY, &draft(action::PASSKEY_REMOVE, 5))).unwrap(),
+        Err(AccountRefusal::UnknownPasskey)
     );
     assert_eq!(
-        ready(db.remove_passkey(Id::random(), b"key-1", &draft(action::PASSKEY_REMOVE, 5)))
-            .unwrap(),
-        Removal::Unknown
+        ready(db.remove_passkey(
+            Id::random(),
+            b"key-1",
+            BY,
+            &draft(action::PASSKEY_REMOVE, 5)
+        ))
+        .unwrap(),
+        Err(AccountRefusal::UnknownPasskey)
     );
-    let Removal::Removed(event) =
-        ready(db.remove_passkey(id, b"key-1", &draft(action::PASSKEY_REMOVE, 6))).unwrap()
-    else {
-        panic!("the passkey stays");
-    };
+    let event = ready(db.remove_passkey(id, b"key-1", BY, &draft(action::PASSKEY_REMOVE, 6)))
+        .unwrap()
+        .unwrap();
     assert_eq!(event.seq, 3);
     assert_eq!(ready(db.passkey(b"key-1")).unwrap(), None);
     let summaries = ready(db.passkeys_of(id)).unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].algorithm, None);
+}
+
+#[test]
+fn accounts_from_before_the_refusal_accept_classic_passkeys() {
+    let db = Database::new(Memory::new());
+    let before = schema::ACCOUNT
+        .iter()
+        .position(|(version, _)| *version == 12)
+        .unwrap();
+    schema::apply(&db, &schema::ACCOUNT[..before]).unwrap();
+    let id = Id::random();
+    db.run(
+        "INSERT INTO users (id, issuer, subject, email, name, active, machine, created) VALUES ($1, 'i', 's', '', 'Ada', 1, 0, 1)",
+        params![id],
+    )
+    .unwrap();
+    schema::apply(&db, schema::ACCOUNT).unwrap();
+    let row = db
+        .query(
+            "SELECT refuse_classic FROM users WHERE id = $1",
+            params![id],
+        )
+        .unwrap();
+    assert!(!row[0].flag("refuse_classic").unwrap());
 }

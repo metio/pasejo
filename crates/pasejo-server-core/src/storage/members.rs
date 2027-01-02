@@ -19,6 +19,8 @@ pub struct StoredEnrollment {
     pub requested: Millis,
     pub user_name: String,
     pub user_email: String,
+    /// Whether the user is a machine.
+    pub user_machine: bool,
     /// Whether the user's account is active.
     pub user_active: bool,
 }

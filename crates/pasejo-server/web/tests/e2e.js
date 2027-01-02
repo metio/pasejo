@@ -46,6 +46,22 @@ expectScreen("orgs");
 assert.ok(text(tree).includes("Signed in as Alice"));
 step("signed in");
 
+await click(tree, "Sessions");
+expectScreen("sessions");
+assert.equal(app.model.sessions.state, "done", alerts(tree).join());
+const current = app.model.sessions.rows.filter((row) => row.current);
+assert.equal(current.length, 1);
+assert.ok(current[0].own);
+assert.match(text(tree), /This browser – this session/);
+const spare = app.model.sessions.rows.find((row) => row.id === config.spare_session);
+assert.equal(spare.source, "device-code");
+await app.handlers.endSession(spare);
+assert.match(text(tree), /Sessions ended: 1/);
+assert.ok(!app.model.sessions.rows.some((row) => row.id === config.spare_session));
+await click(tree, "← Organizations");
+expectScreen("orgs");
+step("listed the account's sessions and ended one");
+
 await click(tree, "Open");
 expectScreen("confirm");
 await click(tree, "The fingerprints match");
@@ -75,6 +91,15 @@ await click(tree, "Stores");
 await submit(tree, { user: config.bob });
 assert.equal(app.model.rotation.error, null, String(app.model.rotation.error?.message));
 step("read a rotation list");
+
+await click(tree, "Access reviews");
+const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+await submit(tree, { store: config.store, [`reviewer:${config.bob}`]: true, due: tomorrow });
+assert.deepEqual(alerts(tree), []);
+assert.ok(text(tree).includes(app.t("review-title", { store: config.label, date: app.t.utcDay(Date.parse(tomorrow)) })));
+const [opened] = app.model.reviews;
+assert.deepEqual([opened.store, opened.reviewers, opened.due], [config.store, [config.bob], Date.parse(tomorrow) + 86_400_000]);
+step("opened an access review");
 
 await click(tree, "Audit log");
 await click(tree, "Load and verify");

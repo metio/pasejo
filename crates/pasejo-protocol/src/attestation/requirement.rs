@@ -10,7 +10,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Anchors, AttestationError, Attested, BootState, KeyAlgorithm, SecurityLevel, Verified, hex,
+    Anchors, AttestationError, Attested, BootState, KeyAlgorithm, Platform, SecurityLevel,
+    Verified, hex,
 };
 use crate::device::{DeviceKind, DeviceRecord, agreement_key, xwing_halves, yubikey_agreement_key};
 use crate::log::OrgState;
@@ -48,9 +49,10 @@ pub enum Level {
     /// on a phone, the P-384 half of the signing key and the X25519
     /// agreement key or X25519 half of an X-Wing key; for a CLI with an
     /// age-plugin-yubikey identity, whose signing key lives in a file, the
-    /// agreement key that opens store keys. A phone's ML-DSA-87 and
-    /// ML-KEM-768 halves are software keys sealed under its key store,
-    /// which no attestation covers.
+    /// P-256 key, or P-256 half, that opens store keys. A phone's ML-DSA-87
+    /// and ML-KEM-768 halves are software keys sealed under its key store,
+    /// and the ML-KEM-768 seed of a hybrid YubiKey identity lies in a PIV
+    /// data object it can be extracted from. No attestation covers them.
     Hardware,
     /// `Hardware`, on a phone whose locked bootloader verified the operating
     /// system with the manufacturer's key or with a key the organization
@@ -179,18 +181,23 @@ fn booted(requirement: &Requirement, attested: &Attested) -> bool {
 
 /// Whether `attested` is the key of the agreement `recipient`.
 ///
-/// That is an X25519 age or HPKE key, the X25519 half of an X-Wing one, or the
-/// P-256 key of an age-plugin-yubikey recipient. [`check`] also asks for the
-/// binding of an X-Wing key's other half.
+/// That is an X25519 age or HPKE key, the X25519 half of an X-Wing one, or,
+/// attested by a YubiKey, the P-256 key of an `age1yubikey1…`, `age1tag1…` or
+/// `age1tagpq1…` recipient. [`check`] also asks for the binding of an X-Wing
+/// key's other half. A YubiKey can bind none: its attestation carries no
+/// challenge, so the ML-KEM half of an `age1tagpq1…` recipient is unattested.
 #[must_use]
 pub fn attests_recipient(attested: &Attested, kind: DeviceKind, recipient: &str) -> bool {
     match attested.algorithm {
         KeyAlgorithm::X25519 => agreement_key(kind, recipient)
             .or_else(|| xwing_halves(kind, recipient).map(|(_, pk_x)| pk_x))
             .is_some_and(|key| attested.key == key),
-        KeyAlgorithm::P256 => yubikey_agreement_key(kind, recipient).is_some_and(|key| {
-            p256::PublicKey::from_sec1_bytes(&attested.key).is_ok_and(|point| point == key)
-        }),
+        KeyAlgorithm::P256 => {
+            attested.platform == Platform::YubiKeyPiv
+                && yubikey_agreement_key(kind, recipient).is_some_and(|key| {
+                    p256::PublicKey::from_sec1_bytes(&attested.key).is_ok_and(|point| point == key)
+                })
+        }
         KeyAlgorithm::Ed25519 | KeyAlgorithm::P384 | KeyAlgorithm::Other => false,
     }
 }
@@ -243,7 +250,7 @@ pub fn check(
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::super::DeviceAttestation;
-    use super::super::testing::{Authority, Description, LeafKey};
+    use super::super::testing::{Authority, Description, LeafKey, PivIssuer, hybrid_recipient};
     use super::*;
     use crate::composite::CompositeKey;
     use crate::encoding::{Id, b64};
@@ -399,5 +406,130 @@ mod tests {
             checked(Level::VerifiedBoot, device, pk_x, &unlocked),
             Err(Shortfall::Boot)
         );
+    }
+
+    fn p256_key() -> p256::PublicKey {
+        p256::ecdsa::SigningKey::random(&mut rand_core::OsRng)
+            .verifying_key()
+            .into()
+    }
+
+    fn point(key: &p256::PublicKey, compress: bool) -> Vec<u8> {
+        use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+        key.to_encoded_point(compress).as_bytes().to_vec()
+    }
+
+    /// The `age1yubikey1…`, `age1tag1…` and `age1tagpq1…` recipients of `key`.
+    fn yubikey_recipients(key: &p256::PublicKey) -> [String; 3] {
+        let classic = |prefix| {
+            bech32::encode::<bech32::Bech32>(bech32::Hrp::parse(prefix).unwrap(), &point(key, true))
+                .unwrap()
+        };
+        [
+            classic("age1yubikey"),
+            classic("age1tag"),
+            hybrid_recipient(&[3; 1184], key),
+        ]
+    }
+
+    /// What a CLI device of `recipient` lacks for `level` when a YubiKey
+    /// attests `key`.
+    fn checked_piv(
+        level: Level,
+        recipient: String,
+        key: &p256::PublicKey,
+    ) -> Result<(), Shortfall> {
+        checked_piv_through(level, recipient, key, &[PivIssuer::new(false)])
+    }
+
+    /// What the device lacks when the attestation of `key` runs through
+    /// `issuers`.
+    fn checked_piv_through(
+        level: Level,
+        recipient: String,
+        key: &p256::PublicKey,
+        issuers: &[PivIssuer],
+    ) -> Result<(), Shortfall> {
+        let authority = Authority::new();
+        let mut device = phone(DeviceKind::Age, recipient);
+        device.attestation = Some(DeviceAttestation {
+            platform: "yubikey-piv".into(),
+            signing: Vec::new(),
+            agreement: authority.piv_chain_through(key, issuers, NOW - DAY, NOW + DAY),
+        });
+        let requirement = Requirement {
+            level,
+            boot_keys: BTreeSet::new(),
+        };
+        check(&requirement, &authority.anchors(), &device, NOW)
+    }
+
+    #[test]
+    fn a_yubikey_attests_its_recipients_for_hardware_but_not_for_a_verified_boot() {
+        let key = p256_key();
+        for recipient in yubikey_recipients(&key) {
+            assert_eq!(
+                checked_piv(Level::Hardware, recipient.clone(), &key),
+                Ok(())
+            );
+            assert_eq!(
+                checked_piv(Level::Hardware, recipient.clone(), &p256_key()),
+                Err(Shortfall::ForeignKeys)
+            );
+            assert_eq!(
+                checked_piv(Level::VerifiedBoot, recipient, &key),
+                Err(Shortfall::Boot)
+            );
+        }
+    }
+
+    #[test]
+    fn a_longer_piv_chain_over_its_key_gives_a_device_no_hardware() {
+        let key = p256_key();
+        for recipient in yubikey_recipients(&key) {
+            assert_eq!(
+                checked_piv_through(
+                    Level::Hardware,
+                    recipient,
+                    &key,
+                    &[PivIssuer::new(true), PivIssuer::new(false)]
+                ),
+                Err(Shortfall::Invalid(AttestationError::PivLength(3)))
+            );
+        }
+    }
+
+    #[test]
+    fn an_android_chain_over_the_p256_key_attests_no_yubikey_recipient() {
+        let key = p256_key();
+        let authority = Authority::new();
+        let chain = authority.chain(
+            LeafKey::P256(point(&key, false).try_into().unwrap()),
+            &Description::verified(),
+            NOW - DAY,
+            NOW + DAY,
+        );
+        for recipient in yubikey_recipients(&key) {
+            let mut device = phone(DeviceKind::Age, recipient);
+            let signing = device.signing_key.ecdsa_half().unwrap().try_into().unwrap();
+            device.attestation = Some(DeviceAttestation {
+                platform: "android".into(),
+                signing: authority.chain(
+                    LeafKey::P384(signing),
+                    &Description::verified(),
+                    NOW - DAY,
+                    NOW + DAY,
+                ),
+                agreement: chain.clone(),
+            });
+            let requirement = Requirement {
+                level: Level::Hardware,
+                boot_keys: BTreeSet::new(),
+            };
+            assert_eq!(
+                check(&requirement, &authority.anchors(), &device, NOW),
+                Err(Shortfall::ForeignKeys)
+            );
+        }
     }
 }

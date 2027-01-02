@@ -241,6 +241,16 @@ impl AppState {
                 )
             })
             .collect();
+        for domain in &config.spiffe {
+            // Whatever delivers the bundle may start after the server.
+            if !domain.bundle_file.exists() {
+                tracing::warn!(
+                    "{} does not exist, so no workload of {} signs in",
+                    domain.bundle_file.display(),
+                    domain.trust_domain.as_str()
+                );
+            }
+        }
         let audit = crate::audit::Audit::new(&config.audit);
         let billing = crate::billing::Providers::from_config(&config)?;
         let paddle_portal = crate::billing::PaddlePortal::from_config(&config, http.clone())?;
@@ -329,6 +339,14 @@ impl pasejo_server_core::api::Backend for AppState {
         self.clock.now()
     }
 
+    fn require_pq_wrappings(&self) -> bool {
+        self.config.orgs.require_pq_wrappings
+    }
+
+    fn entry_limit(&self) -> usize {
+        self.config.limits.body_bytes
+    }
+
     fn anchors(&self) -> &pasejo_protocol::attestation::Anchors {
         &self.attestation
     }
@@ -344,9 +362,11 @@ impl pasejo_server_core::api::Backend for AppState {
 
     async fn carry_out(&self, effect: Effect) -> ApiResult<()> {
         match effect {
-            Effect::RevokeSessions { signing_keys, .. } => {
+            Effect::RevokeSessions {
+                org, signing_keys, ..
+            } => {
                 for signing_key in &signing_keys {
-                    self.db.revoke_sessions_of_key(signing_key).await?;
+                    self.db.revoke_sessions_of_key(signing_key, org).await?;
                 }
             }
             // `GET /v1/me` reads the organizations of an account from the

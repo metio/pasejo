@@ -20,12 +20,19 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret;
+use common::paddle::{self, PaddleApi};
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
-use pasejo_protocol::Id;
+use pasejo_client::{Client, DeviceIdentity};
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::encoding::{b64, unb64};
+use pasejo_protocol::envelope::Envelope;
+use pasejo_protocol::log::{Body, MemberWorkload, OrgLog, RoleChange, Settings, SpiffeTrust};
+use pasejo_protocol::{Hash, Id};
 use pasejo_server_core::export::{self, OrgArchive};
 use pasejo_server_core::plans::{PlanRecord, Status};
+use pasejo_server_core::storage::LogStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -218,8 +225,8 @@ impl Installation {
     }
 
     /// Signs in through the device grant, approving it in the browser as
-    /// `subject`.
-    async fn login(&self, harness: &Harness, subject: &str) {
+    /// `subject`, and returns what the CLI printed.
+    async fn login(&self, harness: &Harness, subject: &str) -> String {
         self.login_with(subject, async |url: String| {
             harness.idp.set_user(
                 subject,
@@ -234,12 +241,13 @@ impl Installation {
                 StatusCode::OK
             );
         })
-        .await;
+        .await
     }
 
     /// Signs in through the device grant labelled `label`, with `approve`
-    /// following the link the CLI prints and approving the device there.
-    async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) {
+    /// following the link the CLI prints and approving the device there,
+    /// and returns what the CLI logged.
+    async fn login_with(&self, label: &str, approve: impl AsyncFnOnce(String)) -> String {
         let mut child = self
             .command(&[
                 "server",
@@ -280,8 +288,13 @@ impl Installation {
         });
         approve(url).await;
         let status = sync(|| wait(&mut child, Duration::from_secs(60)));
-        let rest: Vec<String> = received.try_iter().collect();
-        assert!(status, "sign-in failed:\n{transcript}{}", rest.join("\n"));
+        // Ends once the child closed its standard error.
+        for line in received {
+            transcript.push_str(&line);
+            transcript.push('\n');
+        }
+        assert!(status, "sign-in failed:\n{transcript}");
+        transcript
     }
 
     /// Creates an organization admitting the classic devices most tests use
@@ -433,7 +446,7 @@ async fn server_login_signs_up_and_in_with_a_passkey() {
     let alice = Installation::new(&harness);
     for _ in 0..2 {
         let authenticator = &mut authenticator;
-        alice
+        let transcript = alice
             .login_with("Alice", async |url: String| {
                 let approval = harness.passkey_approval(authenticator, &url, "Alice").await;
                 assert_eq!(
@@ -442,6 +455,10 @@ async fn server_login_signs_up_and_in_with_a_passkey() {
                 );
             })
             .await;
+        assert!(
+            transcript.contains(&format!("Signed in to {} as Alice (account ", harness.url)),
+            "{transcript}"
+        );
     }
     let status = alice.ok(&["server", "status"]).all();
     assert!(status.contains(", signed in"), "{status}");
@@ -1003,7 +1020,14 @@ async fn a_second_device_of_the_same_person_is_announced_and_approved_by_its_cod
         "{}",
         german.stderr
     );
-    bob.ok(&["org", "approve", "--fingerprint", &code.to_lowercase()]);
+    bob.ok(&[
+        "org",
+        "approve",
+        "--org",
+        &org,
+        "--fingerprint",
+        &code.to_lowercase(),
+    ]);
     laptop.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
     assert_eq!(laptop.ok(&["secret", "show", "db"]).stdout, "s3cret\n\n");
     forget_notice_checks(&bob);
@@ -1048,6 +1072,56 @@ async fn a_refused_device_is_not_announced_again() {
         "{automatic}"
     );
     assert!(!automatic.contains("pasejo org approve"), "{automatic}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_device_cannot_join_again_with_its_keys() {
+    let harness = Harness::start().await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let laptop = Installation::new(&harness);
+    laptop.login(&harness, "alice").await;
+    let (revoked, code) = laptop.join(&org, &fingerprint);
+    alice.ok(&["org", "approve", &revoked, "--fingerprint", &code]);
+    alice.ok(&["org", "revoke", &revoked]);
+
+    // Signing in again keeps the device's identifier and keys.
+    laptop.login(&harness, "alice").await;
+    let join = [
+        "org",
+        "join",
+        &harness.url,
+        &org,
+        "--fingerprint",
+        &fingerprint,
+    ];
+    let forget = format!("'pasejo server logout --forget {}'", harness.url);
+    let refused = laptop.fails(&join);
+    assert!(
+        refused.contains("refuses to enroll this device")
+            && refused.contains(&forget)
+            && refused.contains("belonged to a revoked device"),
+        "{refused}"
+    );
+    assert!(!refused.contains("waits for approval"), "{refused}");
+    let refused = german(&laptop, &join);
+    assert!(!refused.success, "{}", refused.all());
+    assert!(
+        refused.stderr.contains("nimmt dieses Gerät nicht auf") && refused.stderr.contains(&forget),
+        "{}",
+        refused.stderr
+    );
+
+    laptop.ok(&["server", "logout", "--forget", &harness.url]);
+    laptop.login(&harness, "alice").await;
+    let (device, code) = laptop.join(&org, &fingerprint);
+    assert_ne!(device, revoked);
+    // The device already waits, so the server answers this request with a
+    // conflict as well.
+    let again = laptop.ok(&join).all();
+    assert!(again.contains("waits for approval"), "{again}");
+    alice.ok(&["org", "approve", &device, "--fingerprint", &code]);
+    let active = laptop.ok(&join).all();
+    assert!(active.contains("This device is active"), "{active}");
 }
 
 /// The commands the pending-device notices in `text` quote, without the
@@ -1473,6 +1547,97 @@ async fn a_device_moves_to_post_quantum_keys_and_the_purge_retires_classic_wrapp
     );
 }
 
+/// The recorded attestation of `slot` of a YubiKey 5 (firmware 5.4.3), which
+/// the bundled anchors vouch for.
+fn recorded_slot(slot: u8) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../pasejo-protocol/tests/attestation/yubikey-5.4.3-slot-{slot}.pem"
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_moves_to_a_post_quantum_yubikey_where_attestation_is_required() {
+    use pasejo_protocol::attestation::testing::hybrid_recipient;
+    use pasejo_protocol::device::{DeviceKind, yubikey_agreement_key};
+
+    let harness = Harness::start().await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org_with("acme", &[]);
+    alice.ok(&[
+        "org",
+        "policy",
+        "set",
+        "--server",
+        "attestation_required=\"hardware\"",
+    ]);
+    // The recipient of the identity in slot 82.
+    let key = yubikey_agreement_key(
+        DeviceKind::Age,
+        "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+    )
+    .unwrap();
+    let recipient = hybrid_recipient(&[3; 1184], &key);
+    let saved = || {
+        let path = std::fs::read_dir(alice.path().join("data/pasejo/servers"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join(format!("orgs/{org}.json"));
+        let entries: Vec<Envelope> =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        OrgLog::replay(entries).unwrap()
+    };
+    let before = saved().entries().len();
+
+    let bare = alice.fails(&["server", "keys", "--recipient", &recipient]);
+    assert!(bare.contains("attestation_required"), "{bare}");
+    let foreign = recorded_slot(83);
+    let refused = alice.fails(&[
+        "server",
+        "keys",
+        "--recipient",
+        &recipient,
+        "--attestation",
+        foreign.to_str().unwrap(),
+    ]);
+    assert!(refused.contains("age1tagpq1"), "{refused}");
+    assert!(!refused.contains(&recipient), "{refused}");
+    alice.ok(&["org", "devices"]);
+    assert_eq!(saved().entries().len(), before);
+
+    let own = recorded_slot(82);
+    let changed = alice
+        .ok(&[
+            "server",
+            "keys",
+            "--recipient",
+            &recipient,
+            "--attestation",
+            own.to_str().unwrap(),
+        ])
+        .all();
+    assert!(changed.contains("now go to the new recipient"), "{changed}");
+    let log = saved();
+    assert_eq!(log.entries().len(), before + 1);
+    let device = log
+        .state()
+        .devices
+        .values()
+        .find(|device| device.record.recipient == recipient)
+        .unwrap();
+    let attestation = device.record.attestation.as_ref().unwrap();
+    assert_eq!(attestation.platform, "yubikey-piv");
+    assert_eq!(attestation.agreement.len(), 2);
+
+    // An unchanged recipient keeps the attestation the registration holds.
+    alice.ok(&["server", "keys", "--recipient", &recipient]);
+    let config = std::fs::read_to_string(alice.path().join("config.toml")).unwrap();
+    assert!(config.contains("yubikey-piv"), "{config}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_organization_takes_post_quantum_devices_unless_founded_without_pq_wrappings() {
     let harness = Harness::start().await;
@@ -1538,12 +1703,112 @@ async fn a_server_requiring_post_quantum_wrappings_refuses_classic_ones() {
     .await;
     let alice = Installation::new(&harness);
     alice.login(&harness, "alice").await;
-    alice.create_org("acme");
+    let (org, _) = alice.create_org("acme");
     let refused = alice.fails(&["store", "create-remote", "team"]);
     assert!(
         refused.contains("post-quantum wrappings are required"),
         "{refused}"
     );
+    assert!(
+        refused.contains("This device could not open the keys it would create"),
+        "{refused}"
+    );
+    assert!(refused.contains("nothing of it is left"), "{refused}");
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    assert!(log.state().stores.is_empty(), "the log names a store");
+    let run = german(&alice, &["store", "create-remote", "team"]);
+    assert!(!run.success);
+    assert!(
+        run.stderr
+            .contains("Dieses Gerät könnte die Schlüssel, die es erzeugt, nicht öffnen"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_receives_no_keys_is_named_with_the_reason() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, fingerprint) = alice.create_org("acme");
+    alice.ok(&["store", "create-remote", "team", "--default"]);
+    member(&harness, &alice, &org, &fingerprint).await;
+    let granted = alice
+        .ok(&["store", "grant", "bob@example.com", "reader"])
+        .all();
+    assert!(
+        granted.contains("did not receive the store's keys: its recipient is classic"),
+        "{granted}"
+    );
+    let run = german(&alice, &["org", "actions", "--run"]);
+    assert!(run.success, "{}", run.all());
+    assert!(
+        run.stderr.contains(
+            "hat die Schlüssel des Speichers nicht erhalten: Sein Empfänger ist klassisch"
+        ),
+        "{}",
+        run.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_recipient_without_the_keys_is_named_as_such() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    alice.create_org("acme");
+    alice.ok(&["store", "create-remote", "team", "--default"]);
+    let recovery = age::x25519::Identity::generate().to_public().to_string();
+    alice.ok(&["org", "recovery", "set", "--allow-classic", &recovery]);
+    let id = pasejo_protocol::device::recovery_id(&recovery).to_string();
+    for (language, named) in [
+        (
+            "en",
+            "The organization's recovery recipient did not receive",
+        ),
+        ("de", "Der Wiederherstellungsempfänger der Organisation hat"),
+        (
+            "es",
+            "El destinatario de recuperación de la organización no",
+        ),
+        (
+            "fr",
+            "Le destinataire de récupération de l'organisation n'a",
+        ),
+        ("it", "Il destinatario di recupero dell'organizzazione non"),
+        ("ja", "組織の復旧用受信者が"),
+        ("ko", "조직의 복구 수신자가"),
+        ("zh", "组织的恢复接收者未收到"),
+    ] {
+        let run = localized(&alice, language, &["org", "actions", "--run"]);
+        assert!(run.success, "{}", run.all());
+        let warning = run
+            .stderr
+            .lines()
+            .find(|line| line.contains(named))
+            .unwrap_or_else(|| panic!("{language}: {}", run.stderr));
+        assert!(
+            warning.contains("'pasejo org recovery set'")
+                && !warning.contains("pasejo server keys")
+                && !warning.contains(&id),
+            "{warning}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1591,7 +1856,7 @@ async fn a_file_store_migrates_to_the_server() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_recovery_identity_decrypts_every_store() {
     let harness = Harness::start().await;
-    let (alice, _, _) = founder(&harness).await;
+    let (alice, org, _) = founder(&harness).await;
     alice.add_secret("root", "toor\n");
     let recovery = age::x25519::Identity::generate();
     let recovery_file = alice.path().join("recovery-identity");
@@ -1627,7 +1892,44 @@ async fn the_recovery_identity_decrypts_every_store() {
         recorded.contains("still gives store keys to 2 classic keys"),
         "{recorded}"
     );
+    let org: Id = org.parse().unwrap();
+    let last_seq = harness.state.db.log_last_seq(org).await.unwrap();
+    let again = alice
+        .ok(&[
+            "org",
+            "recovery",
+            "set",
+            &recovery.to_public().to_string(),
+            "--allow-classic",
+        ])
+        .all();
+    assert!(
+        again.contains("already the organization's recovery recipient"),
+        "{again}"
+    );
+    assert_eq!(
+        harness.state.db.log_last_seq(org).await.unwrap(),
+        last_seq,
+        "setting the same recipient again records nothing"
+    );
     alice.ok(&["org", "actions", "--run"]);
+    alice.ok(&["org", "policy", "set", "export_allowed=false"]);
+    let denied = alice.fails(&[
+        "org",
+        "recover",
+        "--identity",
+        recovery_file.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+    ]);
+    assert!(
+        denied.contains("does not allow exporting or decrypting its stores"),
+        "{denied}"
+    );
+    assert!(!output.exists());
+    let log = alice.ok(&["audit", "log"]).stdout;
+    assert!(!log.contains("recovery.export"), "{log}");
+    alice.ok(&["org", "policy", "unset", "export_allowed"]);
     let recovered = alice
         .ok(&[
             "org",
@@ -1663,6 +1965,7 @@ async fn the_recovery_identity_decrypts_every_store() {
         "--file",
         recovery_file.to_str().unwrap(),
     ]);
+    rescuer.ok(&["store", "ack", "--yes"]);
     assert_eq!(rescuer.ok(&["secret", "show", "root"]).stdout, "toor\n\n");
 }
 
@@ -1778,16 +2081,19 @@ async fn a_machine_signs_in_with_a_workload_token() {
         harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
     )
     .unwrap();
-    machine.ok(&[
-        "server",
-        "login",
-        &harness.url,
-        "--allow-classic",
-        "--workload-token",
-        token.to_str().unwrap(),
-        "--label",
-        "ci",
-    ]);
+    let login = machine
+        .ok(&[
+            "server",
+            "login",
+            &harness.url,
+            "--allow-classic",
+            "--workload-token",
+            token.to_str().unwrap(),
+            "--label",
+            "ci",
+        ])
+        .all();
+    assert!(login.contains("as machine:ci."), "{login}");
     machine.create_org("machines");
     machine.ok(&["store", "create-remote", "deploy"]);
     machine.add_secret("token", "abc\n");
@@ -1833,6 +2139,270 @@ async fn a_machine_signs_in_with_a_workload_token() {
         "/nonexistent/token",
     ]);
     assert!(missing.contains("/nonexistent/token"), "{missing}");
+}
+
+/// A founder that writes log entries no command makes: the client of the
+/// `release` machine.
+fn client_founder(harness: &Harness) -> Client {
+    let clock = Arc::clone(&harness.state.clock);
+    let mut client = Client::new(
+        &harness.url,
+        DeviceIdentity {
+            id: Id::random(),
+            signer: Arc::new(CompositeKey::generate()),
+            kind: DeviceKind::Age,
+            recipient: age::pq::Identity::generate().to_public().to_string(),
+            label: "release".into(),
+            protection: None,
+            attestation: None,
+        },
+        Arc::new(move || clock.now()),
+        Duration::from_secs(20),
+    );
+    let jwt = harness.workload_jwt(
+        "repo:metio/pasejo:ref:refs/heads/main",
+        "pasejo-server",
+        600,
+    );
+    client.workload_login(&jwt, None).unwrap();
+    client
+}
+
+/// Appends `bodies` to `log` as `client`.
+fn append_all(client: &Client, log: &mut OrgLog, bodies: impl IntoIterator<Item = Body>) {
+    for body in bodies {
+        client.append_fresh(log, body).unwrap();
+    }
+}
+
+/// The entry recording `user` as a machine with `devices` listed.
+fn machine_record(user: Id, devices: &[Hash]) -> Body {
+    let mut devices = devices.to_vec();
+    devices.sort_unstable();
+    Body::MemberWorkload(MemberWorkload {
+        user,
+        spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
+        devices,
+    })
+}
+
+fn trusted_domain() -> Body {
+    Body::SpiffeTrust(SpiffeTrust {
+        trust_domain: "example.org".parse().unwrap(),
+        trusted: true,
+    })
+}
+
+/// An installation signed in as the machine `ci`.
+fn machine_installation(harness: &Harness) -> Installation {
+    let machine = Installation::new(harness);
+    let token = machine.path().join("token");
+    std::fs::write(
+        &token,
+        harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
+    )
+    .unwrap();
+    machine.ok(&[
+        "server",
+        "login",
+        &harness.url,
+        "--allow-classic",
+        "--workload-token",
+        token.to_str().unwrap(),
+    ]);
+    machine
+}
+
+/// The record with which `device` waits to join the organization of `log`.
+fn waiting(client: &Client, log: &OrgLog, device: &str) -> DeviceRecord {
+    client
+        .enrollments(log.state().org)
+        .unwrap()
+        .into_iter()
+        .map(|enrollment| enrollment.device)
+        .find(|record| record.id.to_string() == device)
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keys_one_organization_refuses_change_in_none() {
+    let harness = Harness::start().await;
+    let founder = sync(|| client_founder(&harness));
+    let machine = machine_installation(&harness);
+    let mut joined = Vec::new();
+    for name in ["first", "second"] {
+        let mut log = sync(|| founder.create_org(Id::random(), name, Settings::default())).unwrap();
+        let org = log.state().org.to_string();
+        let (device, _) = machine.join(&org, &org_fingerprint(&log.genesis_hash()));
+        let record = sync(|| waiting(&founder, &log, &device));
+        sync(|| {
+            append_all(
+                &founder,
+                &mut log,
+                [
+                    Body::MemberRole {
+                        user: record.user,
+                        role: RoleChange::Member,
+                    },
+                    Body::DeviceAdd {
+                        device: record.clone(),
+                    },
+                    trusted_domain(),
+                ],
+            );
+        });
+        joined.push((log, record));
+    }
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let changed = |record: &DeviceRecord| {
+        DeviceRecord {
+            recipient: recipient.clone(),
+            ..record.clone()
+        }
+        .digest()
+    };
+    for ((log, record), listed) in joined.iter_mut().zip([true, false]) {
+        let mut devices = vec![record.digest()];
+        if listed {
+            devices.push(changed(record));
+        }
+        sync(|| append_all(&founder, log, [machine_record(record.user, &devices)]));
+    }
+
+    let refused = machine.fails(&["server", "keys", "--recipient", &recipient]);
+    let digest = digest_text(&changed(&joined[1].1));
+    assert!(refused.contains(&digest), "{refused}");
+    assert!(refused.contains("organization second refuses"), "{refused}");
+    let german = sync(|| {
+        Run::from(
+            &machine
+                .command(&["server", "keys", "--recipient", &recipient])
+                .env("LANG", "de")
+                .env("LC_ALL", "de")
+                .output()
+                .unwrap(),
+        )
+    });
+    assert!(!german.success);
+    assert!(
+        german.all().contains("Organisation second lehnt")
+            && german
+                .all()
+                .contains(&format!("seinen Digest eintragen: {digest}")),
+        "{}",
+        german.all()
+    );
+    for (log, record) in &joined {
+        let fetched = sync(|| founder.fetch_log(log.state().org, None, None)).unwrap();
+        assert_eq!(fetched.head(), log.head());
+        assert_eq!(
+            fetched.state().active_device(record.id).unwrap().recipient,
+            record.recipient
+        );
+    }
+
+    let (log, record) = &mut joined[1];
+    let listed = machine_record(record.user, &[record.digest(), changed(record)]);
+    sync(|| append_all(&founder, log, [listed]));
+    machine.ok(&["server", "keys", "--recipient", &recipient]);
+    for (log, record) in &joined {
+        let fetched = sync(|| founder.fetch_log(log.state().org, None, None)).unwrap();
+        assert_eq!(
+            fetched.state().active_device(record.id).unwrap().recipient,
+            recipient
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commands_name_the_digest_of_a_device_no_admin_listed() {
+    let harness = Harness::start().await;
+    let founder = sync(|| client_founder(&harness));
+    let mut log = sync(|| founder.create_org(Id::random(), "acme", Settings::default())).unwrap();
+    let org = log.state().org.to_string();
+    let fingerprint = org_fingerprint(&log.genesis_hash());
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (laptop, _) = alice.join(&org, &fingerprint);
+    let machine = machine_installation(&harness);
+    let (device, device_fingerprint) = machine.join(&org, &fingerprint);
+    let digest = sync(|| {
+        let admin = waiting(&founder, &log, &laptop);
+        let unlisted = waiting(&founder, &log, &device);
+        append_all(
+            &founder,
+            &mut log,
+            [
+                Body::MemberRole {
+                    user: admin.user,
+                    role: RoleChange::Admin,
+                },
+                Body::DeviceAdd { device: admin },
+                Body::MemberRole {
+                    user: unlisted.user,
+                    role: RoleChange::Member,
+                },
+                trusted_domain(),
+                machine_record(unlisted.user, &[]),
+            ],
+        );
+        digest_text(&unlisted.digest())
+    });
+
+    let german = |args: &[&str]| {
+        sync(|| {
+            Run::from(
+                &alice
+                    .command(args)
+                    .env("LANG", "de")
+                    .env("LC_ALL", "de")
+                    .output()
+                    .unwrap(),
+            )
+        })
+        .all()
+    };
+    let approve = [
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ];
+    let refused = alice.fails(&approve);
+    assert!(
+        refused.contains(&format!("list its digest first: {digest}")),
+        "{refused}"
+    );
+    let refused = german(&approve);
+    assert!(
+        refused.contains(&format!("seinen Digest eintragen: {digest}")),
+        "{refused}"
+    );
+    let run = ["org", "actions", "--run"];
+    let skipped = alice.ok(&run).all();
+    assert!(
+        skipped.contains(&format!(
+            "no admin listed the device with the digest {digest}"
+        )),
+        "{skipped}"
+    );
+    let skipped = german(&run);
+    assert!(
+        skipped.contains(&format!("kein Admin hat das Gerät mit dem Digest {digest}")),
+        "{skipped}"
+    );
+    let role = ["org", "role", "machine:ci", "approver"];
+    let refused = alice.fails(&role);
+    assert!(
+        refused.contains("a recorded machine can be a member only"),
+        "{refused}"
+    );
+    let refused = german(&role);
+    assert!(
+        refused.contains("eine eingetragene Maschine kann nur Mitglied sein"),
+        "{refused}"
+    );
 }
 
 #[cfg(unix)]
@@ -2029,6 +2599,72 @@ async fn git_credential_answers_nothing_when_a_policy_refuses_to_fill() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_credential_answers_from_a_remote_store() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret(
+        "ci/registry",
+        "hunter2\nusername: alice\npasejo-registry: registry.example.com:5000\n",
+    );
+    alice.add_secret(
+        "web/registry",
+        "nope\nusername: alice\nurl: https://web.example.com\n",
+    );
+    let reads = |log: &str, action: &str| log.matches(action).count();
+    let before = alice.ok(&["audit", "log"]).stdout;
+
+    let get = alice.run_with_input(&["docker-credential", "get"], "registry.example.com:5000");
+    assert!(get.success, "{}", get.all());
+    assert_eq!(
+        get.stdout,
+        "{\"ServerURL\":\"registry.example.com:5000\",\"Username\":\"alice\",\"Secret\":\"hunter2\"}\n"
+    );
+    let after_get = alice.ok(&["audit", "log"]).stdout;
+    for action in ["lookup.read", "object.read"] {
+        assert_eq!(
+            reads(&after_get, action) - reads(&before, action),
+            1,
+            "{action}: {after_get}"
+        );
+    }
+
+    let list = alice.ok(&["docker-credential", "list"]);
+    assert_eq!(list.stdout, "{\"registry.example.com:5000\":\"alice\"}\n");
+    let unknown = alice.run_with_input(&["docker-credential", "get"], "web.example.com");
+    assert!(!unknown.success);
+    assert_eq!(unknown.stdout, "credentials not found in native keychain\n");
+    let after = alice.ok(&["audit", "log"]).stdout;
+    assert_eq!(
+        reads(&after, "object.read"),
+        reads(&after_get, "object.read"),
+        "neither a list nor an unknown registry reads a secret: {after}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_credential_refuses_when_a_policy_refuses_to_fill() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret(
+        "ci/registry",
+        "hunter2\nusername: alice\npasejo-registry: ghcr.io\n",
+    );
+    alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
+    let run = alice.run_with_input(&["docker-credential", "get"], "ghcr.io");
+    assert!(!run.success, "{}", run.all());
+    assert_eq!(
+        run.stdout,
+        "pasejo did not release a registry login; the reason is on standard error.\n"
+    );
+    assert!(
+        run.stderr
+            .contains("Could not answer the registry login request from store 'team'"),
+        "{}",
+        run.all()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
     let harness = Harness::start().await;
     let (alice, org, fingerprint) = founder(&harness).await;
@@ -2076,6 +2712,50 @@ async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
     let refused = sync(|| exchange(&alice, &create("web/other")));
     assert_eq!(refused["error"], "passkeys_refused", "{refused}");
     assert!(!alice.ok(&["passkey", "list"]).stdout.contains("web/other"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prf_passkey_of_a_remote_store_keeps_its_secret() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    let created = sync(|| {
+        exchange(
+            &alice,
+            &json!({"request_id": 1, "action": "passkey_create", "store": "team", "name": "github",
+                    "origin": "https://github.com", "rp_id": "github.com",
+                    "user_handle": "AwMDAwMDAwMDAwMDAwMDAw", "user_name": "alice",
+                    "algorithms": [-7], "prf": {}}),
+        )
+    });
+    assert_eq!(created["registration"]["prf"]["enabled"], true, "{created}");
+    // An assertion without inputs evaluates nothing, so the platform asks
+    // nobody to verify.
+    let signed = sync(|| {
+        exchange(
+            &alice,
+            &json!({"request_id": 2, "action": "passkey_get", "store": "team", "name": "github",
+                    "origin": "https://github.com", "rp_id": "github.com",
+                    "client_data_hash": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE", "prf": {}}),
+        )
+    });
+    assert!(signed["assertion"]["signature"].is_string(), "{signed}");
+    assert_eq!(signed["assertion"]["prf"], json!({}));
+
+    let values = pasejo_protocol::passkey::prf::Values {
+        first: b"one".to_vec(),
+        second: Some(b"two".to_vec()),
+    };
+    let outputs = || {
+        let plaintext = alice.ok(&["store", "decrypt", "--yes-i-know"]).stdout;
+        let store: pasejo_store::PasswordStore = toml::from_str(&plaintext).unwrap();
+        store.passkeys["github"]
+            .evaluate_prf(&values, true)
+            .unwrap()
+    };
+    let before = outputs();
+    let setting = alice.ok(&["passkey", "setting", "allow"]).stdout;
+    assert!(setting.contains("same PRF results"), "{setting}");
+    assert_eq!(outputs(), before);
 }
 
 /// Sends one native-messaging message to a fresh `browser host` and returns
@@ -2464,6 +3144,65 @@ async fn machines_are_named_with_their_rule_name() {
     assert!(log.contains("machine:ci"), "{log}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_named_like_a_machine_is_not_shown_as_one() {
+    let harness = Harness::start_with(common::passkeys::options()).await;
+    let sign_in = async |installation: &Installation, name: &str| {
+        let mut authenticator = Authenticator::new(&harness.url, Algorithm::EdDsa);
+        installation
+            .login_with("laptop", async |url: String| {
+                let approval = harness
+                    .passkey_approval(&mut authenticator, &url, name)
+                    .await;
+                assert_eq!(
+                    harness.approve(&approval, "approve").await.status,
+                    StatusCode::OK
+                );
+            })
+            .await
+    };
+    let alice = Installation::new(&harness);
+    sign_in(&alice, "Alice").await;
+    let (org, fingerprint) = alice.create_org("acme");
+    let mallory = Installation::new(&harness);
+    let login = sign_in(&mallory, "machine:ci").await;
+    assert!(login.contains(" as machine:ci (account "), "{login}");
+    let token = alice.ok(&["org", "invitation", "create"]).stdout;
+    let joined = mallory
+        .ok(&[
+            "org",
+            "join",
+            &harness.url,
+            &org,
+            "--fingerprint",
+            &fingerprint,
+            "--invitation",
+            token.trim(),
+        ])
+        .all();
+    let device = between(&joined, "its identifier ", " and fingerprint").unwrap();
+
+    let devices = alice.ok(&["org", "devices"]).stdout;
+    let line = devices
+        .lines()
+        .find(|line| line.contains(&device))
+        .unwrap_or_else(|| panic!("no line for {device}:\n{devices}"));
+    assert!(line.contains("  machine:ci (account "), "{line}");
+    assert!(devices.contains("  Alice (account "), "{devices}");
+    let actions = alice.ok(&["org", "actions"]).stdout;
+    assert!(
+        actions.contains("add machine:ci (account "),
+        "the person asks to join:\n{actions}"
+    );
+    assert_eq!(
+        actions.matches("machine:ci").count(),
+        actions.matches("machine:ci (account ").count(),
+        "{actions}"
+    );
+    let unknown = alice.fails(&["org", "role", "machine:ci", "member"]);
+    assert!(unknown.contains("machine:ci"), "{unknown}");
+}
+
 fn exchange(installation: &Installation, message: &Value) -> Value {
     let mut child = installation
         .command(&["browser", "host"])
@@ -2644,11 +3383,17 @@ async fn a_release_below_the_minimum_version_is_told_to_upgrade() {
     let (alice, _, _) = founder(&harness).await;
     alice.add_secret("web/github", "hunter2\n");
     alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
-    let reveal = alice.fails(&["secret", "show", "web/github"]);
-    assert!(
-        reveal.contains("acme requires pasejo 9999.1.1 or later, and this is pasejo 1.0.0"),
-        "{reveal}"
-    );
+    for args in [
+        &["secret", "show", "web/github"][..],
+        &["secret", "grep", "hunter"],
+        &["secret", "audit"],
+    ] {
+        let reveal = alice.fails(args);
+        assert!(
+            reveal.contains("acme requires pasejo 9999.1.1 or later, and this is pasejo 1.0.0"),
+            "{args:?}: {reveal}"
+        );
+    }
     let change = alice.fails(&["org", "policy", "unset", "min_client_version"]);
     assert!(change.contains("requires pasejo 9999.1.1"), "{change}");
 }
@@ -2693,6 +3438,68 @@ async fn the_browser_host_names_the_policy_that_refuses_it() {
     assert!(!browser_log.contains("web/github"), "{browser_log}");
 }
 
+/// `secret grep` and `secret audit` read every value of a store, so they
+/// need what `secret show` needs, and printing values counts as printing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grep_and_audit_follow_the_organization_policy() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret("web/github", "hunter2\n");
+    // The pattern is a part of the value, so the whole value in an output
+    // comes from the store.
+    let print = &["secret", "grep", "--show-values", "hunter"][..];
+    let grep = &["secret", "grep", "hunter"][..];
+    let audit = &["secret", "audit"][..];
+
+    let printed = alice.ok(print).stdout;
+    assert!(printed.contains("hunter2"), "{printed}");
+    let reads_without_printing = || {
+        assert_eq!(alice.ok(grep).stdout, "web/github\n");
+        let scores = alice.ok(audit).all();
+        assert!(scores.contains("web/github: "), "{scores}");
+    };
+    reads_without_printing();
+
+    alice.ok(&["org", "policy", "set", "stdout_reveal_allowed=false"]);
+    let refused = alice.fails(print);
+    assert!(
+        refused.contains(
+            "acme does not allow printing secret values; copy them with `pasejo secret show --clip` instead"
+        ),
+        "{refused}"
+    );
+    assert!(!refused.contains("hunter2"), "{refused}");
+    let refused = german(&alice, print);
+    assert!(!refused.success);
+    assert!(
+        refused
+            .all()
+            .contains("acme erlaubt nicht, Geheimniswerte auszugeben"),
+        "{}",
+        refused.all()
+    );
+    assert!(!refused.all().contains("hunter2"), "{}", refused.all());
+    reads_without_printing();
+
+    alice.ok(&["org", "policy", "unset", "stdout_reveal_allowed"]);
+    alice.ok(&["org", "policy", "set", "key_protection=verified"]);
+    for args in [
+        &["secret", "show", "web/github"][..],
+        print,
+        grep,
+        audit,
+        &["secret", "audit", "web/github"],
+    ] {
+        let refused = alice.fails(args);
+        assert!(
+            refused
+                .contains("acme requires identities protected by a passphrase or a hardware key"),
+            "{args:?}: {refused}"
+        );
+        assert!(!refused.contains("hunter2"), "{args:?}: {refused}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn export_controls_refuse_printing_values_and_file_stores() {
     let harness = Harness::start().await;
@@ -2727,7 +3534,7 @@ async fn export_controls_refuse_printing_values_and_file_stores() {
     let printed = alice.fails(&["secret", "show", "web/github"]);
     assert!(
         printed.contains(
-            "acme does not allow printing secret values; copy them with --clip instead. An admin set this in log entry"
+            "acme does not allow printing secret values; copy them with `pasejo secret show --clip` instead. An admin set this in log entry"
         ),
         "{printed}"
     );
@@ -3138,7 +3945,7 @@ async fn invitations_bring_people_in_until_the_plan_is_full_or_lapsed() {
     let id = between(&created.stderr, "Created invitation ", ",").unwrap();
     assert!(
         created.stderr.contains(&format!(
-            "pasejo org join {} {org} --fingerprint {fingerprint} --invitation TOKEN",
+            "pasejo org join {} {org} --fingerprint \"{fingerprint}\" --invitation TOKEN",
             harness.url
         )),
         "{}",
@@ -3360,7 +4167,7 @@ async fn an_admin_exports_the_organization_and_another_server_imports_it() {
         &unb64(run.stdout.trim()).unwrap(),
     )
     .unwrap();
-    let imported = pasejo_server::import::import(&target.state, &bytes, &printed)
+    let imported = pasejo_server::import::import(&target.state, &bytes, &printed, None)
         .await
         .unwrap();
     assert_eq!(imported.org.to_string(), org);
@@ -3397,12 +4204,16 @@ async fn a_classic_device_registers_only_when_it_accepts_classic_keys() {
 
 /// Runs a command with the German locale.
 fn german(installation: &Installation, args: &[&str]) -> Run {
+    localized(installation, "de", args)
+}
+
+fn localized(installation: &Installation, language: &str, args: &[&str]) -> Run {
     sync(|| {
         Run::from(
             &installation
                 .command(args)
-                .env("LANG", "de")
-                .env("LC_ALL", "de")
+                .env("LANG", language)
+                .env("LC_ALL", language)
                 .output()
                 .unwrap(),
         )
@@ -3552,4 +4363,874 @@ async fn a_server_without_the_plan_route_is_not_taken_for_an_unlimited_plan() {
         "{}",
         run.stderr
     );
+}
+
+/// A plan the sample subscription's price maps to.
+const TEAM: &str = "[plans.catalog.team]\nseats = 2\n";
+
+/// The token every link of the portal sample carries.
+const PORTAL_TOKEN: &str = "pga_placeholder";
+
+/// Lets the sample subscription pay for `org`.
+async fn subscribe(harness: &Harness, org: &str) -> Id {
+    let org = org.parse().unwrap();
+    paddle::delivered(harness, &paddle::sample("subscription.created")).await;
+    pasejo_server::billing::attach(&harness.state, org, "paddle", paddle::SUBSCRIPTION)
+        .await
+        .unwrap();
+    org
+}
+
+/// How many events of `action` the organization's audit chain holds.
+async fn recorded(harness: &Harness, org: Id, action: &str) -> usize {
+    pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 1000)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|event| event.action == action)
+        .count()
+}
+
+/// The text of the byte dump ureq-proto logs at trace level: rows of eight
+/// groups of hex digits, a space, and the 16 bytes as ASCII.
+fn dumped(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| line.is_ascii() && line.len() == 57)
+        .map(|line| &line[41..])
+        .collect()
+}
+
+#[test]
+fn a_byte_dump_is_read_back() {
+    let rows = "7067 615f 706c 6163 6568 6f6c 6465 7222  pga_placeholder\"\n\
+                7d-- ---- ---- ---- ---- ---- ---- ----  }...............\n";
+    assert_eq!(dumped(rows), "pga_placeholder\"}...............");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admin_gets_the_links_into_the_billing_portal_on_standard_output_only() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let org_id = subscribe(&harness, &org).await;
+
+    let link = |action: &str| {
+        format!(
+            "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action={action}&token={PORTAL_TOKEN}"
+        )
+    };
+    let deep = |action: &str| {
+        link(&format!(
+            "{action}&subscription_id={}",
+            paddle::SUBSCRIPTION
+        ))
+    };
+    let shown = alice.ok(&["org", "billing"]);
+    assert_eq!(
+        shown.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("Billing portal: {}", link("overview")),
+            format!("Subscription: {}", deep("view_subscription")),
+            format!(
+                "Change the payment method: {}",
+                deep("update_subscription_payment_method")
+            ),
+            format!("Cancel the subscription: {}", deep("cancel_subscription")),
+        ]
+    );
+    assert!(
+        shown.stderr.contains("without a password and expire soon"),
+        "{}",
+        shown.stderr
+    );
+    assert!(
+        !shown.stderr.contains("customer-portal"),
+        "{}",
+        shown.stderr
+    );
+    assert_eq!(recorded(&harness, org_id, "billing.portal").await, 1);
+
+    let german = german(&alice, &["org", "billing"]);
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german
+            .stdout
+            .contains(&format!("Kundenportal: {}", link("overview")))
+            && german.stdout.contains("Zahlungsmethode ändern: https://")
+            && german.stderr.contains("laufen bald ab"),
+        "{}",
+        german.all()
+    );
+
+    // The most verbose log names the request and holds neither the links
+    // nor the bytes they arrived in.
+    let verbose = alice.ok(&["org", "billing", "-vv"]);
+    assert!(
+        verbose
+            .stderr
+            .lines()
+            .any(|line| line.starts_with("POST ") && line.contains("/billing/portal")),
+        "{}",
+        verbose.stderr
+    );
+    assert!(verbose.stdout.contains(PORTAL_TOKEN));
+    assert!(
+        !verbose.stderr.contains(PORTAL_TOKEN) && !dumped(&verbose.stderr).contains(PORTAL_TOKEN),
+        "{}",
+        verbose.stderr
+    );
+
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    let asked = api.received().len();
+    let refused = bob.run(&["org", "billing"]);
+    assert!(
+        !refused.success && refused.stdout.is_empty(),
+        "{}",
+        refused.all()
+    );
+    assert!(
+        refused.stderr.contains("you lack the permission for this"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(api.received().len(), asked);
+}
+
+/// Runs `org billing` in English and German, which must both fail with
+/// nothing on standard output and their own message.
+fn billing_fails(alice: &Installation, english: &str, german_text: &str) {
+    for (run, expected) in [
+        (alice.run(&["org", "billing"]), english),
+        (german(alice, &["org", "billing"]), german_text),
+    ] {
+        assert!(!run.success && run.stdout.is_empty(), "{}", run.all());
+        assert!(run.stderr.contains(expected), "{}", run.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn org_billing_tells_a_missing_subscription_from_a_failing_provider() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, _) = founder(&harness).await;
+    billing_fails(
+        &alice,
+        "No subscription pays for this organization.",
+        "Für diese Organisation zahlt kein Abonnement.",
+    );
+    assert!(api.received().is_empty());
+
+    subscribe(&harness, &org).await;
+    api.status.store(500, std::sync::atomic::Ordering::SeqCst);
+    billing_fails(
+        &alice,
+        "The billing portal could not be opened. Try again later.",
+        "Das Kundenportal konnte nicht geöffnet werden.",
+    );
+    assert_eq!(api.received().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn org_billing_asks_a_server_without_a_portal_for_none() {
+    let harness = paddle::start_with_billing(TEAM, "").await;
+    let (alice, org, _) = founder(&harness).await;
+    let org = subscribe(&harness, &org).await;
+    let refusals = recorded(&harness, org, "request.refused").await;
+    billing_fails(
+        &alice,
+        &format!("The server at {} opens no billing portal.", harness.url),
+        &format!("Der Server unter {} öffnet kein Kundenportal", harness.url),
+    );
+    assert_eq!(recorded(&harness, org, "request.refused").await, refusals);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disabled_organization_still_reaches_the_billing_portal() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, _) = founder(&harness).await;
+    let org = subscribe(&harness, &org).await;
+    pasejo_server::plans::set_plan(&harness.state, org, None, Some(Status::Lapsed))
+        .await
+        .unwrap();
+    // Moving the lapse back leaves the clock, and so the session, alone.
+    let record = harness.state.db.plan(org).await.unwrap().unwrap();
+    let lapsed_at = record.lapsed_at.map(|at| at - 8 * 86_400_000);
+    harness
+        .state
+        .db
+        .put_plan(
+            org,
+            &PlanRecord {
+                lapsed_at,
+                ..record
+            },
+        )
+        .await
+        .unwrap();
+    let members = alice.fails(&["org", "members"]);
+    assert!(
+        members.contains("The organization is disabled")
+            && members.contains("'pasejo org billing'")
+            && members.contains("is disabled until its subscription is paid again"),
+        "{members}"
+    );
+    let shown = alice.ok(&["org", "billing"]).stdout;
+    assert_eq!(shown.lines().count(), 4, "{shown}");
+}
+
+/// The arguments that create a paper device in `key`.
+fn create_paper(key: &str) -> [&str; 5] {
+    ["org", "paper-device", "create", "--output", key]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_that_excludes_paper_devices_stops_their_creation_before_the_file() {
+    let harness = Harness::start().await;
+    let (alice, ..) = founder(&harness).await;
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    let devices = alice.ok(&["org", "devices"]).stdout.lines().count();
+    for (policy, set) in [
+        ("key_protection", &["key_protection=verified"][..]),
+        (
+            "attestation_required",
+            &["--server", "attestation_required=\"hardware\""],
+        ),
+    ] {
+        alice.ok(&[&["org", "policy", "set"], set].concat());
+        let refused = alice.fails(&create_paper(key_arg));
+        assert!(
+            refused.contains(&format!("policy {policy} forbids")),
+            "{refused}"
+        );
+        assert!(!key.exists());
+        assert_eq!(
+            alice.ok(&["org", "devices"]).stdout.lines().count(),
+            devices
+        );
+        alice.ok(&["org", "policy", "unset", policy]);
+    }
+    alice.ok(&create_paper(key_arg));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paper_key_outlives_a_lost_answer() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use axum::response::IntoResponse as _;
+
+    // A front that carries out appends and loses the server's answer.
+    let losing = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&losing);
+    let harness = Harness::start_with(Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let flag = Arc::clone(&flag);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let lost = flag.load(Ordering::SeqCst)
+                        && request.method() == axum::http::Method::POST
+                        && request.uri().path().ends_with("/log");
+                    async move {
+                        let answer = next.run(request).await;
+                        if lost {
+                            StatusCode::BAD_GATEWAY.into_response()
+                        } else {
+                            answer
+                        }
+                    }
+                },
+            ))
+        })),
+        ..Options::default()
+    })
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let english = alice.path().join("english.toml");
+    let other = alice.path().join("german.toml");
+    let (english, other) = (english.to_str().unwrap(), other.to_str().unwrap());
+    losing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&create_paper(english));
+    let run = german(&alice, &create_paper(other));
+    losing.store(false, Ordering::SeqCst);
+    assert!(
+        failed.contains("It is not known whether the paper device")
+            && failed.contains(&format!("{english} was kept")),
+        "{failed}"
+    );
+    assert!(!run.success);
+    assert!(
+        run.stderr
+            .contains("Es ist nicht bekannt, ob das Papiergerät")
+            && run.stderr.contains(&format!("{other} wurde behalten")),
+        "{}",
+        run.stderr
+    );
+
+    let phone = Installation::new(&harness);
+    phone.login(&harness, "alice").await;
+    let (device, device_fingerprint) = phone.join(&org, &fingerprint);
+    alice.ok(&[
+        "org",
+        "paper-device",
+        "approve",
+        "--key",
+        english,
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ]);
+    phone.ok(&["org", "members"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_excluded_paper_device_names_the_recovery_identity_as_the_last_way() {
+    use pasejo_protocol::policy::Protection;
+
+    let harness = Harness::start().await;
+    let (alice, org, _) = founder(&harness).await;
+    let key = alice.path().join("paper.toml");
+    let key_arg = key.to_str().unwrap();
+    alice.ok(&create_paper(key_arg));
+    let org: Id = org.parse().unwrap();
+    // Bob and Carol hold the store's keys on devices the coming policy
+    // admits.
+    let mut members = Vec::new();
+    for (name, role) in [("bob", "admin"), ("carol", "reader")] {
+        let mut reader = harness.member(name).await;
+        reader.record.protection = Some(Protection::Hardware);
+        reader.enroll(org).await.ok::<Value>();
+        let (address, device) = (format!("{name}@example.com"), reader.record.id.to_string());
+        alice.ok(&["org", "role", &address, "member"]);
+        alice.ok(&[
+            "org",
+            "approve",
+            &device,
+            "--fingerprint",
+            &reader.record.fingerprint(),
+        ]);
+        alice.ok(&["store", "grant", &address, role]);
+        members.push(reader);
+    }
+    alice.ok(&["org", "policy", "set", "key_protection=verified"]);
+    let rotated = alice
+        .ok(&["store", "grant", "carol@example.com", "none"])
+        .all();
+    // The policy excludes Alice's device as well, so Bob's rotates.
+    assert!(
+        rotated.contains("failed: rotate the keys of store")
+            && rotated.contains("This device could not open the keys it would create"),
+        "{rotated}"
+    );
+    let store = alice.store_id("team");
+    let id: Id = store.parse().unwrap();
+    let bob = &members[0];
+    let held: pasejo_protocol::api::Keys = bob
+        .client
+        .get(&format!("/v1/orgs/{org}/stores/{id}/keys"))
+        .await
+        .ok();
+    let wrapped = &held.wrappings[0].ciphertext.0;
+    let current = pasejo_protocol::wrapping::unwrap_age(id, 0, wrapped, &bob.identities()).unwrap();
+    let next = pasejo_protocol::crypto::EpochKeys::generate();
+    bob.start_epoch(
+        org,
+        id,
+        1,
+        &next,
+        Some(&current),
+        &[common::stores::Target::Age(bob)],
+    )
+    .await
+    .ok::<Value>();
+
+    for language in ["en", "de"] {
+        let mut phone = harness.member("alice").await;
+        phone.record.protection = Some(Protection::Hardware);
+        phone.enroll(org).await.ok::<Value>();
+        let device = phone.record.id.to_string();
+        let code = phone.record.approval_code();
+        let args = [
+            "org",
+            "paper-device",
+            "approve",
+            "--key",
+            key_arg,
+            &device,
+            "--fingerprint",
+            &code,
+        ];
+        let (run, expected) = if language == "de" {
+            (
+                german(&alice, &args),
+                format!("hält keine aktuellen Schlüssel des Speichers {store}"),
+            )
+        } else {
+            (
+                alice.run(&args),
+                format!("holds no current keys of store {store}"),
+            )
+        };
+        assert!(run.success, "{}", run.all());
+        assert!(
+            run.stderr.contains(&expected) && run.stderr.contains("'pasejo org recover'"),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+/// The stores of `org` the server's log holds as live.
+async fn live_stores(harness: &Harness, org: &str) -> Vec<Id> {
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    log.state()
+        .stores
+        .iter()
+        .filter(|(_, store)| !store.deleted)
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The words of the command that ends the line of `text` containing
+/// `marker`, without the leading `pasejo`.
+fn next_command(text: &str, marker: &str) -> Vec<String> {
+    let line = text
+        .lines()
+        .find(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("no line with {marker:?}:\n{text}"));
+    let start = line.rfind(": pasejo ").unwrap() + ": pasejo ".len();
+    line[start..].split(' ').map(str::to_owned).collect()
+}
+
+/// `command` with its upper-case placeholders filled in.
+fn fill<'a>(command: &'a [String], values: &[(&str, &'a str)]) -> Vec<&'a str> {
+    command
+        .iter()
+        .map(|word| {
+            values
+                .iter()
+                .find(|(placeholder, _)| placeholder == word)
+                .map_or(word.as_str(), |(_, value)| *value)
+        })
+        .collect()
+}
+
+fn words(command: &[String]) -> Vec<&str> {
+    fill(command, &[])
+}
+
+/// What a front does to a request instead of passing it through.
+enum Fault {
+    /// The server never sees the request.
+    Refuse,
+    /// The server carries the request out, and its answer is lost.
+    LoseAnswer,
+    /// The front gives up, and the server carries the request out once
+    /// notified.
+    Late(Arc<tokio::sync::Notify>),
+}
+
+/// A front that answers a request with a gateway error when `fault` names
+/// one for its method and path.
+fn faulty(fault: impl Fn(&str, &str) -> Option<Fault> + Send + Sync + 'static) -> Options {
+    use axum::response::IntoResponse as _;
+
+    let fault = Arc::new(fault);
+    Options {
+        wrap: Some(Arc::new(move |router: axum::Router| {
+            let fault = Arc::clone(&fault);
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let fault = fault(request.method().as_str(), request.uri().path());
+                    async move {
+                        if matches!(fault, Some(Fault::Refuse)) {
+                            return StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        if let Some(Fault::Late(release)) = fault {
+                            let (parts, body) = request.into_parts();
+                            let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                            let request = axum::extract::Request::from_parts(parts, body.into());
+                            tokio::spawn(async move {
+                                release.notified().await;
+                                next.run(request).await;
+                            });
+                            return StatusCode::GATEWAY_TIMEOUT.into_response();
+                        }
+                        let answer = next.run(request).await;
+                        if fault.is_some() {
+                            return StatusCode::BAD_GATEWAY.into_response();
+                        }
+                        answer
+                    }
+                },
+            ))
+        })),
+        ..Options::default()
+    }
+}
+
+/// Whether a request starts an epoch of a store.
+fn starts_epoch(method: &str, path: &str) -> bool {
+    method == "POST" && path.ends_with("/epochs")
+}
+
+/// Whether a request appends to an organization's log.
+fn appends(method: &str, path: &str) -> bool {
+    method == "POST" && path.ends_with("/log")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_sign_in_names_commands_that_found_or_join_an_organization() {
+    let harness = Harness::start().await;
+    let other = Harness::start().await;
+    let alice = Installation::new(&harness);
+    let first = alice.login(&harness, "alice").await;
+    // A second registered server leaves only the URL to tell them apart.
+    let elsewhere = Installation {
+        dir: alice.dir,
+        url: other.url.clone(),
+        recipient: alice.recipient,
+    };
+    elsewhere.login(&other, "alice").await;
+    let alice = Installation {
+        url: harness.url.clone(),
+        ..elsewhere
+    };
+
+    let create = next_command(&first, "To create your own with its first store");
+    alice.ok(&fill(&create, &[("NAME", "acme"), ("LABEL", "team")]));
+    alice.ok(&["secret", "list", "--store", "team"]);
+    let again = alice.login(&harness, "alice").await;
+    assert!(again.contains("Signed in to"), "{again}");
+    assert!(!again.contains("pasejo org"), "{again}");
+
+    let status = alice.ok(&["server", "status"]).all();
+    let line = status
+        .lines()
+        .find(|line| line.contains("organization acme"))
+        .unwrap();
+    let org = between(line, "acme (", ")").unwrap();
+    let fingerprint = line.rsplit("fingerprint ").next().unwrap().trim();
+    let bob = Installation::new(&harness);
+    let invited = bob.login(&harness, "bob").await;
+    assert!(invited.contains("--invitation TOKEN"), "{invited}");
+    let join = next_command(&invited, "somebody invited you");
+    let mut join = fill(&join, &[("ORG", &org)]);
+    join.extend(["--fingerprint", fingerprint]);
+    let joined = bob.ok(&join).all();
+    assert!(joined.contains("waits for approval"), "{joined}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_reads_neither_next_steps_nor_the_paper_device_reminder() {
+    let harness = Harness::start().await;
+    let machine = Installation::new(&harness);
+    let token = machine.path().join("token");
+    std::fs::write(
+        &token,
+        harness.workload_jwt("system:serviceaccount:ci:builder", "pasejo-server", 600),
+    )
+    .unwrap();
+    let signed_in = machine
+        .ok(&[
+            "server",
+            "login",
+            &harness.url,
+            "--allow-classic",
+            "--workload-token",
+            token.to_str().unwrap(),
+        ])
+        .all();
+    assert!(signed_in.contains("Signed in to"), "{signed_in}");
+    assert!(!signed_in.contains("pasejo org"), "{signed_in}");
+    let founded = machine
+        .ok(&["org", "create", "machines", "--pq-wrappings", "false"])
+        .all();
+    assert!(founded.contains("Created organization"), "{founded}");
+    assert!(!founded.contains("paper-device"), "{founded}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_hosted_service_names_the_console_until_founding_is_granted() {
+    let front = Arc::new(common::hosted::Front::default());
+    let harness = Harness::start_with(Options {
+        wrap: Some(front.wrap()),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    let console = format!("in the console: {}/console/", harness.url);
+    let ask = async || {
+        let reply = harness
+            .raw(
+                reqwest::Method::POST,
+                "/v1/founding/request",
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    };
+
+    let undecided = alice.login(&harness, "alice").await;
+    assert!(
+        undecided.contains(&format!("Request early access {console}")),
+        "{undecided}"
+    );
+    assert!(!undecided.contains("--invitation"), "{undecided}");
+    ask().await;
+    let pending = alice.login(&harness, "alice").await;
+    assert!(
+        pending.contains("waits for the server's operator"),
+        "{pending}"
+    );
+    front.decide(false);
+    let declined = alice.login(&harness, "alice").await;
+    assert!(
+        declined.contains("was declined")
+            && declined.contains(&format!("You can ask again {console}")),
+        "{declined}"
+    );
+    ask().await;
+    front.decide(true);
+    let granted = alice.login(&harness, "alice").await;
+    assert!(!granted.contains("--store"), "{granted}");
+    let create = next_command(&granted, "To create your own");
+    alice.ok(&fill(&create, &[("NAME", "acme")]));
+
+    let bob = Installation::new(&harness);
+    let classic = bob.login(&harness, "bob").await;
+    assert!(!classic.contains("--pq-wrappings"), "{classic}");
+    let keys = next_command(&classic, "this device's key is classic");
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    bob.ok(&fill(&keys, &[("RECIPIENT", &recipient)]));
+    let create = next_command(&classic, "To create your own");
+    bob.ok(&fill(&create, &[("NAME", "bravo")]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_organization_is_founded_with_its_first_store() {
+    let harness = Harness::start().await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    alice.create_org_with("other", &[]);
+    let founded = alice
+        .ok(&["org", "create", "acme", "--store", "team"])
+        .all();
+    let org = between(&founded, "with identifier ", " and fingerprint").unwrap();
+    assert_eq!(
+        live_stores(&harness, &org).await,
+        [alice.store_id("team").parse::<Id>().unwrap()]
+    );
+    alice.add_secret("db", "hunter2\n");
+    assert_eq!(alice.ok(&["secret", "show", "db"]).stdout, "hunter2\n\n");
+
+    let paper = next_command(&founded, "the organization's only one");
+    alice.ok(&fill(&paper, &[("FILE", "paper.toml")]));
+    assert!(alice.path().join("paper.toml").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_taken_store_name_founds_nothing() {
+    use pasejo_server_core::storage::Directory;
+
+    let harness = Harness::start().await;
+    let (alice, ..) = founder(&harness).await;
+    let refused = alice.fails(&[
+        "org",
+        "create",
+        "second",
+        "--pq-wrappings",
+        "false",
+        "--store",
+        "team",
+    ]);
+    assert!(
+        refused.contains("A store named 'team' already exists."),
+        "{refused}"
+    );
+    let orgs = harness.state.db.orgs().await.unwrap();
+    assert_eq!(orgs.len(), 1, "{orgs:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_first_store_is_deleted_and_the_printed_command_creates_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let failures = Arc::new(AtomicU32::new(2));
+    let left = Arc::clone(&failures);
+    let harness = Harness::start_with(Options {
+        extra: "[plans]\ndefault = \"solo\"\n[plans.catalog.solo]\nstores = 1\n".into(),
+        ..faulty(move |method, path| {
+            (starts_epoch(method, path)
+                && left
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok())
+            .then_some(Fault::Refuse)
+        })
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let run = german(&alice, &["org", "create", "erste", "--store", "team"]);
+    assert!(!run.success, "{}", run.all());
+    assert!(
+        run.stderr
+            .contains("Die Organisation erste wurde erstellt und ist hier registriert")
+            && run.stderr.contains("nichts davon ist übrig"),
+        "{}",
+        run.stderr
+    );
+
+    let failed = alice.fails(&["org", "create", "acme", "--store", "team"]);
+    assert!(
+        failed.contains("Do not run 'pasejo org create' again"),
+        "{failed}"
+    );
+    let org = between(&failed, "with identifier ", " and fingerprint").unwrap();
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+    assert_eq!(failures.load(Ordering::SeqCst), 0);
+    // The plan holds one store, so the deleted one no longer counts.
+    let create = next_command(&failed, "nothing of it is left");
+    alice.ok(&words(&create));
+    alice.ok(&["secret", "list", "--store", "team"]);
+    assert_eq!(live_stores(&harness, &org).await.len(), 1);
+
+    let full = alice.fails(&["store", "create-remote", "more", "--org", &org]);
+    assert!(
+        full.contains("plan allows no more") && full.contains("nothing of it is left"),
+        "{full}"
+    );
+    assert_eq!(live_stores(&harness, &org).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_whose_creation_lost_its_answer_is_found_and_deleted() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let losing = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&losing);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (appends(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::LoseAnswer)
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    losing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    assert!(failed.contains("nothing of it is left"), "{failed}");
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    assert_eq!(log.state().stores.len(), 1, "the server took the store");
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_store_the_server_may_still_create_is_named() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let stalling = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&stalling);
+    let release = Arc::new(tokio::sync::Notify::new());
+    let late = Arc::clone(&release);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (appends(method, path) && once.swap(false, Ordering::SeqCst))
+            .then(|| Fault::Late(Arc::clone(&late)))
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    stalling.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+    let store = between(&failed, "may still hold what is left of it, ", ".").unwrap();
+
+    release.notify_one();
+    let mut live = Vec::new();
+    for _ in 0..100 {
+        live = live_stores(&harness, &org).await;
+        if !live.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(live, [store.parse::<Id>().unwrap()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unfinished_store_that_cannot_be_deleted_is_named() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let broken = AtomicBool::new(false);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        if starts_epoch(method, path) {
+            broken.store(true, Ordering::SeqCst);
+            return Some(Fault::Refuse);
+        }
+        (appends(method, path) && broken.load(Ordering::SeqCst)).then_some(Fault::Refuse)
+    }))
+    .await;
+    let alice = Installation::new(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, _) = alice.create_org("acme");
+    let failed = alice.fails(&["store", "create-remote", "team"]);
+    let live = live_stores(&harness, &org).await;
+    assert_eq!(live.len(), 1);
+    assert!(
+        failed.contains(&format!("may still hold what is left of it, {}", live[0])),
+        "{failed}"
+    );
+    let listed = alice.ok(&["org", "stores", "--org", &org]).stdout;
+    assert!(listed.contains(&live[0].to_string()), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_an_unfinished_store_waits_for_a_second_admin_under_two_admin() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let failing = Arc::new(AtomicBool::new(false));
+    let once = Arc::clone(&failing);
+    let harness = Harness::start_with(faulty(move |method, path| {
+        (starts_epoch(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::Refuse)
+    }))
+    .await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["org", "role", "bob@example.com", "admin"]);
+    let proposed = alice.ok(&["org", "settings", "--two-admin", "true"]).all();
+    bob.ok(&[
+        "org",
+        "cosign",
+        &between(&proposed, "Proposal ", " waits").unwrap(),
+    ]);
+
+    failing.store(true, Ordering::SeqCst);
+    let failed = alice.fails(&["store", "create-remote", "ops"]);
+    let store = between(&failed, "What is left of it, ", ",").unwrap();
+    let store: Id = store.parse().unwrap();
+    assert!(live_stores(&harness, &org).await.contains(&store));
+    assert!(
+        failed.contains("any other change to the organization before that voids the proposal"),
+        "{failed}"
+    );
+    let proposal = between(&failed, "and proposal ", " to delete it").unwrap();
+    bob.ok(&["org", "cosign", &proposal]);
+    assert!(!live_stores(&harness, &org).await.contains(&store));
+    let create = next_command(&failed, "What is left of it");
+    alice.ok(&words(&create));
 }

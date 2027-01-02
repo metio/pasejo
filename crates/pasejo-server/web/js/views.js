@@ -6,8 +6,9 @@
 // another or into the transport.
 
 import { effective } from "./log.js";
-import { fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, describeAction, describeEntry, deviceRows, directory, entryChanges, grantable, isAdmin, lastDay, memberRows, planRows, policyRows, principalName, removalOf, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { postQuantum, validName } from "./device.js";
+import { fieldChecked, fieldValue, h } from "./view.js";
+import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, reviewableStores, reviewers, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -27,10 +28,11 @@ function code(text) {
 }
 
 /**
- * The top of a screen; `onAccount` opens the signed-in account's audit log,
- * `emergencyUntil` is the end of an emergency session.
+ * The top of a screen; `links` are further ways out of it, each a
+ * `{label, onClick}`, beside signing out. `emergencyUntil` is the end of an
+ * emergency session.
  */
-export function header(t, signedIn, onSignOut, onAccount = null, emergencyUntil = null) {
+export function header(t, signedIn, onSignOut, links = [], emergencyUntil = null) {
   return h(
     "header",
     { class: "top" },
@@ -41,12 +43,19 @@ export function header(t, signedIn, onSignOut, onAccount = null, emergencyUntil 
           { class: "muted" },
           t("signed-in-as", { name: signedIn }),
           " ",
-          onAccount ? [button(t("account-audit-open"), onAccount, { class: "link" }), " "] : null,
+          links.map(({ label, onClick }) => [button(label, onClick, { class: "link" }), " "]),
           button(t("sign-out"), onSignOut, { class: "link" }),
         )
       : null,
     emergencyUntil === null ? null : h("p", { class: "muted" }, t("session-emergency", { date: t.date(emergencyUntil) })),
   );
+}
+
+function accountLinks(t, onAccount, onSessions) {
+  return [
+    { label: t("account-audit-open"), onClick: onAccount },
+    { label: t("sessions-open"), onClick: onSessions },
+  ];
 }
 
 export function loading(t) {
@@ -95,32 +104,62 @@ export function signIn(t, { reason = null, emergencyUntil = null, notice: status
   );
 }
 
-export function organizations(t, me, onOpen, onSignOut, onAccount, emergencySession = null) {
+/**
+ * The form that joins an organization with an invitation's token or link,
+ * filled in with `invitation`. Only the person submits it, so a link
+ * somebody planted joins nothing by itself.
+ */
+function invitationForm(t, invitation, onJoin) {
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("invite-title")),
+    h("p", { class: "muted" }, t("invite-intro")),
+    h(
+      "form",
+      {
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            return onJoin(fieldValue(event, "invitation"));
+          },
+        },
+      },
+      h("label", {}, t("invite-token"), " ", h("input", { name: "invitation", required: true, autocomplete: "off", spellcheck: "false", value: invitation ?? "" })),
+      " ",
+      h("button", { type: "submit" }, t("invite-join")),
+    ),
+  );
+}
+
+export function organizations(t, me, invitation, status, handlers, emergencySession = null) {
   return h(
     "main",
     {},
-    header(t, me.name || me.email, onSignOut, onAccount, emergencySession),
+    header(t, me.name || me.email, handlers.signOut, accountLinks(t, handlers.account, handlers.openSessions), emergencySession),
     h("h2", {}, t("orgs-title")),
     me.orgs.length === 0
       ? h("p", {}, t("no-orgs"))
       : h(
           "ul",
           { class: "list" },
-          me.orgs.map((org) => h("li", {}, h("span", {}, org.name), " ", button(t("org-open"), () => onOpen(org)))),
+          me.orgs.map((org) => h("li", {}, h("span", {}, org.name), " ", button(t("org-open"), () => handlers.open(org)))),
         ),
+    invitationForm(t, invitation, handlers.join),
+    notice({ notice: status }),
   );
 }
 
 /**
  * The first screen of an account without organization: a form founding
- * one, or why this account may not.
+ * one, or why this account may not, and a form joining one by invitation.
  */
-export function startOrganization(t, { me, notice: status, emergencySession = null }, handlers) {
+export function startOrganization(t, me, status, handlers, emergencySession = null) {
   const forbidden = me.org_creation === "forbidden";
   return h(
     "main",
     {},
-    header(t, me.name || me.email, handlers.signOut, handlers.account, emergencySession),
+    header(t, me.name || me.email, handlers.signOut, accountLinks(t, handlers.account, handlers.openSessions), emergencySession),
     h("h2", {}, t("start-title")),
     forbidden
       ? [
@@ -149,6 +188,7 @@ export function startOrganization(t, { me, notice: status, emergencySession = nu
           ),
           h("p", { class: "muted" }, t("start-browser")),
         ],
+    invitationForm(t, handlers.invitation, handlers.join),
     notice({ notice: status }),
   );
 }
@@ -205,30 +245,122 @@ function foundingRequest(t, state, onRequest) {
   }
 }
 
+/** What a session may do, by the kind the server names. */
+const SESSION_KINDS = {
+  person: { key: "session-kind-person" },
+  machine: { key: "session-kind-machine" },
+  emergency: { key: "session-kind-emergency" },
+  paper: { key: "session-kind-paper" },
+};
+
+/** The sign-in routes a server records with a session. */
+const SESSION_SOURCES = {
+  "device-code": { key: "session-source-device-code" },
+  console: { key: "session-source-console" },
+  app: { key: "session-source-app" },
+  workload: { key: "session-source-workload" },
+  emergency: { key: "session-source-emergency" },
+  paper: { key: "session-source-paper" },
+};
+
+const known = (table, name) => (Object.hasOwn(table, name ?? "") ? table[name] : null);
+
+function sessionDevice(t, row) {
+  if (row.own) {
+    return t("sessions-this-browser");
+  }
+  return row.device === null ? h("span", { class: "muted" }, t("sessions-unknown-device")) : `${row.device} (${row.org})`;
+}
+
+function sessionRow(t, row, handlers) {
+  const kind = known(SESSION_KINDS, row.kind);
+  const source = known(SESSION_SOURCES, row.source);
+  return h(
+    "tr",
+    {},
+    h("td", {}, sessionDevice(t, row), row.current ? h("span", { class: "muted" }, ` – ${t("sessions-current")}`) : null),
+    h("td", {}, kind ? t(kind.key) : row.kind, ", ", source ? t(source.key) : t("session-source-unknown")),
+    h("td", {}, t.date(row.created)),
+    h("td", {}, row.lastUsed === null ? t("sessions-last-used-never") : t.date(row.lastUsed)),
+    h("td", {}, t.date(row.expires)),
+    h("td", {}, button(t(row.current ? "sessions-end-current" : "sessions-end"), () => handlers.endSession(row))),
+  );
+}
+
+function sessionList(t, model, handlers) {
+  const { rows } = model.sessions;
+  return [
+    table(
+      [t("col-device"), t("col-session"), t("col-signed-in"), t("col-last-used"), t("col-expires"), ""],
+      rows.map((row) => sessionRow(t, row, handlers)),
+    ),
+    model.unnamedOrgs.length > 0 ? h("p", { class: "muted" }, t("sessions-unnamed-orgs", { orgs: model.unnamedOrgs.join(", ") })) : null,
+    rows.some((row) => !row.current) ? h("p", { class: "actions" }, button(t("sessions-end-others"), handlers.endOtherSessions)) : null,
+  ];
+}
+
+/** The account's live sessions, each with a way to end it. */
+export function sessions(t, model, handlers) {
+  const { state, error } = model.sessions;
+  return h(
+    "main",
+    { class: "wide" },
+    header(t, model.me.name || model.me.email, handlers.signOut, [], model.emergencySession),
+    h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
+    h("h2", {}, t("sessions-title")),
+    h("p", {}, t("sessions-intro")),
+    notice(model),
+    state === "loading" ? h("p", { class: "muted", role: "status" }, t("loading")) : null,
+    state === "unoffered" ? h("p", { class: "muted", role: "status" }, t("sessions-unavailable")) : null,
+    state === "error" ? sectionError(t, error) : null,
+    state === "done" ? sessionList(t, model, handlers) : null,
+  );
+}
+
 export function confirmOrganization(t, org, fingerprint, onConfirm, onCancel) {
   return h(
     "main",
     {},
     h("h1", {}, t("title")),
     h("h2", {}, t("confirm-title")),
-    h("p", {}, t("confirm-intro", { org: org.name })),
+    h("p", {}, t("confirm-intro", { org: org.name, connect: t("connect-title") })),
     h("p", {}, code(fingerprint)),
     h("p", { class: "actions" }, button(t("confirm-button"), onConfirm, { class: "primary" }), " ", button(t("cancel"), onCancel)),
   );
 }
 
-export function pending(t, org, approvalCode, fingerprint, onCheck) {
+/**
+ * Shown while this browser waits for approval: who can approve it and each
+ * way to do so. The commands hold only identifiers the log verified or this
+ * browser drew itself and the code it computed, never text the server
+ * chose, because people paste them into a shell.
+ */
+export function pending(t, { org, id, device, fingerprint, approvalCode, standing }, onCheck) {
+  const tab = t("tab-actions");
   return h(
     "main",
     {},
     h("h1", {}, t("title")),
     h("h2", {}, t("pending-title")),
     h("p", {}, t("pending-intro", { org: org.name })),
+    standing.member ? null : h("p", {}, t("pending-newcomer")),
+    h("p", {}, standing.automatic ? t("pending-automatic") : standing.own ? t("pending-own") : t("pending-approver")),
+    h("p", {}, t("pending-fingerprint")),
     h("p", {}, code(fingerprint)),
     h("p", {}, t("pending-code")),
     h("p", {}, code(approvalCode)),
-    h("p", { class: "muted" }, t("pending-cli")),
-    h("pre", {}, `pasejo org approve --fingerprint ${approvalCode}`),
+    h(
+      "p",
+      {},
+      standing.automatic
+        ? t("pending-console-automatic", { org: org.name, tab, run: t("action-run") })
+        : t("pending-console", { org: org.name, tab, approve: t("approve-button") }),
+    ),
+    h("p", {}, t("pending-cli")),
+    h("pre", {}, `pasejo org approve --org ${id} --fingerprint ${approvalCode}`),
+    standing.paper
+      ? [h("p", {}, t("pending-paper")), h("pre", {}, `pasejo org paper-device approve --key FILE ${device} --fingerprint ${approvalCode}`)]
+      : null,
     button(t("check-again"), onCheck),
   );
 }
@@ -245,7 +377,26 @@ export function refused(t, org, onAskAgain, onBack) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
+/**
+ * Shown when the organization holds this browser's device as revoked or
+ * removed its owner. New keys cost an approval in every organization, so
+ * the screen says what they mean before offering them.
+ */
+export function revoked(t, org, { renew, back }) {
+  return h(
+    "main",
+    {},
+    h("h1", {}, t("title")),
+    h("h2", {}, t("revoked-title")),
+    h("p", {}, t("revoked-intro", { org: org.name })),
+    h("p", {}, t("revoked-everywhere")),
+    h("p", {}, t("revoked-old-device")),
+    h("p", {}, t("revoked-keep")),
+    h("p", { class: "actions" }, button(t("revoked-renew"), renew), " ", button(t("orgs-title"), back)),
+  );
+}
+
+export const TABS = ["members", "teams", "devices", "stores", "recovery", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
 
 /** The tabs only admins get, because the server answers nobody else. */
 const ADMIN_TABS = new Set(["plan"]);
@@ -280,6 +431,7 @@ export const LOG_REFUSALS = new Map([
   ["UnknownTeam", "change-refused-unknown-team"],
   ["UnknownStore", "change-refused-unknown-store"],
   ["UnknownGrant", "change-refused-unknown-grant"],
+  ["InvalidName", "change-refused-invalid-name"],
 ]);
 
 function refusalText(t, { refusal, data, message }) {
@@ -337,12 +489,70 @@ const VALUE_REFUSALS = new Map([
 /** Settings the server's operator may hold stricter than the organization. */
 const OPERATOR_SETTINGS = new Set(["offline_reads", "device_approval"]);
 
+/** The message for an error that kept the archive from being saved. */
+export function archiveErrorText(t, error) {
+  if (error.name === "NotAnArchive") {
+    return t("archive-invalid");
+  }
+  if (error.name === "OtherServerKey") {
+    return t("archive-other-key");
+  }
+  if (error.name === "TooLarge") {
+    return t("archive-too-large", { limit: t.bytes(error.limit) });
+  }
+  // Without a status no server answered.
+  if (error.name === "ApiError" && error.status > 0) {
+    const key = { forbidden: "archive-forbidden", conflict: "archive-conflict", unavailable: "archive-unoffered" }[error.code];
+    if (key) {
+      return t(key);
+    }
+  }
+  return errorText(t, error);
+}
+
+/** Why the server refused to open an access review, by its code. */
+const REVIEW_REFUSALS = new Map([
+  ["forbidden", "review-open-forbidden"],
+  ["bad_request", "review-open-invalid"],
+  ["unknown_store", "review-open-unknown-store"],
+]);
+
+/** The message for an error that kept an access review from being opened. */
+export function reviewErrorText(t, error) {
+  return error.name === "ApiError" && REVIEW_REFUSALS.has(error.code) ? t(REVIEW_REFUSALS.get(error.code)) : errorText(t, error);
+}
+
+/** The rules of the log a new recovery recipient breaks. */
+const RECOVERY_REFUSALS = new Map([
+  ["InvalidRecovery", "recovery-invalid"],
+  ["ClassicRecipient", "recovery-classic-refused"],
+]);
+
+/** Why a recovery recipient was refused, or `null` for any other error. */
+function recoveryRefusal(error, { recipient }) {
+  if (error.name !== "Refused") {
+    return null;
+  }
+  if (error.refusal === "unchanged" && recipient !== null) {
+    return "recovery-unchanged";
+  }
+  return error.refusal === "log" ? (RECOVERY_REFUSALS.get(error.data.code) ?? null) : null;
+}
+
 /**
- * The message for an error that refused `operation`, a settings or policy
- * change. The code and the policy's key decide; the server's own sentence
- * is English only.
+ * The message for an error that refused `operation`. The code and the
+ * policy's key decide; the server's own sentence is English only.
  */
 export function changeErrorText(t, error, operation) {
+  if (operation.operation === "set_recovery") {
+    const key = recoveryRefusal(error, operation);
+    return key === null ? errorText(t, error) : t(key);
+  }
+  // The log names a person outside the team as it names one outside the
+  // organization.
+  if (operation.operation === "set_team_member" && !operation.member && error.name === "Refused" && error.refusal === "log" && error.data.code === "UnknownUser") {
+    return t("change-refused-not-in-team");
+  }
   // Approving a device meets the same rule of the log for another reason.
   if (error.name === "Refused" && error.refusal === "log" && error.data.code === "ClassicRecipient") {
     return t("change-classic-recovery");
@@ -520,33 +730,160 @@ function membersTab(t, model, handlers) {
   );
 }
 
-function teamsTab(t, model) {
-  const rows = teamRows(model.log.state, model.users);
-  if (rows.length === 0) {
-    return h("p", {}, t("no-teams"));
+/** What deleting the team `seen` takes away, and what it does not. */
+function teamDeletionLines(t, model, seen) {
+  const stores = seen.grants.map(([store]) => storeName(store, model.labels)).sort((left, right) => left.localeCompare(right));
+  return [
+    t("team-delete-members", { count: seen.members.length }),
+    stores.length > 0 && t("team-delete-grants", { stores: stores.join(", ") }),
+    t("team-delete-provider"),
+    t("team-delete-known"),
+  ];
+}
+
+/** The confirmation of a change to a team, or null when none is open. */
+function teamConfirmation(t, model, handlers) {
+  const { operation, seen } = model.confirming ?? {};
+  const names = directory(model.users);
+  const args = operation && { name: principalName({ team: operation.team }, model.log.state, names), user: names.get(operation.user) ?? operation.user };
+  if (operation?.operation === "delete_team") {
+    return confirmCard(t, model, handlers, {
+      title: t("team-delete-title", args),
+      lines: teamDeletionLines(t, model, seen),
+      confirm: t("team-delete"),
+    });
   }
-  return table(
-    [t("col-name"), t("col-members")],
-    rows.map((row) => h("tr", {}, h("td", {}, row.name), h("td", {}, row.members.join(", ")))),
+  if (operation?.operation !== "set_team_member") {
+    return null;
+  }
+  return confirmCard(t, model, handlers, {
+    title: t(operation.member ? "team-member-add-confirm" : "team-member-remove-title", args),
+    lines: [!operation.member && t("member-remove-known")],
+    confirm: t(operation.member ? "change-confirm" : "change-remove"),
+  });
+}
+
+/** The confirmation or the form of a team, whichever is open. */
+function teamCard(t, model, handlers) {
+  const { confirming, editing } = model;
+  if (confirming) {
+    return teamConfirmation(t, model, handlers);
+  }
+  if (editing?.kind === "team") {
+    return changeForm(t, model, handlers, {
+      title: t("team-create"),
+      fields: h("p", {}, h("label", {}, t("col-name"), " ", h("input", { name: "name", type: "text", required: true, maxlength: 200, autocomplete: "off", value: editing.entered.name }))),
+      changed: (read) => validName(read("name").trim()),
+      entered: editing.entered,
+      onSave: (read) => handlers.saveTeam(read("name")),
+    });
+  }
+  if (editing?.kind !== "team-member") {
+    return null;
+  }
+  const candidates = joinable(model.log.state, model.users, editing.team);
+  if (candidates.length === 0) {
+    return h("section", { class: "card" }, h("p", {}, t("team-member-nobody")), h("p", {}, button(t("cancel"), handlers.cancelEdit)));
+  }
+  return changeForm(t, model, handlers, {
+    title: t("team-member-add-title", { name: principalName({ team: editing.team }, model.log.state, new Map()) }),
+    fields: select("user", t("col-user"), candidates.map(({ id, name }) => [id, name]), editing.entered.user),
+    changed: () => true,
+    entered: editing.entered,
+    onSave: (read) => handlers.saveTeamMember(read("user")),
+  });
+}
+
+/** A team's members, each with the button that takes them out of it. */
+function teamMembers(t, model, row, handlers) {
+  return h(
+    "ul",
+    { class: "grants" },
+    row.members.map(({ id, name }) =>
+      h("li", {}, name, " ", button(t("change-remove"), () => handlers.removeTeamMember(row.id, id), { class: "danger", disabled: model.busy })),
+    ),
   );
 }
 
-function devicesTab(t, model) {
-  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device);
-  return table(
-    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint")],
+function teamsTab(t, model, handlers) {
+  const rows = teamRows(model.log.state, model.users);
+  const admin = isAdmin(model.log.state, model.user);
+  const actions = (row) =>
+    h(
+      "td",
+      {},
+      button(t("team-member-add"), () => handlers.editTeamMember(row.id), { disabled: model.busy }),
+      " ",
+      button(t("team-delete"), () => handlers.deleteTeam(row.id), { class: "danger", disabled: model.busy }),
+    );
+  const list =
+    rows.length === 0
+      ? h("p", {}, t("no-teams"))
+      : table(
+          [t("col-name"), t("col-members"), ...(admin ? [""] : [])],
+          rows.map((row) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, row.name),
+              h("td", {}, admin ? teamMembers(t, model, row, handlers) : row.members.map(({ name }) => name).join(", ")),
+              admin ? actions(row) : null,
+            ),
+          ),
+        );
+  if (!admin) {
+    return list;
+  }
+  return h(
+    "div",
+    {},
+    h("p", {}, button(t("team-create"), handlers.editTeam, { disabled: model.busy })),
+    h("p", { class: "muted" }, t("team-provider")),
+    teamCard(t, model, handlers),
+    list,
+  );
+}
+
+/** Asks before `row`'s device is revoked, naming it and what its loss means. */
+function revocation(t, model, row, handlers) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("revoke-title", { label: row.label, user: row.user })),
+    h("p", {}, code(row.fingerprint)),
+    model.revoking.warnings.map((warning) =>
+      h("p", { class: "notice error" }, t(`revoke-${warning}`, { user: row.user })),
+    ),
+    h("p", {}, t("revoke-fetched")),
+    h(
+      "p",
+      { class: "actions" },
+      button(t("revoke-button"), handlers.revokeDevice, { class: "danger", disabled: model.busy }),
+      " ",
+      button(t("cancel"), handlers.cancelRevoke, { disabled: model.busy }),
+    ),
+  );
+}
+
+function devicesTab(t, model, handlers) {
+  const rows = deviceRows(model.log.state, model.users, model.fingerprints, model.device, model.user);
+  const revoking = rows.find((row) => row.id === model.revoking?.device && row.revocable);
+  const devices = table(
+    [t("col-label"), t("col-user"), t("col-kind"), t("col-state"), t("col-fingerprint"), ""],
     rows.map((row) =>
       h(
         "tr",
         { class: row.active ? "" : "inactive" },
         h("td", {}, row.label, row.mine ? h("span", { class: "muted" }, ` (${t("this-device")})`) : null),
         h("td", {}, row.user),
-        h("td", {}, t(`kind-${row.kind}`)),
+        h("td", {}, t(`kind-${row.kind}`), row.mark ? ` (${t(`device-${row.mark}`)})` : ""),
         h("td", {}, t(row.active ? "device-active" : "device-revoked")),
         h("td", {}, code(row.fingerprint)),
+        h("td", {}, row.revocable ? button(t("revoke-open"), () => handlers.askRevoke(row.id), { class: "danger", disabled: model.busy }) : null),
       ),
     ),
   );
+  return h("div", {}, revoking ? revocation(t, model, revoking, handlers) : null, devices);
 }
 
 function rotationPanel(t, model, store, handlers) {
@@ -729,8 +1066,22 @@ function settingValue(t, value) {
   return APPROVALS.has(value) ? t(`approval-${value}`) : policyValue(t, value);
 }
 
-/** The old and new value of everything a settings or policy entry changes. */
+/** The old and new recovery recipient in full, since the new one opens every store. */
+function recoveryChange(t, changes) {
+  const [{ from, to }] = changes;
+  const recipient = (value) => (value === null ? t("recovery-nobody") : code(value));
+  return [
+    h("ul", { class: "changes" }, h("li", {}, t("recovery-from"), " ", recipient(from)), h("li", {}, t("recovery-to"), " ", recipient(to))),
+    to === null ? null : h("p", {}, t("recovery-compare")),
+    bringsClassic(changes) ? h("p", { class: "notice error" }, t("recovery-classic")) : null,
+  ];
+}
+
+/** The old and new value of everything a settings, policy or recovery entry changes. */
 function changeList(t, kind, changes) {
+  if (kind === "recovery.set") {
+    return recoveryChange(t, changes);
+  }
   const settings = kind === "org.settings";
   const show = settings ? settingValue : policyValue;
   return h(
@@ -751,6 +1102,7 @@ export function changeWarning(t, { warning, count }) {
 
 /** A drafted change before it is signed: what it does, what to know about it, and who else has to sign. */
 function reviewPanel(t, review, handlers) {
+  const unaccepted = bringsClassic(review.changes) && !review.classicAccepted;
   return h(
     "section",
     { class: "card" },
@@ -758,8 +1110,17 @@ function reviewPanel(t, review, handlers) {
     changeList(t, review.kind, review.changes),
     review.warnings.length > 0 ? h("p", {}, t("change-warnings")) : null,
     review.warnings.map((warning) => h("p", { class: "notice error" }, changeWarning(t, warning))),
+    review.kind === "recovery.set" ? h("p", {}, t(recoveryEffect(review.changes[0]))) : null,
     review.route === "propose" ? h("p", { class: "notice" }, t("change-second-admin")) : null,
-    h("p", { class: "actions" }, button(t("change-confirm"), handlers.confirmReview, { class: "primary" }), " ", button(t("cancel"), handlers.cancelReview)),
+    h(
+      "p",
+      { class: "actions" },
+      unaccepted
+        ? button(t("recovery-classic-accept"), handlers.acceptClassic, { class: "danger" })
+        : button(t("change-confirm"), handlers.confirmReview, { class: "primary" }),
+      " ",
+      button(t("cancel"), handlers.cancelReview),
+    ),
   );
 }
 
@@ -777,6 +1138,72 @@ function reviewForm(t, model, keys, onSubmit, ...children) {
     },
     children,
     h("p", { class: "actions" }, h("button", { type: "submit", class: "primary", disabled: model.busy }, t("change-review"))),
+  );
+}
+
+/** The form for a new recovery recipient, and the way to remove the current one. */
+function recoveryForm(t, model, handlers) {
+  const { state } = model.log;
+  return [
+    h("p", { class: "muted" }, t("recovery-offline")),
+    state.settings.two_admin ? h("p", { class: "notice" }, t("settings-two-admin-on")) : null,
+    state.settings.pq_wrappings ? h("p", { class: "notice" }, t("recovery-post-quantum-only")) : null,
+    reviewForm(
+      t,
+      model,
+      ["recipient"],
+      (form) => handlers.reviewRecovery(form.get("recipient")),
+      h("label", { for: "recovery-recipient" }, t("recovery-input")),
+      h(
+        "p",
+        {},
+        h("textarea", {
+          id: "recovery-recipient",
+          name: "recipient",
+          rows: 6,
+          required: true,
+          spellcheck: "false",
+          autocomplete: "off",
+          autocapitalize: "off",
+          placeholder: "age1pq1…",
+          value: model.typed?.get("recipient") ?? "",
+        }),
+      ),
+    ),
+    state.recovery ? h("p", {}, button(t("recovery-remove"), handlers.removeRecovery, { class: "danger", disabled: model.busy })) : null,
+  ];
+}
+
+/** The archive an admin downloads to move the organization to another server. */
+function archiveSection(t, model, handlers) {
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("archive-title")),
+    h("p", { class: "muted" }, t("archive-intro")),
+    h("p", { class: "muted" }, t("archive-audited")),
+    h("p", {}, button(t(model.archiving ? "archive-running" : "archive-download"), handlers.downloadArchive, { disabled: model.archiving })),
+    h("p", {}, t("archive-key")),
+    h("p", {}, code(model.importKey)),
+    h("p", {}, button(t("archive-key-copy"), handlers.copyImportKey)),
+  );
+}
+
+function recoveryTab(t, model, handlers) {
+  if (model.review?.tab === "recovery") {
+    return reviewPanel(t, model.review, handlers);
+  }
+  const { state } = model.log;
+  const { recovery } = state;
+  return h(
+    "div",
+    {},
+    h("h3", {}, t("recovery-title")),
+    h("p", { class: "muted" }, t("recovery-intro")),
+    recovery
+      ? [h("p", {}, code(recovery)), h("p", { class: "muted" }, t(postQuantum("age", recovery) ? "recovery-kind-post-quantum" : "recovery-kind-classic"))]
+      : h("p", { class: "notice" }, t("recovery-none")),
+    isAdmin(state, model.user) ? [recoveryForm(t, model, handlers), archiveSection(t, model, handlers)] : null,
   );
 }
 
@@ -1032,7 +1459,7 @@ function entryText(t, description) {
 }
 
 /** The entries whose proposal lists each old and new value. */
-const CHANGED_KINDS = new Set(["org.settings", "org.policy"]);
+const CHANGED_KINDS = new Set(["org.settings", "org.policy", "recovery.set"]);
 
 function actionsTab(t, model, handlers) {
   const names = directory(model.users);
@@ -1098,13 +1525,63 @@ function actionsTab(t, model, handlers) {
   );
 }
 
+/** The form opening an access review, for a person who may open one of some store. */
+function openReviewForm(t, model, handlers) {
+  const { state } = model.log;
+  const stores = reviewableStores(state, model.user, model.grantStores)
+    .map((id) => [id, storeName(id, model.labels)])
+    .sort(([leftId, left], [rightId, right]) => left.localeCompare(right) || leftId.localeCompare(rightId));
+  if (stores.length === 0) {
+    return null;
+  }
+  const people = reviewers(state, model.users);
+  const entered = model.openingReview ?? { store: stores[0][0], reviewers: [], day: "" };
+  const control = (id) => `reviewer:${id}`;
+  return h(
+    "form",
+    {
+      class: "card",
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          return handlers.openReview({
+            store: fieldValue(event, "store"),
+            reviewers: people.map(({ id }) => id).filter((id) => fieldChecked(event, control(id))),
+            day: fieldValue(event, "due"),
+          });
+        },
+      },
+    },
+    h("h3", {}, t("review-open-title")),
+    select("store", t("review-store"), stores, entered.store),
+    h(
+      "fieldset",
+      {},
+      h("legend", {}, t("review-reviewers")),
+      people.map(({ id, name }) =>
+        h("p", {}, h("label", {}, h("input", { type: "checkbox", name: control(id), checked: entered.reviewers.includes(id) }), " ", name)),
+      ),
+    ),
+    // `lastDay` answers the day before a moment, so today's for the next one.
+    h("p", {}, h("label", {}, t("review-due"), " ", h("input", { name: "due", type: "date", required: true, min: lastDay(model.now + 1), value: entered.day }))),
+    h("p", { class: "actions" }, h("button", { type: "submit", class: "primary", disabled: model.busy }, t("review-open-submit"))),
+  );
+}
+
 function reviewsTab(t, model, handlers) {
-  const names = directory(model.users);
-  const state = model.log.state;
   if (model.reviewsError) {
     return sectionError(t, model.reviewsError);
   }
-  const reviews = model.reviews ?? [];
+  if (model.reviews === null) {
+    return null;
+  }
+  return h("div", {}, openReviewForm(t, model, handlers), reviewList(t, model, handlers));
+}
+
+function reviewList(t, model, handlers) {
+  const names = directory(model.users);
+  const state = model.log.state;
+  const { reviews } = model;
   if (reviews.length === 0) {
     return h("p", {}, t("no-reviews"));
   }
@@ -1116,7 +1593,7 @@ function reviewsTab(t, model, handlers) {
       return h(
         "section",
         { class: "card" },
-        h("h3", {}, t("review-title", { store: model.labels.get(review.store) ?? review.store, date: t.day(review.due) })),
+        h("h3", {}, t("review-title", { store: model.labels.get(review.store) ?? review.store, date: t.utcDay(review.due - 1) })),
         h("p", { class: "muted" }, t(review.complete ? "review-complete" : "review-open")),
         table(
           [t("col-principal"), t("col-role"), t("col-decision")],
@@ -1211,7 +1688,7 @@ export function account(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.me.name || model.me.email, handlers.signOut, null, model.emergencySession),
+    header(t, model.me.name || model.me.email, handlers.signOut, [], model.emergencySession),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, t("account-audit-title")),
     h("p", {}, t("account-audit-intro")),
@@ -1254,9 +1731,60 @@ function revealedSecret(t, secret, handlers) {
   return h(
     "div",
     { class: "card", role: "status" },
-    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`)),
+    h("p", { class: "notice error" }, t(`${secret.kind}-secret-once`, secret.expires ? { date: t.date(secret.expires) } : {})),
     h("p", {}, code(secret.value)),
-    h("p", { class: "actions" }, button(t("secret-copy"), handlers.copySecret), " ", button(t("secret-hide"), handlers.hideSecret)),
+    secret.message ? [h("p", {}, t("invitation-pass-on")), h("pre", {}, secret.message)] : null,
+    h(
+      "p",
+      { class: "actions" },
+      button(t("secret-copy"), handlers.copySecret),
+      " ",
+      secret.message ? [button(t("invitation-copy-message"), handlers.copyMessage), " "] : null,
+      button(t("secret-hide"), handlers.hideSecret),
+    ),
+  );
+}
+
+const INVITATION_STATES = {
+  open: "invitation-open",
+  used: "invitation-used",
+  revoked: "invitation-revoked-state",
+  expired: "invitation-expired",
+};
+
+/** The organization's invitations, which only admins create, list and revoke. */
+function invitationSection(t, model, handlers) {
+  const { invitations, invitationsError, loaded, secret } = model.integrations;
+  if (invitationsError?.status === 503) {
+    return h("section", {}, h("h3", {}, t("invitation-title")), h("p", { class: "muted", role: "status" }, t("invitation-unavailable")));
+  }
+  return h(
+    "section",
+    {},
+    h("h3", {}, t("invitation-title")),
+    h("p", { class: "muted" }, t("invitation-intro")),
+    secret?.kind === "invitation" ? revealedSecret(t, secret, handlers) : null,
+    sectionError(t, invitationsError),
+    invitations.length === 0
+      ? invitationsError
+        ? null
+        : h("p", {}, t("invitation-none"))
+      : table(
+          [t("col-invitation"), t("col-created-by"), t("col-created"), t("col-expires"), t("col-state"), ""],
+          invitationRows(invitations, model.users, loaded).map((row) =>
+            h(
+              "tr",
+              { class: row.state === "open" ? "" : "inactive" },
+              h("td", {}, code(row.id)),
+              h("td", {}, row.createdBy),
+              h("td", {}, t.date(row.created)),
+              h("td", {}, t.date(row.expires)),
+              h("td", {}, t(INVITATION_STATES[row.state], { user: row.usedBy ?? "" })),
+              h("td", {}, row.state === "open" ? button(t("invitation-revoke"), () => handlers.revokeInvitation(row.id), { class: "danger" }) : null),
+            ),
+          ),
+        ),
+    h("p", {}, button(t("invitation-create"), handlers.createInvitation, { class: "primary" })),
   );
 }
 
@@ -1334,7 +1862,7 @@ function integrationsTab(t, model, handlers) {
   if (integrations === null) {
     return h("p", { class: "muted" }, t("loading"));
   }
-  return h("div", {}, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
+  return h("div", {}, isAdmin(model.log.state, model.user) ? invitationSection(t, model, handlers) : null, scimSection(t, integrations, handlers), webhookSection(t, integrations, handlers));
 }
 
 const TAB_VIEWS = {
@@ -1342,6 +1870,7 @@ const TAB_VIEWS = {
   teams: teamsTab,
   devices: devicesTab,
   stores: storesTab,
+  recovery: recoveryTab,
   settings: settingsTab,
   policies: policiesTab,
   plan: planTab,
@@ -1412,13 +1941,49 @@ function ownPendingBanner(t, model, handlers) {
   );
 }
 
+/** The commands that connect the CLI, and what happens to the device then. */
+function connectCommands(t, model, handlers) {
+  const automatic = model.log.state.settings.device_approval === "automatic";
+  return [
+    h("p", {}, t("connect-identity")),
+    h("p", {}, t("connect-commands")),
+    h("pre", {}, h("code", {}, model.connection.commands)),
+    h("p", {}, button(t("connect-copy-commands"), () => handlers.copyConnection("commands"))),
+    h("p", {}, automatic ? t("connect-approval-automatic") : t("connect-approval-manual", { tab: t("tab-actions") })),
+  ];
+}
+
+/**
+ * What another device needs to join, for every member and on every tab;
+ * collapsed to its button until the person opens it.
+ */
+function connectSection(t, model, handlers) {
+  const value = (part) => [
+    h("dt", {}, t(`connect-${part}`)),
+    h("dd", {}, code(model.connection[part]), " ", button(t(`connect-copy-${part}`), () => handlers.copyConnection(part))),
+  ];
+  return h(
+    "section",
+    { class: "connect" },
+    button(t("connect-title"), handlers.toggleConnect, { "aria-expanded": String(model.connecting) }),
+    model.connecting
+      ? [
+          h("p", {}, t("connect-intro")),
+          h("dl", {}, ["url", "org", "fingerprint"].map(value)),
+          deviceAdmission(model) === "open" ? connectCommands(t, model, handlers) : h("p", {}, t("connect-plan")),
+        ]
+      : null,
+  );
+}
+
 export function organization(t, model, handlers) {
   return h(
     "main",
     { class: "wide" },
-    header(t, model.userName, handlers.signOut, handlers.openAccount, model.emergencySession),
+    header(t, model.userName, handlers.signOut, accountLinks(t, handlers.openAccount, handlers.openSessions), model.emergencySession),
     h("p", {}, button(`← ${t("orgs-title")}`, handlers.back, { class: "link" })),
     h("h2", {}, model.log.state.name),
+    connectSection(t, model, handlers),
     billing(t, model, handlers),
     planNotice(t, model.plan),
     model.log.state.settings.device_approval === "automatic" ? h("p", { class: "notice error" }, t("org-automatic-approval")) : null,

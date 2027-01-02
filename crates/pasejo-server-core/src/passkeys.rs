@@ -16,8 +16,10 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use hmac::{Hmac, Mac};
+use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::passkey::AppOrigin;
+pub use pasejo_protocol::passkey::post_quantum;
 use pasejo_protocol::{Hash, Id, Millis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -73,6 +75,60 @@ impl RegistrationPolicy {
             Self::Nobody => false,
         }
     }
+}
+
+/// How far a server requires post-quantum passkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequirePostQuantum {
+    /// New passkeys must be post-quantum; stored classic ones keep signing
+    /// in.
+    Register,
+}
+
+/// The algorithms a registration offers and accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepted {
+    /// Every algorithm the server verifies.
+    Any,
+    /// ML-DSA-87 and ML-DSA-65.
+    PostQuantum,
+}
+
+impl Accepted {
+    /// What a server set to `required` accepts for an account that refuses
+    /// classic passkeys when `refuses_classic` is set. A registration has to
+    /// satisfy both.
+    #[must_use]
+    pub const fn under(required: Option<RequirePostQuantum>, refuses_classic: bool) -> Self {
+        match (required, refuses_classic) {
+            (Some(RequirePostQuantum::Register), _) | (None, true) => Self::PostQuantum,
+            (None, false) => Self::Any,
+        }
+    }
+
+    /// The algorithms creation options offer.
+    const fn offered(self) -> CoseAlgorithmIdentifiers {
+        let any = CoseAlgorithmIdentifiers::ALL.remove(CoseAlgorithmIdentifier::Es384);
+        match self {
+            Self::Any => any,
+            Self::PostQuantum => any
+                .remove(CoseAlgorithmIdentifier::Eddsa)
+                .remove(CoseAlgorithmIdentifier::Es256)
+                .remove(CoseAlgorithmIdentifier::Rs256),
+        }
+    }
+
+    /// Whether a key of COSE `algorithm` may be registered. A key whose
+    /// algorithm is unknown counts as classic.
+    #[must_use]
+    pub fn admits(self, algorithm: Option<i64>) -> bool {
+        self == Self::Any || algorithm.is_some_and(post_quantum)
+    }
+}
+
+fn classic_passkey(message: &str) -> ApiError {
+    ApiError::new(ErrorCode::ClassicPasskey, message)
 }
 
 /// The relying party: the domain passkeys are scoped to, the origins whose
@@ -166,8 +222,8 @@ pub struct Started {
 /// Starts registering a passkey for `user`, named `name`.
 ///
 /// The passkey must be none of `exclude`. The options require a discoverable
-/// credential and user verification, offer Ed25519, P-256 and RSA keys, and ask
-/// for no attestation.
+/// credential and user verification, offer the algorithms of `accepted`, and
+/// ask for no attestation.
 ///
 /// # Errors
 ///
@@ -177,6 +233,7 @@ pub fn start_registration(
     user: Id,
     name: &str,
     exclude: &[Vec<u8>],
+    accepted: Accepted,
     now: Millis,
 ) -> ApiResult<Started> {
     let user_handle = handle(user);
@@ -203,8 +260,7 @@ pub fn start_registration(
         },
         exclude,
     );
-    options.pub_key_cred_params =
-        CoseAlgorithmIdentifiers::ALL.remove(CoseAlgorithmIdentifier::Es384);
+    options.pub_key_cred_params = accepted.offered();
     let (server, client) = options.start_ceremony(at(now)).map_err(|error| {
         tracing::error!(%error, "passkey creation options");
         ApiError::internal()
@@ -239,17 +295,21 @@ fn registration_challenge(response: &Registration) -> ApiResult<Vec<u8>> {
 ///
 /// The registration was started with `state`. This checks origin, relying
 /// party, challenge, user presence and verification, and the algorithm. Fields
-/// a newer client adds are ignored. Answers the credential and the challenge it
-/// answered, which the caller spends.
+/// a newer client adds are ignored. `state` carries the algorithms offered at
+/// the start, so the key is also checked against `accepted`, the rule in force
+/// now. Answers the credential and the challenge it answered, which the caller
+/// spends.
 ///
 /// # Errors
 ///
-/// Fails with `bad_request` for an answer that does not parse and
-/// `unauthorized` for one that does not verify.
+/// Fails with `bad_request` for an answer that does not parse, `unauthorized`
+/// for one that does not verify and `classic_passkey` for a key `accepted` does
+/// not admit.
 pub fn finish_registration(
     party: &RelyingParty,
     state: &[u8],
     response: &[u8],
+    accepted: Accepted,
     now: Millis,
 ) -> ApiResult<(NewCredential, Vec<u8>)> {
     let server = RegistrationServerState::<16>::decode(state)
@@ -274,6 +334,11 @@ pub fn finish_registration(
         .static_state()
         .encode()
         .map_err(|_| ApiError::internal())?;
+    if !accepted.admits(cose_algorithm(&static_state)) {
+        return Err(classic_passkey(
+            "only post-quantum passkeys are registered here",
+        ));
+    }
     let dynamic_state = credential
         .dynamic_state()
         .encode()
@@ -426,6 +491,229 @@ pub fn finish_assertion(
     }
 }
 
+/// What an account grant proves about the person holding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Authority<'a> {
+    /// The grant names a passkey of the account.
+    Passkey {
+        /// The base64url credential identifier.
+        credential: &'a str,
+        /// Whether that passkey signed the sign-in the grant comes from. One
+        /// that was only registered has proved nothing yet.
+        signed: bool,
+    },
+    /// A recovery code signed the account in.
+    Recovery,
+}
+
+/// A passkey an account holds, as the rules of an account change read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPasskey {
+    pub id: Vec<u8>,
+    /// The COSE algorithm of its key, `None` when the key does not decode.
+    pub algorithm: Option<i64>,
+}
+
+impl HeldPasskey {
+    fn is_post_quantum(&self) -> bool {
+        self.algorithm.is_some_and(post_quantum)
+    }
+}
+
+/// Why an account change is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRefusal {
+    /// The passkey is registered already.
+    Registered,
+    /// The account holds no such passkey.
+    UnknownPasskey,
+    /// The account's only passkey stays.
+    LastPasskey,
+    /// The account refuses classic passkeys, and this is the only passkey it
+    /// still accepts.
+    LastPostQuantum,
+    /// The account refuses classic passkeys, and the new one is classic.
+    ClassicKey,
+    /// The account refuses classic passkeys, and one signed the grant in.
+    ClassicGrant,
+    /// The passkey that signed the grant in was removed since.
+    StaleGrant,
+    /// Only a sign-in with a post-quantum passkey may make the change.
+    NeedsPostQuantumSignIn,
+}
+
+impl From<AccountRefusal> for ApiError {
+    fn from(refusal: AccountRefusal) -> Self {
+        let conflict = |message: &str| Self::new(ErrorCode::Conflict, message);
+        match refusal {
+            AccountRefusal::Registered => conflict("this passkey is registered already"),
+            AccountRefusal::LastPasskey => conflict("the account's last passkey stays"),
+            AccountRefusal::LastPostQuantum => {
+                conflict("the last passkey the account accepts stays")
+            }
+            AccountRefusal::UnknownPasskey => Self::not_found("no such passkey"),
+            AccountRefusal::ClassicKey => {
+                classic_passkey("this account registers post-quantum passkeys only")
+            }
+            AccountRefusal::ClassicGrant => {
+                classic_passkey("this account refuses the classic passkey that signed in")
+            }
+            AccountRefusal::StaleGrant => {
+                Self::unauthorized("the passkey that signed in was removed")
+            }
+            AccountRefusal::NeedsPostQuantumSignIn => {
+                Self::forbidden("sign in with a post-quantum passkey first")
+            }
+        }
+    }
+}
+
+/// The passkeys of an account and whether it refuses classic ones: what the
+/// rules of every account change decide on.
+///
+/// A storage backend reads it and applies the rule in the transaction that
+/// makes the change, so concurrent changes see each other. While the account
+/// refuses classic passkeys, a grant is worth no more than a new sign-in with
+/// its passkey would be; otherwise grants are not looked at beyond what a
+/// change itself needs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccountKeys {
+    pub refuses_classic: bool,
+    /// Oldest first.
+    pub held: Vec<HeldPasskey>,
+}
+
+impl AccountKeys {
+    fn named(&self, credential: &str) -> Option<&HeldPasskey> {
+        self.held.iter().find(|held| b64(&held.id) == credential)
+    }
+
+    /// Whether `by` still opens the account's routes.
+    ///
+    /// # Errors
+    ///
+    /// While the account refuses classic passkeys: `StaleGrant` for a grant
+    /// whose passkey is gone, `ClassicGrant` for one of a classic passkey.
+    pub fn admit(&self, by: Authority<'_>) -> Result<(), AccountRefusal> {
+        let Authority::Passkey { credential, .. } = by else {
+            return Ok(());
+        };
+        if !self.refuses_classic {
+            return Ok(());
+        }
+        match self.named(credential) {
+            None => Err(AccountRefusal::StaleGrant),
+            Some(held) if held.is_post_quantum() => Ok(()),
+            Some(_) => Err(AccountRefusal::ClassicGrant),
+        }
+    }
+
+    /// Whether `by` may add a passkey of COSE `algorithm`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admit`], and `ClassicKey`.
+    pub fn may_add(&self, by: Authority<'_>, algorithm: Option<i64>) -> Result<(), AccountRefusal> {
+        self.admit(by)?;
+        if Accepted::under(None, self.refuses_classic).admits(algorithm) {
+            Ok(())
+        } else {
+            Err(AccountRefusal::ClassicKey)
+        }
+    }
+
+    /// Whether `by` may remove passkey `id`, which has to leave the account
+    /// a passkey it accepts.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admit`], and `UnknownPasskey`, `LastPasskey` and
+    /// `LastPostQuantum`.
+    pub fn may_remove(&self, by: Authority<'_>, id: &[u8]) -> Result<(), AccountRefusal> {
+        self.admit(by)?;
+        if !self.held.iter().any(|held| held.id == id) {
+            return Err(AccountRefusal::UnknownPasskey);
+        }
+        let mut left = self.held.iter().filter(|held| held.id != id).peekable();
+        if left.peek().is_none() {
+            return Err(AccountRefusal::LastPasskey);
+        }
+        if self.refuses_classic && !left.any(HeldPasskey::is_post_quantum) {
+            return Err(AccountRefusal::LastPostQuantum);
+        }
+        Ok(())
+    }
+
+    /// Whether `by` may replace the recovery codes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admit`].
+    pub fn may_replace_codes(&self, by: Authority<'_>) -> Result<(), AccountRefusal> {
+        self.admit(by)
+    }
+
+    /// Whether `by` may make the account refuse classic passkeys: a
+    /// post-quantum passkey the account still holds has to have signed in, so
+    /// that the account keeps a passkey known to work.
+    ///
+    /// # Errors
+    ///
+    /// `StaleGrant`, `ClassicGrant` and `NeedsPostQuantumSignIn`.
+    pub fn may_refuse_classic(&self, by: Authority<'_>) -> Result<(), AccountRefusal> {
+        self.admit(by)?;
+        let Authority::Passkey { credential, signed } = by else {
+            return Err(AccountRefusal::NeedsPostQuantumSignIn);
+        };
+        match self.named(credential) {
+            None => Err(AccountRefusal::StaleGrant),
+            Some(held) if signed && held.is_post_quantum() => Ok(()),
+            Some(_) => Err(AccountRefusal::NeedsPostQuantumSignIn),
+        }
+    }
+
+    /// Whether `by` may make the account accept classic passkeys again. A
+    /// recovery code may as well: it already takes the account over, and
+    /// without it a person who cannot create a post-quantum passkey would be
+    /// locked out.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::may_refuse_classic`].
+    pub fn may_accept_classic(&self, by: Authority<'_>) -> Result<(), AccountRefusal> {
+        match by {
+            Authority::Recovery => Ok(()),
+            Authority::Passkey { .. } => self.may_refuse_classic(by),
+        }
+    }
+
+    /// Whether `by` may set the refusal of classic passkeys to `refuse`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::may_refuse_classic`] and [`Self::may_accept_classic`].
+    pub fn may_set_refusal(&self, by: Authority<'_>, refuse: bool) -> Result<(), AccountRefusal> {
+        if refuse {
+            self.may_refuse_classic(by)
+        } else {
+            self.may_accept_classic(by)
+        }
+    }
+
+    /// Whether the account lets a passkey of COSE `algorithm` sign in.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `classic_passkey` for a classic one it refuses.
+    pub fn admit_sign_in(&self, algorithm: Option<i64>) -> ApiResult<()> {
+        if Accepted::under(None, self.refuses_classic).admits(algorithm) {
+            Ok(())
+        } else {
+            Err(classic_passkey("this account refuses classic passkeys"))
+        }
+    }
+}
+
 /// The JSON the passkey page's module exchanges with the server.
 pub mod page {
     use serde::Serialize;
@@ -463,6 +751,8 @@ pub mod page {
     pub struct OptionsView {
         pub options: Value,
         pub token: String,
+        /// Whether the account refuses classic passkeys.
+        pub refuses_classic: bool,
     }
 
     #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -470,6 +760,10 @@ pub mod page {
         pub name: String,
         pub passkeys: Vec<PasskeyView>,
         pub recovery_codes_left: u64,
+        /// Whether the account refuses classic passkeys.
+        pub refuses_classic: bool,
+        /// Whether the current account sign-in may change that.
+        pub can_change_classic: bool,
     }
 
     #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -625,13 +919,32 @@ pub struct AccountGrant {
     #[serde(default)]
     pub recovering: bool,
     /// The base64url credential identifier of the passkey that signed
-    /// the account in, which it may not remove; `None` after a recovery
-    /// code.
+    /// the account in or was registered with it, which it may not remove;
+    /// `None` after a recovery code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<String>,
+    /// Whether `credential` signed the sign-in the grant comes from, rather
+    /// than only being registered in it. A grant sealed without the field
+    /// proves no signature.
+    #[serde(default)]
+    pub signed: bool,
 }
 
 impl AccountGrant {
+    /// What the grant proves. One that names no passkey although no recovery
+    /// code opened it names one no account holds.
+    #[must_use]
+    pub fn authority(&self) -> Authority<'_> {
+        if self.recovering {
+            Authority::Recovery
+        } else {
+            Authority::Passkey {
+                credential: self.credential.as_deref().unwrap_or_default(),
+                signed: self.signed,
+            }
+        }
+    }
+
     /// Checks that the grant is live at `now`.
     ///
     /// # Errors
@@ -640,7 +953,7 @@ impl AccountGrant {
     pub fn check(&self, now: Millis) -> ApiResult<()> {
         if self.expires <= now {
             Err(ApiError::new(
-                pasejo_protocol::api::ErrorCode::Unauthorized,
+                ErrorCode::Unauthorized,
                 "the account sign-in expired",
             ))
         } else {
@@ -710,11 +1023,17 @@ pub mod action {
     pub const RECOVER: &str = "account.recover";
     pub const PASSKEY_ADD: &str = "account.passkey.add";
     pub const PASSKEY_REMOVE: &str = "account.passkey.remove";
+    /// The account refuses classic passkeys from here on.
+    pub const REFUSE_CLASSIC: &str = "account.passkey.refuse-classic";
+    /// The account accepts classic passkeys again.
+    pub const ACCEPT_CLASSIC: &str = "account.passkey.accept-classic";
     pub const RECOVERY_CODES: &str = "account.recovery-codes";
     /// A session started for the account, such as through a device grant.
     pub const SESSION: &str = "account.session";
     /// A session the account ended.
     pub const LOGOUT: &str = "account.logout";
+    /// Other sessions the account ended from its list of sessions.
+    pub const SESSION_END: &str = "account.session.end";
     /// A device grant the account approved.
     pub const DEVICE_APPROVE: &str = "account.device.approve";
     /// A device grant the account denied.
@@ -819,12 +1138,6 @@ pub fn cose_algorithm(static_state: &[u8]) -> Option<i64> {
     })
 }
 
-/// Whether COSE algorithm `algorithm` resists a quantum adversary.
-#[must_use]
-pub const fn post_quantum(algorithm: i64) -> bool {
-    matches!(algorithm, -49 | -50)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,6 +1161,7 @@ mod tests {
             flow: Some("f".into()),
             recovering: true,
             credential: None,
+            signed: false,
         };
         let token = seal(&KEY, Purpose::Account, &grant);
         assert_eq!(
@@ -886,9 +1200,184 @@ mod tests {
             flow: None,
             recovering: false,
             credential: None,
+            signed: false,
         };
         assert!(grant.check(9).is_ok());
         assert!(grant.check(10).is_err());
+    }
+
+    #[test]
+    fn a_grant_sealed_without_the_field_proves_no_signature() {
+        let token = seal(
+            &KEY,
+            Purpose::Account,
+            &serde_json::json!({"user": Id::random(), "expires": 5, "credential": "cA"}),
+        );
+        let grant: AccountGrant = open(&KEY, Purpose::Account, &token).unwrap();
+        assert_eq!(
+            grant.authority(),
+            Authority::Passkey {
+                credential: "cA",
+                signed: false
+            }
+        );
+        let recovering = AccountGrant {
+            recovering: true,
+            credential: None,
+            ..grant.clone()
+        };
+        assert_eq!(recovering.authority(), Authority::Recovery);
+        let unnamed = AccountGrant {
+            credential: None,
+            ..grant
+        };
+        let mut keys = keys(true, &[(b"q", Some(-50))]);
+        assert_eq!(
+            keys.admit(unnamed.authority()),
+            Err(AccountRefusal::StaleGrant)
+        );
+        keys.refuses_classic = false;
+        assert_eq!(keys.admit(unnamed.authority()), Ok(()));
+    }
+
+    fn keys(refuses_classic: bool, held: &[(&[u8], Option<i64>)]) -> AccountKeys {
+        AccountKeys {
+            refuses_classic,
+            held: held
+                .iter()
+                .map(|(id, algorithm)| HeldPasskey {
+                    id: id.to_vec(),
+                    algorithm: *algorithm,
+                })
+                .collect(),
+        }
+    }
+
+    /// Every rule under every authority, with an account that holds one
+    /// post-quantum passkey `q`, one classic passkey `c` and one whose key
+    /// does not decode, `x`.
+    #[test]
+    fn account_changes_follow_the_grant_and_the_refusal() {
+        use AccountRefusal::{ClassicGrant, NeedsPostQuantumSignIn, StaleGrant};
+        let ids = [b64(b"q"), b64(b"c"), b64(b"x"), b64(b"gone")];
+        let by = |index: usize, signed| Authority::Passkey {
+            credential: &ids[index],
+            signed,
+        };
+        let held: [(&[u8], Option<i64>); 3] = [(b"q", Some(-49)), (b"c", Some(-7)), (b"x", None)];
+        let needs = Err(NeedsPostQuantumSignIn);
+        // The authority, then what it may do with the flag off (change the
+        // flag) and on (open a route, refuse, accept).
+        let table = [
+            (by(0, true), Ok(()), Ok(()), Ok(()), Ok(())),
+            (by(0, false), needs, Ok(()), needs, needs),
+            (
+                by(1, true),
+                needs,
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+            ),
+            (
+                by(1, false),
+                needs,
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+            ),
+            (
+                by(2, true),
+                needs,
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+                Err(ClassicGrant),
+            ),
+            (
+                by(3, true),
+                Err(StaleGrant),
+                Err(StaleGrant),
+                Err(StaleGrant),
+                Err(StaleGrant),
+            ),
+            (Authority::Recovery, needs, Ok(()), needs, Ok(())),
+        ];
+        for (by, off, open, refuse, accept) in table {
+            let accepting = keys(false, &held);
+            assert_eq!(accepting.admit(by), Ok(()), "{by:?}");
+            assert_eq!(accepting.may_replace_codes(by), Ok(()), "{by:?}");
+            assert_eq!(accepting.may_add(by, Some(-7)), Ok(()), "{by:?}");
+            assert_eq!(accepting.may_add(by, None), Ok(()), "{by:?}");
+            assert_eq!(accepting.may_remove(by, b"q"), Ok(()), "{by:?}");
+            assert_eq!(accepting.may_set_refusal(by, true), off, "{by:?}");
+            let refusing = keys(true, &held);
+            assert_eq!(refusing.admit(by), open, "{by:?}");
+            assert_eq!(refusing.may_replace_codes(by), open, "{by:?}");
+            assert_eq!(refusing.may_add(by, Some(-50)), open, "{by:?}");
+            assert_eq!(refusing.may_remove(by, b"c"), open, "{by:?}");
+            assert_eq!(refusing.may_set_refusal(by, true), refuse, "{by:?}");
+            assert_eq!(refusing.may_set_refusal(by, false), accept, "{by:?}");
+            for classic in [Some(-7), Some(-8), Some(-257), None] {
+                assert_eq!(
+                    refusing.may_add(by, classic),
+                    open.and(Err(AccountRefusal::ClassicKey)),
+                    "{by:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_removal_leaves_a_passkey_the_account_accepts() {
+        let q = b64(b"q");
+        let by = Authority::Passkey {
+            credential: &q,
+            signed: true,
+        };
+        for refuses in [false, true] {
+            let one = keys(refuses, &[(b"q", Some(-50))]);
+            assert_eq!(one.may_remove(by, b"q"), Err(AccountRefusal::LastPasskey));
+            assert_eq!(
+                one.may_remove(by, b"z"),
+                Err(AccountRefusal::UnknownPasskey)
+            );
+            let two = keys(refuses, &[(b"q", Some(-50)), (b"r", Some(-49))]);
+            assert_eq!(two.may_remove(by, b"q"), Ok(()));
+        }
+        let mut mixed = keys(true, &[(b"q", Some(-50)), (b"c", Some(-7)), (b"x", None)]);
+        assert_eq!(
+            mixed.may_remove(by, b"q"),
+            Err(AccountRefusal::LastPostQuantum)
+        );
+        mixed.refuses_classic = false;
+        assert_eq!(mixed.may_remove(by, b"q"), Ok(()));
+    }
+
+    #[test]
+    fn only_an_account_that_refuses_classic_passkeys_turns_one_away() {
+        for algorithm in [Some(-7), Some(-8), Some(-257), None] {
+            assert!(keys(false, &[]).admit_sign_in(algorithm).is_ok());
+            assert_eq!(
+                keys(true, &[]).admit_sign_in(algorithm).unwrap_err().code,
+                ErrorCode::ClassicPasskey
+            );
+        }
+        assert!(keys(true, &[]).admit_sign_in(Some(-50)).is_ok());
+    }
+
+    #[test]
+    fn account_refusals_answer_the_code_a_client_can_act_on() {
+        for (refusal, code) in [
+            (AccountRefusal::Registered, ErrorCode::Conflict),
+            (AccountRefusal::LastPasskey, ErrorCode::Conflict),
+            (AccountRefusal::LastPostQuantum, ErrorCode::Conflict),
+            (AccountRefusal::UnknownPasskey, ErrorCode::NotFound),
+            (AccountRefusal::ClassicKey, ErrorCode::ClassicPasskey),
+            (AccountRefusal::ClassicGrant, ErrorCode::ClassicPasskey),
+            (AccountRefusal::StaleGrant, ErrorCode::Unauthorized),
+            (AccountRefusal::NeedsPostQuantumSignIn, ErrorCode::Forbidden),
+        ] {
+            assert_eq!(ApiError::from(refusal).code, code, "{refusal:?}");
+        }
     }
 
     #[test]

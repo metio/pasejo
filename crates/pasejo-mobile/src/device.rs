@@ -11,6 +11,7 @@
 //! the device into an offline copy, which [`Device::unlock`] opens when the
 //! server cannot be reached and whose reads are reported on reconnection.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -25,12 +26,12 @@ use pasejo_client::store::{Changes, Kind, Snapshot, concurrent_change};
 use pasejo_client::tls::KeyExchange;
 use pasejo_client::transport::{Clock, system_clock};
 use pasejo_client::{Client, DeviceIdentity, Session};
-use pasejo_protocol::api::{self, EnrollmentStatus, ErrorCode, OfflineRead};
+use pasejo_protocol::api::{self, ErrorCode, OfflineRead};
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, b64};
 use pasejo_protocol::envelope::{Envelope, PublicKey, Signer};
-use pasejo_protocol::log::{OrgLog, PolicySetting, Settings, StoreRole, StoreState};
+use pasejo_protocol::log::{OrgLog, PolicySetting, StoreRole, StoreState};
 use pasejo_protocol::policy::{Action, ClientFacts, Policy, Protection};
 use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
 use pasejo_protocol::{Id, Millis};
@@ -42,7 +43,6 @@ use crate::authenticator::{self, covers};
 use crate::error::{EmergencyRefusal, InvalidReason, MobileError, PasskeyRefusal, WriteRefusal};
 use crate::files::{FileStores, SaveOutcome};
 use crate::fill::{self, DomainVerifier, FillCredential, FillRequest, QueryResult, Source};
-use crate::founding::{Founding, FoundingRefusal, FoundingRequestState};
 use crate::keys::{DecryptionIdentity, DeviceSigner, Shared};
 use crate::offline::{self, Record};
 use crate::otp::{TotpCode, now_seconds, totp_at, totp_text_at};
@@ -210,6 +210,11 @@ struct State {
     /// the sign-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_up: Option<PendingSignUp>,
+    /// The organization this device is founding. It is kept with the state
+    /// because the server may hold the organization although its answer
+    /// never arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    founding: Option<PendingFounding>,
     /// How the device keys are protected, as the device declares when it
     /// enrolls.
     #[serde(default)]
@@ -363,7 +368,7 @@ fn server_host(url: &str) -> String {
 /// origin it does not accept as `unauthorized`, which elsewhere means an
 /// ended session.
 fn passkey_error(error: pasejo_client::Error) -> MobileError {
-    if error.is(ErrorCode::Unauthorized) {
+    if error.is(ErrorCode::Unauthorized) || error.is(ErrorCode::ClassicPasskey) {
         PasskeyRefusal::NotAccepted.into()
     } else {
         error.into()
@@ -439,27 +444,28 @@ impl Inner {
         ])
     }
 
+    /// The log this device holds, in memory or as the state keeps it, when
+    /// it replays and is the pinned organization's under the pinned genesis.
+    fn held_log(&self) -> Option<Cow<'_, OrgLog>> {
+        let (org, genesis) = self.org().ok()?;
+        self.log
+            .as_ref()
+            .map(Cow::Borrowed)
+            .or_else(|| OrgLog::replay(self.state.log.clone()).ok().map(Cow::Owned))
+            .filter(|log| log.genesis_hash() == genesis && log.state().org == org)
+    }
+
     /// The policy in force: under the verified log, or the cached one while
     /// the server cannot be reached.
     fn policy(&self) -> Policy {
-        self.log.as_ref().map_or_else(
+        self.held_log().map_or_else(
             || {
-                let cached = self.org().ok().and_then(|(_, genesis)| {
-                    OrgLog::replay(self.state.log.clone())
-                        .ok()
-                        .filter(|log| log.genesis_hash() == genesis)
-                });
-                cached.map_or_else(
-                    || {
-                        Policy::merge(&[
-                            self.device_layer.clone(),
-                            Policy::operator(&self.state.operator),
-                        ])
-                    },
-                    |log| self.merged(&log),
-                )
+                Policy::merge(&[
+                    self.device_layer.clone(),
+                    Policy::operator(&self.state.operator),
+                ])
             },
-            |log| self.merged(log),
+            |log| self.merged(&log),
         )
     }
 
@@ -516,94 +522,6 @@ impl Inner {
             (Some(org), Some(genesis)) => Ok((org, genesis)),
             _ => Err(MobileError::invalid(InvalidReason::NotJoined)),
         }
-    }
-
-    /// Parses the organization and genesis to join, refusing others than
-    /// the ones this device joined.
-    fn joinable(&self, org: &str, genesis: &str) -> Result<(Id, Hash), MobileError> {
-        let org = parse_id(org)?;
-        let genesis: Hash = genesis
-            .trim()
-            .parse()
-            .map_err(|_| MobileError::invalid(InvalidReason::NotAFingerprint))?;
-        if self.state.org.is_some_and(|joined| joined != org)
-            || self.state.genesis.is_some_and(|pinned| pinned != genesis)
-        {
-            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
-        }
-        Ok((org, genesis))
-    }
-
-    /// Enrolls this device and pins the organization. It is pinned only
-    /// once the server knows this device, because the app takes a pinned
-    /// organization to mean joined and never joins again; a failed join
-    /// stays retryable.
-    fn enroll_and_pin(&mut self, org: Id, genesis: Hash) -> Result<Enrollment, MobileError> {
-        let enrollment = self.enroll_once(org, genesis)?;
-        self.state.org = Some(org);
-        self.state.genesis = Some(genesis);
-        Ok(enrollment)
-    }
-
-    /// This device's enrollment in `org`, neither pending nor active when
-    /// the server knows none.
-    fn known_enrollment(&self, org: Id) -> Result<EnrollmentStatus, MobileError> {
-        match self.client.enrollment_status(org) {
-            Ok(status) => Ok(status),
-            Err(error) if error.is(ErrorCode::NotFound) => Ok(EnrollmentStatus {
-                pending: false,
-                active: false,
-            }),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Enrolls this device in `org` unless the organization already knows
-    /// it, and returns its enrollment.
-    fn enroll_once(&mut self, org: Id, genesis: Hash) -> Result<Enrollment, MobileError> {
-        let status = self.known_enrollment(org)?;
-        let status = if status.active || status.pending {
-            status
-        } else if self.resume(org, genesis) {
-            self.client.enrollment_status(org)?
-        } else {
-            self.client.enroll(org)?;
-            self.client.enrollment_status(org)?
-        };
-        Ok(Enrollment {
-            pending: status.pending,
-            active: status.active,
-        })
-    }
-
-    /// Takes over the identifier of the active device that holds this
-    /// installation's keys, as one does that forgot its server and was set
-    /// up again with the same keys, and returns whether it found one. The
-    /// server identifies a session by its signing key and refuses to enroll
-    /// a key an active device holds, so without this such an installation
-    /// could not join again. A log the server does not hand out or that
-    /// does not verify against `genesis` leaves the decision to enrolling.
-    fn resume(&mut self, org: Id, genesis: Hash) -> bool {
-        let Some(user) = self.state.session.as_ref().and_then(|session| session.user) else {
-            return false;
-        };
-        let Ok(log) = self.client.fetch_log(org, None, Some(genesis)) else {
-            return false;
-        };
-        let Some(device) = log
-            .state()
-            .devices_of(user)
-            .find(|device| {
-                device.signing_key == self.state.signing_key
-                    && device.recipient == self.state.recipient
-            })
-            .map(|device| device.id)
-        else {
-            return false;
-        };
-        self.state.device = device;
-        self.client.device.id = device;
-        true
     }
 
     /// Keeps a session the signer just claimed.
@@ -663,13 +581,25 @@ impl Inner {
 
     fn fetch_log(&mut self) -> Result<&OrgLog, MobileError> {
         let (org, genesis) = self.org()?;
+        let fetched = self.pinned_log(org, genesis);
+        let log = self.checked(fetched)?;
+        Ok(self.keep_log(log))
+    }
+
+    /// The current log of `org`, which must start with the pinned
+    /// `genesis` and extend the log this device verified last.
+    fn pinned_log(&mut self, org: Id, genesis: Hash) -> pasejo_client::Result<OrgLog> {
         let known = self
             .log
             .take()
             .or_else(|| OrgLog::replay(self.state.log.clone()).ok())
             .filter(|log| log.genesis_hash() == genesis);
-        let fetched = self.client.fetch_log(org, known, Some(genesis));
-        let log = self.checked(fetched)?;
+        self.client.fetch_log(org, known, Some(genesis))
+    }
+
+    /// Keeps the verified `log` and drops what it no longer lets this
+    /// device hold.
+    fn keep_log(&mut self, log: OrgLog) -> &OrgLog {
         self.state.log = log.entries().to_vec();
         if log.state().active_device(self.state.device).is_none() {
             self.stores.clear();
@@ -686,7 +616,17 @@ impl Inner {
         self.state
             .offline
             .retain(|record| state.entitled(record.store, now).full.contains(&device));
-        Ok(self.log.insert(log))
+        self.log.insert(log)
+    }
+
+    /// The organization as `log` describes it.
+    fn org_info(&self, log: &OrgLog) -> OrgInfo {
+        let state = log.state();
+        OrgInfo {
+            name: state.name.clone(),
+            active: state.active_device(self.state.device).is_some(),
+            offline_reads: self.merged(log).offline_reads,
+        }
     }
 
     fn known_log(&mut self) -> Result<&OrgLog, MobileError> {
@@ -750,20 +690,14 @@ impl Inner {
         values.remove(&key).ok_or(MobileError::NotFound)
     }
 
-    /// Whether the cached log, verified against the pinned genesis, lets
-    /// this device read the offline copy it holds.
+    /// Whether the log this device holds, verified against the pinned
+    /// genesis, lets it read the offline copy it holds.
     fn offline_allowed(&self) -> bool {
-        let Ok((_, genesis)) = self.org() else {
-            return false;
-        };
         !self.state.offline.is_empty()
-            && OrgLog::replay(self.state.log.clone())
-                .ok()
-                .filter(|log| log.genesis_hash() == genesis)
-                .is_some_and(|log| {
-                    self.merged(&log).offline_reads
-                        && log.state().active_device(self.state.device).is_some()
-                })
+            && self.held_log().is_some_and(|log| {
+                self.merged(&log).offline_reads
+                    && log.state().active_device(self.state.device).is_some()
+            })
     }
 
     /// Adds a value fetched from the server to the offline copy while the
@@ -1180,6 +1114,7 @@ impl Device {
             journal: BTreeMap::new(),
             login: None,
             sign_up: None,
+            founding: None,
             protection: None,
             attestation: None,
             operator: BTreeMap::new(),
@@ -1262,6 +1197,17 @@ impl Device {
     #[must_use]
     pub fn organization(&self) -> Option<String> {
         self.lock_inner().state.org.map(|org| org.to_string())
+    }
+
+    /// The pinned genesis hash of the organization this device joined, as
+    /// [`Device::join`] takes it, so the app can join again after the server
+    /// forgot this device's enrollment.
+    #[must_use]
+    pub fn genesis(&self) -> Option<String> {
+        self.lock_inner()
+            .state
+            .genesis
+            .map(|genesis| genesis.to_string())
     }
 
     /// The fingerprint an approver compares before approving this device.
@@ -1623,7 +1569,9 @@ impl Device {
     ///
     /// `Passkey` when the origin is no app origin, the server's relying
     /// party does not cover its host or is not the passkey's, or the server
-    /// does not accept the assertion; `NotFound` for an unknown passkey.
+    /// does not accept the assertion, because no account holds the passkey or
+    /// its account refuses classic passkeys and this one is classic;
+    /// `NotFound` for an unknown passkey.
     pub fn sign_in_with_passkey(
         &self,
         client: PasskeyClient,
@@ -1654,6 +1602,7 @@ impl Device {
             &passkey,
             authenticator::ClientData::Json(&data),
             client.user_verified,
+            &authenticator::assertion_extensions(false, None),
         )?;
         let session = inner
             .client
@@ -1661,88 +1610,6 @@ impl Device {
             .map_err(passkey_error)?;
         inner.remember_session(&session);
         Ok(())
-    }
-
-    /// Founds the organization `name` with this device as its founder's
-    /// first device, and joins it. The server decides whether the signed-in
-    /// account may found one: through its `[orgs]` configuration, an
-    /// operator's founding grant, or a subscription.
-    ///
-    /// # Errors
-    ///
-    /// `OtherOrganization` once this device joined one, and `Refused` when
-    /// the server does not let the account found an organization.
-    pub fn found_organization(&self, name: String) -> Result<OrgInfo, MobileError> {
-        let mut inner = self.lock_inner();
-        if inner.state.org.is_some() {
-            return Err(MobileError::invalid(InvalidReason::OtherOrganization));
-        }
-        let org = Id::random();
-        let created = inner
-            .client
-            .create_org(org, name.trim(), Settings::default());
-        let log = inner.checked(created)?;
-        inner.state.org = Some(org);
-        inner.state.genesis = Some(log.genesis_hash());
-        inner.state.log = log.entries().to_vec();
-        let device = inner.state.device;
-        let info = OrgInfo {
-            name: log.state().name.clone(),
-            active: log.state().active_device(device).is_some(),
-            offline_reads: inner.merged(&log).offline_reads,
-        };
-        inner.log = Some(log);
-        Ok(info)
-    }
-
-    /// What the server says about the signed-in account founding an
-    /// organization: whether it may now, and where its request to the
-    /// operator stands on servers that take requests.
-    ///
-    /// # Errors
-    ///
-    /// `NotSignedIn` without a session the server accepts.
-    pub fn founding(&self) -> Result<Founding, MobileError> {
-        let mut inner = self.lock_inner();
-        let me = inner.client.me();
-        let me = inner.checked(me)?;
-        Ok(Founding::from(&me))
-    }
-
-    /// Asks the operator to let the signed-in account found organizations,
-    /// with an optional short note, and answers where the request stands.
-    /// A request that waits already, or an account granted founding since,
-    /// answers its state rather than an error, so asking twice is harmless.
-    ///
-    /// # Errors
-    ///
-    /// `Founding` with `NoteTooLong` or `NoteControlCharacter` for a note
-    /// the server would refuse, before anything is sent, and with
-    /// `NoRequests` from a server that takes no requests.
-    pub fn request_founding(
-        &self,
-        note: Option<String>,
-    ) -> Result<FoundingRequestState, MobileError> {
-        let note = api::founding_note(note.as_deref()).map_err(FoundingRefusal::from)?;
-        let mut inner = self.lock_inner();
-        match inner.client.request_founding(note.as_deref()) {
-            Ok(status) => Ok(status.into()),
-            Err(pasejo_client::Error::Api {
-                code: Some(ErrorCode::Conflict),
-                ..
-            }) => {
-                let me = inner.client.me();
-                let founding = Founding::from(&inner.checked(me)?);
-                founding
-                    .request
-                    .ok_or_else(|| FoundingRefusal::NoRequests.into())
-            }
-            // A server without the route answers 404 with no error body.
-            Err(pasejo_client::Error::Api { status: 404, .. }) => {
-                Err(FoundingRefusal::NoRequests.into())
-            }
-            Err(error) => inner.checked(Err(error)),
-        }
     }
 
     #[must_use]
@@ -1780,73 +1647,6 @@ impl Device {
         result
     }
 
-    /// Joins `org`, whose genesis must hash to `genesis`, the fingerprint
-    /// an admin showed or managed configuration supplied, and enrolls this
-    /// device unless the organization already knows it.
-    ///
-    /// # Errors
-    ///
-    /// Fails for malformed input, an organization other than the one this
-    /// device joined, and when the server refuses.
-    pub fn join(&self, org: String, genesis: String) -> Result<Enrollment, MobileError> {
-        let mut inner = self.lock_inner();
-        let (org, genesis) = inner.joinable(&org, &genesis)?;
-        inner.enroll_and_pin(org, genesis)
-    }
-
-    /// Joins `org` as [`Device::join`] does, after redeeming `invitation`,
-    /// the token an admin created for it, which asks the organization to
-    /// take this device's user as a member. A device the organization
-    /// already knows redeems nothing.
-    ///
-    /// The token works once. When enrolling fails after the server took
-    /// it, the app retries with [`Device::join`]: a second attempt here
-    /// is refused as `InvitationUnusable`.
-    ///
-    /// # Errors
-    ///
-    /// `Invalid` with `InvitationUnusable` for a token that is unknown,
-    /// used, expired or revoked, and with `OtherOrganization` for one of
-    /// another organization; `Plan` when the organization's plan takes no
-    /// more members; and like [`Device::join`].
-    pub fn join_with_invitation(
-        &self,
-        org: String,
-        genesis: String,
-        invitation: String,
-    ) -> Result<Enrollment, MobileError> {
-        let mut inner = self.lock_inner();
-        let (org, genesis) = inner.joinable(&org, &genesis)?;
-        let status = inner.known_enrollment(org)?;
-        if !status.pending && !status.active {
-            let invited = match inner.client.redeem_invitation(invitation.trim()) {
-                Err(error) if error.is(ErrorCode::NotFound) => {
-                    return Err(MobileError::invalid(InvalidReason::InvitationUnusable));
-                }
-                other => other?,
-            };
-            if invited != org {
-                return Err(MobileError::invalid(InvalidReason::OtherOrganization));
-            }
-        }
-        inner.enroll_and_pin(org, genesis)
-    }
-
-    /// Whether the organization approved this device yet.
-    ///
-    /// # Errors
-    ///
-    /// Fails before [`Device::join`] and when the server refuses.
-    pub fn enrollment(&self) -> Result<Enrollment, MobileError> {
-        let inner = self.lock_inner();
-        let (org, _) = inner.org()?;
-        let status = inner.client.enrollment_status(org)?;
-        Ok(Enrollment {
-            pending: status.pending,
-            active: status.active,
-        })
-    }
-
     /// Fetches and verifies the membership log against the pinned genesis.
     ///
     /// # Errors
@@ -1854,14 +1654,8 @@ impl Device {
     /// Fails when the server refuses, and when the log does not verify.
     pub fn refresh(&self) -> Result<OrgInfo, MobileError> {
         let mut inner = self.lock_inner();
-        let device = inner.state.device;
         let log = inner.fetch_log()?.clone();
-        let state = log.state();
-        Ok(OrgInfo {
-            name: state.name.clone(),
-            active: state.active_device(device).is_some(),
-            offline_reads: inner.merged(&log).offline_reads,
-        })
+        Ok(inner.org_info(&log))
     }
 
     /// Makes `identity`'s recipient this device's in the organization with
@@ -2557,15 +2351,22 @@ impl Device {
     }
 
     /// The joined organization's archive as it arrives, at most `limit`
-    /// bytes of it. The reader holds no lock on this device.
+    /// bytes of it. Neither the request nor the reader holds a lock on this
+    /// device. A session the server no longer accepts ends here, unless the
+    /// device signed in again meanwhile.
     pub(crate) fn archive_reader(
         &self,
         limit: u64,
     ) -> Result<impl std::io::Read + use<>, MobileError> {
-        let mut inner = self.lock_inner();
-        let (org, _) = inner.org()?;
-        let reader = inner.client.export_org_reader(org, limit);
-        inner.checked(reader)
+        let (org, client) = {
+            let inner = self.lock_inner();
+            (inner.org()?.0, inner.client.clone())
+        };
+        client.export_org_reader(org, limit).map_err(|error| {
+            let error = MobileError::from(error);
+            self.end_refused_session(&client, &error);
+            error
+        })
     }
 
     /// Runs `work` with the client, the freshly verified log, the policy in
@@ -2611,15 +2412,22 @@ impl Device {
     ) -> Result<T, MobileError> {
         result.map_err(|error| {
             let error = audit_error(error);
-            if error == MobileError::NotSignedIn {
-                let mut inner = self.lock_inner();
-                let token = |client: &Client| client.session().map(|session| session.token.clone());
-                if token(&inner.client) == token(client) {
-                    inner.end_session();
-                }
-            }
+            self.end_refused_session(client, &error);
             error
         })
+    }
+
+    /// Ends the session when `error`, the outcome of a request `client`
+    /// made, says that the server no longer accepts it and the device still
+    /// holds the session `client` used.
+    fn end_refused_session(&self, client: &Client, error: &MobileError) {
+        if *error == MobileError::NotSignedIn {
+            let mut inner = self.lock_inner();
+            let token = |client: &Client| client.session().map(|session| session.token.clone());
+            if token(&inner.client) == token(client) {
+                inner.end_session();
+            }
+        }
     }
 
     /// What the last verification of `chain` accepted.
@@ -2647,8 +2455,13 @@ impl Device {
     }
 }
 
+mod founding;
+mod joining;
+mod status;
 mod stores;
 
+use founding::PendingFounding;
+pub use status::{OrgStatus, ServerStatus, VerifiedOrg};
 pub use stores::{EntryKind, ExposedEntry, PurgeResult, RotationView};
 
 #[cfg(test)]
@@ -2711,6 +2524,23 @@ mod tests {
             let info = ServerInfo::new(serde_json::from_str(&info).unwrap(), key.clone());
             assert_eq!(info.emergency_until, until);
         }
+    }
+
+    #[test]
+    fn a_refused_classic_passkey_is_not_accepted() {
+        let refused = |status, code| {
+            passkey_error(pasejo_client::Error::Api {
+                status,
+                code: Some(code),
+                message: String::new(),
+                current_version: None,
+                policy: None,
+            })
+        };
+        let not_accepted = MobileError::from(PasskeyRefusal::NotAccepted);
+        assert_eq!(refused(403, ErrorCode::ClassicPasskey), not_accepted);
+        assert_eq!(refused(401, ErrorCode::Unauthorized), not_accepted);
+        assert_ne!(refused(403, ErrorCode::Forbidden), not_accepted);
     }
 
     #[test]

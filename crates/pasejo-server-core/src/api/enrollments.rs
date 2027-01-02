@@ -16,7 +16,6 @@ use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, MembershipChange, OrgAccess};
 use crate::admission::{attestation_policy, require_attestation};
 use crate::audit::Event;
-use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
 use crate::policy::effective;
 use crate::storage::{MemberStorage, ScimStorage};
@@ -52,7 +51,7 @@ fn declared_protection(
     authed: &Authed,
     declared: Option<Protection>,
 ) -> ApiResult<Option<Protection>> {
-    match (authed.session.kind == SessionKind::Machine, declared) {
+    match (authed.session.kind.is_machine(), declared) {
         (true, _) => Ok(Some(Protection::Machine)),
         (false, Some(Protection::Machine)) => Err(ApiError::policy(
             "key_protection",
@@ -124,6 +123,14 @@ fn enrollment_record<B: Backend>(
 /// recipients are required.
 pub async fn enroll<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiResult<Enrollment> {
     let user = authed.user()?;
+    // An entry that ends the binding of a confined session deletes the
+    // user's enrollments after it is stored. With the guard the binding is
+    // checked and the enrollment stored either before that entry or after
+    // it, so none is left behind.
+    let _guard = match &authed.session.binding {
+        Some(_) => Some(backend.lock_appends(org).await),
+        None => None,
+    };
     let access = OrgAccess::load(backend, authed, org).await?;
     if access.device.is_some() {
         return Err(ApiError::bad_request("this device is already active"));
@@ -188,6 +195,7 @@ pub async fn enroll<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRes
         requested: now,
         user_name: summary.name,
         user_email: summary.email,
+        user_machine: summary.machine,
     })
 }
 

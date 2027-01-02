@@ -296,6 +296,9 @@ error-provider-session-failed = secretspec 提供程序会话失败。
 error-provider-register-invalid-scheme = '{ $scheme }' 不是有效的 secretspec 提供程序方案：必须以小写字母开头，并且只能包含小写字母、数字和 '-'。
 error-provider-register-no-directory = 无法确定 secretspec 读取提供程序注册信息的目录。
 error-provider-register-write-failed = 无法写入 secretspec 提供程序注册文件 { $path }
+provider-register-writable-directory = 只要同组用户或其他用户可以写入 { $path }，secretspec 就会拒绝此注册；运行 'chmod go-w "{ $path }"' 即可解决。
+provider-register-foreign-directory = 只要 { $path } 属于您和 root 以外的用户，secretspec 就会拒绝此注册。
+provider-register-writable-executable = 只要同组用户或其他用户可以写入 { $path }，secretspec 就会拒绝启动它；运行 'chmod go-w "{ $path }"' 即可解决。
 provider-registered = 已在 secretspec 中为 { $scheme }:// 提供程序 URI 注册 pasejo：{ $path }
 error-identity-passphrase-needs-terminal = 此存储的所有身份都受密码短语保护，而此处无法询问密码短语。请为此存储使用未加密或基于插件的身份。
 error-identity-passphrase-needs-pinentry = 此存储的所有身份都受密码短语保护。stderr 不是终端时，pasejo 通过 pinentry 询问密码短语，但未找到 pinentry。请安装 pinentry、设置 PINENTRY_PROGRAM，或在终端中运行该命令。
@@ -314,6 +317,7 @@ browser-log-header-caller = 调用方
 browser-log-header-kind = 类型
 browser-log-kind-password = 密码
 browser-log-kind-passkey = 通行密钥
+browser-log-kind-passkey-prf = 通行密钥 (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' 不是 YYYY-MM-DD 格式的日期。
@@ -325,6 +329,7 @@ error-remote-concurrent-change = 其他人同时修改了 '{ $name }'。请重�
 error-remote-conflict = 服务器上有更新的版本。请重新运行该命令。
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } 中没有 PEM 证书。
+        [length] { $file } 必须恰好包含两个证书：先是 YubiKey 插槽的认证，然后是插槽 f9 中 YubiKey 自身的证书。
         [foreign] { $file } 中的认证针对的不是接收者 { $recipient } 的密钥。
        *[invalid] { $file } 中的认证无法用 Yubico 的 PIV 锚点验证。
     }
@@ -363,12 +368,23 @@ error-remote-no-server = 尚未注册任何服务器。请运行 'pasejo server 
 error-remote-no-session = 此设备未登录。
 error-remote-not-found = 服务器不认识所请求的内容。
 error-remote-outdated = 该组织使用的 pasejo 比此版本更新。请升级 pasejo 以使用该组织。
+error-remote-server-outdated = 此服务器版本过旧，无法安全保存存储的新密钥，因此未作任何更改。服务器的运营者需要先升级 pasejo-server。
+error-remote-rotating-device = 此设备无法打开它将创建的密钥，因此未作任何更改。请使用 'pasejo server keys' 为其设置另一个密钥，或使用该存储另一位管理员的设备。
+error-remote-recovery-recipient = 无法为组织的恢复接收者加密存储的密钥，因此未作任何更改。请在安装了其 age 插件的环境中运行，或使用 'pasejo org recovery set' 替换它。
 error-remote-policy = 组织的策略 { $policy } 禁止此操作。
 error-remote-plan-limit = 组织的套餐不允许再增加。管理员可以更改套餐。
 error-remote-plan-lapsed = 组织的订阅已失效。在重新付款之前为只读，只能撤销和移除访问权限，以及逐个更新现有条目。
 error-remote-plan-lapsed-limit = 组织的订阅已失效，今天更新现有条目的次数已用完。明天或重新付款后即可再次更新。
-error-remote-plan-disabled = 由于订阅失效，组织已被停用。只能导出其数据。
+error-remote-plan-disabled = 由于订阅失效，组织已被停用。在重新付款之前，其管理员只能使用 'pasejo org plan'、'pasejo org billing'、'pasejo org export' 和 'pasejo org recover'。
 error-remote-plan-not-reported = { $url } 处的服务器不提供组织的套餐信息。
+error-remote-billing-no-portal = { $url } 处的服务器不提供客户门户。
+error-remote-billing-no-subscription = 没有为此组织付费的订阅。
+error-remote-billing-unavailable = 无法打开客户门户。请稍后重试。
+remote-billing-overview = 客户门户：{ $url }
+remote-billing-subscription = 订阅：{ $url }
+remote-billing-payment-method = 更改付款方式：{ $url }
+remote-billing-cancel = 取消订阅：{ $url }
+remote-billing-notice = 这些链接无需密码即可登录支付服务商的门户，并且很快会过期。请立即打开其中一个，不要与任何人分享。
 remote-plan-name = 套餐：{ $plan }
 remote-plan-none = 没有套餐：服务器未对此组织设置限制。
 remote-plan-unknown = 服务器的目录中没有此套餐，因此在服务器运营者更正之前无法添加任何内容。
@@ -393,14 +409,23 @@ error-remote-pending-device = 此设备正在等待组织的管理员或审批�
 error-remote-rate-limited = 服务器要求稍后再试。
 error-remote-recipient-required = 没有全局身份可为此设备提供 age 接收者。请使用 --recipient 传入。
 error-remote-rejected = 组织的成员日志拒绝了此更改。
+error-remote-device-not-listed = 没有管理员将此设备列入其机器用户的清单。管理员须先列入其摘要：{ $digest }
+error-remote-device-keys-refused = 组织 { $org } 拒绝新密钥，因此未在任何组织中更改密钥。
+error-remote-workload-role = 此用户被记录为机器，而被记录的机器只能是成员。
 error-remote-server-ambiguous = 已注册多个服务器。请指定服务器的 URL。
 error-remote-server-failed = 服务器未能响应该请求。
 error-remote-session-rejected = 服务器不再接受此设备的会话。请重新运行 'pasejo server login'。
 error-remote-signing-key-unreadable = 无法读取位于 { $path } 的设备签名密钥。
 error-remote-signing-key-outdated = 位于 { $path } 的设备签名密钥不是此 pasejo 所需的 ML-DSA-87 与 ECDSA P-384 复合密钥。请重新注册设备：先运行 'pasejo server logout --forget'，再运行 'pasejo server login'。
 error-remote-checkpoint-key-outdated = 为 { $url } 固定的检查点密钥不是此 pasejo 所需的 ML-DSA-87 与 ECDSA P-384 复合密钥。请重新注册设备：先运行 'pasejo server logout --forget { $url }'，再运行 'pasejo server login { $url }'。
+error-remote-device-keys-retired = 组织 { $org } 拒绝登记此设备：其签名密钥或标识符属于组织已知的设备（例如已撤销的设备），而已撤销的密钥永远不会恢复。请创建新的设备密钥：先运行 'pasejo server logout --forget { $url }'，再运行 'pasejo server login { $url }'，然后重新加入。
 error-remote-store-command-not-applicable = 存储 '{ $store_name }' 是远程存储；接收者、钩子和合并不适用于它。
 error-remote-store-name-taken = 名为 '{ $name }' 的存储已存在。
+error-remote-store-not-created = 存储未创建，也没有留下任何内容。解决原因后，请运行：{ $command }
+error-remote-store-deletion-proposed = 存储未能完成。留下的 { $store } 无法使用，删除它的提案 { $proposal } 正在等待第二位管理员。请先让其用 'pasejo org cosign' 联署：在此之前对组织的任何其他更改都会使该提案失效。删除获得联署且原因解决后，请运行：{ $command }
+error-remote-store-left-over = 存储未能完成，组织中可能仍有留下的 { $store }。它不包含任何内容，重新尝试不会将其完成，并且它会计入组织套餐的存储数量。'{ $list }' 会列出它。解决原因后，请运行：{ $command }
+error-remote-store-not-registered = 存储已创建，但无法在此处注册。解决原因后，请运行：{ $command }
+error-remote-org-created-without-store = 组织 { $org } 已创建并已在此处注册。请勿再次运行 'pasejo org create'，否则会创建第二个组织。
 error-remote-store-required = 存储 '{ $store_name }' 不是远程存储。
 error-remote-team-exists = 名为 '{ $name }' 的团队已存在。
 error-remote-too-large = 请求超出了服务器可接受的大小。
@@ -431,9 +456,9 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] 指纹 { $fingerprint }（批准码 { $code }）是否与另一方显示的一致？
     }
 prompt-remote-delete-store = 要在服务器上为所有设备删除存储 '{ $name }' 吗？
-remote-action-approve-device = 批准 { $email } 的设备 '{ $label }'（指纹 { $fingerprint }）
+remote-action-approve-device = 批准 { $user } 的设备 '{ $label }'（指纹 { $fingerprint }）
 remote-action-cosign-checkpoint = 联署审计检查点 { $seq }
-remote-action-join-member = 将 { $email } 添加为成员
+remote-action-join-member = 将 { $user } 添加为成员
 remote-action-remove-member = 将 { $user } 移出组织
 remote-action-revoke-grant = 撤销 { $principal } 对存储 { $store } 的授权
 remote-action-rotate-epoch = 轮换存储 { $store } 的密钥
@@ -447,10 +472,12 @@ remote-device-state-active = 已启用
 remote-device-state-pending = 待批准
 remote-action-done = 已完成：{ $action }
 remote-action-skipped = 已跳过：{ $action }（{ $reason }）
+remote-action-unlisted-device = 没有管理员将摘要为 { $digest } 的设备列入其机器用户的清单
 remote-action-failed = 失败：{ $action }：{ $error }
 remote-action-pending = 待处理：{ $action }
 remote-audit-line = { $seq }  { $time }  { $actor }  { $action }  { $outcome }  { $store }  { $detail }
-remote-device-line = { $id }  { $label }  { $email }  { $fingerprint }  { $state }
+remote-device-line = { $id }  { $label }  { $user }  { $fingerprint }  { $state }
+remote-user-without-email = { $name } (账户 { $id })
 remote-proposal-line = { $proposal }  { $kind }  { $author }
 remote-store-line = { $store }  { $label }  { $role }  { $local }
 remote-member-line = { $user }  { $role }  { $teams }
@@ -475,7 +502,18 @@ remote-own-device-pending = 您的设备 '{ $label }' 自 { $requested } 起在 
 remote-own-device-pending-automatic = 您的设备 '{ $label }'（批准码 { $code }）于 { $requested } 请求加入 { $org }。由于组织自动批准设备，它将在无人比较其指纹的情况下被批准。如果它不是您的设备，则有他人以您的身份登录：请使用 'pasejo org refuse --org { $id } { $device }' 拒绝它。
 remote-own-devices-more = 您还有 { $count } 台设备在 { $org } 中等待批准。请使用 'pasejo org devices --org { $id }' 列出它们。
 remote-own-devices-unchecked = 无法查询待批准的设备：{ $error }
-remote-logged-in = 已以 { $email } 身份登录 { $url }。
+remote-logged-in = 已以 { $user } 身份登录 { $url }。
+remote-next-create-with-store = 您在此服务器上还不属于任何组织。要创建自己的组织及其第一个存储，请运行：{ $command }
+remote-next-change-keys = 此服务器只接受具有后量子密钥的设备，而此设备的密钥是传统密钥。在创建或加入组织之前，请为此设备设置后量子身份的接收者。为此，请运行：{ $command }
+remote-next-create = 您在此服务器上还不属于任何组织。要创建自己的组织，请运行：{ $command }
+remote-next-buy = 您在此服务器上还不属于任何组织。您可以在控制台中购买一个：{ $url }
+remote-next-request-access = 此服务器上的组织需受邀创建。请在控制台中申请抢先体验：{ $url }
+remote-next-request-again = 您的抢先体验申请被拒绝了。您可以在控制台中再次申请：{ $url }
+remote-next-request-pending = 您的抢先体验申请正在等待服务器运营者处理。获批后，请重新登录以了解如何创建您的组织。
+remote-next-ask-operator = 此服务器不允许您的账户创建组织。请向其运营者申请许可，并提供您的账户：{ $account }
+remote-next-join-invited = 如果有人邀请您加入其组织，请向对方索取该组织的标识符和指纹。仅当令牌尚未使用时才添加 '--invitation TOKEN'；使用令牌注册会将其用掉。请运行：{ $command }
+remote-next-join = 如果有人希望您加入其组织，请向对方索取该组织的标识符和指纹，然后运行：{ $command }
+remote-org-only-device = 此设备是该组织唯一的设备：如果丢失，您将无法访问该组织。要在纸上保留重新进入的途径，请运行：{ $command }
 remote-logged-out = 已从 { $url } 注销。
 remote-login-key-fingerprint = 仅当批准页面显示登录密钥的指纹 { $fingerprint } 时才批准。
 remote-login-visit = 请在浏览器中打开 { $url } 并确认代码 { $code }。
@@ -488,6 +526,7 @@ remote-org-created = 已创建组织 { $name }，标识符为 { $org }，指纹�
 remote-rotation-access-continues = { $user } 仍可访问该存储。
 remote-rotation-nothing = { $user } 获取的内容中没有仍需轮换的条目。
 remote-settings-unchanged = 设置已经是这些值。
+remote-recovery-unchanged = 这已经是组织的恢复接收者。
 remote-automatic-approval-warning = 启用自动批准后，`pasejo org actions --run` 会添加组织成员注册的每台设备，而无人比较其指纹。被攻破的服务器或身份提供商随后可以注册自己的设备并获得存储密钥。请定期检查 `pasejo org devices`。
 remote-offline-reads-warning = 允许离线读取后，设备可以保留机密的副本并在没有服务器的情况下读取。这种读取只有在设备重新连接后报告时才会进入审计日志；丢失或被入侵的设备不会报告任何内容，移除成员后其设备上的副本仍会保留。仅在无网络读取比完整的审计日志更重要时才允许。
 remote-audit-offline-reads-open = 自 { $from } 起允许离线读取。从离线副本进行的读取仅在设备已报告的范围内显示在此日志中。
@@ -523,12 +562,23 @@ org-exported = 已将组织 { $org } 导出到 { $path }。'pasejo-server import
 error-remote-emergency-unregistered = 紧急登录需要已在 { $url } 注册的设备。
 error-remote-unknown-review = 没有标识符为 { $review } 的访问审查。
 error-remote-not-under-review = { $principal } 在审查 { $review } 中没有授权。
-remote-emergency-logged-in = 已通过紧急窗口以 { $email } 身份登录 { $url }，有效期至 { $expires }。
+remote-emergency-logged-in = 已通过紧急窗口以 { $user } 身份登录 { $url }，有效期至 { $expires }。
 remote-paper-device-created = 已将指纹为 { $fingerprint } 的纸质设备 { $device } 写入 { $path }，并为其封装了 { $count } 个存储的密钥。请打印该文件，离线保存，并从这台计算机上删除它。
 remote-paper-device-approved = 已用纸质设备批准 { $device }，并为其封装了 { $count } 个存储的密钥。
 remote-paper-device-revoked = 已用纸质设备吊销 { $device }。
 remote-device-keys-waiting = { $count } 个存储尚未将其密钥交给 { $device }；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
+remote-device-left-out = { $device } 未收到存储的密钥： { $reason ->
+        [plugin] 此处未安装其接收者的 age 插件。请在装有该插件的设备上运行 'pasejo org actions --run'。
+        [classic] 其接收者是经典接收者，而要求使用后量子接收者。其所有者可使用 'pasejo server keys' 设置另一个接收者。
+       *[unusable] pasejo 无法为其接收者加密。其所有者可使用 'pasejo server keys' 设置另一个接收者。
+    }
+remote-recovery-left-out = 组织的恢复接收者未收到存储的密钥，因此 'pasejo org recover' 无法打开此存储： { $reason ->
+        [plugin] 此处未安装其 age 插件。请在装有该插件的设备上运行 'pasejo org actions --run'。
+        [classic] 它是经典接收者，而要求使用后量子接收者。请使用 'pasejo org recovery set' 替换它。
+       *[unusable] pasejo 无法为其加密。请使用 'pasejo org recovery set' 替换它。
+    }
 remote-paper-keys-not-wrapped = 存储 { $store } 的密钥未为 { $device } 封装；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
+remote-paper-keys-excluded = 纸质设备没有存储 { $store } 的当前密钥，因为策略 key_protection 排除纸质设备。当持有这些密钥的设备运行 'pasejo org actions --run' 时，{ $device } 会收到它们。如果没有这样的设备，管理员可用恢复身份解密该存储：'pasejo org recover'。
 error-remote-paper-key-exists = { $path } 已存在；纸质密钥从不覆盖其他文件。
 error-remote-paper-key-unwritable = 无法写入纸质密钥文件 { $path }。
 error-remote-paper-key-unreadable = 无法读取纸质密钥文件 { $path }。
@@ -536,6 +586,7 @@ error-remote-paper-key-invalid = { $path } 不是纸质密钥文件。
 error-remote-paper-requires-admin = 只有 { $org } 的管理员可以添加纸质设备。
 error-remote-paper-device-inactive = 纸质设备 { $device } 在 { $org } 中未激活。
 error-remote-paper-other-user = 设备 { $device } 属于其他人；纸质设备只能批准和吊销其所有者的设备。
+error-remote-paper-outcome-unknown = 无法确定纸质设备 { $device } 是否已添加。{ $path } 已保留：如果 'pasejo org devices' 列出该设备，则该文件包含其密钥；否则请删除该文件。
 remote-scim-token-created = 已创建 SCIM 令牌 { $id }。它仅在下方显示一次，之后无法再次显示。
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 没有有效的 SCIM 令牌。
@@ -547,7 +598,7 @@ remote-no-webhook = 该组织没有 Webhook。
 remote-webhook-removed = 已移除组织的 Webhook；不会再向其发送事件。
 remote-webhook-rotated = 已生成新的签名密钥，并在下方仅打印一次；之前的密钥不再为投递签名。
 remote-invitation-created = 已创建邀请 { $id }，有效期至 { $expires }。其令牌仅在下方显示一次，之后无法再次显示。
-remote-invitation-usage = 请转交令牌。新用户在 { $url }/auth/signup?invitation=TOKEN 注册，之后每位受邀者运行：pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = 请将令牌连同指纹 { $fingerprint } 一起转交。已有账户的人打开 { $url }/console/#invitation=TOKEN 或运行：pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN 。新用户在 { $url }/auth/signup?invitation=TOKEN 注册（这会用掉令牌），之后在 { $url }/console/ 的控制台中打开组织或运行：pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 没有邀请。
 remote-invitation-revoked = 已撤销邀请 { $id }。
@@ -578,7 +629,7 @@ error-policy-device-approval = { $org } 要求在批准设备前比对其指纹�
 error-policy-clipboard-allowed = { $org } 不允许将机密复制到剪贴板。
 error-policy-export-allowed = { $org } 不允许导出或解密其存储库。
 error-policy-file-stores-allowed = { $org } 不允许在持有其存储库的安装上使用文件存储库。
-error-policy-stdout-reveal-allowed = { $org } 不允许打印机密值；请改用 --clip 复制。
+error-policy-stdout-reveal-allowed = { $org } 不允许打印机密值；请改用 `pasejo secret show --clip` 复制。
 error-policy-offline-reads = { $org } 不允许机密值的离线副本。
 error-policy-forbidden = { $org } 的策略 { $policy } 禁止此操作。
 policy-source-organization = 管理员于 { $date } 在日志条目 { $seq } 中设置了此项。
@@ -628,23 +679,26 @@ prompt-remove-passkey = 删除该通行密钥？
 error-no-passkey-found = 在 '{ $name }' 未找到通行密钥
 error-not-allowed-to-remove-passkey = 不允许删除 '{ $name }' 的通行密钥
 passkey-setting-allowed = 此存储接受通行密钥。
+passkey-setting-allowed-prf = 每位读者还会从通行密钥得到相同的 PRF 结果，因此网站用这种通行密钥加密的数据，每位读者都能打开。
 passkey-setting-refused = 此存储拒绝新的通行密钥。
 passkey-setting-default-accepts = 此存储没有通行密钥设置，在只有一个人读取时接受通行密钥。
 passkey-setting-default-refuses = 此存储没有通行密钥设置，因为有多人读取而拒绝通行密钥。
 error-passkeys-refused = 此存储拒绝通行密钥，因此未写入任何内容：{ $names }。存储中的通行密钥是每位读者都持有的凭据；仅当每位读者都可以持有它时才运行 'pasejo passkey setting allow'。
-passkey-shared-warning = 警告：多人读取此存储，每人都能用这些通行密钥登录：{ $names }。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。
+passkey-shared-warning = 警告：多人读取此存储，每人都能用这些通行密钥登录：{ $names }。移除读者无法收回通行密钥；只有在依赖方注册新的通行密钥并在那里删除旧的才行。每位读者还会从通行密钥得到相同的 PRF 结果，因此网站用这种通行密钥加密的数据，每位读者都能打开。
 error-invalid-passkey = 通行密钥 '{ $name }' 不可用：{ $reason ->
     [rp-id] 其依赖方不是域名。
     [credential-id] 其凭据 ID 不是 1 到 1023 字节的 base64url。
     [user-handle] 其用户句柄不是 1 到 64 字节的 base64url。
     [user-name] 用户名包含控制字符或超过 1024 个字符。
     [algorithm] 其算法不是 ML-DSA-87、ML-DSA-65、ES256 或 EdDSA 中的任何一种。
+    [prf] PRF 密钥不是 32 字节的 base64url。
    *[key] 其密钥不是该算法的私钥。
 }
 error-store-format = 此存储使用的格式此版本的 pasejo 无法识别，或其内容与格式矛盾。请更新 pasejo。
 import-bitwarden-unreadable-passkeys = 警告：这些登录项在导入时未带通行密钥，因为它们不是单个 ES256 通行密钥：{ $names }
 export-passkeys-not-requested = 这些通行密钥不在导出中；传入 --passkeys 可连同私钥一起导出：{ $names }
 export-passkeys-unsupported = 警告：Bitwarden 只存储 ES256 通行密钥，因此这些不在导出中：{ $names }
+export-passkeys-prf-omitted = 警告：Bitwarden 不存储 PRF 密钥，因此这些通行密钥导出时未带 PRF 密钥：{ $names }。网站用其中某个加密的数据无法用导出的副本打开。
 export-passkeys-warning = 警告：导出包含 { $count } 个通行密钥的私钥。任何持有它的人都能用它们登录。
 export-google-csv-passkeys-omitted = 警告：Google 的 CSV 格式没有通行密钥，因此这些不在导出中：{ $names }
 remote-rotation-passkey = { $name }：{ $rp_id } 的通行密钥。请在那里注册新的通行密钥并删除这个；pasejo 无法收回它。
@@ -700,8 +754,38 @@ transfer-target-readers = 存储 '{ $target_store }' 的读取者与存储 '{ $s
 error-transfer-same-store-file = 存储 '{ $source_store }' 和 '{ $target_store }' 使用同一个文件 '{ $path }'。要在一个存储内复制，请省略 --to-store。
 error-transfer-source-kept = 已将 '{ $target_path }' 写入存储 '{ $target_store }'，但无法从存储 '{ $source_store }' 中删除 '{ $source_path }'：该条目现在同时存在于两个存储中。
 
+docker-credential-refused = pasejo 未提供镜像仓库的登录信息；原因见标准错误输出。
+docker-credential-read-only = pasejo 不保存也不删除镜像仓库的登录信息。请改用 pasejo 编辑密文。
+docker-credential-failed = 无法从存储 '{ $store }' 应答镜像仓库的登录请求：{ $error }
+docker-credential-several-matches = 存储 '{ $store }' 中有多个密文指定了镜像仓库 '{ $registry }'：{ $names }。请只在其中一个密文中保留该 pasejo-registry 字段。
+docker-credential-needs-confirmation = 存储 '{ $store }' 中的密文 '{ $name }' 要求在填充前确认，而镜像仓库登录无法进行确认。
+docker-credential-no-username = 存储 '{ $store }' 中的密文 '{ $name }' 指定了镜像仓库，但没有镜像仓库登录所需的用户名。
+docker-credential-store-in-pull-hook = 存储 '{ $store }' 的拉取钩子正在请求同一存储中的镜像仓库登录信息，而该存储在钩子运行期间保持锁定。请将该登录信息保存在另一个存储中。
+
 git-credential-store-in-pull-hook = 存储 '{ $store }' 的拉取钩子正通过 git 请求同一存储中的凭据，而该存储在钩子运行期间保持锁定。请将该远程仓库的凭据保存在另一个存储中。
 git-credential-failed = 无法从存储 '{ $store }' 应答 git：{ $error }
 git-credential-several-matches = 存储 '{ $store }' 中有多个密文与 '{ $host }' 匹配：{ $names }。请在远程仓库的 URL 或 credential.<url>.username 中指定用户名以选择其中一个。
 git-credential-needs-confirmation = 存储 '{ $store }' 中的密文 '{ $name }' 要求在填充前确认，而 git 无法进行确认。
 git-credential-unsafe-value = 存储 '{ $store }' 中的密文 '{ $name }' 的用户名或密码包含 git 无法接收的换行符或 NUL 字符。
+
+# File-store integrity
+error-store-changed = 存储 '{ $store }' 以本设备未做过的方式被更改，因此 pasejo 既不读取也不写入它：
+error-store-changed-in-merge = 存储 '{ $store }' 的另一个版本以本设备未做过的方式被更改，因此合并已停止：
+error-store-changed-hint = 如果你信任此更改，请运行 'pasejo store ack --store { $store }'。否则请从历史记录中恢复存储文件，例如使用 'git revert'。
+error-store-unconfirmed = 存储 '{ $store }' 是从现有文件添加的，本设备上尚无人确认其接收者。请运行 'pasejo store ack --store { $store }' 进行检查。
+store-changed-recipient-added = 新增接收者：{ $recipient }
+store-changed-recipient-removed = 移除的接收者：{ $recipient }
+store-changed-store-key-missing = 其存储密钥缺失：比本版本更旧的 pasejo 重写了该存储，或有人从头写了它
+store-changed-store-key-replaced = 其存储密钥已被替换：从未读取过此存储的人写入了它，或另一台设备移除了一个接收者
+store-changed-rolled-back = 它从第 { $pinned } 代回退到了第 { $found } 代
+error-pin-unreadable = 无法读取存储的固定状态：{ $path }
+error-pin-unwritable = 无法写入存储的固定状态：{ $path }
+store-ack-recipients = 存储 '{ $store }' 加密给：
+store-ack-changes = 自本设备上次查看以来，存储 '{ $store }' 已更改：
+store-ack-other-version = 一次合并拒绝了存储 '{ $store }' 的另一个版本，其更改为：
+prompt-store-ack = 按所示内容信任存储 '{ $store }' 吗？
+store-ack-success = 已按所示内容信任存储 '{ $store }'
+store-ack-nothing = 存储 '{ $store }' 与本设备上次看到的一致；无需确认
+error-store-ack-declined = 存储 '{ $store }' 仍不受信任
+error-store-ack-needs-yes = 没有终端时，请传入 --yes 以信任存储 '{ $store }'
+store-add-unconfirmed = 存储文件已存在：使用前请用 'pasejo store ack --store { $store }' 确认其接收者

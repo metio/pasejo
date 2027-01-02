@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use pasejo_protocol::api::{
-    Commit, Committed, EpochUpload, ErrorCode, IndexResponse, Keys, LookupResponse, ObjectsRequest,
+    Appended, Commit, Committed, ErrorCode, IndexResponse, Keys, LookupResponse, ObjectsRequest,
     ObjectsResponse, OfflineReadsRequest, Purged, RecoveryExport, RecoveryStore, Rotation,
     RotationItem, StoreSummary, Stores, WrappingsUpload,
 };
@@ -174,46 +174,15 @@ pub async fn recovery(
     Ok(Json(RecoveryExport { stores }))
 }
 
-/// `PUT /v1/orgs/{org}/stores/{store}/epochs/{epoch}`
-pub async fn upload_epoch(
+/// `POST /v1/orgs/{org}/stores/{store}/epochs`
+pub async fn start_epoch(
     State(state): State<AppState>,
-    Path((org, store, epoch)): Path<(String, String, u64)>,
+    Path((org, store)): Path<(String, String)>,
     authed: Authed,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Json<Appended>> {
     let (org, store) = (parse_id(&org)?, parse_id(&store)?);
-    let access = OrgAccess::load(&state, &authed, org).await?;
-    let device = access.device()?.id;
-    let now = state.now();
-    let recipients = eligible(&state, &access, store, now)?;
-    if !rules::store_admin(&access.log, access.user, store, now) {
-        return Err(ApiError::forbidden("only store admins upload epochs"));
-    }
-    if access.log.epoch(store, epoch).is_none() {
-        return Err(ApiError::not_found("the log has no such epoch"));
-    }
-    let request: EpochUpload = authed.json()?;
-    rules::check_targets(&recipients, &request.wrappings)?;
-    rules::check_post_quantum(post_quantum_required(&state, &access), &request.wrappings)?;
-    if let Some(chain) = rules::epoch_chain(epoch, request.chain.as_ref())? {
-        match state.db.chain_link(store, epoch).await? {
-            Some(stored) => rules::check_stored_chain(&stored, chain)?,
-            None => state.db.put_chain_link(store, chain).await?,
-        }
-    }
-    let stored = state
-        .db
-        .put_wrappings(store, epoch, device, true, &request.wrappings)
-        .await?;
-    audit::record(
-        &state,
-        Some(&authed.ctx),
-        Event::ok("epoch.upload")
-            .org(org)
-            .store(store)
-            .detail(format!("epoch {epoch}, {stored} wrappings")),
-    )
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    let appended = pasejo_server_core::api::start_epoch(&state, &authed, org, store).await?;
+    Ok(Json(appended))
 }
 
 /// `POST /v1/orgs/{org}/stores/{store}/wrappings`
@@ -412,10 +381,7 @@ pub async fn objects(
     if request.objects.len() > rules::MAX_REFERENCES {
         return Err(ApiError::bad_request("too many objects in one request"));
     }
-    let tenant = rules::tenant_detail(
-        request.tenant.as_deref(),
-        authed.session.kind == SessionKind::Machine,
-    )?;
+    let tenant = rules::tenant_detail(request.tenant.as_deref(), authed.session.kind.is_machine())?;
     let mut objects = Vec::with_capacity(request.objects.len());
     for reference in request.objects {
         let object = state

@@ -15,22 +15,31 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{DeviceAuthorization, ErrorCode, TokenRequest, TokenResponse, purpose};
+use pasejo_protocol::attestation::hex;
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::envelope::PublicKey;
+use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::spiffe::{SpiffeId, svid};
+use pasejo_server_core::admission::{binding_refusal, operator_requires_binding};
+use pasejo_server_core::api::Backend as _;
 use pasejo_server_core::api::grants;
 use pasejo_server_core::api::logins;
 pub use pasejo_server_core::flows::key_fingerprint;
 use pasejo_server_core::flows::{FLOW_LIFETIME, normalize_user_code, user_code};
-use pasejo_server_core::storage::{AccountStorage, AppReturn, Directory, PendingGrant, SignInFlow};
+use pasejo_server_core::storage::{
+    AccountStorage, AppReturn, Directory, PendingGrant, ScimStorage as _, SignInFlow,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Authed, EMERGENCY_LIFETIME, PERSON_LIFETIME, SessionKind, check_claim, create_session,
+    Authed, Binding, EMERGENCY_LIFETIME, PERSON_LIFETIME, SessionKind, SessionSource, check_claim,
+    create_bound_session, create_session,
 };
 use crate::audit::{self, Event};
 use crate::error::{ApiError, ApiResult};
 use crate::html::{escape, message, page, user_code_form};
+use crate::spiffe::read_bundles;
 use crate::state::{AppState, RequestCtx};
 use crate::users;
 
@@ -109,6 +118,7 @@ pub async fn token(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::DeviceCode,
         PERSON_LIFETIME,
         None,
     )
@@ -124,6 +134,7 @@ pub async fn token(
         token,
         expires,
         user: Some(user),
+        org: None,
     }))
 }
 
@@ -606,6 +617,7 @@ pub async fn web(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::Console,
         PERSON_LIFETIME,
         None,
     )
@@ -621,6 +633,7 @@ pub async fn web(
         token,
         expires,
         user: Some(user),
+        org: None,
     }))
 }
 
@@ -643,6 +656,7 @@ pub async fn app(
         Some(user),
         &claim.signing_key,
         SessionKind::Person,
+        SessionSource::App,
         PERSON_LIFETIME,
         None,
     )
@@ -653,6 +667,7 @@ pub async fn app(
         token,
         expires,
         user: Some(user),
+        org: None,
     }))
 }
 
@@ -663,7 +678,113 @@ fn unverified_issuer(jwt: &str) -> Option<String> {
     claims.get("iss")?.as_str().map(ToOwned::to_owned)
 }
 
+/// Signs the workload of the JWT-SVID `token` in to `org` as the machine
+/// user the organization's log binds its SPIFFE ID to.
+///
+/// Until the token has verified under a domain the organization trusts,
+/// every refusal reads the same, whether or not the organization exists,
+/// and goes to the operator's chain, so nobody else writes into the
+/// organization's by signing in.
+async fn bound_workload(
+    state: &AppState,
+    ctx: &RequestCtx,
+    org: Id,
+    token: &str,
+    signing_key: &PublicKey,
+) -> ApiResult<TokenResponse> {
+    let now = state.now();
+    let verified = match state.log(org).await {
+        Ok(log) => {
+            let bundles = read_bundles(&state.config.spiffe, &log.state().trust_domains).await;
+            let origin = state.config.origin().map_err(ApiError::from)?;
+            match svid::verify(token, &bundles.bundles, &origin, signing_key, now) {
+                // The verifier's leeway admits tokens that ended already,
+                // and a session never outlives its token.
+                Ok(svid) if svid.expires <= now => Err(svid::Refusal::Expired.to_string()),
+                Ok(svid) => Ok((log, bundles, svid)),
+                Err(refusal) if bundles.unusable.is_empty() => Err(refusal.to_string()),
+                Err(refusal) => Err(format!("{refusal}; {}", bundles.unusable.join("; "))),
+            }
+        }
+        Err(error) if error.code == ErrorCode::UnknownOrg => Err("unknown organization".into()),
+        Err(error) => return Err(error),
+    };
+    let (log, bundles, svid) = match verified {
+        Ok(verified) => verified,
+        Err(reason) => {
+            let event = Event::denied("auth.workload").detail(format!("for {org}: {reason}"));
+            audit::record(state, Some(ctx), event).await?;
+            return Err(ApiError::unauthorized("the workload token does not verify"));
+        }
+    };
+
+    let spiffe_id = &svid.spiffe_id;
+    let (user, binding) = match admit_bound(state, ctx, org, &log, spiffe_id).await {
+        Ok(admitted) => admitted,
+        Err(error) => {
+            let detail = format!("{}: {}", spiffe_id.as_str(), error.message);
+            let event = Event::denied("auth.workload").org(org).detail(detail);
+            audit::record(state, Some(ctx), event).await?;
+            return Err(error);
+        }
+    };
+    let (token, expires) =
+        create_bound_session(state, user, signing_key, &binding, svid.expires).await?;
+    ctx.set_user(Some(user), SessionKind::Workload.label());
+    let digest = bundles
+        .digests
+        .get(&spiffe_id.trust_domain())
+        .map_or_else(String::new, |digest| hex(digest));
+    let detail = format!("workload {} bundle sha256:{digest}", spiffe_id.as_str());
+    let event = Event::ok("auth.session").org(org).detail(detail);
+    audit::record(state, Some(ctx), event).await?;
+    Ok(TokenResponse {
+        token,
+        expires,
+        user: Some(user),
+        org: Some(org),
+    })
+}
+
+/// The machine user `log` binds `spiffe_id` to and the binding, when the
+/// user may sign in to `org` from this address.
+async fn admit_bound(
+    state: &AppState,
+    ctx: &RequestCtx,
+    org: Id,
+    log: &OrgLog,
+    spiffe_id: &SpiffeId,
+) -> ApiResult<(Id, Binding)> {
+    let (user, seq) = log
+        .state()
+        .workloads
+        .iter()
+        .find(|(_, workload)| workload.spiffe_id.as_ref() == Some(spiffe_id))
+        .and_then(|(user, workload)| Some((*user, workload.bound_seq?)))
+        .ok_or_else(|| ApiError::forbidden("the organization binds no machine to this workload"))?;
+    let summary = users::summary(state, user).await?;
+    if !summary.as_ref().is_some_and(|summary| summary.machine) {
+        return Err(ApiError::forbidden(
+            "the workload is bound to a user who is no machine",
+        ));
+    }
+    let active = summary.is_some_and(|summary| summary.active);
+    if !active || state.db.scim_suspended(org, user).await? {
+        return Err(ApiError::unauthorized("this machine is suspended"));
+    }
+    crate::policy::require_network(&state.config, log, ctx.ip)?;
+    let binding = Binding {
+        org,
+        spiffe_id: spiffe_id.clone(),
+        seq,
+    };
+    Ok((user, binding))
+}
+
 /// `POST /v1/auth/workload`
+///
+/// A claim naming an organization signs in by the binding in its log, any
+/// other by the `[[workload]]` rules. The token never chooses between them.
 pub async fn workload(
     State(state): State<AppState>,
     Extension(ctx): Extension<Arc<RequestCtx>>,
@@ -681,6 +802,14 @@ pub async fn workload(
             ErrorCode::InvalidProof,
             "the claim names another token",
         ));
+    }
+    if let Some(org) = claim.org {
+        return bound_workload(&state, &ctx, org, &jwt, &claim.signing_key)
+            .await
+            .map(Json);
+    }
+    if operator_requires_binding(&state.config.policy) {
+        return Err(binding_refusal());
     }
     let issuer = unverified_issuer(&jwt)
         .ok_or_else(|| ApiError::unauthorized("malformed workload token"))?;
@@ -730,6 +859,7 @@ pub async fn workload(
         Some(user),
         &claim.signing_key,
         SessionKind::Machine,
+        SessionSource::Workload,
         PERSON_LIFETIME,
         None,
     )
@@ -745,6 +875,7 @@ pub async fn workload(
         token,
         expires,
         user: Some(user),
+        org: None,
     }))
 }
 
@@ -792,6 +923,7 @@ pub async fn emergency(
         Some(user),
         &claim.signing_key,
         SessionKind::Emergency,
+        SessionSource::Emergency,
         EMERGENCY_LIFETIME,
         Some(until),
     )
@@ -802,6 +934,7 @@ pub async fn emergency(
         token,
         expires,
         user: Some(user),
+        org: None,
     }))
 }
 

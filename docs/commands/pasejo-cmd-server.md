@@ -30,15 +30,19 @@ Options:
 ykman piv keys attest 82 slot.pem
 ykman piv certificates export f9 f9.pem
 cat slot.pem f9.pem > attestation.pem
-pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation attestation.pem --allow-classic
+pasejo server login https://pasejo.example --recipient age1tagpq1... --attestation attestation.pem
 ```
 
-pasejo checks the chain against Yubico's PIV anchors and refuses a file that attests another key than the recipient. The attestation is kept with the server registration and goes with every later `org create` and `org join`; passing `--attestation` to `server login` for a registered server replaces it. Enrollments made before keep the attestation they carried.
+A classic YubiKey identity (`age1yubikey1...` or `age1tag1...`) is attested the same way and needs `--allow-classic` as well.
+
+The attestation covers the P-256 key, which the YubiKey generated and never releases. Of a post-quantum identity (`age1tagpq1...`) that is one half. The other half, an ML-KEM-768 seed, was made on the computer and lies in a data object on the YubiKey, from which it can be extracted. No attestation covers it, so protection against a quantum computer rests on that seed staying secret. age-plugin-yubikey encrypts it under the PIN policies `once` (its default) and `always` and stores it in plaintext under `never`: use `once` or `always`.
+
+pasejo checks the chain against Yubico's PIV anchors and refuses a file that attests another key than the recipient or that holds any other number of certificates than these two, so Yubico's root certificate does not belong in the file. The attestation is kept with the server registration and goes with every later `org create` and `org join`; passing `--attestation` to `server login` for a registered server replaces it. Enrollments made before keep the attestation they carried.
 
 `--attestation-from-yubikey` records the same chain directly: pasejo finds the connected YubiKey slot holding the recipient's key, asks the YubiKey to attest it, reads the `f9` certificate and checks the chain as it checks a file. It needs neither ykman nor a PIN, but it needs `pcscd` running and a pasejo built with the `yubikey` feature (`cargo install pasejo --features yubikey`; on Linux the build links libpcsclite, found through pkg-config). The release archives are built without it and refuse the flag with a message naming the ykman route.
 
 ```shell
-pasejo server login https://pasejo.example --recipient age1yubikey1... --attestation-from-yubikey --allow-classic
+pasejo server login https://pasejo.example --recipient age1tagpq1... --attestation-from-yubikey
 ```
 
 Without `--workload-token` or `--workload-token-command`, sign-in runs the device flow: pasejo prints a link and a code, and waits while you open the link, sign in with the identity provider and approve. It also prints the fingerprint of the device's sign-in key, which the approval page shows as well: approve only when the two are the same. The device's own fingerprint, which an approver compares before admitting the device to an organization, is a different one; `org join` and `server status` print it. With `--workload-token FILE`, pasejo signs in as a machine with the JWT in that file and reads the file again whenever the session expires, so a rotated token (a Kubernetes projected service-account token, for example) keeps working.
@@ -53,11 +57,17 @@ With `--emergency`, a device that is already registered signs in with its own si
 
 The first sign-in pins the server's checkpoint key. A later sign-in that sees a different key fails, because a replaced server could otherwise present a rewritten audit trail.
 
+After a sign-in, a person who belongs to no organization on the server reads what to do next, one line per way on standard error: the commands that create an organization or join one, or, where the account may not create one, whom to ask or where in the console to request early access or buy an organization. The commands name the server and need only their upper-case placeholders filled in. The hosted service accepts only devices with post-quantum keys, so a classic device first reads the `server keys` command that replaces its key. Machines read nothing further, and neither do people who belong to an organization, wait for its approval or asked to join it. `--quiet` hides the lines.
+
 `server logout` ends the session on the server and removes it locally. `--forget` also removes the device's keys, cached logs and the server's registration; signing in again creates a new device, which needs approval again.
 
 `server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it.
 
-`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A classic recipient needs `--allow-classic`, as at `server login`. A recorded hardware attestation is dropped with the old recipient, so an organization that sets `attestation_required` refuses the change.
+`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A classic recipient needs `--allow-classic`, as at `server login`. A recorded hardware attestation covers the old recipient only and is dropped with it, so an organization that sets `attestation_required` refuses the change unless the new recipient brings its own: `--attestation FILE` or `--attestation-from-yubikey`, which work as at `server login`. pasejo checks the attestation before it contacts the server.
+
+```shell
+pasejo server keys --recipient age1tagpq1... --attestation attestation.pem
+```
 
 ## Files
 

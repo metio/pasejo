@@ -23,6 +23,23 @@ export const WRITER = "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2";
 export const READER = "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3";
 export const NOW = 1_800_000_000_000;
 
+/** The identifier of the caller's own session. */
+export const OWN_SESSION = "own-session-0000000000";
+
+/** A session of the account bound to `signingKey`, from the device flow. */
+export function accountSession(id, signingKey, changes = {}) {
+  return {
+    id,
+    kind: "person",
+    source: "device-code",
+    signing_key: publicKeyJson(signingKey),
+    created: NOW - 7_200_000,
+    expires: NOW + 1_800_000,
+    current: false,
+    ...changes,
+  };
+}
+
 /** The server key the audit vectors are signed with. */
 export const SERVER_SEED = vectorKey(0x5e);
 
@@ -101,6 +118,12 @@ export const NO_PLAN = {
   usage: { seats: 3, stores: 1, storage_bytes: 1536, devices_per_person: { most: 2, at_limit: [] } },
 };
 
+/** An organization archive as the server writes it, naming `key`; only its start is real. */
+export function archiveOf(key, format = "pasejo-org-export/v1") {
+  // Written out again as JSON, the numbers of the body would change.
+  return `{"format":${JSON.stringify(format)},"key":${JSON.stringify(key)},"signature":"c2ln","archive":{"org":"${ORG}", "ratio":1.0}}`;
+}
+
 /** What a disabled organization still answers, as the server's `route_gate` has it. */
 const DISABLED_ROUTES = new Set(["GET log", "GET recovery", "GET export", "GET plan", "POST billing/portal"]);
 
@@ -111,10 +134,12 @@ const json = (status, body) => new Response(JSON.stringify(body), { status });
  * sign-in is waiting), `user` (who signs in), `plan` (the organization's
  * plan view; while its phase is `disabled` the server refuses what the real
  * one refuses), `actions`, `pendingDevices` (the enrollments listed), `reviews`, `rotation`, `events`,
- * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
+ * `checkpoints`, `accountEvents`, `accountCheckpoints`, `accountAudit` (`false` answers the account's audit routes as the hosted Worker does), `scimTokens`, `webhook`, `invitations` (as the server lists them, `null` answers their routes as the hosted Worker does), `redeemable` (what redeeming each token answers: the organization joined, `{id, name}`, or a refusal, `{status, code}`), `passkeys`, `serverCheckpoints`, `serverKey`, `operatorPolicy`, `checkout`, `billingPortal` (whether the server opens a customer portal), `portal` (its answer, `null` for an organization no subscription pays for), `index`, `forbid` (a set of "METHOD /path"
  * answered with 403), `conflictOnce` (the next append answers conflict), `compete` (an operation the browser
  * device records before the next append, which then answers conflict),
- * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal) and
+ * `sessions` (the account's sessions beside the caller's; `null` for a server without the routes),
+ * `refuseOnce` (`{status, code, message, policy}`, the answer to the next append or proposal),
+ * `archive` (a function answering the export with a `Response`) and
  * `tamperProof` (rewrites every inclusion proof served). `signTree(leaves)`
  * on the returned server signs the next audit tree head over `leaves`, which
  * it sorts by chain name.
@@ -126,6 +151,7 @@ export async function fakeServer(options = {}) {
     plan: NO_PLAN,
     actions: [],
     reviews: [],
+    openedReviews: [],
     proposals: [],
     rotation: { user: WRITER, ended: NOW - 1000, items: [] },
     events: [],
@@ -143,6 +169,7 @@ export async function fakeServer(options = {}) {
     enrolled: [],
     pendingDevices: [],
     decisions: [],
+    sessions: [],
     sessionKey: null,
     token: null,
     emergencyUntil: null,
@@ -159,8 +186,12 @@ export async function fakeServer(options = {}) {
     founded: new Map(),
     scimTokens: [],
     webhook: null,
+    invitations: [],
+    redeemable: {},
+    passkeys: false,
     trees: [],
     tamperProof: (proof) => proof,
+    archive: () => new Response(archiveOf(state.serverKey)),
     ...options,
   };
   const treeKey = await signingKey(SERVER_SEED);
@@ -255,6 +286,7 @@ export async function fakeServer(options = {}) {
       version: "2026.12.20",
       checkpoint_key: state.serverKey,
       oidc: true,
+      passkeys: state.passkeys,
       break_glass: true,
       emergency_until: state.emergencyUntil,
       policy: state.operatorPolicy,
@@ -303,6 +335,31 @@ export async function fakeServer(options = {}) {
     state.token = null;
     return undefined;
   });
+  const noSessions = () => errorResponse(503, "unavailable", "this server does not serve this route yet");
+  route("GET /v1/me/sessions", () =>
+    state.sessions === null
+      ? noSessions()
+      : {
+          sessions: [
+            {
+              id: OWN_SESSION,
+              kind: "person",
+              source: "console",
+              signing_key: publicKeyJson(state.sessionKey),
+              created: NOW - 60_000,
+              expires: NOW + 3_600_000,
+              last_used: NOW,
+              current: true,
+            },
+            ...state.sessions,
+          ],
+        },
+  );
+  route("POST /v1/me/sessions/revoke-others", () => {
+    const ended = state.sessions.length;
+    state.sessions = [];
+    return { ended };
+  });
   route("GET /v1/me", () => ({
     user: state.user,
     name: "Ada",
@@ -313,6 +370,17 @@ export async function fakeServer(options = {}) {
     founding_request: state.foundingRequest,
     invite_only: state.foundingRequest !== undefined,
   }));
+  // Redeeming spends the token and leaves a join request, which lists the
+  // organization.
+  route("POST /v1/invitations/redeem", (request, { token }) => {
+    const answer = state.redeemable[token] ?? { status: 404, code: "not_found" };
+    if (answer.status) {
+      return errorResponse(answer.status, answer.code);
+    }
+    delete state.redeemable[token];
+    state.orgs = [...state.orgs, answer];
+    return { org: answer.id };
+  });
   // One waiting request per account, as the hosted Worker keeps it.
   route("POST /v1/founding/request", (request, body) => {
     if (state.foundingRequest === "pending" || state.foundingRequest === "granted") {
@@ -355,6 +423,10 @@ export async function fakeServer(options = {}) {
     if (activeSession()) {
       return errorResponse(400, "bad_request", "this device is already active");
     }
+    const held = [...state.log.state.devices.values()].some((device) => b64(device.record.signingKey) === b64(state.sessionKey));
+    if (held) {
+      return errorResponse(409, "conflict", "this signing key belonged to a revoked device; create new device keys");
+    }
     if (state.log.state.devices.has(body.id) || state.enrolled.some((enrollment) => enrollment.id === body.id)) {
       return errorResponse(409, "conflict", "the device identifier is taken");
     }
@@ -392,6 +464,10 @@ export async function fakeServer(options = {}) {
       return errorResponse(400, "invalid", error.message);
     }
     state.envelopes.push(body.entry);
+    const { kind, body: change } = state.log.parsed.at(-1);
+    if (kind === "device.revoke" && b64(state.log.state.devices.get(change.device).record.signingKey) === b64(state.sessionKey)) {
+      state.token = null;
+    }
     return { seq: state.envelopes.length - 1 };
   });
   route(`POST /v1/orgs/${ORG}/billing/portal`, () =>
@@ -400,6 +476,7 @@ export async function fakeServer(options = {}) {
   route(`GET /v1/orgs/${ORG}/plan`, () =>
     state.log.state.members.get(state.user) === "admin" ? state.plan : errorResponse(403, "forbidden", "only admins read the plan"),
   );
+  route(`GET /v1/orgs/${ORG}/export`, () => state.archive());
   route(`GET /v1/orgs/${ORG}/log/proposals`, () => ({ proposals: state.proposals }));
   route(`POST /v1/orgs/${ORG}/log/proposals`, (request, body) => {
     if (state.refuseOnce) {
@@ -438,6 +515,34 @@ export async function fakeServer(options = {}) {
     state.scimTokens = state.scimTokens.filter((token) => token.id !== "1".repeat(32));
     return undefined;
   });
+  const invitationRoute = (method, path, answer) =>
+    route(`${method} /v1/orgs/${ORG}/invitations${path}`, () => {
+      if (state.invitations === null) {
+        return errorResponse(503, "unavailable", "this server does not serve the route yet");
+      }
+      if (state.log.state.members.get(state.user) !== "admin") {
+        return errorResponse(403, "forbidden", "only admins");
+      }
+      return answer();
+    });
+  const revocable = (id) =>
+    invitationRoute("DELETE", `/${id}`, () => {
+      const open = state.invitations.find((invitation) => invitation.id === id && !invitation.used && !invitation.revoked);
+      if (!open) {
+        return errorResponse(404, "not_found", "no such open invitation");
+      }
+      open.revoked = true;
+      return new Response(null, { status: 204 });
+    });
+  state.invitations?.forEach(({ id }) => revocable(id));
+  invitationRoute("GET", "", () => ({ invitations: state.invitations }));
+  invitationRoute("POST", "", () => {
+    const id = String(state.invitations.length + 1).repeat(32);
+    const expires = NOW + 7 * 86_400_000;
+    state.invitations.unshift({ id, created_by: ADMIN, created: NOW, expires, revoked: false });
+    revocable(id);
+    return json(201, { id, token: `pasejo-invite-${id.slice(0, 1)}`, expires });
+  });
   route(`GET /v1/orgs/${ORG}/webhook`, () => state.webhook ?? errorResponse(404, "not_found", "the organization has no webhook"));
   route(`PUT /v1/orgs/${ORG}/webhook`, (request, body) => {
     const fresh = state.webhook === null;
@@ -450,6 +555,16 @@ export async function fakeServer(options = {}) {
     return undefined;
   });
   route(`GET /v1/orgs/${ORG}/reviews`, () => ({ reviews: state.reviews }));
+  route(`POST /v1/orgs/${ORG}/reviews`, (request, body) => {
+    state.openedReviews.push(body);
+    const items = [...state.log.state.stores.get(body.store).grants].map(([key, grant]) => {
+      const [kind, id] = key.split(":");
+      return { principal: { [kind]: id }, role: grant.role, decision: null, decided_by: null };
+    });
+    const review = { ...body, id: "8".repeat(32), created: NOW, created_by: state.user, items, complete: items.length === 0 };
+    state.reviews = [...state.reviews, review];
+    return json(201, review);
+  });
   route(`GET /v1/orgs/${ORG}/stores/${STORE}/rotation`, () => state.rotation);
   const auditPage = (all, request) => {
     const params = new URLSearchParams(request.query);
@@ -521,6 +636,14 @@ export async function fakeServer(options = {}) {
             const before = state.pendingDevices.length;
             state.pendingDevices = state.pendingDevices.filter((enrollment) => enrollment.device.id !== refused[1]);
             return state.pendingDevices.length < before ? new Response(null, { status: 204 }) : errorResponse(404, "not_found", "no such enrollment");
+          });
+        }
+        const ended = typeof key === "string" && key.match(/^DELETE \/v1\/me\/sessions\/([\w-]+)$/);
+        if (ended && !Object.hasOwn(target, key)) {
+          route(key, () => {
+            const before = state.sessions.length;
+            state.sessions = state.sessions.filter((session) => session.id !== ended[1]);
+            return state.sessions.length < before ? new Response(null, { status: 204 }) : errorResponse(404, "not_found", "no live session of this account has this identifier");
           });
         }
         const match = typeof key === "string" && key.match(new RegExp(`^GET /v1/orgs/${ORG}/enrollments/([0-9a-f]{32})$`));

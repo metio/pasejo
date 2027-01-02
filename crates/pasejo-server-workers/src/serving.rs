@@ -50,8 +50,9 @@ use serde::{Deserialize, Serialize};
 pub use self::sign_in::{
     Decide, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, ME_PATH,
     MEMBERSHIP_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, OpenGrant,
-    PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_PATH,
-    SIGN_IN_NETWORK_PATH,
+    PersonSession, REVOKE_SESSIONS_PATH, Redeem, Redeemed, RevokeSessions, SESSION_END_PATH,
+    SESSION_PATH, SESSIONS_END_OTHERS_PATH, SESSIONS_PATH, SIGN_IN_NETWORK_PATH, SessionsCall,
+    session_in_path,
 };
 use crate::billing::Claim;
 use crate::plans::{self, Catalog, Standing};
@@ -133,6 +134,10 @@ impl Authenticated {
             signing_key: self.signing_key.clone(),
             kind: SessionKind::parse(&self.kind).ok_or_else(ApiError::internal)?,
             expires: self.expires,
+            // The account object recorded the use when it authenticated
+            // the request.
+            last_used: None,
+            binding: None,
         })
     }
 }
@@ -192,6 +197,7 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
         operator: &OperatorTable::new(),
         checkout: false,
         billing_portal: false,
+        require_pq_wrappings: true,
     })
 }
 
@@ -199,9 +205,11 @@ pub fn hosted_server_info(keys: &ServerKeys) -> ServerInfo {
 /// server's default `[limits] body_bytes`.
 pub const BODY_LIMIT: usize = 1 << 20;
 
-/// The largest commit body the front accepts: below the 32 MiB cap on what
-/// a stub's call to an object may carry, which the forwarded commit has to
-/// fit.
+/// The largest body the front accepts of a commit, or of an epoch with a
+/// wrapping for every device.
+///
+/// It lies below the 32 MiB cap on what a stub's call to an object may carry,
+/// which the forwarded request has to fit.
 pub const COMMIT_BODY_LIMIT: usize = 16 << 20;
 
 /// The body limit of a request to `path`.
@@ -210,7 +218,7 @@ pub fn body_limit(path: &str) -> usize {
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     if matches!(
         segments.as_slice(),
-        ["v1", "orgs", _, "stores", _, "commits"]
+        ["v1", "orgs", _, "stores", _, "commits" | "epochs"]
     ) {
         COMMIT_BODY_LIMIT
     } else {
@@ -414,6 +422,10 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
     // The hosted service takes post-quantum recipients only, so no
     // organization on it can let a classic key open a store key, whatever
     // its settings say.
+    fn entry_limit(&self) -> usize {
+        BODY_LIMIT
+    }
+
     fn post_quantum_only(&self) -> bool {
         true
     }
@@ -470,7 +482,13 @@ pub fn account_call(effect: &Effect) -> anyhow::Result<(Id, &'static str, Vec<u8
                 present: change.present,
             })?,
         ),
-        Effect::RevokeSessions { user, signing_keys } => (
+        // Every session of an account object spans its organizations, so
+        // the account needs no organization to find those to end.
+        Effect::RevokeSessions {
+            user,
+            org: _,
+            signing_keys,
+        } => (
             *user,
             REVOKE_SESSIONS_PATH,
             serde_json::to_vec(&RevokeSessions {
@@ -496,8 +514,12 @@ pub fn founded_org(body: &[u8]) -> ApiResult<Id> {
     Ok(entry.org)
 }
 
-/// Whether a hosted account may found an organization, as `POST /v1/orgs`
-/// and `GET /v1/me` both ask.
+/// Whether a hosted account may found a new organization, as `GET /v1/me`
+/// reports it.
+///
+/// `POST /v1/orgs` asks [`claim_founding`] instead, which admits the same
+/// accounts and also the repeat of a founding whose subscription is attached
+/// to its organization already, and so no longer free here.
 ///
 /// Hosted accounts carry no email address and the hosted service has no
 /// `[orgs]` list, so the self-hosted server's verdict is asked under
@@ -522,18 +544,18 @@ pub async fn may_found<D: Directory + BillingStorage>(
     ))
 }
 
-/// Claims the subscription a founding of `org` by `account` pays with,
-/// once [`may_found`] admitted the account, and before the front forwards
-/// the genesis ([`crate::billing::claim_founding`]).
+/// Decides whether `account` may found `org` and claims the subscription
+/// the founding pays with, before the front forwards the genesis
+/// ([`crate::billing::claim_founding`]).
 ///
-/// [`may_found`] only reads, so two concurrent foundings on one
-/// subscription both pass it; the claim is the one conditional write that
-/// admits a single one of them.
+/// The claim is one conditional write, so of two concurrent foundings on
+/// one subscription a single one is admitted.
 ///
 /// # Errors
 ///
-/// Fails with `forbidden` for the founding that lost the subscription to
-/// another one, and when the directory does.
+/// Fails with `forbidden` for an account that may not found `org`, the
+/// founding that lost the subscription to another one included, and when the
+/// directory does.
 pub async fn claim_founding<C: AsyncConnection>(
     directory: &DirectoryDatabase<C>,
     account: Id,

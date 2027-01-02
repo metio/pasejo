@@ -4,8 +4,11 @@
 //! Localized messages for what the client reports. The server's own text
 //! and the client's diagnostics stay in the error chain below them.
 
+use pasejo_admin::Refusal;
 use pasejo_client::Error;
+use pasejo_protocol::Rejection;
 use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::device::digest_text;
 
 use crate::cli::i18n;
 
@@ -23,7 +26,7 @@ pub fn message(error: &Error) -> String {
             ErrorCode::Unauthorized | ErrorCode::InvalidProof | ErrorCode::ExpiredToken => {
                 i18n::error_remote_session_rejected()
             }
-            ErrorCode::Forbidden => i18n::error_remote_forbidden(),
+            ErrorCode::Forbidden | ErrorCode::ClassicPasskey => i18n::error_remote_forbidden(),
             ErrorCode::PendingDevice => i18n::error_remote_pending_device(),
             ErrorCode::NotFound | ErrorCode::UnknownOrg | ErrorCode::UnknownStore => {
                 i18n::error_remote_not_found()
@@ -61,10 +64,32 @@ pub fn message(error: &Error) -> String {
         | Error::Refused(pasejo_protocol::Rejection::ClassicRecipient) => {
             i18n::error_remote_classic_recipient()
         }
+        Error::Unavailable(pasejo_client::Unavailable::RotatingDevice(_)) => {
+            i18n::error_remote_rotating_device()
+        }
+        Error::Unavailable(pasejo_client::Unavailable::RecoveryRecipient(_)) => {
+            i18n::error_remote_recovery_recipient()
+        }
         Error::Unavailable(_) => i18n::error_remote_unavailable(),
+        Error::ServerOutdated => i18n::error_remote_server_outdated(),
         Error::Outdated(_) => i18n::error_remote_outdated(),
         Error::NeedsSecondAdmin => i18n::error_remote_needs_second_admin(),
+        Error::Refused(Rejection::UnlistedDevice(digest))
+        | Error::Declined(Refusal::UnlistedDevice(digest)) => {
+            i18n::error_remote_device_not_listed(&digest_text(digest))
+        }
+        Error::Refused(Rejection::WorkloadRole) => i18n::error_remote_workload_role(),
         Error::Refused(_) | Error::Declined(_) => i18n::error_remote_rejected(),
+    }
+}
+
+/// Why a device was left out of a store's keys, as
+/// [`i18n::remote_device_left_out`] words it.
+pub const fn left_out_reason(error: &Error) -> &'static str {
+    match error {
+        Error::Unavailable(pasejo_client::Unavailable::AgePlugin(_)) => "plugin",
+        Error::Unavailable(pasejo_client::Unavailable::ClassicWrapping) => "classic",
+        _ => "unusable",
     }
 }
 
@@ -124,10 +149,37 @@ mod tests {
             Error::Unavailable(pasejo_client::Unavailable::ClassicWrapping),
             Error::Declined(pasejo_admin::Refusal::Unchanged),
             Error::PurgePending("older entries".into()),
+            Error::Refused(Rejection::WorkloadRole),
+            Error::ServerOutdated,
+            Error::Unavailable(pasejo_client::Unavailable::RotatingDevice("x".into())),
+            Error::Unavailable(pasejo_client::Unavailable::RecoveryRecipient("x".into())),
         ];
         for error in errors {
             let text = message(&error);
             assert!(!text.contains("No localization"), "{text}");
+        }
+        for (error, english) in [
+            (Error::ServerOutdated, "upgrade pasejo-server"),
+            (
+                Error::Unavailable(pasejo_client::Unavailable::RotatingDevice("x".into())),
+                "pasejo server keys",
+            ),
+            (
+                Error::Unavailable(pasejo_client::Unavailable::RecoveryRecipient("x".into())),
+                "pasejo org recovery set",
+            ),
+        ] {
+            assert!(message(&error).contains(english), "{}", message(&error));
+        }
+        for (missing, reason) in [
+            (pasejo_client::Unavailable::AgePlugin("x".into()), "plugin"),
+            (pasejo_client::Unavailable::ClassicWrapping, "classic"),
+            (
+                pasejo_client::Unavailable::UnsupportedRecipient("x".into()),
+                "unusable",
+            ),
+        ] {
+            assert_eq!(left_out_reason(&missing.into()), reason);
         }
         let refused = Error::Api {
             status: 403,
@@ -155,6 +207,14 @@ mod tests {
                 policy: None,
             };
             assert!(message(&error).contains(english), "{}", message(&error));
+        }
+        let digest = pasejo_protocol::Hash::of(b"device");
+        for error in [
+            Error::Refused(Rejection::UnlistedDevice(digest)),
+            Error::Declined(Refusal::UnlistedDevice(digest)),
+        ] {
+            let text = message(&error);
+            assert!(text.contains(&digest_text(&digest)), "{text}");
         }
         let chained = Err::<(), _>(Error::Verification("index hash".into()))
             .localized()

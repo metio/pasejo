@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{
-    ChainLink, Commit, Committed, EpochUpload, ErrorCode, IndexResponse, LookupResponse, ObjectRef,
-    ObjectsRequest, ObjectsResponse, OfflineRead, OfflineReadsRequest, Rotation, StoreSummary,
-    Stores, WrappingUpload, WrappingsUpload,
+    Commit, Committed, ErrorCode, IndexResponse, LookupResponse, ObjectRef, ObjectsRequest,
+    ObjectsResponse, OfflineRead, OfflineReadsRequest, Rotation, StoreSummary, Stores,
+    WrappingUpload,
 };
-use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment, seal_chain};
+use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, unb64};
 use pasejo_protocol::log::{Body, OrgLog, OrgState, Principal, StoreRoleChange};
@@ -24,13 +24,29 @@ use pasejo_protocol::store::{
 use pasejo_protocol::wrapping::{wrap_age, wrap_hpke};
 use pasejo_protocol::{Id, Millis};
 
+use crate::epochs::{LeftOut, Started};
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::transport::Client;
 
-/// The browser policy fields the lookup object carries beside the lookup
-/// keys.
-pub const POLICY_KEYS: [&str; 3] = ["pasejo-fill", "pasejo-confirm", "android-cert"];
+/// The fields the lookup object carries beside the lookup keys: the browser
+/// policies, the certificates of Android apps, and the registries a secret is
+/// the login of.
+pub const POLICY_KEYS: [&str; 4] = [
+    "pasejo-fill",
+    "pasejo-confirm",
+    "android-cert",
+    "pasejo-registry",
+];
+
+/// A store this client created.
+#[derive(Debug)]
+pub struct Created {
+    pub ring: KeyRing,
+    pub snapshot: Snapshot,
+    /// The entitled devices its first epoch leaves out.
+    pub left_out: Vec<LeftOut>,
+}
 
 /// A verified, decrypted index version; version 0 is the empty store
 /// before its first commit.
@@ -365,6 +381,7 @@ pub fn draft(
         store,
         version,
         prev: snapshot.head,
+        merges: Vec::new(),
         epoch,
         log_head: log.head(),
         time,
@@ -481,8 +498,14 @@ pub fn wrapping_for(
     device: Id,
     full: bool,
 ) -> Result<WrappingUpload> {
-    if state.is_recovery(device) {
-        let recipient = state.recovery.as_deref().unwrap_or_default();
+    let recipient = if state.is_recovery(device) {
+        state.recovery.as_deref()
+    } else {
+        state
+            .keyholder(store, device)
+            .map(|keyholder| keyholder.recipient.as_str())
+    };
+    if let Some(recipient) = recipient {
         let parsed = crate::recipient::parse(recipient)?;
         let ciphertext = wrap_age(store, epoch, keys, parsed.as_ref())?;
         refuse_classic(state, &ciphertext)?;
@@ -519,7 +542,7 @@ pub fn wrapping_for(
 }
 
 impl Client {
-    fn store_path(log: &OrgLog, store: Id, rest: &str) -> String {
+    pub(crate) fn store_path(log: &OrgLog, store: Id, rest: &str) -> String {
         format!("/v1/orgs/{}/stores/{store}/{rest}", log.state().org)
     }
 
@@ -793,133 +816,59 @@ impl Client {
     }
 
     /// Creates a store under a fresh identifier, its first epoch and its
-    /// first index version. Creating a store changes the organization, so
+    /// first index version. Whether the epoch can start is checked before
+    /// the store exists. Creating a store changes the organization, so
     /// it goes through [`Client::change`] and the effective `policy`
     /// decides.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Declined`] when the policy refuses, and when the
-    /// log or the server refuses a step.
+    /// Fails with [`Error::Declined`] when the policy refuses, when the log
+    /// or the server refuses a step, and like [`Client::start_epoch`].
     pub fn create_store(
         &self,
         log: &mut OrgLog,
         policy: &pasejo_protocol::policy::Policy,
         facts: pasejo_protocol::policy::ClientFacts,
         label: &str,
-    ) -> Result<(KeyRing, Snapshot)> {
-        let store = Id::random();
+    ) -> Result<Created> {
+        self.create_store_as(log, policy, facts, Id::random(), label)
+    }
+
+    /// [`Client::create_store`] under the fresh identifier `store`. A
+    /// failure between the steps leaves an unfinished store in the
+    /// organization that no later call completes; a caller that knows the
+    /// identifier can find it in the log and delete it.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Client::create_store`].
+    pub fn create_store_as(
+        &self,
+        log: &mut OrgLog,
+        policy: &pasejo_protocol::policy::Policy,
+        facts: pasejo_protocol::policy::ClientFacts,
+        store: Id,
+        label: &str,
+    ) -> Result<Created> {
+        self.check_first_epoch(log, store)?;
         self.change(
             log,
             policy,
             facts,
             &pasejo_admin::Operation::CreateStore { store },
         )?;
-        let ring = self.start_epoch(log, store, None)?;
+        let Started { ring, left_out } = self.start_epoch(log, store, None)?;
         let changes = Changes {
             label: Some(label.to_owned()),
             ..Changes::default()
         };
         let snapshot = self.commit(log, &ring, &Snapshot::empty(store, ring.current), &changes)?;
-        Ok((ring, snapshot))
-    }
-
-    /// Generates the store's next epoch, records it in the log for the
-    /// devices entitled now and uploads its chain link and wrappings.
-    ///
-    /// # Errors
-    ///
-    /// Fails without the previous epoch's full keys, or when the log or the
-    /// server refuses.
-    pub fn start_epoch(
-        &self,
-        log: &mut OrgLog,
-        store: Id,
-        previous: Option<&KeyRing>,
-    ) -> Result<KeyRing> {
-        let state = log.state();
-        let current = state
-            .stores
-            .get(&store)
-            .and_then(pasejo_protocol::log::StoreState::current_epoch);
-        let epoch = current.map_or(0, |epoch| epoch + 1);
-        if current.is_some() && previous.is_none_or(|ring| ring.current != current.unwrap_or(0)) {
-            return Err(Unavailable::CurrentEpochKeys.into());
-        }
-        let keys = EpochKeys::generate();
-        let entitled = self.policy(log)?.eligible(state, store, self.now());
-        let body = Body::StoreEpoch {
-            store,
-            epoch,
-            names_commit: names_commitment(store, epoch, &keys.names),
-            data_commit: data_commitment(store, epoch, keys.data()?),
-            full: entitled.full.iter().copied().collect(),
-            names_only: entitled.names_only.iter().copied().collect(),
-        };
-        self.append_fresh(log, body)?;
-        let chain = match previous {
-            Some(ring) => {
-                let chain = seal_chain(store, epoch, &keys, ring.current())?;
-                Some(ChainLink {
-                    epoch,
-                    prev_names: Bytes(chain.prev_names),
-                    prev_data: Bytes(chain.prev_data),
-                })
-            }
-            None => None,
-        };
-        let state = log.state();
-        let mut wrappings = Vec::new();
-        for device in &entitled.full {
-            wrappings.push(wrapping_for(state, store, epoch, &keys, *device, true)?);
-        }
-        for device in &entitled.names_only {
-            wrappings.push(wrapping_for(state, store, epoch, &keys, *device, false)?);
-        }
-        self.call_empty(
-            "PUT",
-            &Self::store_path(log, store, &format!("epochs/{epoch}")),
-            Some(&EpochUpload { chain, wrappings }),
-        )?;
-        Ok(KeyRing::generated(store, epoch, keys, previous))
-    }
-
-    /// Uploads wrappings of the current epoch for `devices`.
-    ///
-    /// # Errors
-    ///
-    /// Fails for devices the log does not entitle, or when the server
-    /// refuses.
-    pub fn wrap(&self, log: &OrgLog, ring: &KeyRing, devices: &[Id]) -> Result<()> {
-        let entitled = self
-            .policy(log)?
-            .eligible(log.state(), ring.store, self.now());
-        let mut wrappings = Vec::new();
-        for device in devices {
-            let full = entitled.full.contains(device);
-            if !full && !entitled.names_only.contains(device) {
-                return Err(Unavailable::DeviceNotEntitled(*device).into());
-            }
-            if full && !ring.full() {
-                return Err(Unavailable::NamesOnlyKeys.into());
-            }
-            wrappings.push(wrapping_for(
-                log.state(),
-                ring.store,
-                ring.current,
-                ring.current(),
-                *device,
-                full,
-            )?);
-        }
-        self.call_empty(
-            "POST",
-            &Self::store_path(log, ring.store, "wrappings"),
-            Some(&WrappingsUpload {
-                epoch: ring.current,
-                wrappings,
-            }),
-        )
+        Ok(Created {
+            ring,
+            snapshot,
+            left_out,
+        })
     }
 
     /// Grants `principal` a role on `store`, or takes it away with `None`.
@@ -970,6 +919,16 @@ pub struct Recovered {
     pub values: BTreeMap<(Kind, String), ObjectPlain>,
 }
 
+/// Whether `object` holds a value of `kind`.
+const fn is_kind(object: &ObjectPlain, kind: Kind) -> bool {
+    matches!(
+        (object, kind),
+        (ObjectPlain::Secret { .. }, Kind::Secret)
+            | (ObjectPlain::Otp { .. }, Kind::Otp)
+            | (ObjectPlain::Passkey { .. }, Kind::Passkey)
+    )
+}
+
 /// Decrypts one store of the recovery export with the organization's
 /// offline recovery identity, verifying keys, index and objects against
 /// `log`.
@@ -977,7 +936,8 @@ pub struct Recovered {
 /// # Errors
 ///
 /// Fails when the organization has no recovery recipient, the identity does
-/// not open the keys, or anything does not verify.
+/// not open the keys, or anything does not verify, including an object of
+/// another kind than the index lists it under.
 pub fn recover(
     log: &OrgLog,
     export: &pasejo_protocol::api::RecoveryStore,
@@ -1037,6 +997,11 @@ pub fn recover(
                 data,
                 &object.ciphertext.0,
             )?;
+            if !is_kind(&opened, kind) {
+                return Err(Error::verification(format!(
+                    "{name} is of another kind than the index says"
+                )));
+            }
             values.insert((kind, name.clone()), opened);
         }
     }
@@ -1071,7 +1036,8 @@ impl Client {
 
     /// [`Client::export_org`] read as it arrives, so the archive can go
     /// straight to a file. The reader fails once more than `limit` bytes
-    /// arrive.
+    /// arrive, or when the connection stays silent for the client's time
+    /// limit; the download as a whole has none ([`Client::get_reader`]).
     ///
     /// # Errors
     ///
@@ -1456,13 +1422,38 @@ mod tests {
     }
 
     #[test]
+    fn keyholders_receive_full_wrappings_to_their_recipient() {
+        let mut fixture = Fixture::new(1);
+        let holder = age::pq::Identity::generate();
+        let recipient = holder.to_public().to_string();
+        fixture.append(Body::KeyholderAdd {
+            store: fixture.store,
+            recipient: recipient.clone(),
+            label: "safe".into(),
+        });
+        let state = fixture.log.state();
+        let keys = &fixture.epochs[0];
+        let id = pasejo_protocol::device::keyholder_id(fixture.store, &recipient);
+        let wrapping = wrapping_for(state, fixture.store, 0, keys, id, false).unwrap();
+        assert!(wrapping.full);
+        let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(holder)];
+        let opened = pasejo_protocol::wrapping::unwrap_age(
+            fixture.store,
+            0,
+            &wrapping.ciphertext.0,
+            &identities,
+        )
+        .unwrap();
+        assert_eq!(&opened, keys);
+    }
+
+    #[test]
     fn lookup_text_keeps_lookup_and_policy_fields_only() {
         let settings = StoreSettings::default();
-        let secret =
-            "hunter2\nurl: https://example.com\nnote: private\nUser: alice\npasejo-fill: never\n";
+        let secret = "hunter2\nurl: https://example.com\nnote: private\nUser: alice\npasejo-fill: never\nPasejo-Registry: ghcr.io\n";
         assert_eq!(
             lookup_text(secret, &settings),
-            "url: https://example.com\nUser: alice\npasejo-fill: never"
+            "url: https://example.com\nUser: alice\npasejo-fill: never\nPasejo-Registry: ghcr.io"
         );
         assert_eq!(lookup_text("only a password", &settings), "");
         assert_eq!(
@@ -1472,6 +1463,83 @@ mod tests {
             ),
             "url: https://example.com"
         );
+    }
+
+    /// The recovery export of a store whose index lists `object` as the
+    /// secret `db`, with the fixture's identity as the recovery identity.
+    fn recovery_of(object: &ObjectPlain) -> Result<Recovered> {
+        let mut fixture = Fixture::new(1);
+        let recipient = fixture.device.recipient.clone();
+        fixture.append(Body::RecoverySet {
+            recipient: Some(recipient.clone()),
+        });
+        let (store, keys, id) = (fixture.store, &fixture.epochs[0], Id::random());
+        let ciphertext = seal_object(store, 0, id, 1, keys.data().unwrap(), object).unwrap();
+        let mut plain = IndexPlain {
+            label: "prod".into(),
+            ..IndexPlain::default()
+        };
+        plain.secrets.insert(
+            "db".into(),
+            IndexEntry {
+                id,
+                version: 1,
+                hash: Hash::of(&ciphertext),
+            },
+        );
+        let payload = IndexPayload {
+            store,
+            version: 1,
+            prev: None,
+            merges: Vec::new(),
+            epoch: 0,
+            log_head: fixture.log.head(),
+            time: TIME,
+            index: Bytes(seal_index(store, 0, 1, &keys.names, &plain).unwrap()),
+            lookup_hash: None,
+            changed: vec![id],
+            deleted: vec![],
+        };
+        let mut wrapped = fixture.keys(true);
+        wrapped.wrappings[0].device = recovery_id(&recipient);
+        let export = pasejo_protocol::api::RecoveryStore {
+            id: store,
+            keys: wrapped,
+            index: Some(sign_index(&payload, fixture.device.id, &*fixture.device.signer).unwrap()),
+            objects: vec![SealedObject {
+                id,
+                version: 1,
+                epoch: 0,
+                ciphertext: Bytes(ciphertext),
+            }],
+        };
+        recover(&fixture.log, &export, &fixture.identities())
+    }
+
+    #[test]
+    fn a_recovered_object_must_be_of_the_kind_the_index_lists() {
+        let secret = ObjectPlain::Secret {
+            secret: "pw".into(),
+        };
+        let recovered = recovery_of(&secret);
+        let recovered = recovered.unwrap();
+        assert_eq!(recovered.label, "prod");
+        assert_eq!(recovered.values[&(Kind::Secret, "db".into())], secret);
+
+        let refused = recovery_of(&ObjectPlain::Otp {
+            otp: OtpParams {
+                secret: "JBSWY3DPEHPK3PXP".into(),
+                otp_type: "totp".into(),
+                algorithm: "sha1".into(),
+                digits: 6,
+                period: 30,
+                counter: 0,
+                skew: 1,
+            },
+        });
+        let error = refused.unwrap_err();
+        assert!(matches!(error, Error::Verification(_)), "{error}");
+        assert!(error.to_string().contains("db"), "{error}");
     }
 
     #[test]

@@ -7,11 +7,12 @@
 // without a browser.
 
 import { ApiError } from "./api.js";
-import { confirmedBy, orgFingerprint, recordFingerprint, recordJson } from "./device.js";
-import { deviceApprovalCode, deviceFingerprint } from "./devicekeys.js";
-import { unb64, utf8 } from "./encoding.js";
+import { ARCHIVE_LIMIT, checkArchive } from "./archive.js";
+import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName } from "./device.js";
+import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
+import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { entryChanges, expiryOf, heldAfter, heldBefore, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, sessionRows, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -21,9 +22,12 @@ import {
   createOrg,
   draftChange,
   emergencySignIn,
+  endOtherSessions,
+  endSession,
   enroll,
   enrollmentStatus,
   fetchLog,
+  listSessions,
   loadStore,
   proposals,
   serverKey,
@@ -39,6 +43,9 @@ const MAX_ORG_NAME = 200;
 
 /** Sessions closer than this to their expiry are not reused. */
 const SESSION_MARGIN = 60_000;
+
+/** Words the errors that refuse `operation`. */
+const refusalOf = (operation) => (t, error) => views.changeErrorText(t, error, operation);
 
 const unauthorized = (error) => error instanceof ApiError && error.status === 401;
 
@@ -66,6 +73,12 @@ const planDisabled = (error) => error instanceof ApiError && error.code === "pla
 const unoffered = (error) =>
   error instanceof ApiError && (error.status === 404 || (error.status === 503 && error.code === "unavailable"));
 
+/** The store's key of an invitation token brought by a link and not redeemed yet. */
+const INVITATION = "invitation";
+
+/** An error whose text is the message `key` in the person's language. */
+const localized = (t, key) => Object.assign(new Error(t(key)), { localized: true });
+
 export class Console {
   constructor({
     t,
@@ -77,7 +90,13 @@ export class Console {
     schedule = (step, ms) => setTimeout(step, ms),
     cancel = (handle) => clearTimeout(handle),
     copy = () => Promise.reject(new Error("no clipboard")),
+    save = () => {
+      throw new Error("no download");
+    },
     navigate = (location) => globalThis.location.assign(location),
+    origin = globalThis.location?.origin ?? "",
+    fragment = "",
+    clearFragment = () => {},
   }) {
     this.t = t;
     this.api = api;
@@ -88,7 +107,12 @@ export class Console {
     this.schedule = schedule;
     this.cancel = cancel;
     this.copy = copy;
+    this.save = save;
     this.navigate = navigate;
+    this.origin = origin;
+    this.fragment = fragment;
+    this.clearFragment = clearFragment;
+    this.passkeys = false;
     this.checkout = false;
     this.billingPortal = false;
     // The end of the server's emergency window as last read, or null.
@@ -105,34 +129,57 @@ export class Console {
       selectTab: (tab) => this.selectTab(tab),
       runAction: (index, typed) => this.runAction(index, typed),
       cosign: (id) => this.cosign(id),
+      openReview: (entered) => this.openReview(entered),
       decide: (review, principal, decision) => this.decide(review, principal, decision),
       showRotation: (store, user) => this.showRotation(store, user),
       loadAudit: () => this.loadAudit(),
       openAccount: () => this.openAccount(),
       loadAccountAudit: () => this.loadAccountAudit(),
       unlockNames: () => this.unlockNames(),
+      toggleConnect: () => this.set({ connecting: !this.model.connecting }),
+      copyConnection: (part) => this.copyText(this.model.connection[part], "connect-copied"),
       copyStoreId: (store) => this.copyStoreId(store),
       createScimToken: () => this.createScimToken(),
       revokeScimToken: (id) => this.revokeScimToken(id),
       setWebhook: (url) => this.setWebhook(url),
       rotateWebhook: () => this.rotateWebhook(),
       removeWebhook: () => this.removeWebhook(),
-      copySecret: () => this.copySecret(),
+      copySecret: () => this.copySecret("value"),
+      copyMessage: () => this.copySecret("message"),
+      createInvitation: () => this.createInvitation(),
+      revokeInvitation: (id) => this.revokeInvitation(id),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
+      openSessions: () => this.openSessions(),
+      endSession: (row) => this.endSession(row),
+      endOtherSessions: () => this.endOtherSessions(),
       reviewSettings: (form) => this.reviewSettings(form),
       reviewPolicies: (form) => this.reviewPolicies(form),
       removePolicy: (key) => this.reviewChange("policies", { operation: "unset_policy", keys: [key] }),
+      reviewRecovery: (text) => this.reviewRecovery(text),
+      removeRecovery: () => this.reviewChange("recovery", { operation: "set_recovery", recipient: null }),
+      acceptClassic: () => this.acceptClassic(),
+      downloadArchive: () => this.downloadArchive(),
+      copyImportKey: () => this.copyImportKey(),
       confirmReview: () => this.confirmReview(),
       cancelReview: () => this.set({ review: null, notice: null }),
       askRefusal: (device) => this.set({ refusing: device }),
       refuseEnrollment: (device) => this.refuseEnrollment(device),
+      askRevoke: (device) => this.askRevoke(device),
+      cancelRevoke: () => this.set({ revoking: null }),
+      revokeDevice: () => this.revokeDevice(),
       editRole: (user) => this.editRole(user),
       saveRole: (role) => this.saveRole(role),
       removeMember: (user) => this.removeMember(user),
       editGrant: (store, principal) => this.editGrant(store, principal),
       saveGrant: (entered) => this.saveGrant(entered),
       removeGrant: (store, principal) => this.removeGrant(store, principal),
+      editTeam: () => this.editTeam(),
+      saveTeam: (name) => this.saveTeam(name),
+      editTeamMember: (team) => this.editTeamMember(team),
+      saveTeamMember: (user) => this.saveTeamMember(user),
+      removeTeamMember: (team, user) => this.removeTeamMember(team, user),
+      deleteTeam: (team) => this.deleteTeam(team),
       cancelEdit: () => this.set({ editing: null, notice: null }),
       confirmChange: () => this.confirmChange(),
       cancelChange: () => this.set({ confirming: null, notice: null }),
@@ -154,17 +201,28 @@ export class Console {
       case "sign-in":
         return views.signIn(t, { ...model, emergencyUntil: this.emergencyOpen() ? this.emergencyUntil : null }, () => this.emergencySignIn());
       case "orgs":
-        return views.organizations(t, model.me, (org) => this.openOrg(org), () => this.signOut(), () => this.openAccount(), model.emergencySession);
+        return views.organizations(t, model.me, model.invitation, model.notice, {
+          open: (org) => this.openOrg(org),
+          join: (text) => this.joinByInvitation(text),
+          signOut: () => this.signOut(),
+          account: () => this.openAccount(),
+          openSessions: () => this.openSessions(),
+        }, model.emergencySession);
+      case "sessions":
+        return views.sessions(t, model, this.handlers);
       case "start":
-        return views.startOrganization(t, model, {
+        return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
+          invitation: model.invitation,
+          join: (text) => this.joinByInvitation(text),
           copyAccount: () => this.copyAccount(),
           requestFounding: (note) => this.requestFounding(note),
           checkout: this.checkout && !model.me.invite_only ? () => this.openCheckout() : null,
           checkAgain: () => this.organizations(),
           signOut: () => this.signOut(),
           account: () => this.openAccount(),
-        });
+          openSessions: () => this.openSessions(),
+        }, model.emergencySession);
       case "account":
         return views.account(t, model, this.handlers);
       case "confirm":
@@ -176,9 +234,11 @@ export class Console {
           () => this.organizations(),
         );
       case "pending":
-        return views.pending(t, model.org, model.approvalCode, model.deviceFingerprint, () => this.openOrg(model.org));
+        return views.pending(t, model.request, () => this.openOrg(model.org));
       case "refused":
         return views.refused(t, model.org, () => this.askAgain(model.org), () => this.organizations());
+      case "revoked":
+        return views.revoked(t, model.org, { renew: () => this.renewDevice(), back: () => this.organizations() });
       case "org":
         return views.organization(t, model, this.handlers);
       default:
@@ -281,11 +341,13 @@ export class Console {
   start() {
     this.set({ screen: "loading" });
     return this.guard(async () => {
+      await this.keepInvitation();
       const pinned = await serverKey(this.api, this.kv);
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
       this.facts = consoleFacts(pinned.info.version ?? "");
       this.checkout = pinned.info.checkout === true;
+      this.passkeys = pinned.info.passkeys === true;
       this.billingPortal = pinned.info.billing_portal === true;
       this.emergencyUntil = pinned.info.emergency_until ?? null;
       await this.session();
@@ -293,13 +355,93 @@ export class Console {
     });
   }
 
+  /**
+   * Keeps the invitation token of the page's fragment across the sign-in,
+   * which leaves the page, and takes it out of the address. A fragment
+   * never reaches the server, so the token stays out of its logs.
+   */
+  async keepInvitation() {
+    const token = invitationToken(this.fragment);
+    this.fragment = "";
+    if (token !== null) {
+      await this.kv.put(INVITATION, token);
+      this.clearFragment();
+    }
+  }
+
   organizations() {
     return this.guard(async () => {
       const me = await this.api.get("/v1/me");
       this.me = me;
-      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, notice: null, emergencySession: this.emergencySession() };
+      const invitation = (await this.kv.get(INVITATION)) ?? null;
+      this.model = { screen: me.orgs.length === 0 ? "start" : "orgs", me, invitation, notice: null, emergencySession: this.emergencySession() };
       this.set({});
     });
+  }
+
+  /**
+   * Redeems the invitation `text` holds, which asks an admin to add this
+   * account, and opens its organization. The token alone named that
+   * organization, so opening it still has the person compare the
+   * fingerprint before this browser pins anything.
+   */
+  joinByInvitation(text) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    // Every notice draws the form again; it keeps what the person entered.
+    this.model.invitation = text;
+    const token = invitationToken(text);
+    if (token === null) {
+      this.set({ notice: { text: this.t("invite-token-invalid"), error: true } });
+      return Promise.resolve();
+    }
+    const { model } = this;
+    model.busy = true;
+    return this.attempt(async () => {
+      try {
+        const org = await this.redeemInvitation(token);
+        if (org === null) {
+          await this.organizations();
+          return this.t("invite-member-already");
+        }
+        this.me = await this.api.get("/v1/me");
+        await this.openOrg(this.me.orgs.find((listed) => listed.id === org) ?? { id: org, name: org });
+        return null;
+      } finally {
+        model.busy = false;
+      }
+    });
+  }
+
+  /**
+   * The organization `token` asked to join, or `null` for a member of it,
+   * whom the server refuses without naming it. A token that is of no more
+   * use to this account is forgotten.
+   */
+  async redeemInvitation(token) {
+    const forget = async () => {
+      this.model.invitation = null;
+      await this.kv.delete(INVITATION);
+    };
+    try {
+      const { org } = await this.api.post("/v1/invitations/redeem", { token });
+      await forget();
+      return org;
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        throw error;
+      }
+      if (error.code === "bad_request") {
+        await forget();
+        return null;
+      }
+      if (error.code === "not_found") {
+        await forget();
+        throw localized(this.t, "invite-not-working");
+      }
+      throw unoffered(error) ? localized(this.t, "invite-unavailable") : error;
+    }
   }
 
   /**
@@ -319,7 +461,7 @@ export class Console {
         created = await createOrg(this.api, this.device, trimmed);
       } catch (error) {
         if (error instanceof ApiError && error.status === 403) {
-          throw Object.assign(new Error(this.t("start-forbidden")), { localized: true });
+          throw localized(this.t, "start-forbidden");
         }
         throw error;
       }
@@ -327,7 +469,8 @@ export class Console {
       await this.kv.put(`genesis:${org.id}`, log.genesisHash);
       this.me = { ...this.me, orgs: [...this.me.orgs, org] };
       await this.enterOrg(org, log);
-      return this.t("org-created", { org: org.name });
+      this.set({ connecting: true });
+      return this.t("org-created", { org: org.name, connect: this.t("connect-title") });
     });
   }
 
@@ -366,16 +509,15 @@ export class Console {
    * opened at once and kept nowhere.
    */
   openBilling() {
-    const localized = (key) => Object.assign(new Error(this.t(key)), { localized: true });
     return this.attempt(async () => {
       let portal;
       try {
         portal = await this.api.post(`/v1/orgs/${this.model.org.id}/billing/portal`);
       } catch (error) {
-        throw error.code === "not_found" ? localized("billing-none") : error;
+        throw error.code === "not_found" ? localized(this.t, "billing-none") : error;
       }
       if (typeof portal?.overview !== "string" || !portal.overview.startsWith("https://")) {
-        throw localized("billing-unavailable");
+        throw localized(this.t, "billing-unavailable");
       }
       this.navigate(portal.overview);
       return null;
@@ -383,30 +525,32 @@ export class Console {
   }
 
   /**
-   * Copies the account identifier, which the operator needs to let this
-   * account found an organization. A browser that refuses the clipboard
-   * leaves the identifier on screen to copy by hand.
+   * Copies `value` and says so with the message `done`. A browser that
+   * refuses the clipboard leaves the value on screen to copy by hand.
    */
-  async copyAccount() {
+  async copyText(value, done) {
     try {
-      await this.copy(this.model.me.user);
-      this.set({ notice: { text: this.t("start-account-copied"), error: false } });
+      await this.copy(value);
+      this.set({ notice: { text: this.t(done), error: false } });
     } catch {
       this.set({ notice: { text: this.t("copy-failed"), error: true } });
     }
   }
 
   /**
+   * Copies the account identifier, which the operator needs to let this
+   * account found an organization.
+   */
+  copyAccount() {
+    return this.copyText(this.model.me.user, "start-account-copied");
+  }
+
+  /**
    * Copies a store's identifier, which names the store to the CLI while
    * this browser cannot read the store's label.
    */
-  async copyStoreId(store) {
-    try {
-      await this.copy(store);
-      this.set({ notice: { text: this.t("store-id-copied"), error: false } });
-    } catch {
-      this.set({ notice: { text: this.t("copy-failed"), error: true } });
-    }
+  copyStoreId(store) {
+    return this.copyText(store, "store-id-copied");
   }
 
   signOut() {
@@ -415,15 +559,122 @@ export class Console {
         await signOut(this.api);
       } finally {
         await this.dropSession();
+        // The next account of this browser is not the one invited.
+        await this.kv.delete(INVITATION);
       }
       await this.showSignIn();
+    });
+  }
+
+  /** Shows the account's live sessions, which belong to no organization. */
+  openSessions() {
+    this.model = { screen: "sessions", me: this.me, sessions: { state: "loading" }, unnamedOrgs: [], notice: null, emergencySession: this.emergencySession() };
+    this.set({});
+    return this.guard(() => this.loadSessions());
+  }
+
+  /** Lists the sessions into the screen, unless the person left it meanwhile. */
+  async loadSessions() {
+    const { model } = this;
+    const [listed, names] = await Promise.allSettled([listSessions(this.api), this.deviceNames()]);
+    if (this.model !== model) {
+      return;
+    }
+    if (listed.status === "rejected") {
+      const error = listed.reason;
+      if (unauthorized(error)) {
+        throw error;
+      }
+      this.set({ sessions: unoffered(error) ? { state: "unoffered" } : { state: "error", error } });
+      return;
+    }
+    const { devices, unnamed } = names.value;
+    const rows = sessionRows(listed.value, devices, b64(this.device.signingPublic));
+    this.set({ sessions: { state: "done", rows }, unnamedOrgs: unnamed });
+  }
+
+  /**
+   * The devices in the verified logs of the account's organizations, by
+   * signing key, and the organizations whose log named none: this browser
+   * has not confirmed their fingerprint, or could not read their log.
+   */
+  async deviceNames() {
+    const devices = new Map();
+    const unnamed = [];
+    const read = await Promise.allSettled(
+      this.me.orgs.map(async (org) => {
+        const pinned = await this.kv.get(`genesis:${org.id}`);
+        return pinned ? fetchLog(this.api, org.id, null, pinned) : null;
+      }),
+    );
+    this.me.orgs.forEach((org, index) => {
+      const log = read[index].value;
+      if (!log) {
+        unnamed.push(org.name);
+        return;
+      }
+      for (const { record } of log.state.devices.values()) {
+        devices.set(b64(record.signingKey), { label: record.label, org: org.name });
+      }
+    });
+    return { devices, unnamed };
+  }
+
+  /** Ends a listed session; ending this browser's current one signs out. */
+  endSession(row) {
+    if (row.current) {
+      return this.signOut();
+    }
+    return this.endSessions(async () => {
+      try {
+        await endSession(this.api, row.id);
+        return { text: this.t("sessions-ended", { count: 1 }), error: false };
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return { text: this.t("sessions-gone"), error: true };
+        }
+        throw error;
+      }
+    });
+  }
+
+  endOtherSessions() {
+    return this.endSessions(async () => {
+      const count = await endOtherSessions(this.api);
+      return { text: this.t("sessions-ended", { count }), error: false };
+    });
+  }
+
+  /**
+   * Runs `end`, lists the sessions again and shows the notice it answered.
+   * Once the person left the screen, only a lost session still shows.
+   */
+  endSessions(end) {
+    const { model } = this;
+    const here = () => this.model === model;
+    return this.attempt(async () => {
+      try {
+        const notice = await end();
+        if (here()) {
+          await this.loadSessions();
+        }
+        if (here()) {
+          this.set({ notice });
+        }
+      } catch (error) {
+        if (here() || unauthorized(error)) {
+          throw error;
+        }
+      }
     });
   }
 
   /**
    * Opens `org`, enrolling this browser on the first visit. A request this
    * browser made before and the server no longer holds was refused or
-   * withdrawn, so the person decides whether to ask again.
+   * withdrawn, so the person decides whether to ask again. Keys the
+   * organization retired are reported before the log is read, which the
+   * server refuses to a removed member.
    *
    * The server refuses every enrollment request of a disabled
    * organization but still serves its log, so a browser the log knows
@@ -440,7 +691,11 @@ export class Console {
           this.set({ screen: "refused", org });
           return;
         }
-        await enroll(this.api, org.id, this.device);
+        const { retired } = await enroll(this.api, org.id, this.device);
+        if (retired) {
+          this.showRevoked(org);
+          return;
+        }
         await this.kv.put(asked, this.device.id);
       } catch (error) {
         if (!planDisabled(error)) {
@@ -458,6 +713,36 @@ export class Console {
         return;
       }
       await this.enterOrg(org, log, disabled);
+    });
+  }
+
+  /** Shows that `org` no longer accepts this browser's keys, keeping nothing else of an open organization. */
+  showRevoked(org) {
+    this.model = { screen: "revoked", org };
+    this.set({});
+  }
+
+  /**
+   * Gives this browser new device keys. A session is bound to the keys that
+   * claimed it, so the person signs in again. The pinned server key,
+   * geneses, indexes and tree heads stay: they describe the server and the
+   * organizations, not the device.
+   */
+  renewDevice() {
+    this.set({ screen: "loading" });
+    return this.guard(async () => {
+      try {
+        await signOut(this.api);
+      } catch {
+        // The server ended the session of a revoked device already.
+      }
+      this.device = await replaceDevice(this.kv, this.device.label);
+      await this.dropSession();
+      this.api.signingKey = signerOf(this.device);
+      // No organization knows the new keys yet, so the emergency window does not admit them.
+      this.emergencyUntil = null;
+      this.model = { screen: "sign-in" };
+      this.set({});
     });
   }
 
@@ -483,14 +768,27 @@ export class Console {
    */
   async enterOrg(org, log, disabled = null) {
     if (!activeDevice(log.state, this.device.id)) {
+      if (log.state.devices.has(this.device.id)) {
+        this.showRevoked(org);
+        return;
+      }
       this.set({
         screen: "pending",
         org,
-        deviceFingerprint: await deviceFingerprint(this.device),
-        approvalCode: await deviceApprovalCode(this.device),
+        request: {
+          org,
+          id: log.state.org,
+          device: this.device.id,
+          fingerprint: await deviceFingerprint(this.device),
+          approvalCode: await deviceApprovalCode(this.device),
+          standing: approvalStanding(log.state, this.api.session.user),
+        },
       });
       return;
     }
+    // The request was granted; what ends the device from here on is a
+    // revocation, not a refusal.
+    await this.kv.delete(`enrolled:${org.id}`);
     const base = {
       screen: "org",
       org,
@@ -502,21 +800,29 @@ export class Console {
       userName: this.me ? userDisplay({ ...this.me, id: this.me.user }) : "",
       now: this.now(),
       notice: null,
+      // What another device needs to join; the genesis it names never changes.
+      connection: connection(log, this.origin),
+      // Whether the section showing it is open.
+      connecting: false,
       actions: null,
       actionsError: null,
       proposals: [],
       reviews: null,
       reviewsError: null,
+      // What the form opening a review holds after a refusal.
+      openingReview: null,
       rotation: null,
       audit: { state: "idle" },
       integrations: null,
       refusing: null,
-      // A settings or policy change under review.
+      // A settings, policy or recovery change under review.
       review: null,
       // The control texts of that form the person changed.
       typed: null,
       plan: null,
       planError: null,
+      // The device whose revocation waits for a confirmation, with the costs shown.
+      revoking: null,
       // The open form, with the role or grant it was opened on.
       editing: null,
       // A change waiting for the person to confirm it.
@@ -533,7 +839,7 @@ export class Console {
       disabled ? [] : this.pendingDevices(org.id, log),
       this.loadPlan(org.id, log),
     ]);
-    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, namesLocked: false, namesOpened: disabled ? null : this.now() };
+    this.model = { ...base, ...directory, ...stores, ...plan, fingerprints, pendingDevices, operator: this.operator, serverVersion: this.facts.version, billingPortal: this.billingPortal, importKey: b64(this.serverKey), archiving: false, namesLocked: false, namesOpened: disabled ? null : this.now() };
     this.armLock();
     this.set({});
   }
@@ -661,6 +967,74 @@ export class Console {
     });
   }
 
+  /** Asks to confirm revoking `device`, remembering the costs it shows. */
+  askRevoke(device) {
+    const { busy, log } = this.model;
+    if (busy) {
+      return;
+    }
+    this.set({ revoking: { device, warnings: revocationWarnings(log.state, device, this.device.id) }, notice: null });
+  }
+
+  /**
+   * Revokes the device the person confirmed, for good. The log has no rule
+   * that keeps a last admin device, so every draft, the one after a conflict
+   * included, has to cost what the person saw; otherwise nothing is signed
+   * and the confirmation shows the costs as they are now. Revoking this
+   * browser ends its session with the entry, so nothing is asked of the
+   * server afterwards.
+   */
+  revokeDevice() {
+    const { model } = this;
+    const { revoking, busy } = model;
+    if (busy || !revoking) {
+      return Promise.resolve();
+    }
+    const { device, warnings } = revoking;
+    const costs = (log) => revocationWarnings(log.state, device, this.device.id);
+    this.set({ busy: true, notice: null });
+    return this.attempt(async () => {
+      try {
+        const current = await fetchLog(this.api, model.org.id, model.log);
+        Object.assign(model, { log: current, fingerprints: await this.fingerprints(current) });
+        const { log } = await change(this.api, current, this.device, this.facts, { operation: "revoke_device", device }, this.operator, (on) => {
+          if (!same(costs(on), warnings)) {
+            model.log = on;
+            throw new Refused("meanwhile", null, "somebody changed this meanwhile");
+          }
+        });
+        if (device === this.device.id) {
+          await this.dropSession();
+          this.showRevoked(model.org);
+          return null;
+        }
+        await this.applied(model, log);
+        if (this.model === model) {
+          await this.loadActions();
+        }
+        return this.model === model ? this.t("revoke-done", { label: log.state.devices.get(device).record.label }) : null;
+      } catch (error) {
+        if (this.model !== model && !unauthorized(error)) {
+          return null;
+        }
+        if (error instanceof Refused) {
+          await this.showCurrentLog(model);
+          if (this.model !== model) {
+            return null;
+          }
+          const again = error.refusal === "meanwhile" && model.tab === "devices";
+          model.revoking = again ? { device, warnings: costs(model.log) } : null;
+        }
+        throw error;
+      } finally {
+        model.busy = false;
+        if (this.model === model) {
+          this.set({});
+        }
+      }
+    });
+  }
+
   async fingerprints(log) {
     const entries = await Promise.all(
       [...log.state.devices.values()].map(async ({ record }) => [record.id, await recordFingerprint(record)]),
@@ -700,8 +1074,8 @@ export class Console {
   }
 
   selectTab(tab) {
-    const grantStores = tab === "stores" ? this.grantStores(this.model.log) : new Set();
-    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, grantStores });
+    const grantStores = tab === "stores" || tab === "reviews" ? this.grantStores(this.model.log) : new Set();
+    this.set({ tab, notice: null, editing: null, confirming: null, review: null, typed: null, revoking: null, openingReview: null, grantStores });
     this.hideSecret();
     if (tab === "plan") {
       return this.refreshPlan();
@@ -769,8 +1143,8 @@ export class Console {
   }
 
   /**
-   * What an admin confirms before `operation`, a settings or policy change
-   * drafted on `log`, is signed: the changes, the warnings and whether it
+   * What an admin confirms before `operation`, a settings, policy or
+   * recovery change drafted on `log`, is signed: the changes, the warnings and whether it
    * takes a second admin.
    */
   reviewOf(tab, operation, log, draft) {
@@ -790,7 +1164,7 @@ export class Console {
         this.set({ review: this.reviewOf(tab, operation, log, draft), notice: null });
         return null;
       },
-      (t, error) => views.changeErrorText(t, error, operation),
+      refusalOf(operation),
     );
   }
 
@@ -826,6 +1200,69 @@ export class Console {
   }
 
   /**
+   * Reviews `text` as the new recovery recipient; see `reviewSettings`. A
+   * secret key goes neither into the model nor into a message, and showing
+   * the form again empties the field.
+   */
+  reviewRecovery(text) {
+    const { recipient, problem } = recoveryInput(text);
+    this.model.typed = problem === "recovery-secret" ? null : new Map([["recipient", text]]);
+    if (problem) {
+      this.set({ notice: { text: this.t(problem), error: true } });
+      return Promise.resolve();
+    }
+    return this.reviewChange("recovery", { operation: "set_recovery", recipient });
+  }
+
+  /**
+   * Saves the organization's archive as a file once its start names the
+   * pinned server key. An answer that arrives after a sign-out or in another
+   * organization is dropped.
+   */
+  downloadArchive() {
+    const { model } = this;
+    const { session } = this.api;
+    if (model.archiving) {
+      return Promise.resolve();
+    }
+    const left = () => this.model !== model || this.api.session !== session;
+    this.set({ archiving: true, notice: null });
+    return this.attempt(async () => {
+      try {
+        const chunks = await this.api.download(`/v1/orgs/${model.org.id}/export`, {
+          limit: ARCHIVE_LIMIT,
+          check: (start, complete) => checkArchive(start, this.serverKey, complete),
+        });
+        if (left()) {
+          return null;
+        }
+        const name = `pasejo-${model.org.id}.json`;
+        this.save(name, chunks);
+        return this.t("archive-saved", { name });
+      } catch (error) {
+        if (left()) {
+          return null;
+        }
+        throw error;
+      } finally {
+        model.archiving = false;
+      }
+    }, views.archiveErrorText);
+  }
+
+  /** Copies the key `pasejo-server import --source-key` takes for this server's archives. */
+  copyImportKey() {
+    return this.copyText(this.model.importKey, "archive-key-copied");
+  }
+
+  /** Accepts the classic recovery recipient under review, which only then can be confirmed. */
+  acceptClassic() {
+    if (this.model.review) {
+      this.set({ review: { ...this.model.review, classicAccepted: true } });
+    }
+  }
+
+  /**
    * Signs and sends the reviewed change. The review leaves the model before
    * the first request, so a second click sends nothing. Every draft, the
    * one after a conflict included, has to read as the person reviewed it;
@@ -834,7 +1271,7 @@ export class Console {
   confirmReview() {
     const { model } = this;
     const { review, busy } = model;
-    if (busy || !review) {
+    if (busy || !review || (bringsClassic(review.changes) && !review.classicAccepted)) {
       return Promise.resolve();
     }
     this.set({ review: null, notice: null, busy: true });
@@ -860,7 +1297,11 @@ export class Console {
           if (model.tab === "actions") {
             await this.loadActions();
           }
-          return this.t(proposal === null ? "action-done" : "action-proposed");
+          if (proposal !== null) {
+            return this.t("action-proposed");
+          }
+          const followUp = review.kind === "recovery.set" ? [this.t(recoveryEffect(review.changes[0]))] : [];
+          return [this.t("action-done"), ...followUp].join(" ");
         } catch (error) {
           if (this.model !== model && !unauthorized(error)) {
             return null;
@@ -876,7 +1317,7 @@ export class Console {
           model.busy = false;
         }
       },
-      (t, error) => views.changeErrorText(t, error, review.operation),
+      refusalOf(review.operation),
     );
   }
 
@@ -895,6 +1336,7 @@ export class Console {
       editing: null,
       confirming: null,
       review: null,
+      revoking: null,
       typed: null,
       actions: null,
       actionsError: null,
@@ -924,7 +1366,7 @@ export class Console {
         // may not be approved is refused for that reason.
         draftChange(this.api, log, this.device, this.facts, operations[0], this.operator);
         if (!(await confirmedBy(typed ?? "", planned.device))) {
-          throw Object.assign(new Error(this.t("approve-mismatch")), { localized: true });
+          throw localized(this.t, "approve-mismatch");
         }
       }
       if (operations) {
@@ -1027,10 +1469,69 @@ export class Console {
     return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true));
   }
 
+  /** Opens the form for a new team. */
+  editTeam() {
+    if (!this.model.busy) {
+      this.set({ editing: { kind: "team", entered: { name: "" } }, confirming: null, notice: null });
+    }
+  }
+
+  saveTeam(text) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "team") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered: { name: text } } });
+    const operation = { operation: "create_team", team: randomId(), name: text.trim() };
+    return this.attempt(() => {
+      if (!validName(operation.name)) {
+        throw new Refused("log", { code: "InvalidName" }, "the name is blank, too long or holds a control character");
+      }
+      return this.propose(operation, null, false);
+    }, refusalOf(operation));
+  }
+
+  /** Opens the form adding a member to `team`. */
+  editTeamMember(team) {
+    if (!this.model.busy) {
+      this.set({ editing: { kind: "team-member", team, entered: { user: "" } }, confirming: null, notice: null });
+    }
+  }
+
+  saveTeamMember(user) {
+    const { editing, busy } = this.model;
+    if (busy || editing?.kind !== "team-member") {
+      return Promise.resolve();
+    }
+    this.set({ editing: { ...editing, entered: { user } } });
+    const operation = { operation: "set_team_member", team: editing.team, user, member: true };
+    // The form offers only people outside the team.
+    return this.attempt(() => this.propose(operation, false, false), refusalOf(operation));
+  }
+
+  /** Asks to confirm taking `user` out of `team`. */
+  removeTeamMember(team, user) {
+    return this.askTeamChange({ operation: "set_team_member", team, user, member: false });
+  }
+
+  /** Asks to confirm the deletion of `team` with the members and grants it has now. */
+  deleteTeam(team) {
+    return this.askTeamChange({ operation: "delete_team", team });
+  }
+
+  askTeamChange(operation) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    this.set({ editing: null });
+    return this.attempt(() => this.propose(operation, heldBefore(this.model.log.state, operation), true), refusalOf(operation));
+  }
+
   /**
    * Learns what `operation` brings about, then makes the change, or asks
    * first when `confirm` is set or a consequence calls for it. `seen` is
-   * the role or grant the person decided about. Returns the notice, if any.
+   * what `heldBefore` answered when the person decided. Returns the notice,
+   * if any.
    */
   propose(operation, seen, confirm) {
     if (same(heldAfter(operation), seen)) {
@@ -1051,13 +1552,13 @@ export class Console {
     if (busy || !confirming) {
       return Promise.resolve();
     }
-    return this.attempt(() => this.make(confirming));
+    return this.attempt(() => this.make(confirming), refusalOf(confirming.operation));
   }
 
   /**
    * Makes a change the person decided about, unless somebody else changed
-   * the same role or grant, or what the change brings about, since they saw
-   * it. Returns the notice, or null once another screen is open.
+   * the same role, grant or team, or what the change brings about, since
+   * they saw it. Returns the notice, or null once another screen is open.
    */
   async make({ operation, seen, warnings }) {
     const model = this.model;
@@ -1183,6 +1684,38 @@ export class Console {
     });
   }
 
+  /**
+   * Opens an access review of `store` that `reviewers` decide by the end of
+   * the UTC day `day`. The form keeps what was entered until the server
+   * opened the review.
+   */
+  openReview({ store, reviewers, day }) {
+    const model = this.model;
+    if (model.busy) {
+      return Promise.resolve();
+    }
+    const due = dueDay(day);
+    const problem =
+      reviewers.length === 0 ? "review-reviewers-required" : due === null ? "review-due-invalid" : due <= this.now() ? "review-due-past" : null;
+    this.set({ openingReview: { store, reviewers, day }, notice: problem && { text: this.t(problem), error: true }, busy: problem === null });
+    if (problem) {
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      try {
+        await this.api.post(`/v1/orgs/${model.org.id}/reviews`, { store, reviewers, due });
+      } finally {
+        model.busy = false;
+      }
+      model.openingReview = null;
+      if (this.model !== model) {
+        return null;
+      }
+      await this.loadReviews();
+      return this.t("review-opened", { store: storeName(store, model.labels), date: this.t.utcDay(due - 1) });
+    }, views.reviewErrorText);
+  }
+
   decide(review, principal, decision) {
     const org = this.model.org.id;
     return this.attempt(async () => {
@@ -1245,14 +1778,20 @@ export class Console {
   }
 
   /**
-   * Reads the organization's SCIM tokens and its audit webhook, neither
-   * with a secret: the server answers a secret only when it generates one.
+   * Reads the organization's SCIM tokens, its audit webhook and, for an
+   * admin, its invitations, none with a secret: the server answers a secret
+   * only when it generates one.
    */
   loadIntegrations() {
     const org = this.model.org.id;
+    const admin = isAdmin(this.model.log.state, this.model.user);
     return this.guard(async () => {
-      const [tokens, webhook] = await Promise.allSettled([this.api.get(`/v1/orgs/${org}/scim-tokens`), this.api.get(`/v1/orgs/${org}/webhook`)]);
-      for (const result of [tokens, webhook]) {
+      const [tokens, webhook, invitations] = await Promise.allSettled([
+        this.api.get(`/v1/orgs/${org}/scim-tokens`),
+        this.api.get(`/v1/orgs/${org}/webhook`),
+        admin ? this.api.get(`/v1/orgs/${org}/invitations`) : { invitations: [] },
+      ]);
+      for (const result of [tokens, webhook, invitations]) {
         if (result.status === "rejected" && unauthorized(result.reason)) {
           throw result.reason;
         }
@@ -1264,15 +1803,22 @@ export class Console {
           tokensError: tokens.status === "rejected" ? tokens.reason : null,
           webhook: webhook.status === "fulfilled" ? webhook.value : null,
           webhookError: webhook.status === "rejected" && !noWebhook ? webhook.reason : null,
+          invitations: invitations.status === "fulfilled" ? invitations.value.invitations : [],
+          invitationsError: invitations.status === "rejected" ? invitations.reason : null,
+          loaded: this.now(),
           secret: this.model.integrations?.secret ?? null,
         },
       });
     });
   }
 
-  /** Shows a secret the server answered once, until the tab changes or the person hides it. */
-  revealSecret(kind, value) {
-    this.model.integrations = { ...this.model.integrations, secret: { kind, value } };
+  /**
+   * Shows a secret the server answered once, until the tab changes or the
+   * person hides it. An invitation adds the `message` to pass on and when
+   * it `expires`.
+   */
+  revealSecret(kind, value, { message = null, expires = null } = {}) {
+    this.model.integrations = { ...this.model.integrations, secret: { kind, value, message, expires } };
   }
 
   hideSecret() {
@@ -1281,17 +1827,70 @@ export class Console {
     }
   }
 
-  async copySecret() {
+  /** Copies the `part` of the secret on screen: its `value`, or an invitation's `message`. */
+  async copySecret(part) {
     const secret = this.model.integrations?.secret;
     if (!secret) {
       return;
     }
     try {
-      await this.copy(secret.value);
+      await this.copy(secret[part]);
       this.set({ notice: { text: this.t("secret-copied"), error: false } });
     } catch {
       this.set({ notice: { text: this.t("copy-failed"), error: true } });
     }
+  }
+
+  /**
+   * Runs an invitation request. The hosted service has no invitations and
+   * answers 503, unlike a server that was never reached, whose status is 0.
+   */
+  async invitationRequest(step) {
+    try {
+      return await step();
+    } catch (error) {
+      throw error instanceof ApiError && error.status === 503 ? localized(this.t, "invitation-unavailable") : error;
+    }
+  }
+
+  createInvitation() {
+    const { org, log } = this.model;
+    return this.attempt(async () => {
+      let created;
+      try {
+        created = await this.invitationRequest(() => this.api.post(`/v1/orgs/${org.id}/invitations`));
+      } catch (error) {
+        throw error instanceof ApiError && error.code === "forbidden" ? localized(this.t, "invitation-forbidden") : error;
+      }
+      const message = invitationMessage(this.t, {
+        origin: this.origin,
+        org: org.id,
+        name: log.state.name,
+        fingerprint: orgFingerprint(unb64(log.fingerprintHash)),
+        token: created.token,
+        passkeys: this.passkeys,
+      });
+      this.revealSecret("invitation", created.token, { message, expires: created.expires });
+      await this.loadIntegrations();
+      return this.t("invitation-created");
+    });
+  }
+
+  revokeInvitation(id) {
+    const org = this.model.org.id;
+    return this.attempt(async () => {
+      try {
+        await this.invitationRequest(() => this.api.delete(`/v1/orgs/${org}/invitations/${id}`));
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          throw error;
+        }
+        await this.loadIntegrations();
+        throw localized(this.t, "invitation-gone");
+      }
+      await this.loadIntegrations();
+      return this.t("invitation-revoked");
+    });
   }
 
   createScimToken() {

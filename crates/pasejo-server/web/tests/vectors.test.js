@@ -84,6 +84,14 @@ function summary(state) {
     policy: sortedObject(
       [...state.policy].map(([key, held]) => [key, { scope: held.scope, value: held.value, seq: held.seq, time: held.time, author: held.author }]),
     ),
+    trust_domains: [...state.trustDomains],
+    workloads: sortedObject(
+      [...state.workloads].map(([user, held]) => [
+        user,
+        { spiffe_id: held.spiffeId, devices: [...held.devices], bound_seq: held.boundSeq },
+      ]),
+    ),
+    spiffe_since: state.spiffeSince,
     next_seq: state.nextSeq,
     head: state.head,
     last_time: state.lastTime,

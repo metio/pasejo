@@ -27,7 +27,7 @@ L'archivio 'something' è cifrato per il destinatario classico 'age1fdalwkzzv0vz
 L'archivio accetta le passkey.
 
 $ pasejo import bitwarden vault.json
-Attenzione: più di una persona legge questo archivio, e ognuna può accedere con queste passkey: work/Mail, Forge. Rimuovere un lettore non riprende una passkey; solo registrarne una nuova presso la parte affidataria ed eliminare lì la vecchia lo fa.
+Attenzione: più di una persona legge questo archivio, e ognuna può accedere con queste passkey: work/Mail, Forge. Rimuovere un lettore non riprende una passkey; solo registrarne una nuova presso la parte affidataria ed eliminare lì la vecchia lo fa. Ogni lettore ottiene inoltre gli stessi risultati PRF da una passkey, quindi i dati che un sito ha cifrato con essa si aprono per ciascuno di loro.
 L'archivio 'something' è cifrato per il destinatario classico 'age1fdalwkzzv0vztxm0…qssxx8qd': chi ne rompe la chiave con un computer quantistico potrebbe decifrare l'archivio. Passare l'archivio a destinatari post-quantistici con 'pasejo recipient add --replace ...'.
 Segreti importati: 3
 Attenzione: questi accessi sono stati importati senza le loro passkey, che non sono singole passkey ES256: Old

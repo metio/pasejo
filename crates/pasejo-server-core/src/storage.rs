@@ -13,6 +13,7 @@ mod archive;
 mod audit;
 pub mod billing;
 mod log;
+mod machines;
 mod members;
 pub mod passkeys;
 pub mod plans;
@@ -34,12 +35,13 @@ pub use self::archive::{
     UserRecord,
 };
 pub use self::audit::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
-pub use self::log::{LogStorage, NewOrg};
+pub use self::log::{LogStorage, NewEpoch, NewOrg};
+pub use self::machines::MachineStorage;
 pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
 pub use self::webhooks::{StoredWebhook, WebhookStorage};
-use crate::auth::{SessionKind, SessionRecord};
+use crate::auth::{Binding, SessionKind, SessionRecord, SessionSource};
 use crate::error::ApiError;
 use crate::flows::DeviceGrant;
 
@@ -186,12 +188,6 @@ pub trait OrgStorage {
     /// The epoch chain links of `store`, oldest first.
     async fn chain(&self, store: Id) -> StorageResult<Vec<ChainLink>>;
 
-    /// The chain link of `store` into `epoch`.
-    async fn chain_link(&self, store: Id, epoch: u64) -> StorageResult<Option<ChainLink>>;
-
-    /// Stores the chain link of `store` into `link.epoch`.
-    async fn put_chain_link(&self, store: Id, link: &ChainLink) -> StorageResult<()>;
-
     /// The objects of `store` that `user` fetched, by the organization's
     /// audit events.
     async fn objects_read_by(&self, org: Id, user: Id, store: Id) -> StorageResult<BTreeSet<Id>>;
@@ -216,8 +212,25 @@ pub struct NewSession<'a> {
     pub user: Option<Id>,
     pub signing_key: &'a PublicKey,
     pub kind: SessionKind,
+    /// The sign-in route that creates it, when it is known.
+    pub source: Option<SessionSource>,
     pub created: Millis,
     pub expires: Millis,
+    pub binding: Option<&'a Binding>,
+}
+
+/// A live session as its account sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub token_hash: Vec<u8>,
+    pub signing_key: PublicKey,
+    pub kind: SessionKind,
+    /// `None` for a session stored without its route, or with one this
+    /// release does not know.
+    pub source: Option<SessionSource>,
+    pub created: Millis,
+    pub expires: Millis,
+    pub last_used: Option<Millis>,
 }
 
 /// A device grant to create, pending until a person approves or denies it.
@@ -373,9 +386,6 @@ pub trait AccountStorage {
         name: &str,
     ) -> StorageResult<()>;
 
-    /// Whether `user` belongs to `issuer`.
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool>;
-
     /// Sets whether a user may sign in; answers whether the user exists.
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool>;
 
@@ -389,13 +399,27 @@ pub trait AccountStorage {
     /// The session with the SHA-256 `token_hash` of its token.
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>>;
 
+    /// Records that the session was used at `now`.
+    async fn touch_session(&self, token_hash: &[u8], now: Millis) -> StorageResult<()>;
+
+    /// The sessions of `user` that are neither revoked nor expired at
+    /// `now`, newest first.
+    async fn sessions_of_user(&self, user: Id, now: Millis) -> StorageResult<Vec<SessionSummary>>;
+
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()>;
+
+    /// Revokes the sessions of `user` that are live at `now`, except the
+    /// one with the token hash `keep`; answers how many.
+    async fn revoke_other_sessions(&self, user: Id, keep: &[u8], now: Millis)
+    -> StorageResult<u64>;
 
     /// Revokes the live sessions of `user`; answers how many.
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64>;
 
-    /// Revokes the live sessions bound to `signing_key`; answers how many.
-    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64>;
+    /// Revokes the live sessions bound to `signing_key` that reach `org`:
+    /// those confined to it and those confined to no organization. Answers
+    /// how many.
+    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey, org: Id) -> StorageResult<u64>;
 
     /// Revokes the live sessions of `kind`; answers how many.
     async fn revoke_sessions_of_kind(&self, kind: SessionKind) -> StorageResult<u64>;

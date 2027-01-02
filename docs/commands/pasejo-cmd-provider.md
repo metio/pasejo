@@ -53,6 +53,8 @@ The file is `pasejo.secretspec.json` in secretspec's per-user `providers.d` dire
 
 secretspec starts the executable as `<executable> provider` and passes it only a fixed set of environment variables (`PATH`, `HOME`, `XDG_*`, `LANG`, `SSH_AUTH_SOCK`, `DISPLAY` and a few more) plus those the registration lists, which here are pasejo's own (`PASEJO_CONFIG`, `PASEJO_DEFAULT_STORE` and the rest) and `PINENTRY_PROGRAM`. Register again after moving the `pasejo` executable, since the file names its absolute path. `--scheme NAME` registers a second scheme, for example `pasejo-work`, which secretspec then selects with `pasejo-work://` URIs.
 
+secretspec refuses a registration when its group or others can write to the file, the executable or any directory above either of them (sticky directories such as `/tmp` excepted), or when one of them belongs to a user other than you and root. On Linux and macOS, `register` therefore creates missing directories with mode `0700` whatever the umask. It leaves existing directories as they are and warns about each directory that makes secretspec refuse the registration, and about an executable its group or others can write to, so a group-writable `~/.config` or `~/.cargo/bin` needs a `chmod go-w` from you. On Windows, where secretspec checks access control lists, `register` checks nothing.
+
 ## Provider URIs
 
 ```text

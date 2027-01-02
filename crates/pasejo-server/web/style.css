@@ -150,6 +150,10 @@ textarea {
   width: min(100%, 26rem);
 }
 
+textarea[name="recipient"] {
+  width: 100%;
+}
+
 input[name="fingerprint"] {
   font-family: ui-monospace, monospace;
   min-width: min(100%, 26rem);
@@ -221,6 +225,22 @@ td {
   overflow-wrap: anywhere;
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--border);
+}
+
+.connect {
+  margin: 1rem 0;
+}
+
+.connect dt {
+  color: var(--muted);
+}
+
+.connect dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
 }
 
 .cards {

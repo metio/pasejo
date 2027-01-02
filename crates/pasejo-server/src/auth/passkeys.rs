@@ -41,10 +41,11 @@ use pasejo_server_core::passkeys::page::{
     AccountView, Finished, Options, OptionsView, PasskeyView, Step,
 };
 use pasejo_server_core::passkeys::{
-    self as rules, AccountEventDraft, AccountGrant, Assertion, CEREMONY_LIFETIME, Ceremony,
-    CeremonyKind, Purpose, RelyingParty, action, clean_name, recovery_code_hash, recovery_codes,
+    self as rules, Accepted, AccountEventDraft, AccountGrant, Assertion, Authority,
+    CEREMONY_LIFETIME, Ceremony, CeremonyKind, Purpose, RelyingParty, action, clean_name,
+    recovery_code_hash, recovery_codes,
 };
-use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage, Removal};
+use pasejo_server_core::storage::passkeys::{NewAccount, NewPasskey, PasskeyStorage};
 use pasejo_server_core::storage::{AccountStorage, AppReturn, NewUser, SignInFlow};
 use pasejo_server_core::users::PASSKEY;
 use serde::Deserialize;
@@ -71,6 +72,12 @@ fn party(state: &AppState) -> ApiResult<&RelyingParty> {
 /// invitation when `invited` is set.
 fn sign_up_open(state: &AppState, invited: bool) -> bool {
     state.config.passkeys.registration.admits(invited)
+}
+
+/// The passkeys the server registers, for an account that refuses classic
+/// ones when `refuses_classic` is set.
+fn accepted(state: &AppState, refuses_classic: bool) -> Accepted {
+    Accepted::under(state.config.passkeys.require_post_quantum, refuses_classic)
 }
 
 /// Refuses a sign-up the registration policy does not admit. A sign-up
@@ -103,6 +110,9 @@ fn render_invited(
     let mut attributes = passkey_attributes(mode, sign_up_open(state, invitation.is_some()), flow);
     if let Some(invitation) = invitation {
         attributes.push(("data-invitation", invitation.to_owned()));
+    }
+    if accepted(state, false) == Accepted::PostQuantum {
+        attributes.push(("data-post-quantum", "true".to_owned()));
     }
     if let Some(flow) = flow
         && state.oidc.is_some()
@@ -314,7 +324,11 @@ fn respond(
     Ok(response)
 }
 
-async fn account_view(state: &AppState, user: Id, current: Option<&str>) -> ApiResult<AccountView> {
+/// The account as `grant` shows it.
+async fn account_view(state: &AppState, grant: &AccountGrant) -> ApiResult<AccountView> {
+    let user = grant.user;
+    let current = grant.credential.as_deref();
+    let keys = state.db.account_keys(user).await?;
     let name = users::summary(state, user)
         .await?
         .map_or_default(|summary| summary.name);
@@ -340,19 +354,24 @@ async fn account_view(state: &AppState, user: Id, current: Option<&str>) -> ApiR
         name,
         passkeys,
         recovery_codes_left: state.db.recovery_codes_left(user).await?,
+        refuses_classic: keys.refuses_classic,
+        can_change_classic: keys
+            .may_set_refusal(grant.authority(), !keys.refuses_classic)
+            .is_ok(),
     })
 }
 
-/// Continues `flow` for `user`, or shows the account when the ceremony
-/// continues no flow. Answers the step and a cookie the step needs.
+/// Continues `flow` for the account of `grant`, the grant the finished
+/// ceremony leaves, or shows the account when the ceremony continues no flow.
+/// Answers the step and a cookie the step needs.
 async fn proceed(
     state: &AppState,
     ctx: &RequestCtx,
     flow: Option<&str>,
-    user: Id,
-    current: Option<&str>,
+    grant: &AccountGrant,
     event: Event,
 ) -> ApiResult<(Step, Option<String>)> {
+    let user = grant.user;
     let Some(flow) = live_flow(state, flow).await? else {
         ctx.set_user(Some(user), "person");
         if !users::summary(state, user)
@@ -362,10 +381,7 @@ async fn proceed(
             return Err(ApiError::forbidden("this account is suspended"));
         }
         audit::record(state, Some(ctx), event).await?;
-        return Ok((
-            Step::Account(account_view(state, user, current).await?),
-            None,
-        ));
+        return Ok((Step::Account(account_view(state, grant).await?), None));
     };
     let name = users::summary(state, user)
         .await?
@@ -476,12 +492,19 @@ pub async fn sign_in(
             return Err(error);
         }
     };
+    let grant = AccountGrant {
+        user,
+        expires: now + CEREMONY_LIFETIME,
+        flow: None,
+        recovering: false,
+        credential: Some(b64(&credential_id)),
+        signed: true,
+    };
     let (next, extra) = proceed(
         &state,
         &ctx,
         ceremony.flow.as_deref(),
-        user,
-        Some(&b64(&credential_id)),
+        &grant,
         Event::ok("auth.passkey").detail("sign-in"),
     )
     .await?;
@@ -498,13 +521,7 @@ pub async fn sign_in(
         .await?;
     respond(
         &state,
-        &AccountGrant {
-            user,
-            expires: now + CEREMONY_LIFETIME,
-            flow: None,
-            recovering: false,
-            credential: Some(b64(&credential_id)),
-        },
+        &grant,
         Finished {
             recovery_codes: None,
             next,
@@ -527,7 +544,14 @@ pub async fn sign_up_options(
         .ok_or_else(|| ApiError::bad_request("the display name must be 1 to 64 characters"))?;
     let flow = ceremony_flow(&state, request.flow, request.app).await?;
     let user = Id::random();
-    let started = rules::start_registration(party, user, &name, &[], state.now())?;
+    let started = rules::start_registration(
+        party,
+        user,
+        &name,
+        &[],
+        accepted(&state, false),
+        state.now(),
+    )?;
     let token = seal_ceremony(
         &state,
         &Ceremony {
@@ -561,8 +585,13 @@ pub async fn sign_up(
     let server_state = ceremony.state(CeremonyKind::SignUp, now)?;
     let user = ceremony.user.ok_or_else(ApiError::internal)?;
     let name = ceremony.name.clone().ok_or_else(ApiError::internal)?;
-    let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
+    let (credential, challenge) = rules::finish_registration(
+        party,
+        &server_state,
+        &credential_bytes(&request)?,
+        accepted(&state, false),
+        now,
+    )?;
     if credential.user != user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",
@@ -621,24 +650,25 @@ pub async fn sign_up(
     {
         tracing::warn!(message = %error.message, "a sign-up could not redeem its invitation");
     }
+    let grant = AccountGrant {
+        user,
+        expires: now + CEREMONY_LIFETIME,
+        flow: None,
+        recovering: false,
+        credential: Some(b64(&credential.id)),
+        signed: false,
+    };
     let (next, extra) = proceed(
         &state,
         &ctx,
         ceremony.flow.as_deref(),
-        user,
-        Some(&b64(&credential.id)),
+        &grant,
         Event::ok("auth.passkey").detail("sign-up"),
     )
     .await?;
     respond(
         &state,
-        &AccountGrant {
-            user,
-            expires: now + CEREMONY_LIFETIME,
-            flow: None,
-            recovering: false,
-            credential: Some(b64(&credential.id)),
-        },
+        &grant,
         Finished {
             recovery_codes: Some(codes),
             next,
@@ -653,25 +683,27 @@ fn label(requested: Option<&str>) -> String {
         .unwrap_or_else(|| DEFAULT_LABEL.to_owned())
 }
 
-/// Options to register another passkey for `user`, excluding the ones it
-/// holds.
-async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiResult<OptionsView> {
+/// Options to register another passkey for the account of a grant with
+/// `authority`, excluding the ones it holds.
+async fn add_options(
+    state: &AppState,
+    user: Id,
+    authority: Authority<'_>,
+    flow: Option<String>,
+) -> ApiResult<OptionsView> {
     let party = party(state)?;
+    let keys = state.db.account_keys(user).await?;
+    keys.admit(authority)?;
     let name = users::summary(state, user)
         .await?
         .map_or_default(|summary| summary.name);
-    let exclude: Vec<Vec<u8>> = state
-        .db
-        .passkeys_of(user)
-        .await?
-        .into_iter()
-        .map(|passkey| passkey.id)
-        .collect();
+    let exclude: Vec<Vec<u8>> = keys.held.into_iter().map(|held| held.id).collect();
     let started = rules::start_registration(
         party,
         user,
         clean_name(&name).as_deref().unwrap_or(DEFAULT_LABEL),
         &exclude,
+        accepted(state, keys.refuses_classic),
         state.now(),
     )?;
     Ok(OptionsView {
@@ -688,6 +720,7 @@ async fn add_options(state: &AppState, user: Id, flow: Option<String>) -> ApiRes
                 state: b64(&started.state),
             },
         ),
+        refuses_classic: keys.refuses_classic,
     })
 }
 
@@ -737,16 +770,18 @@ pub async fn recover(
         Event::ok("auth.passkey").detail("recovery code"),
     )
     .await?;
-    let options = add_options(&state, user, request.flow.clone()).await?;
+    let grant = AccountGrant {
+        user,
+        expires: now + CEREMONY_LIFETIME,
+        flow: request.flow,
+        recovering: true,
+        credential: None,
+        signed: false,
+    };
+    let options = add_options(&state, user, grant.authority(), grant.flow.clone()).await?;
     respond(
         &state,
-        &AccountGrant {
-            user,
-            expires: now + CEREMONY_LIFETIME,
-            flow: request.flow,
-            recovering: true,
-            credential: None,
-        },
+        &grant,
         Finished {
             recovery_codes: None,
             next: Step::NewPasskey(Box::new(options)),
@@ -763,7 +798,8 @@ pub async fn add_passkey_options(
 ) -> ApiResult<Json<OptionsView>> {
     limit(&state, &ctx, "passkey")?;
     let grant = account_grant(&state, &headers)?;
-    Ok(Json(add_options(&state, grant.user, grant.flow).await?))
+    let options = add_options(&state, grant.user, grant.authority(), grant.flow.clone()).await?;
+    Ok(Json(options))
 }
 
 /// `POST /auth/passkey/add`
@@ -785,8 +821,13 @@ pub async fn add_passkey(
             "the ceremony is for another account",
         ));
     }
-    let (credential, challenge) =
-        rules::finish_registration(party, &server_state, &credential_bytes(&request)?, now)?;
+    let (credential, challenge) = rules::finish_registration(
+        party,
+        &server_state,
+        &credential_bytes(&request)?,
+        accepted(&state, false),
+        now,
+    )?;
     if credential.user != grant.user {
         return Err(ApiError::unauthorized(
             "the passkey belongs to another account",
@@ -794,7 +835,7 @@ pub async fn add_passkey(
     }
     spend(&state, &challenge).await?;
     let label = label(request.label.as_deref());
-    let added = state
+    state
         .db
         .add_passkey(
             NewPasskey {
@@ -806,42 +847,36 @@ pub async fn add_passkey(
                 label: &label,
                 created: now,
             },
+            grant.authority(),
             &AccountEventDraft {
                 time: now,
                 action: action::PASSKEY_ADD,
                 credential: Some(b64(&credential.id)),
             },
         )
-        .await?;
-    if added.is_none() {
-        return Err(ApiError::new(
-            ErrorCode::Conflict,
-            "this passkey is registered already",
-        ));
-    }
-    let current = grant
-        .credential
-        .clone()
-        .or_else(|| Some(b64(&credential.id)));
+        .await??;
     let flow = grant.recovering.then_some(grant.flow).flatten();
+    // The new passkey has signed nothing yet, so only a grant that a sign-in
+    // issued stays one.
+    let grant = AccountGrant {
+        user: grant.user,
+        expires: now + CEREMONY_LIFETIME,
+        flow: None,
+        recovering: false,
+        signed: !grant.recovering && grant.signed,
+        credential: grant.credential.or_else(|| Some(b64(&credential.id))),
+    };
     let (next, extra) = proceed(
         &state,
         &ctx,
         flow.as_deref(),
-        grant.user,
-        current.as_deref(),
+        &grant,
         Event::ok("auth.passkey").detail("passkey added"),
     )
     .await?;
     respond(
         &state,
-        &AccountGrant {
-            user: grant.user,
-            expires: now + CEREMONY_LIFETIME,
-            flow: None,
-            recovering: false,
-            credential: current,
-        },
+        &grant,
         Finished {
             recovery_codes: None,
             next,
@@ -874,6 +909,7 @@ pub async fn replace_recovery_codes(
         .replace_recovery_codes(
             grant.user,
             &hashes,
+            grant.authority(),
             &AccountEventDraft {
                 time: now,
                 action: action::RECOVERY_CODES,
@@ -881,7 +917,7 @@ pub async fn replace_recovery_codes(
             },
             now,
         )
-        .await?;
+        .await??;
     ctx.set_user(Some(grant.user), "person");
     audit::record(
         &state,
@@ -894,9 +930,7 @@ pub async fn replace_recovery_codes(
         &grant,
         Finished {
             recovery_codes: Some(codes),
-            next: Step::Account(
-                account_view(&state, grant.user, grant.credential.as_deref()).await?,
-            ),
+            next: Step::Account(account_view(&state, &grant).await?),
         },
         None,
     )
@@ -909,8 +943,8 @@ struct RemoveRequest {
 }
 
 /// `POST /auth/passkey/remove`: removes one passkey of the signed-in
-/// account. The passkey that signed the account in and the account's last
-/// passkey stay, so a removal never locks the account out.
+/// account. The passkey that signed the account in and the last passkey the
+/// account accepts stay, so a removal never locks the account out.
 pub async fn remove_passkey(
     State(state): State<AppState>,
     Extension(ctx): Extension<Arc<RequestCtx>>,
@@ -933,28 +967,19 @@ pub async fn remove_passkey(
         ));
     }
     let now = state.now();
-    let removal = state
+    state
         .db
         .remove_passkey(
             grant.user,
             &id,
+            grant.authority(),
             &AccountEventDraft {
                 time: now,
                 action: action::PASSKEY_REMOVE,
                 credential: Some(canonical),
             },
         )
-        .await?;
-    match removal {
-        Removal::Removed(_) => {}
-        Removal::Last => {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "the account's last passkey stays",
-            ));
-        }
-        Removal::Unknown => return Err(ApiError::not_found("no such passkey")),
-    }
+        .await??;
     ctx.set_user(Some(grant.user), "person");
     audit::record(
         &state,
@@ -967,9 +992,82 @@ pub async fn remove_passkey(
         &grant,
         Finished {
             recovery_codes: None,
-            next: Step::Account(
-                account_view(&state, grant.user, grant.credential.as_deref()).await?,
-            ),
+            next: Step::Account(account_view(&state, &grant).await?),
+        },
+        None,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct ClassicRequest {
+    /// Whether the account refuses classic passkeys from here on.
+    refuse: bool,
+}
+
+/// `POST /auth/passkey/classic`: makes the account refuse sign-ins with its
+/// classic passkeys, or accept them again.
+///
+/// After a recovery code only accepting them is possible. It answers new
+/// options, since the ones the recovery gave out offer no classic algorithm,
+/// and renews the grant for them when it changed the account.
+pub async fn set_classic_refusal(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<Arc<RequestCtx>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    limit(&state, &ctx, "passkey")?;
+    party(&state)?;
+    let mut grant = account_grant(&state, &headers)?;
+    let ClassicRequest { refuse } = parse(&body)?;
+    let now = state.now();
+    let changed = state
+        .db
+        .set_classic_refusal(
+            grant.user,
+            refuse,
+            grant.authority(),
+            &AccountEventDraft {
+                time: now,
+                action: if refuse {
+                    action::REFUSE_CLASSIC
+                } else {
+                    action::ACCEPT_CLASSIC
+                },
+                credential: grant.credential.clone(),
+            },
+        )
+        .await??
+        .is_some();
+    ctx.set_user(Some(grant.user), "person");
+    if changed {
+        audit::record(
+            &state,
+            Some(&ctx),
+            Event::ok("auth.passkey").detail(if refuse {
+                "classic passkeys refused"
+            } else {
+                "classic passkeys accepted"
+            }),
+        )
+        .await?;
+    }
+    let next = if grant.recovering {
+        if changed {
+            grant.expires = now + CEREMONY_LIFETIME;
+        }
+        let options =
+            add_options(&state, grant.user, grant.authority(), grant.flow.clone()).await?;
+        Step::NewPasskey(Box::new(options))
+    } else {
+        Step::Account(account_view(&state, &grant).await?)
+    };
+    respond(
+        &state,
+        &grant,
+        Finished {
+            recovery_codes: None,
+            next,
         },
         None,
     )

@@ -520,9 +520,16 @@ mod tests {
         files
             .transfer(request(TransferEntry::OneTimePassword, TransferMode::Copy))
             .unwrap();
-        assert_eq!(
-            files.totp("a".into(), "mail".into()).unwrap().code,
-            files.totp("b".into(), "shared/mail".into()).unwrap().code
+        // Each code has its own reading of the clock. The copy's is taken
+        // between the original's two, so it belongs to the step of one of
+        // them even when a step ends meanwhile.
+        let original_code = || files.totp("a".into(), "mail".into()).unwrap().code;
+        let before = original_code();
+        let copied = files.totp("b".into(), "shared/mail".into()).unwrap().code;
+        let after = original_code();
+        assert!(
+            copied == before || copied == after,
+            "the copy's code {copied:?} is neither {before:?} nor {after:?}"
         );
         assert!(!files.is_hotp("b".into(), "shared/mail".into()).unwrap());
     }

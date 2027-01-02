@@ -28,8 +28,12 @@ import {
   cosignCheckpoint,
   cosignProposal,
   emergencySignIn,
+  enroll,
+  endOtherSessions,
+  endSession,
   eventPages,
   fetchLog,
+  listSessions,
   proposals,
   serverKey,
   treeHeadPages,
@@ -39,7 +43,7 @@ import {
 import { errorResponse, fakeFetch, memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 import { digest } from "./merkle.js";
 import { Refused, Rejection } from "../js/log.js";
-import { ADMIN, NOW, ORG, READER, SERVER_SEED, WRITER, browserDevice, fakeServer, keyedDevice } from "./server.js";
+import { ADMIN, NOW, ORG, OWN_SESSION, READER, SERVER_SEED, WRITER, accountSession, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
   const api = new Api({ signingKey: signerOf(device), fetch: server.fetch, now: () => NOW });
@@ -229,6 +233,30 @@ describe("device keys", () => {
   });
 });
 
+describe("the account's sessions", () => {
+  async function withSessions() {
+    const other = await publicKey(vectorKey(9));
+    const server = await fakeServer({ sessions: [accountSession("one", other), accountSession("two", other)] });
+    return { server, api: await signedApi(server, await browserDevice()) };
+  }
+  const ids = async (api) => (await listSessions(api)).map((session) => session.id);
+
+  test("are listed and ended by their identifier", async () => {
+    const { server, api } = await withSessions();
+    assert.deepEqual(await ids(api), [OWN_SESSION, "one", "two"]);
+    await endSession(api, "one");
+    assert.ok(server.paths().includes("DELETE /v1/me/sessions/one"));
+    assert.deepEqual(await ids(api), [OWN_SESSION, "two"]);
+    await assert.rejects(endSession(api, "one"), (error) => error instanceof ApiError && error.status === 404);
+  });
+
+  test("end all but this one, answering how many", async () => {
+    const { api } = await withSessions();
+    assert.equal(await endOtherSessions(api), 2);
+    assert.deepEqual(await ids(api), [OWN_SESSION]);
+  });
+});
+
 describe("the server key", () => {
   test("is pinned on first use", async () => {
     const server = await fakeServer();
@@ -240,6 +268,33 @@ describe("the server key", () => {
     await assert.rejects(serverKey(api, kv), /differs from the pinned one/);
     server.state.serverKey = { algorithm: "ed25519", key: b64(new Uint8Array(32)) };
     await assert.rejects(serverKey(api, kv), /checkpoint key/);
+  });
+});
+
+describe("enrolling", () => {
+  const status = `GET /v1/orgs/${ORG}/enrollments/`;
+  /** Enrolls the browser against a server refusing its keys, answering its status from `answers` in turn. */
+  async function refusedWith(answers) {
+    const server = await fakeServer();
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    server.on(`${status}${device.id}`, () => answers.shift());
+    server.on(`POST /v1/orgs/${ORG}/enrollments`, () => errorResponse(409, "conflict", "taken"));
+    const answer = await enroll(api, ORG, device);
+    assert.equal(answers.length, 0);
+    return answer;
+  }
+  const unknown = () => errorResponse(404, "not_found", "no such enrollment");
+
+  test("a request that raced with another is taken as the server holds it", async () => {
+    const pending = { pending: true, active: false };
+    const active = { pending: false, active: true };
+    assert.deepEqual(await refusedWith([unknown(), pending]), pending);
+    assert.deepEqual(await refusedWith([unknown(), active]), active);
+  });
+
+  test("keys the server refuses without holding a request of them are retired", async () => {
+    assert.deepEqual(await refusedWith([unknown(), unknown()]), { pending: false, active: false, retired: true });
   });
 });
 

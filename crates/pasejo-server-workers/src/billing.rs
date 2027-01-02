@@ -298,21 +298,24 @@ pub enum Claim {
 /// Attaches a subscription of `account` to `org` before `org`'s genesis is
 /// stored, so two foundings never share one subscription.
 ///
-/// A subscription already attached to `org` is held again, so a repeated
-/// founding keeps it. Otherwise the oldest subscription that pays for no
+/// A subscription already attached to `org` is held again whatever the
+/// admission, the grant and the subscription's status are by now, so a
+/// repeated founding reaches the organization's object and can complete a
+/// failed directory write. Otherwise the oldest subscription that pays for no
 /// organization yet is claimed in one conditional write
 /// ([`BillingStorage::claim_subscription`]); when a concurrent founding
 /// or a notification wins that write, the subscriptions are read again.
 /// An account founding by the operator's grant (`granted`) claims a free
 /// subscription too, and founds without one when it holds none; under
 /// [`Admission::Open`] a claimed subscription alone admits a founding.
+/// Every account [`crate::serving::may_found`] calls allowed is admitted.
 ///
 /// # Errors
 ///
-/// Fails with `forbidden` when the account may found only by a
-/// subscription and none is free to pay for `org`, which is the answer the
-/// losing one of two concurrent foundings on one subscription gets, and
-/// when the directory fails.
+/// Fails with `forbidden` for an account without a grant when founding is
+/// by invitation, or when none of its subscriptions is free to pay for
+/// `org`, which is the answer the losing one of two concurrent foundings on
+/// one subscription gets, and when the directory fails.
 pub async fn claim_founding<C: AsyncConnection>(
     directory: &DirectoryDatabase<C>,
     account: Id,
@@ -320,24 +323,25 @@ pub async fn claim_founding<C: AsyncConnection>(
     admission: Admission,
     granted: bool,
 ) -> ApiResult<Claim> {
-    if granted || admission == Admission::Open {
-        for _ in 0..ATTEMPTS {
-            let subscriptions = directory.subscriptions_of(account).await?;
-            if let Some(held) = subscriptions
-                .iter()
-                .find(|subscription| subscription.org == Some(org))
-            {
-                return Ok(Claim::Held(held.clone()));
-            }
-            let Some(free) = subscriptions.into_iter().find(Subscription::may_found) else {
-                break;
-            };
-            if directory.claim_subscription(&free, org).await? {
-                return Ok(Claim::Claimed(Subscription {
-                    org: Some(org),
-                    ..free
-                }));
-            }
+    for _ in 0..ATTEMPTS {
+        let subscriptions = directory.subscriptions_of(account).await?;
+        if let Some(held) = subscriptions
+            .iter()
+            .find(|subscription| subscription.org == Some(org))
+        {
+            return Ok(Claim::Held(held.clone()));
+        }
+        if !granted && admission != Admission::Open {
+            return Err(ApiError::forbidden("you may not create organizations"));
+        }
+        let Some(free) = subscriptions.into_iter().find(Subscription::may_found) else {
+            break;
+        };
+        if directory.claim_subscription(&free, org).await? {
+            return Ok(Claim::Claimed(Subscription {
+                org: Some(org),
+                ..free
+            }));
         }
     }
     if granted {

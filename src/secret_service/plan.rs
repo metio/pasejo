@@ -17,6 +17,7 @@ use crate::models::configuration::{
 };
 
 /// One store to export, with every option resolved.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct PlannedCollection<'a> {
     pub registration: &'a StoreRegistration,
@@ -31,6 +32,7 @@ pub struct PlannedCollection<'a> {
 
 /// The collections to serve, in configuration order, and which of them the
 /// `default` alias names.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct Plan<'a> {
     pub collections: Vec<PlannedCollection<'a>>,

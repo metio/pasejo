@@ -6,13 +6,14 @@
 
 use std::io::IsTerminal;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
 use pasejo_client::Error;
-use pasejo_client::actions::Outcome;
+use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
+use pasejo_client::epochs::LeftOut;
 use pasejo_protocol::api::{Action, Decision, Enrollment, ErrorCode, Review, UserSummary};
-use pasejo_protocol::device::{ApprovalLink, DeviceRecord, org_fingerprint};
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::{Approval, OrgLog, Principal, Role, RoleChange, Settings};
 use pasejo_protocol::policy::ClientFacts;
@@ -34,6 +35,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
     match command {
         OrgCommands::Actions(args) => actions(configuration, args),
         OrgCommands::Approve(args) => approve(configuration, args),
+        OrgCommands::Billing(args) => {
+            crate::commands::org_billing::show(configuration, args.org.as_deref())
+        }
         OrgCommands::Cosign(args) => cosign(configuration, args),
         OrgCommands::Create(args) => create(configuration, args),
         OrgCommands::Devices(args) => devices(configuration, args.org.as_deref()),
@@ -60,9 +64,18 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
                     i18n::error_classic_recovery_recipient_needs_allow_classic,
                 )?;
                 let mut org = OrgContext::open(configuration, args.org_selection.org.as_deref())?;
-                org.change(&Operation::SetRecovery {
-                    recipient: Some(args.recipient.clone()),
-                })
+                org.change_with(
+                    &Operation::SetRecovery {
+                        recipient: Some(args.recipient.clone()),
+                    },
+                    |refusal| match refusal {
+                        Refusal::Unchanged => {
+                            i18n::remote_recovery_unchanged();
+                            Ok(())
+                        }
+                        refusal => Err(declined(refusal)),
+                    },
+                )
             }
         },
         OrgCommands::Review { command } => match command {
@@ -232,14 +245,7 @@ impl OrgContext {
             .unwrap_or_default();
         enrolling
             .iter()
-            .find(|enrollment| {
-                user_matches(
-                    name,
-                    &enrollment.user_email,
-                    &enrollment.user_name,
-                    enrollment.user_email.is_empty(),
-                )
-            })
+            .find(|enrollment| enrollment_matches(name, enrollment))
             .map(|enrollment| enrollment.device.user)
             .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_user(name)))
     }
@@ -272,7 +278,7 @@ impl OrgContext {
         }
     }
 
-    /// A member's email address, or team's name, for display.
+    /// A member's label, or team's name, for display.
     pub fn describe(&self, principal: &Principal, users: &[UserSummary]) -> String {
         match principal {
             Principal::User(id) => users
@@ -337,22 +343,52 @@ fn user_matches(name: &str, email: &str, display: &str, machine: bool) -> bool {
     !email.is_empty() && email.eq_ignore_ascii_case(name)
 }
 
-/// A user as the CLI names them: the email address, or `machine:NAME`.
-pub fn user_display(user: &UserSummary) -> String {
-    if user.machine {
-        format!("{MACHINE_PREFIX}{}", user.name)
+/// Whether `name` names the owner of an enrolling device.
+fn enrollment_matches(name: &str, enrollment: &Enrollment) -> bool {
+    user_matches(
+        name,
+        &enrollment.user_email,
+        &enrollment.user_name,
+        enrollment.user_machine,
+    )
+}
+
+/// How many hexadecimal digits of a user's identifier tell people without
+/// an email address apart. The server draws identifiers at random, so
+/// nobody chooses theirs to look like somebody else's.
+const SHORT_ID_LEN: usize = 8;
+
+/// A user as the CLI names them: `machine:NAME`, the email address, or for
+/// a person without one their name with the start of their identifier.
+///
+/// People choose their display name freely, so it may read like an email
+/// address or a machine and is not unique. It therefore never stands alone.
+pub fn user_label(id: Id, name: &str, email: &str, machine: bool) -> String {
+    if machine {
+        format!("{MACHINE_PREFIX}{name}")
+    } else if !email.is_empty() {
+        email.to_owned()
+    } else if name.is_empty() {
+        id.to_string()
     } else {
-        user.email.clone()
+        let short: String = id.to_string().chars().take(SHORT_ID_LEN).collect();
+        i18n::remote_user_without_email(name, &short)
     }
 }
 
-/// The owner of an enrolling device as the CLI names them.
+/// The label of a user the server lists.
+pub fn user_display(user: &UserSummary) -> String {
+    user_label(user.id, &user.name, &user.email, user.machine)
+}
+
+/// The label of the owner of an enrolling device.
 fn enrollment_display(enrollment: &Enrollment) -> String {
-    if enrollment.user_email.is_empty() {
-        format!("{MACHINE_PREFIX}{}", enrollment.user_name)
-    } else {
-        enrollment.user_email.clone()
-    }
+    user_label(
+        enrollment.device.user,
+        &enrollment.user_name,
+        &enrollment.user_email,
+        enrollment.user_machine,
+    )
 }
 
 /// Compares the keys of `record` with what the user confirms: the
@@ -413,6 +449,11 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         !args.pq_wrappings,
         i18n::error_founder_classic_recipient_needs_pq_wrappings_false,
     )?;
+    if let Some(label) = &args.store
+        && configuration.canonical_store_name(label).is_some()
+    {
+        anyhow::bail!(i18n::error_remote_store_name_taken(label));
+    }
     let mut remote = Remote::connect(server)?;
     remote.client.device.protection = Some(policy::device_protection(configuration));
     let id = Id::random();
@@ -428,6 +469,7 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         )
         .localized()?;
     remote.files.save_log(id, &log)?;
+    let org = OrgRegistration::for_log(&id.to_string(), &args.name, &log);
     let mut configuration = configuration.clone();
     let server_url = server.url.clone();
     if let Some(registration) = configuration
@@ -435,9 +477,7 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         .iter_mut()
         .find(|registered| registered.url == server_url)
     {
-        registration
-            .orgs
-            .push(OrgRegistration::for_log(&id.to_string(), &args.name, &log));
+        registration.orgs.push(org.clone());
     }
     configuration.save_configuration()?;
     i18n::remote_org_created(
@@ -445,6 +485,24 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
         &id.to_string(),
         &org_fingerprint(&log.fingerprint_hash()),
     );
+    // Paper devices belong to people, and only a paper device brings a
+    // person back in: the recovery export needs an active admin device.
+    if !server.is_machine() {
+        i18n::remote_org_only_device(&format!(
+            "pasejo org paper-device create --output FILE --org {id}"
+        ));
+    }
+    if let Some(label) = &args.store {
+        let mut context = OrgContext { remote, org, log };
+        crate::commands::remote_stores::create_in(
+            &configuration,
+            &mut context,
+            label,
+            label,
+            false,
+        )
+        .with_context(|| i18n::error_remote_org_created_without_store(&args.name))?;
+    }
     Ok(())
 }
 
@@ -460,7 +518,11 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         .find(|registered| registered.id == org.to_string())
         .cloned();
     let log = if let Some(registration) = &registered {
-        remote.log(registration)?
+        let log = remote.log(registration)?;
+        if log.state().active_device(remote.client.device.id).is_none() {
+            enroll(&remote, org)?;
+        }
+        log
     } else {
         // Only members and enrolling devices may read the log, so the
         // device asks to join before it sees the fingerprint. An
@@ -496,7 +558,6 @@ fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
         i18n::remote_device_active(&name);
         return Ok(());
     }
-    enroll(&remote, org)?;
     i18n::remote_device_pending(
         &name,
         &remote.client.device.id.to_string(),
@@ -531,20 +592,32 @@ fn redeem(remote: &Remote, org: Id, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Asks the server to enroll this device in `org`; an existing enrollment
-/// counts as success.
+/// Asks the server to enroll this device in `org`. A conflict counts as
+/// success only while the server holds this device as pending or active: any
+/// other conflict means the organization's log already holds the device's
+/// signing key or identifier, as it does for a revoked device, whose keys
+/// never come back.
 fn enroll(remote: &Remote, org: Id) -> Result<()> {
-    match remote.client.enroll(org) {
-        Ok(()) => Ok(()),
-        Err(error) if error.is(ErrorCode::Conflict) => Ok(()),
-        Err(error) => Err(error).localized(),
+    let conflict = match remote.client.enroll(org) {
+        Err(error) if error.is(ErrorCode::Conflict) => error,
+        answer => return answer.localized(),
+    };
+    match remote.client.enrollment_status(org) {
+        Ok(status) if status.pending || status.active => Ok(()),
+        Err(error) if !error.is(ErrorCode::NotFound) => Err(error).localized(),
+        _ => Err(
+            anyhow::Error::new(conflict).context(i18n::error_remote_device_keys_retired(
+                &org.to_string(),
+                &remote.server.url,
+            )),
+        ),
     }
 }
 
 fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
     let context = OrgContext::open(configuration, org)?;
     let users = context.remote.client.users(context.id()).localized()?;
-    let email = |user: Id| {
+    let owner = |user: Id| {
         users
             .iter()
             .find(|summary| summary.id == user)
@@ -555,7 +628,7 @@ fn devices(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             i18n::remote_device_line(
                 &id.to_string(),
                 &device.record.label,
-                &email(device.record.user),
+                &owner(device.record.user),
                 &device.record.fingerprint(),
                 &i18n::remote_device_state_active(),
             );
@@ -728,15 +801,14 @@ fn hand_over_keys(
     let now = context.remote.client.now();
     let stores: Vec<Id> = state
         .active_device(context.remote.client.device.id)
-        .map(|own| {
+        .map_or_default(|own| {
             state
                 .stores
                 .keys()
                 .copied()
                 .filter(|store| state.store_role(*store, own.user, now).is_some())
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let names_device = |action: &Action| matches!(action, Action::WrapKeys { devices, .. } if devices.contains(&device));
     let runnable = |action: &Action| {
         names_device(action)
@@ -755,7 +827,7 @@ fn hand_over_keys(
     let mut pending = waiting(context)?;
     // Reading identities may ask for a passphrase, so it waits until there
     // is something to wrap.
-    if pending.iter().any(|action| runnable(action)) {
+    if pending.iter().any(&runnable) {
         let identities = OrgContext::identities(configuration)?;
         let key = context.server_key()?;
         let (policy, facts) = context.administration()?;
@@ -928,7 +1000,16 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
             &enrollment_display(enrollment),
             &enrollment.device.fingerprint(),
         ),
-        Action::JoinMember { email, .. } => i18n::remote_action_join_member(email),
+        Action::JoinMember {
+            user: id,
+            name,
+            email,
+        } => i18n::remote_action_join_member(
+            &users
+                .iter()
+                .find(|user| user.id == *id)
+                .map_or_else(|| user_label(*id, name, email, false), user_display),
+        ),
         Action::RemoveMember { user: id } => i18n::remote_action_remove_member(&user(id)),
         Action::SyncTeam { name, .. } => i18n::remote_action_sync_team(name),
         Action::RotateEpoch { store, .. } => i18n::remote_action_rotate_epoch(&store.to_string()),
@@ -951,6 +1032,29 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
     }
 }
 
+/// Warns about every device, and the recovery recipient, that did not receive
+/// a store's keys.
+pub fn report_left_out(context: &OrgContext, left_out: &[LeftOut]) {
+    for LeftOut {
+        device,
+        recovery,
+        error,
+    } in left_out
+    {
+        let reason = crate::remote::errors::left_out_reason(error);
+        if *recovery {
+            i18n::remote_recovery_left_out(reason);
+        } else {
+            let name = context.log.state().devices.get(device).map_or_else(
+                || device.to_string(),
+                |state| format!("{} ({device})", state.record.label),
+            );
+            i18n::remote_device_left_out(&name, reason);
+        }
+        log::debug!("{error}");
+    }
+}
+
 /// Prints the outcome of every action run.
 pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary]) {
     for outcome in outcomes {
@@ -961,10 +1065,19 @@ pub fn report(context: &OrgContext, outcomes: &[Outcome], users: &[UserSummary])
                     i18n::remote_device_approved_automatically(&enrollment.device.label);
                 }
             }
+            Outcome::Incomplete(action, left_out) => {
+                i18n::remote_action_done(&describe_action(context, action, users));
+                report_left_out(context, left_out);
+            }
             Outcome::Skipped(action, reason) => {
                 i18n::remote_action_skipped(
                     &describe_action(context, action, users),
-                    &reason.to_string(),
+                    &match reason {
+                        Skip::UnlistedDevice { digest } => {
+                            i18n::remote_action_unlisted_device(&digest_text(digest))
+                        }
+                        reason => reason.to_string(),
+                    },
                 );
             }
             Outcome::Failed(action, error) => i18n::remote_action_failed(
@@ -1330,6 +1443,9 @@ pub fn server_key(remote: &Remote) -> Result<PublicKey> {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::device::DeviceKind;
+    use pasejo_protocol::envelope::Signer;
+
     use super::*;
     use crate::cli::parser::utc_date;
     use crate::models::configuration::{RemoteLocation, StoreRegistration};
@@ -1409,6 +1525,62 @@ mod tests {
             ..machine
         };
         assert_eq!(user_display(&person), "alice@example.com");
+    }
+
+    #[test]
+    fn people_without_email_are_named_with_the_start_of_their_identifier() {
+        crate::cli::i18n::init_for_tests();
+        let id = Id([0xab; 16]);
+        assert_eq!(user_label(id, "ci", "", true), "machine:ci");
+        assert_eq!(
+            user_label(id, "ci", "ci@example.com", true),
+            "machine:ci",
+            "a machine is named as one even with an email address"
+        );
+        assert_eq!(
+            user_label(id, "Alice", "alice@example.com", false),
+            "alice@example.com"
+        );
+        for name in ["Alice", "a@b", "machine:ci"] {
+            assert_eq!(
+                user_label(id, name, "", false),
+                format!("{name} (account abababab)")
+            );
+        }
+        assert_ne!(
+            user_label(id, "Alice", "", false),
+            user_label(Id([0xcd; 16]), "Alice", "", false)
+        );
+        assert_eq!(user_label(id, "", "", false), id.to_string());
+    }
+
+    #[test]
+    fn a_pending_person_without_email_is_not_taken_for_a_machine() {
+        crate::cli::i18n::init_for_tests();
+        let mut enrollment = Enrollment {
+            device: DeviceRecord {
+                id: Id::random(),
+                user: Id([0xab; 16]),
+                kind: DeviceKind::Age,
+                recipient: "age1".into(),
+                signing_key: Signer::public_key(
+                    &pasejo_protocol::composite::CompositeKey::generate(),
+                ),
+                label: "laptop".into(),
+                protection: None,
+                attestation: None,
+            },
+            fingerprint: String::new(),
+            requested: 0,
+            user_name: "ci".into(),
+            user_email: String::new(),
+            user_machine: false,
+        };
+        assert_eq!(enrollment_display(&enrollment), "ci (account abababab)");
+        assert!(!enrollment_matches("machine:ci", &enrollment));
+        enrollment.user_machine = true;
+        assert_eq!(enrollment_display(&enrollment), "machine:ci");
+        assert!(enrollment_matches("machine:ci", &enrollment));
     }
 
     #[test]

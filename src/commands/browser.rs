@@ -83,9 +83,11 @@ fn render_releases(releases: &[Release]) -> String {
     out.push('\n');
     let password = i18n::browser_log_kind_password();
     let passkey = i18n::browser_log_kind_passkey();
+    let passkey_prf = i18n::browser_log_kind_passkey_prf();
     for release in releases {
         let kind = match release.kind {
             ReleaseKind::Password => password.as_str(),
+            ReleaseKind::Passkey if release.prf => passkey_prf.as_str(),
             ReleaseKind::Passkey => passkey.as_str(),
         };
         let row = [
@@ -129,6 +131,7 @@ mod tests {
             caller: caller.map(str::to_owned),
             kind: ReleaseKind::Password,
             origin: None,
+            prf: false,
         }
     }
 
@@ -153,8 +156,15 @@ mod tests {
         let mut passkey = release("alice", None);
         passkey.kind = ReleaseKind::Passkey;
         passkey.origin = Some("https://login.example.com".into());
-        let rendered = render_releases(&[passkey]);
-        assert!(rendered.ends_with("\talice\t-\tpasskey\n"), "{rendered}");
+        let mut with_prf = passkey.clone();
+        with_prf.prf = true;
+        let rendered = render_releases(&[passkey, with_prf]);
+        let kinds: Vec<_> = rendered
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.rsplit('\t').next())
+            .collect();
+        assert_eq!(kinds, ["passkey", "passkey (PRF)"]);
     }
 
     #[test]

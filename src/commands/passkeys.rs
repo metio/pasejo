@@ -95,11 +95,18 @@ fn setting(
     value: Option<PasskeySetting>,
     offline: bool,
 ) -> anyhow::Result<()> {
+    let allows = value == Some(PasskeySetting::Allow);
+    // Only the passkeys themselves say whether one holds a PRF secret.
+    let fetch = if allows {
+        Fetch::Passkeys
+    } else {
+        Fetch::Names
+    };
     let mut open = crate::commands::store_op::open_store_fetching(
         configuration,
         store_name,
         offline,
-        &Fetch::Names,
+        &fetch,
         None,
     )?;
     let readers = readers(&open);
@@ -120,6 +127,9 @@ fn setting(
     } = open;
     drop(lock);
     print_setting(&store, readers);
+    if allows && store.holds_prf_passkey() {
+        i18n::passkey_setting_allowed_prf();
+    }
     if changed {
         crate::commands::store_op::push(hooks.as_ref())?;
     }
@@ -170,6 +180,7 @@ pub fn invalid(name: &str, error: &PasskeyError) -> String {
         PasskeyError::UserName => "user-name",
         PasskeyError::Algorithm(_) => "algorithm",
         PasskeyError::Key => "key",
+        PasskeyError::Prf => "prf",
     };
     i18n::error_invalid_passkey(name, reason)
 }
@@ -188,6 +199,7 @@ mod tests {
             PasskeyError::UserName,
             PasskeyError::Algorithm(-257),
             PasskeyError::Key,
+            PasskeyError::Prf,
         ]
         .iter()
         .map(|error| invalid("x", error))

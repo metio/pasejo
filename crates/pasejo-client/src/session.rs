@@ -5,6 +5,7 @@
 //! sign-in for apps, workload tokens for machines, the emergency window and
 //! paper devices, plus the server's description.
 
+use pasejo_protocol::Id;
 use pasejo_protocol::api::{
     DeviceAuthorization, DeviceAuthorizationRequest, ErrorCode, FoundingRequestBody,
     FoundingRequestStatus, Me, PaperChallenge, ServerInfo, TokenRequest, TokenResponse, purpose,
@@ -85,6 +86,10 @@ impl Client {
     }
 
     fn claim(&self, purpose: &str, value: String) -> Result<Envelope> {
+        self.claim_for(purpose, value, None)
+    }
+
+    fn claim_for(&self, purpose: &str, value: String, org: Option<Id>) -> Result<Envelope> {
         Ok(Envelope::seal(
             Context::Token,
             &TokenClaim {
@@ -92,6 +97,7 @@ impl Client {
                 value,
                 signing_key: self.device.signer.public_key(),
                 time: self.now(),
+                org,
             },
             self.device.id,
             &*self.device.signer,
@@ -177,17 +183,32 @@ impl Client {
 
     /// Signs a machine in with a workload token.
     ///
+    /// With `org`, the token is a JWT-SVID whose SPIFFE ID the log of that
+    /// organization binds to the machine, and the session reaches that
+    /// organization only. Without it, the rules in the server's
+    /// configuration name the machine.
+    ///
     /// # Errors
     ///
-    /// Fails when the server does not accept the token.
-    pub fn workload_login(&mut self, jwt: &str) -> Result<Session> {
-        let claim = self.claim(purpose::WORKLOAD, b64(&sha256(jwt.as_bytes())))?;
+    /// Fails when the server does not accept the token, and when its answer
+    /// does not confine the session to `org`, as that of a server that does
+    /// not know bindings; the client keeps no session then.
+    pub fn workload_login(&mut self, jwt: &str, org: Option<Id>) -> Result<Session> {
+        let value = b64(&sha256(jwt.as_bytes()));
+        let claim = self.claim_for(purpose::WORKLOAD, value, org)?;
         let request = TokenRequest {
             claim,
             jwt: Some(jwt.to_owned()),
             verifier: None,
         };
-        let response = self.anonymous("POST", "/v1/auth/workload", Some(&request))?;
+        let response: TokenResponse =
+            self.anonymous("POST", "/v1/auth/workload", Some(&request))?;
+        if org.is_some() && response.org != org {
+            self.set_session(None);
+            return Err(Error::Verification(
+                "the server did not confine the session to the organization".into(),
+            ));
+        }
         Ok(self.adopt(response))
     }
 

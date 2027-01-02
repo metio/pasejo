@@ -54,9 +54,7 @@ use std::cell::Cell;
 use std::net::IpAddr;
 
 use js_sys::{Function, Reflect, Uint8Array};
-use pasejo_protocol::api::{
-    ErrorBody, ErrorCode, Me, OrgCreation, OrgSummary, TokenRequest, purpose,
-};
+use pasejo_protocol::api::{ErrorBody, ErrorCode, Me, OrgSummary, TokenRequest, purpose};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{Fixed, sha256};
 use pasejo_protocol::envelope::PublicKey;
@@ -67,7 +65,7 @@ use pasejo_server_core::analytics::{Metric, Recorder};
 use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants;
 use pasejo_server_core::api::logins;
-use pasejo_server_core::auth::{check_claim, token_account};
+use pasejo_server_core::auth::{SessionSource, check_claim, token_account};
 use pasejo_server_core::clock::Clock;
 use pasejo_server_core::error::ApiError;
 use pasejo_server_core::flows::user_code;
@@ -104,8 +102,9 @@ use crate::serving::{
     ACTOR_HEADER, AUTHENTICATE_PATH, Authenticated, Check, Decide, FOUND_PATH, Forwarded,
     ForwardedRequest, GRANT_DECIDE_PATH, GRANT_OPEN_PATH, GRANT_REDEEM_PATH, LOGOUT_PATH, LogCache,
     ME_PATH, MEMBERSHIPS_PATH, Membership, NetworkQuery, NetworkVerdict, ObjectContext, OpenGrant,
-    PersonSession, Redeem, Redeemed, SESSION_PATH, SIGN_IN_NETWORK_PATH, claim_founding,
-    client_address, founded_org, hosted_server_info, may_found, require_body_size, require_listed,
+    PersonSession, Redeem, Redeemed, SESSION_END_PATH, SESSION_PATH, SESSIONS_END_OTHERS_PATH,
+    SESSIONS_PATH, SIGN_IN_NETWORK_PATH, SessionsCall, claim_founding, client_address, founded_org,
+    hosted_server_info, require_body_size, require_listed, session_in_path,
 };
 use crate::snapshot::Snapshots;
 use crate::{AccountDatabase, DirectoryDatabase, OrganizationDatabase};
@@ -352,6 +351,13 @@ async fn front(request: Request, env: &Env) -> Result<Response> {
         (Method::Post, "/v1/auth/token") => token(request, env).await,
         (Method::Post, "/v1/auth/logout") => logout(request, env).await,
         (Method::Get, "/v1/me") => me(request, env).await,
+        (Method::Get, "/v1/me/sessions") => sessions(request, env, SESSIONS_PATH, None).await,
+        (Method::Post, "/v1/me/sessions/revoke-others") => {
+            sessions(request, env, SESSIONS_END_OTHERS_PATH, None).await
+        }
+        (Method::Delete, path) if let Some(id) = session_in_path(path) => {
+            sessions(request, env, SESSION_END_PATH, Some(id.to_owned())).await
+        }
         (Method::Post, "/v1/orgs") => create_org(request, env).await,
         (Method::Post, founding::REQUEST_PATH) => request_founding(request, env).await,
         (Method::Post, path) if path.starts_with(crate::billing::PREFIX) => {
@@ -631,6 +637,7 @@ async fn token(mut request: Request, env: &Env) -> Result<Response> {
     let session = PersonSession {
         user,
         signing_key: claim.signing_key,
+        source: Some(SessionSource::DeviceCode),
     };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
@@ -856,6 +863,7 @@ async fn session_for(
     account: Id,
     mut redeemed: Response,
     signing_key: PublicKey,
+    source: SessionSource,
 ) -> Result<Response> {
     if redeemed.status_code() != 200 {
         return Ok(redeemed);
@@ -867,7 +875,11 @@ async fn session_for(
     if let Err(error) = sign_in_network(env, user, ip).await? {
         return respond(Reply::error(error));
     }
-    let session = PersonSession { user, signing_key };
+    let session = PersonSession {
+        user,
+        signing_key,
+        source: Some(source),
+    };
     call(&account_stub(env, user)?, SESSION_PATH, &session).await
 }
 
@@ -891,7 +903,15 @@ async fn app_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, APP_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.signing_key).await
+    session_for(
+        env,
+        ip,
+        account,
+        redeemed,
+        claim.signing_key,
+        SessionSource::App,
+    )
+    .await
 }
 
 /// `POST /v1/auth/web`: exchanges the console's sign-in cookie, with a
@@ -915,7 +935,15 @@ async fn web_exchange(mut request: Request, env: &Env) -> Result<Response> {
         Err(error) => return refuse(env, ip, error).await,
     };
     let redeemed = call(&account_stub(env, account)?, WEB_EXCHANGE_PATH, &exchange).await?;
-    session_for(env, ip, account, redeemed, claim.signing_key).await
+    session_for(
+        env,
+        ip,
+        account,
+        redeemed,
+        claim.signing_key,
+        SessionSource::Console,
+    )
+    .await
 }
 
 /// `POST /auth/verify/approve`: the decision the signed-in person took,
@@ -1042,6 +1070,38 @@ async fn logout(mut request: Request, env: &Env) -> Result<Response> {
     }
 }
 
+/// The requests below `/v1/me/sessions`, answered by the account object at
+/// its internal `path`.
+async fn sessions(
+    mut request: Request,
+    env: &Env,
+    path: &str,
+    id: Option<String>,
+) -> Result<Response> {
+    let ip = client_ip(&request);
+    let body = match read_body(&mut request).await? {
+        Ok(body) => body,
+        Err(error) => return respond(Reply::error(error)),
+    };
+    let (account, check) = match check_of(&request, &body)? {
+        Ok(found) => found,
+        Err(error) => return refuse(env, ip, error).await,
+    };
+    let answer = call(
+        &account_stub(env, account)?,
+        path,
+        &SessionsCall { check, id },
+    )
+    .await?;
+    // An unknown identifier comes after the request authenticated, so it
+    // does not count as a failed sign-in.
+    if matches!(answer.status_code(), 200 | 204 | 404) {
+        Ok(answer)
+    } else {
+        refused_by_account(env, ip, answer).await
+    }
+}
+
 /// Authenticates an organization request at the account object its token
 /// names and forwards it to the organization's object with the actor.
 async fn forward(mut request: Request, env: &Env, org: Id) -> Result<Response> {
@@ -1121,7 +1181,9 @@ async fn to_organization(
 /// The object stores the genesis first, so the directory never lists an
 /// organization no object holds. When the directory write fails, the
 /// client's repeated request reaches the object again, which answers the
-/// organization it already holds, and the write is repeated.
+/// organization it already holds, and the write is repeated. The claim
+/// admits that repeat even when the first attempt used up what let the
+/// account found organizations.
 async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     let ip = client_ip(&request);
     let body = match read_body(&mut request).await? {
@@ -1138,15 +1200,6 @@ async fn create_org(mut request: Request, env: &Env) -> Result<Response> {
     }
     let authenticated: Authenticated = answer.json().await?;
     let directory = DirectoryDatabase::new(D1(env.d1(routing::DIRECTORY)?));
-    match may_found(&directory, account, admission(env)).await {
-        Ok(OrgCreation::Allowed) => {}
-        Ok(OrgCreation::Forbidden) => {
-            let error = ApiError::forbidden("you may not create organizations");
-            Analytics::from_env(env).record(None, Metric::Refusal { code: error.code });
-            return respond(Reply::error(error));
-        }
-        Err(error) => return respond(Reply::error(error)),
-    }
     let org = match founded_org(&body) {
         Ok(org) => org,
         Err(error) => return respond(Reply::error(error)),

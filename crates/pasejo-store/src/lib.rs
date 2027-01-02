@@ -20,6 +20,7 @@ pub mod generator;
 pub mod integrity;
 pub mod merge;
 mod model;
+mod objects;
 pub mod recipient;
 pub mod secret_service;
 pub mod tag;
@@ -29,8 +30,9 @@ pub use pasejo_protocol::passkey::Passkey;
 
 pub use crate::crypto::{decrypt_bytes, decrypt_store, encrypt, encrypt_store};
 pub use crate::error::Error;
-pub use crate::integrity::StoreKey;
+pub use crate::integrity::{Changes, Pin, StoreKey, StoreKeyChange};
 pub use crate::model::{
     OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore, Recipient,
     StoreSettings,
 };
+pub use crate::objects::{ObjectError, UnknownOneTimePassword, recovery_store};

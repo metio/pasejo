@@ -10,7 +10,6 @@ use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::storage::{AccountStorage, MemberStorage, StorageResult, StoredEnrollment};
-use pasejo_server_core::users::MACHINE;
 use sqlx::Row;
 use sqlx::any::AnyRow;
 
@@ -40,13 +39,14 @@ fn enrollment(row: &AnyRow) -> anyhow::Result<StoredEnrollment> {
         requested: db::uint(row, "requested")?,
         user_name: row.try_get("name")?,
         user_email: row.try_get("email")?,
+        user_machine: db::uint(row, "machine")? != 0,
         user_active: db::uint(row, "active")? != 0,
     })
 }
 
 impl MemberStorage for Db {
     async fn enrollments(&self, org: Id) -> StorageResult<Vec<StoredEnrollment>> {
-        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
+        let rows = sqlx::query(self.sql("SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.machine, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested"))
             .bind(org.to_string())
             .fetch_all(self.pool())
             .await?;
@@ -149,7 +149,13 @@ impl MemberStorage for Db {
     }
 
     async fn machine_user(&self, user: Id) -> StorageResult<bool> {
-        self.user_has_issuer(user, MACHINE).await
+        Ok(
+            sqlx::query(self.sql("SELECT 1 AS present FROM users WHERE id = $1 AND machine <> 0"))
+                .bind(user.to_string())
+                .fetch_optional(self.pool())
+                .await?
+                .is_some(),
+        )
     }
 
     async fn member_summary(&self, user: Id) -> StorageResult<Option<UserSummary>> {

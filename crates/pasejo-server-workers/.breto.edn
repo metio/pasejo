@@ -1,0 +1,12 @@
+;; SPDX-FileCopyrightText: The pasejo Authors
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;; breto reads the nearest configuration, so only the work in this directory
+;; installs wrangler and worker-build; the jobs and shells of the repository
+;; root do not. deploy/tools.mjs names the same two versions and a test compares
+;; them. worker-build and the worker crate in Cargo.lock move together.
+{:packages ["@rust" "node" "wrangler@4.177.0" "worker-build@0.9.0"]
+ :commands
+ {"deploy"
+  {:run ["node" "deploy/main.mjs"]
+   :description "Deploy the Worker with its keys: deploy staging|production [--check] [--team-domain DOMAIN] [--infrastructure DIR] [--store NAME]"}}}

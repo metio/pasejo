@@ -9,14 +9,16 @@ use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, PolicySetting, Principal, RoleChange, Settings, StoreRoleChange,
-    genesis, next_entry, seal_entry,
+    Approval, Body, MemberWorkload, OrgLog, PolicySetting, Principal, RoleChange, Settings,
+    SpiffeTrust, StoreRoleChange, genesis, next_entry, seal_entry,
 };
 use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope, Source};
-use pasejo_protocol::{Id, Millis, Rejection};
+use pasejo_protocol::{Hash, Id, Millis, Rejection};
 use serde_json::json;
 
 use crate::actions::{Plan, SkipReason, plan};
+use crate::view::WorkloadView;
+use crate::workload::resolve;
 use crate::{
     Actor, ChangeWarning, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch,
     SettingsWarning, Signed, change_warnings, classic_exposure, draft, finish, settings_warnings,
@@ -127,6 +129,7 @@ fn own_pending_devices_are_the_same_persons_others() {
         requested: TIME,
         user_name: String::new(),
         user_email: String::new(),
+        user_machine: false,
     };
     let phone = Device::new(Org::user(&org.c));
     let stranger = Device::new(Id::random());
@@ -1093,19 +1096,66 @@ fn setting_the_recovery_recipient_records_it() {
     assert_eq!(log.state().recovery.as_deref(), Some(recipient.as_str()));
 }
 
+fn set_recovery(recipient: Option<&str>) -> Operation {
+    Operation::SetRecovery {
+        recipient: recipient.map(ToOwned::to_owned),
+    }
+}
+
 #[test]
-fn an_invalid_recovery_recipient_is_refused() {
+fn a_recovery_recipient_that_does_not_decode_is_refused() {
     let org = Org::new();
-    assert_eq!(
-        refused(
-            &org,
-            &org.a,
-            &Operation::SetRecovery {
-                recipient: Some("not-a-recipient".into())
-            }
-        ),
-        Refusal::Log(Rejection::InvalidRecovery)
-    );
+    let mut mistyped = recipient();
+    let last = if mistyped.pop() == Some('q') {
+        'p'
+    } else {
+        'q'
+    };
+    mistyped.push(last);
+    for refused_recipient in ["not-a-recipient", "age1pq1nonsense", &mistyped] {
+        assert_eq!(
+            refused(&org, &org.a, &set_recovery(Some(refused_recipient))),
+            Refusal::Log(Rejection::InvalidRecovery),
+            "{refused_recipient}"
+        );
+    }
+}
+
+#[test]
+fn the_recovery_recipient_is_replaced_and_removed_but_not_set_again() {
+    let mut org = Org::new();
+    let nothing = set_recovery(None);
+    assert_eq!(refused(&org, &org.a, &nothing), Refusal::Unchanged);
+
+    let (first, second) = (recipient(), recipient());
+    org.log = appended(&org, &org.a, &set_recovery(Some(&first)));
+    let same = set_recovery(Some(&first));
+    assert_eq!(refused(&org, &org.a, &same), Refusal::Unchanged);
+    org.log = appended(&org, &org.a, &set_recovery(Some(&second)));
+    assert_eq!(org.log.state().recovery, Some(second));
+    org.log = appended(&org, &org.a, &nothing);
+    assert_eq!(org.log.state().recovery, None);
+}
+
+#[test]
+fn a_recovery_recipient_waits_for_the_second_admin_where_two_are_required() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let draft = try_draft(&org, &org.a, &set_recovery(Some(&recipient()))).unwrap();
+    assert_eq!(draft.route, Route::Propose);
 }
 
 fn outdated() -> Policy {
@@ -1470,6 +1520,7 @@ mod stores {
                     requested: TIME,
                     user_name: String::new(),
                     user_email: String::new(),
+                    user_machine: false,
                 }),
             },
             Action::JoinMember {
@@ -1631,6 +1682,7 @@ fn enrollment(device: &Device) -> Action {
             requested: TIME,
             user_name: String::new(),
             user_email: String::new(),
+            user_machine: false,
         }),
     }
 }
@@ -2029,4 +2081,393 @@ mod consequences {
         let operation = Operation::DeleteStore { store: org.store };
         assert_eq!(of(&org, &org.a, &operation), []);
     }
+}
+
+const CI: &str = "spiffe://example.org/ci";
+
+fn bind(user: Id, spiffe_id: Option<&str>, add: &[Hash], remove: &[Hash]) -> Operation {
+    Operation::BindWorkload {
+        user,
+        spiffe_id: spiffe_id.map(str::to_owned),
+        add: add.to_vec(),
+        remove: remove.to_vec(),
+    }
+}
+
+fn trust(domain: &str) -> Operation {
+    Operation::TrustDomain {
+        trust_domain: domain.into(),
+    }
+}
+
+fn distrust(domain: &str) -> Operation {
+    Operation::DistrustDomain {
+        trust_domain: domain.into(),
+    }
+}
+
+/// An organization trusting `example.org`, where `c` is a machine with the
+/// ID [`CI`] and its one device listed.
+fn with_machine() -> Org {
+    let mut org = Org::new();
+    org.append_by_a(Body::SpiffeTrust(SpiffeTrust {
+        trust_domain: "example.org".parse().unwrap(),
+        trusted: true,
+    }));
+    org.append_by_a(Body::MemberWorkload(MemberWorkload {
+        user: Org::user(&org.c),
+        spiffe_id: Some(CI.parse().unwrap()),
+        devices: vec![org.c.record.digest()],
+    }));
+    org
+}
+
+#[test]
+fn domains_are_trusted_and_distrusted_once() {
+    let mut org = Org::new();
+    let domain = "example.org".parse().unwrap();
+    assert_eq!(
+        refused(&org, &org.a, &distrust("example.org")),
+        Refusal::Unchanged
+    );
+    org.log = appended(&org, &org.a, &trust(" example.org\n"));
+    assert!(org.log.state().trust_domains.contains(&domain));
+    assert_eq!(crate::view::trust_domains(org.log.state()), [domain]);
+    assert_eq!(
+        refused(&org, &org.a, &trust("example.org")),
+        Refusal::Unchanged
+    );
+    org.log = appended(&org, &org.a, &distrust("example.org"));
+    assert!(org.log.state().trust_domains.is_empty());
+}
+
+#[test]
+fn text_that_is_not_canonical_is_refused() {
+    let org = Org::new();
+    for typed in ["Example.org", "spiffe://example.org", ""] {
+        let refusal = Refusal::InvalidTrustDomain(typed.to_owned());
+        assert_eq!(refused(&org, &org.a, &trust(typed)), refusal);
+        assert_eq!(refused(&org, &org.a, &distrust(typed)), refusal);
+    }
+    for typed in [
+        "example.org/ci",
+        "spiffe://example.org",
+        "spiffe://Example.org/ci",
+    ] {
+        assert_eq!(
+            refused(
+                &org,
+                &org.a,
+                &bind(Org::user(&org.c), Some(typed), &[], &[])
+            ),
+            Refusal::InvalidSpiffeId(typed.to_owned())
+        );
+    }
+}
+
+#[test]
+fn a_machine_is_recorded_changed_and_unbound() {
+    let mut org = Org::new();
+    let user = Org::user(&org.c);
+    let (first, second) = (org.c.record.digest(), Hash::of(b"second"));
+    org.log = appended(&org, &org.a, &trust("example.org"));
+    org.log = appended(
+        &org,
+        &org.a,
+        &bind(user, Some(&format!(" {CI} ")), &[first], &[]),
+    );
+    let bound_seq = Some(org.log.state().next_seq - 1);
+    let workload = |org: &Org| {
+        crate::view::members(org.log.state())
+            .into_iter()
+            .find(|member| member.user == user)
+            .unwrap()
+            .workload
+            .unwrap()
+    };
+    let view = |devices: &[Hash]| {
+        let mut devices = devices.to_vec();
+        devices.sort_unstable();
+        WorkloadView {
+            spiffe_id: Some(CI.parse().unwrap()),
+            devices,
+            bound_seq,
+        }
+    };
+    assert_eq!(workload(&org), view(&[first]));
+    org.log = appended(&org, &org.a, &bind(user, None, &[second], &[]));
+    assert_eq!(workload(&org), view(&[first, second]), "the ID stays");
+    org.log = appended(&org, &org.a, &bind(user, None, &[], &[second]));
+    assert_eq!(workload(&org), view(&[first]));
+    org.log = appended(&org, &org.a, &Operation::UnbindWorkload { user });
+    let unbound = workload(&org);
+    assert_eq!((unbound.spiffe_id, unbound.bound_seq), (None, None));
+    assert_eq!(unbound.devices, [first]);
+}
+
+#[test]
+fn a_machine_is_recorded_before_it_has_a_device_or_an_id() {
+    let mut org = Org::new();
+    let user = Id::random();
+    org.append_by_a(Body::MemberRole {
+        user,
+        role: RoleChange::Member,
+    });
+    let log = appended(&org, &org.a, &bind(user, None, &[], &[]));
+    assert!(log.state().workloads.contains_key(&user));
+}
+
+#[test]
+fn records_that_change_nothing_or_name_wrong_devices_are_refused() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    let (listed, other) = (org.c.record.digest(), Hash::of(b"other"));
+    for (operation, refusal) in [
+        (bind(user, None, &[], &[]), Refusal::Unchanged),
+        (bind(user, Some(CI), &[], &[]), Refusal::Unchanged),
+        (
+            bind(user, None, &[listed], &[]),
+            Refusal::ListedDevice(listed),
+        ),
+        (
+            bind(user, None, &[other, other], &[]),
+            Refusal::ListedDevice(other),
+        ),
+        (
+            bind(user, None, &[], &[other]),
+            Refusal::UnlistedDevice(other),
+        ),
+        (
+            bind(user, None, &[], &[listed]),
+            Refusal::Log(Rejection::UnlistedDevice(listed)),
+        ),
+        (
+            bind(user, Some("spiffe://other.org/ci"), &[], &[]),
+            Refusal::Log(Rejection::UntrustedDomain("other.org".parse().unwrap())),
+        ),
+        (
+            bind(Org::user(&org.b), None, &[org.b.record.digest()], &[]),
+            Refusal::Log(Rejection::WorkloadRole),
+        ),
+        (
+            Operation::UnbindWorkload {
+                user: Org::user(&org.b),
+            },
+            Refusal::NotWorkload(Org::user(&org.b)),
+        ),
+    ] {
+        assert_eq!(refused(&org, &org.a, &operation), refusal, "{operation:?}");
+    }
+    org.log = appended(&org, &org.a, &Operation::UnbindWorkload { user });
+    assert_eq!(
+        refused(&org, &org.a, &Operation::UnbindWorkload { user }),
+        Refusal::Unchanged
+    );
+}
+
+#[test]
+fn a_redraft_lists_no_device_revoked_in_between() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    let (first, second) = (org.c.record.digest(), Hash::of(b"second"));
+    let operation = bind(user, None, &[second], &[]);
+    let stale = try_draft(&org, &org.a, &operation).unwrap();
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    let signature = sign(&stale, &org.a.key).unwrap();
+    assert!(finish(&org.log, &stale, signature).is_err());
+    org.log = appended(&org, &org.a, &operation);
+    let devices = &org.log.state().workloads[&user].devices;
+    assert!(devices.contains(&second) && !devices.contains(&first));
+    assert_eq!(
+        refused(&org, &org.a, &bind(user, None, &[first], &[])),
+        Refusal::RevokedDevice(first)
+    );
+}
+
+#[test]
+fn a_device_revoked_while_its_machine_is_first_recorded_is_not_listed() {
+    let mut org = Org::new();
+    let digest = org.c.record.digest();
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert_eq!(
+        refused(&org, &org.a, &bind(Org::user(&org.c), None, &[digest], &[])),
+        Refusal::RevokedDevice(digest)
+    );
+}
+
+#[test]
+fn a_digest_fingerprint_or_approval_code_names_a_device_of_the_machine() {
+    let org = Org::new();
+    let user = Org::user(&org.c);
+    let waiting = Device::new(user).record;
+    let stranger = Device::new(Id::random()).record;
+    let enrollments = [&waiting, &stranger].map(|device| Enrollment {
+        device: device.clone(),
+        fingerprint: device.fingerprint(),
+        requested: TIME,
+        user_name: String::new(),
+        user_email: String::new(),
+        user_machine: true,
+    });
+    let named = |typed: &str| resolve(org.log.state(), &enrollments, user, typed);
+    for device in [&org.c.record, &waiting] {
+        for typed in [
+            pasejo_protocol::device::digest_text(&device.digest()),
+            device.fingerprint(),
+            device.approval_code().to_lowercase(),
+        ] {
+            assert_eq!(named(&typed), Ok(device.digest()), "{typed}");
+        }
+    }
+    let unknown = Hash::of(b"a device that has not enrolled");
+    assert_eq!(
+        named(&pasejo_protocol::device::digest_text(&unknown)),
+        Ok(unknown)
+    );
+    for typed in [stranger.fingerprint(), org.a.record.approval_code()] {
+        assert_eq!(named(&typed), Err(Refusal::UnknownFingerprint(typed)));
+    }
+}
+
+#[test]
+fn an_unlisted_device_of_a_machine_is_skipped_and_refused() {
+    let mut org = with_machine();
+    let device = Device::new(Org::user(&org.c));
+    let digest = device.record.digest();
+    let approve = Operation::ApproveDevice {
+        device: device.record.clone(),
+    };
+    for approval in [Approval::Manual, Approval::Automatic] {
+        org.append_by_a(Body::OrgSettings {
+            settings: Settings {
+                device_approval: approval,
+                ..Settings::default()
+            },
+        });
+        assert_eq!(
+            plan(org.log.state(), &enrollment(&device)),
+            Plan::Skip(SkipReason::UnlistedDevice { digest })
+        );
+        assert_eq!(
+            refused(&org, &org.a, &approve),
+            Refusal::UnlistedDevice(digest)
+        );
+    }
+    org.log = appended(&org, &org.a, &bind(Org::user(&org.c), None, &[digest], &[]));
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Changes(vec![approve.clone()])
+    );
+    org.append_by_a(Body::OrgSettings {
+        settings: Settings::default(),
+    });
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Approve(Box::new(device.record.clone()))
+    );
+    appended(&org, &org.a, &approve);
+}
+
+#[test]
+fn machine_changes_warn_about_older_releases_and_missing_second_admins() {
+    let mut org = Org::new();
+    let user = Org::user(&org.c);
+    let policy = Policy::default();
+    let operations = [
+        trust("example.org"),
+        distrust("example.org"),
+        bind(user, None, &[org.c.record.digest()], &[]),
+        Operation::UnbindWorkload { user },
+    ];
+    for operation in &operations {
+        assert_eq!(
+            warnings(&org, &policy, operation),
+            [ChangeWarning::OlderReleases]
+        );
+    }
+    let removal = Operation::SetRole {
+        user,
+        role: RoleChange::None,
+    };
+    assert!(warnings(&org, &policy, &removal).is_empty());
+    org.log = with_machine_in(&org);
+    for operation in &operations {
+        assert!(warnings(&org, &policy, operation).is_empty());
+    }
+    assert_eq!(
+        warnings(&org, &policy, &removal),
+        [ChangeWarning::DropsWorkload]
+    );
+    let demotion = Operation::SetRole {
+        user,
+        role: RoleChange::Member,
+    };
+    assert!(warnings(&org, &policy, &demotion).is_empty());
+    require_two_admins(&mut org);
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    for operation in &operations {
+        assert_eq!(
+            warnings(&org, &policy, operation),
+            [ChangeWarning::NoSecondAdmin]
+        );
+    }
+}
+
+/// The log of `org` after `c` became a recorded machine.
+fn with_machine_in(org: &Org) -> OrgLog {
+    appended(
+        org,
+        &org.a,
+        &bind(Org::user(&org.c), None, &[org.c.record.digest()], &[]),
+    )
+}
+
+/// Turns `two_admin` on, signed by both admins.
+fn require_two_admins(org: &mut Org) {
+    let settings = Settings {
+        two_admin: true,
+        ..Settings::default()
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    let cosigned = pasejo_protocol::envelope::sign(
+        pasejo_protocol::envelope::Context::LogEntry,
+        &envelope.payload.0,
+        &org.b.key,
+    )
+    .unwrap();
+    envelope
+        .signatures
+        .push(pasejo_protocol::envelope::Signature {
+            device: org.b.id(),
+            signature: pasejo_protocol::encoding::Bytes(cosigned),
+        });
+    org.log.append(envelope).unwrap();
+}
+
+#[test]
+fn machine_changes_are_proposed_where_two_admins_are_required() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    require_two_admins(&mut org);
+    for operation in [
+        trust("other.org"),
+        distrust("example.org"),
+        bind(user, None, &[Hash::of(b"second")], &[]),
+        Operation::UnbindWorkload { user },
+    ] {
+        assert_eq!(
+            try_draft(&org, &org.a, &operation).unwrap().route,
+            Route::Propose
+        );
+    }
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &bind(user, Some("spiffe://other.org/ci"), &[], &[])
+        ),
+        Refusal::Log(Rejection::UntrustedDomain("other.org".parse().unwrap())),
+        "the co-signer never sees an entry the log refuses"
+    );
 }

@@ -33,27 +33,30 @@ mod offline;
 mod otp;
 mod pending;
 mod policy;
+mod recovery;
 mod reviews;
 mod transfer;
 mod xwing;
 
 pub use admin::{
     ActionFailure, ActionOutcome, ActionResult, ActionSkip, AdminRefusal, ChangeOutcome,
-    DeviceApproval, DeviceView, GrantHolder, GrantView, MemberView, OrgAdminView, OrgChange,
-    OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView, RoleChoice,
-    SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind, TeamView,
+    DeviceApproval, DeviceView, GrantHolder, GrantView, LeftOutDevice, MemberView, OrgAdminView,
+    OrgChange, OrgRole, OrgSettings, PendingAction, PendingDevice, PolicyAssignment, ProposalView,
+    RoleChoice, SettingsChange, SettingsNotice, StoreGrants, StoreRoleChoice, StoreRoleKind,
+    TeamView, UnwrappedReason, WorkloadNotice, WorkloadView,
 };
 pub use archive::{ArchiveExport, ArchiveSink};
 pub use attestation::{AttestationReport, attestation_report};
 pub use audit::{AuditEventView, AuditPageView, AuditVerification, OfflineReadPeriod};
 pub use device::{
-    Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, PasskeyClient, PasskeySignUp,
-    PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, StoreView,
+    Device, Enrollment, EntryKind, ExposedEntry, OrgInfo, OrgStatus, PasskeyClient, PasskeySignUp,
+    PasskeySignUpStart, PendingPasskeySignUp, PurgeResult, RotationView, ServerInfo, ServerStatus,
+    StoreView, VerifiedOrg,
 };
 pub use error::{
     AuditFailure, AuditRefusal, EmergencyRefusal, ExportRefusal, FileRefusal, ImportRefusal,
-    InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, TransferRefusal,
-    WriteRefusal,
+    InvalidReason, MobileError, PasskeyRefusal, PasswordRefusal, PlanRefusal, RecoveryRefusal,
+    TransferRefusal, WriteRefusal,
 };
 pub use files::{
     FileConflict, FilePasskey, FileRecipient, FileStores, PasskeyCaller, PasskeyOffer, SaveOutcome,
@@ -79,6 +82,7 @@ pub use pending::{ApprovalLink, parse_approval_link};
 pub use policy::{
     DeviceTier, PolicyDenial, PolicyEntry, PolicyReason, PolicySource, PolicyValue, PolicyView,
 };
+pub use recovery::RecoveredStore;
 pub use reviews::{ReviewDecision, ReviewItemView, ReviewView};
 pub use transfer::{
     PendingMove, StoreReader, StoreRef, TransferEntry, TransferMode, TransferOutcome,

@@ -5,23 +5,27 @@
 //! their devices and used from its key file alone to approve a new device
 //! after every other one is lost.
 
+use std::path::Path;
+
 use anyhow::Result;
 use pasejo_admin::{Operation, Refusal};
-use pasejo_client::Client;
-use pasejo_client::keys::KeyRing;
+use pasejo_client::paper::{Handover, PaperError, PaperKey, PaperSession};
+use pasejo_client::transport::{DEFAULT_TIMEOUT, system_clock};
+use pasejo_client::{Error, Unavailable};
 use pasejo_protocol::Id;
-use pasejo_protocol::log::{Body, OrgLog, Role};
+use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::log::{OrgLog, Role};
 
 use crate::cli::i18n;
-use crate::commands::org::{OrgContext, confirm_device, declined};
+use crate::commands::org::{OrgContext, declined};
 use crate::models::cli::{
     OrgPaperDeviceApproveArgs, OrgPaperDeviceCommands, OrgPaperDeviceCreateArgs,
     OrgPaperDeviceRevokeArgs,
 };
 use crate::models::configuration::Configuration;
-use crate::remote::connect::parse_id;
+use crate::remote::connect::{key_exchange, parse_id};
 use crate::remote::errors::Localize;
-use crate::remote::paper::PaperKey;
+use crate::remote::paper;
 
 pub fn dispatch(command: &OrgPaperDeviceCommands, configuration: &Configuration) -> Result<()> {
     match command {
@@ -31,32 +35,30 @@ pub fn dispatch(command: &OrgPaperDeviceCommands, configuration: &Configuration)
     }
 }
 
-/// Wraps the keys of every store `user` holds a grant on that `identities`
-/// open, for `device`; returns how many stores it wrapped.
-fn wrap_for(
-    client: &Client,
-    log: &OrgLog,
-    user: Id,
-    device: Id,
-    identities: &[Box<dyn age::Identity>],
-) -> usize {
-    let now = client.now();
-    let mut wrapped = 0;
-    for (store, state) in &log.state().stores {
-        if state.deleted || log.state().store_role(*store, user, now).is_none() {
-            continue;
-        }
-        let result = client
-            .keys(log, *store, identities)
-            .and_then(|ring: KeyRing| client.wrap(log, &ring, &[device]));
-        match result {
-            Ok(()) => wrapped += 1,
-            Err(_) => {
-                i18n::remote_paper_keys_not_wrapped(&store.to_string(), &device.to_string());
-            }
-        }
+/// What a failed attempt to add a paper device leaves behind.
+#[derive(Debug, PartialEq, Eq)]
+enum Aftermath {
+    /// The log holds the device; what failed came after it.
+    Recorded,
+    /// The server may have added the device.
+    Unknown,
+    /// The device was refused, so nobody accepts its keys.
+    Refused,
+}
+
+/// Judges the `error` adding `device` ended with, given the log after it.
+fn aftermath(log: &OrgLog, device: Id, error: &anyhow::Error) -> Aftermath {
+    if log.state().active_device(device).is_some() {
+        Aftermath::Recorded
+    } else if error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<Error>())
+        .any(Error::outcome_unknown)
+    {
+        Aftermath::Unknown
+    } else {
+        Aftermath::Refused
     }
-    wrapped
 }
 
 fn create(configuration: &Configuration, args: &OrgPaperDeviceCreateArgs) -> Result<()> {
@@ -69,11 +71,20 @@ fn create(configuration: &Configuration, args: &OrgPaperDeviceCreateArgs) -> Res
     if context.log.state().members.get(&user) != Some(&Role::Admin) {
         anyhow::bail!(i18n::error_remote_paper_requires_admin(&context.org.name));
     }
+    let identities = OrgContext::identities(configuration)?;
     let (key, record) =
         PaperKey::generate(&context.remote.server.url, &context.log, user, &args.label);
+    if let Some(policy) = context
+        .remote
+        .client
+        .paper_exclusion(&context.log, &record)
+        .localized()?
+    {
+        anyhow::bail!(i18n::error_remote_policy(policy));
+    }
     // The file comes first: a device in the log whose keys were never
     // written could only ever be revoked.
-    key.write(&args.output)?;
+    paper::write(&key, &args.output)?;
     let org_name = context.org.name.clone();
     let added = context.change_with(
         &Operation::AddPaperDevice {
@@ -86,109 +97,155 @@ fn create(configuration: &Configuration, args: &OrgPaperDeviceCreateArgs) -> Res
             refusal => Err(declined(refusal)),
         },
     );
-    if let Err(error) = added {
-        let _ = std::fs::remove_file(&args.output);
-        return Err(error);
+    if let Err(error) = &added {
+        match aftermath(&context.log, record.id, error) {
+            Aftermath::Recorded => {}
+            Aftermath::Unknown => {
+                return added.map_err(|error| {
+                    error.context(i18n::error_remote_paper_outcome_unknown(
+                        &record.id.to_string(),
+                        &path,
+                    ))
+                });
+            }
+            Aftermath::Refused => {
+                let _ = std::fs::remove_file(&args.output);
+                return added;
+            }
+        }
     }
-    let identities = OrgContext::identities(configuration)?;
-    let wrapped = wrap_for(
-        &context.remote.client,
-        &context.log,
-        user,
-        record.id,
-        &identities,
-    );
-    context.remote.files.save_log(context.id(), &context.log)?;
+    let handover = context
+        .remote
+        .client
+        .hand_over(&context.log, user, record.id, &identities);
+    for (store, _) in &handover.missed {
+        i18n::remote_paper_keys_not_wrapped(&store.to_string(), &record.id.to_string());
+    }
     i18n::remote_paper_device_created(
         &record.id.to_string(),
         &record.fingerprint(),
         &path,
-        &wrapped.to_string(),
+        &handover.wrapped.len().to_string(),
     );
-    Ok(())
+    added?;
+    context.remote.files.save_log(context.id(), &context.log)
 }
 
-/// A paper device signed in from its key file, with its verified log.
-struct PaperSession {
-    key: PaperKey,
-    client: Client,
-    log: OrgLog,
+/// Runs `work` in a session of the paper key file at `path`, and ends the
+/// session whatever comes of it.
+fn in_session<T>(
+    path: &Path,
+    work: impl FnOnce(&mut PaperSession) -> Result<T, PaperError>,
+) -> Result<T> {
+    let key = paper::read(path)?;
+    let client = key.client(
+        system_clock(),
+        DEFAULT_TIMEOUT,
+        &[],
+        &key_exchange(&key.server),
+        ClientKind::Cli,
+    );
+    PaperSession::open(key, client)
+        .and_then(|mut session| {
+            let result = work(&mut session);
+            session.close();
+            result
+        })
+        .map_err(|error| paper::worded(error, path))
 }
 
-impl PaperSession {
-    fn open(path: &std::path::Path) -> Result<Self> {
-        let key = PaperKey::read(path)?;
-        let mut client = key.client()?;
-        client.paper_login().localized()?;
-        let log = client
-            .fetch_log(key.org, None, Some(key.genesis()?))
-            .localized()?;
-        key.check(&log)?;
-        Ok(Self { key, client, log })
-    }
-
-    fn close(mut self) {
-        let _ = self.client.logout();
+/// Names the stores whose keys the approved `device` did not receive.
+fn report_missed(handover: &Handover, device: &str) {
+    for (store, error) in &handover.missed {
+        let store = store.to_string();
+        if handover.excluded && matches!(error, Error::Unavailable(Unavailable::NoWrapping)) {
+            i18n::remote_paper_keys_excluded(&store, device);
+        } else {
+            i18n::remote_paper_keys_not_wrapped(&store, device);
+        }
     }
 }
 
 fn approve(args: &OrgPaperDeviceApproveArgs) -> Result<()> {
     let device = parse_id(&args.device)?;
-    let mut session = PaperSession::open(&args.key)?;
-    let result = (|| {
-        let enrollment = session
-            .client
-            .enrollments(session.key.org)
-            .localized()?
-            .into_iter()
-            .find(|enrollment| enrollment.device.id == device)
-            .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_device(&args.device)))?;
-        if enrollment.device.user != session.key.user {
-            anyhow::bail!(i18n::error_remote_paper_other_user(&args.device));
-        }
-        confirm_device(&enrollment.device, Some(&args.fingerprint))?;
-        session
-            .client
-            .append_fresh(
-                &mut session.log,
-                Body::DeviceAdd {
-                    device: enrollment.device,
-                },
-            )
-            .localized()?;
-        let identities = session.key.identities()?;
-        Ok(wrap_for(
-            &session.client,
-            &session.log,
-            session.key.user,
-            device,
-            &identities,
-        ))
-    })();
-    session.close();
-    let wrapped = result?;
-    i18n::remote_paper_device_approved(&args.device, &wrapped.to_string());
+    let handover = in_session(&args.key, |session| {
+        session.approve(device, &args.fingerprint)
+    })?;
+    report_missed(&handover, &args.device);
+    i18n::remote_paper_device_approved(&args.device, &handover.wrapped.len().to_string());
     Ok(())
 }
 
 fn revoke(args: &OrgPaperDeviceRevokeArgs) -> Result<()> {
     let device = parse_id(&args.device)?;
-    let mut session = PaperSession::open(&args.key)?;
-    let result = (|| {
-        let Some(target) = session.log.state().active_device(device) else {
-            anyhow::bail!(i18n::error_remote_unknown_device(&args.device));
-        };
-        if target.user != session.key.user {
-            anyhow::bail!(i18n::error_remote_paper_other_user(&args.device));
-        }
-        session
-            .client
-            .append_fresh(&mut session.log, Body::DeviceRevoke { device })
-            .localized()?;
-        Ok(())
-    })();
-    session.close();
-    result?;
+    in_session(&args.key, |session| session.revoke(device))?;
     i18n::remote_paper_device_revoked(&args.device);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use pasejo_protocol::api::ErrorCode;
+    use pasejo_protocol::composite::CompositeKey;
+    use pasejo_protocol::device::{DeviceKind, DeviceRecord};
+    use pasejo_protocol::envelope::Signer as _;
+    use pasejo_protocol::log::{Settings, genesis};
+
+    use super::*;
+
+    /// A log and the active device that founded it.
+    fn log() -> (OrgLog, Id) {
+        let key = CompositeKey::generate();
+        let device = Id::random();
+        let founder = DeviceRecord {
+            id: device,
+            user: Id::random(),
+            kind: DeviceKind::Age,
+            recipient: age::pq::Identity::generate().to_public().to_string(),
+            signing_key: key.public_key(),
+            label: "laptop".into(),
+            protection: None,
+            attestation: None,
+        };
+        let envelope = genesis(
+            Id::random(),
+            "Acme",
+            founder,
+            Settings::default(),
+            1_000,
+            &key,
+        )
+        .unwrap();
+        (OrgLog::genesis(envelope).unwrap(), device)
+    }
+
+    #[test]
+    fn the_key_file_goes_only_when_the_device_was_refused() {
+        i18n::init_for_tests();
+        let (log, active) = log();
+        let absent = Id::random();
+        let api = |status, code| Error::Api {
+            status,
+            code,
+            message: "detail".into(),
+            current_version: None,
+            policy: None,
+        };
+        let localized = |error: Error| Err::<(), _>(error).localized().unwrap_err();
+        let unsaved = anyhow::anyhow!("disk full").context("could not save the log");
+        assert_eq!(aftermath(&log, active, &unsaved), Aftermath::Recorded);
+        for unknown in [Error::Transport("reset".into()), api(502, None)] {
+            assert_eq!(
+                aftermath(&log, absent, &localized(unknown)),
+                Aftermath::Unknown
+            );
+        }
+        for refused in [
+            localized(api(403, Some(ErrorCode::Policy))),
+            declined(Refusal::NotAdmin),
+            unsaved,
+        ] {
+            assert_eq!(aftermath(&log, absent, &refused), Aftermath::Refused);
+        }
+    }
 }

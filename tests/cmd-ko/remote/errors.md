@@ -61,13 +61,21 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem에 PEM 인증서가 없습니다.
 
+$ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation one-certificate.pem
+? 1
+Error: one-certificate.pem에는 인증서가 정확히 두 개 있어야 합니다. YubiKey 슬롯의 증명, 그다음 슬롯 f9에 있는 YubiKey 자체 인증서입니다.
+
+$ pasejo server keys https://pasejo.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem에 PEM 인증서가 없습니다.
+
 $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation-from-yubikey
 ? 1
 Error: 이 pasejo는 YubiKey 지원 없이 빌드되었습니다. ykman으로 증명을 기록한 뒤 --attestation으로 전달하세요.
 
 $ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p --attestation-from-yubikey
 ? 1
-Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p은(는) age-plugin-yubikey 수신자가 아니므로 YubiKey가 증명할 수 없습니다.
+Error: age1ql3z7hjy54pw3hyw…aqmcac8p은(는) age-plugin-yubikey 수신자가 아니므로 YubiKey가 증명할 수 없습니다.
 
 $ pasejo org paper-device create --output not-an-attestation.pem
 ? 1

@@ -9,6 +9,7 @@ mod audit;
 mod billing;
 mod directory;
 mod log;
+mod machines;
 mod members;
 mod passkeys;
 mod plans;
@@ -28,8 +29,8 @@ use pasejo_server_core::storage::{
     CommitOutcome, CommitPlan, IndexVersion, OrgStorage, StorageResult, StoreHead, StoreLookup,
 };
 use pasejo_server_core::stores::HISTORY;
-use sqlx::Row;
 use sqlx::any::AnyRow;
+use sqlx::{AnyConnection, Row};
 
 use crate::db::{self, Db, to_i64};
 
@@ -51,6 +52,28 @@ fn chain_link(row: &AnyRow, epoch: u64) -> anyhow::Result<ChainLink> {
 }
 
 impl Db {
+    /// Stores one wrapping of `store`'s keys of `epoch` that `uploader`
+    /// made, for a device that holds none of it.
+    async fn insert_wrapping(
+        &self,
+        connection: &mut AnyConnection,
+        store: Id,
+        epoch: u64,
+        uploader: Id,
+        wrapping: &WrappingUpload,
+    ) -> StorageResult<()> {
+        sqlx::query(self.sql("INSERT INTO wrappings (store, epoch, device, full_keys, ciphertext, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6)"))
+            .bind(store.to_string())
+            .bind(to_i64(epoch))
+            .bind(wrapping.device.to_string())
+            .bind(i64::from(wrapping.full))
+            .bind(wrapping.ciphertext.0.clone())
+            .bind(uploader.to_string())
+            .execute(connection)
+            .await?;
+        Ok(())
+    }
+
     /// The body of [`OrgStorage::commit`], whose errors the caller still
     /// classifies.
     ///
@@ -371,14 +394,7 @@ impl OrgStorage for Db {
                 .execute(&mut *transaction)
                 .await?;
             }
-            sqlx::query(self.sql("INSERT INTO wrappings (store, epoch, device, full_keys, ciphertext, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6)"))
-                .bind(store.to_string())
-                .bind(to_i64(epoch))
-                .bind(wrapping.device.to_string())
-                .bind(i64::from(wrapping.full))
-                .bind(wrapping.ciphertext.0.clone())
-                .bind(uploader.to_string())
-                .execute(&mut *transaction)
+            self.insert_wrapping(&mut transaction, store, epoch, uploader, wrapping)
                 .await?;
             stored += 1;
         }
@@ -442,33 +458,6 @@ impl OrgStorage for Db {
             chain.push(chain_link(row, db::uint(row, "epoch")?)?);
         }
         Ok(chain)
-    }
-
-    async fn chain_link(&self, store: Id, epoch: u64) -> StorageResult<Option<ChainLink>> {
-        Ok(sqlx::query(
-            self.sql(
-                "SELECT prev_names, prev_data FROM chain_links WHERE store = $1 AND epoch = $2",
-            ),
-        )
-        .bind(store.to_string())
-        .bind(to_i64(epoch))
-        .fetch_optional(self.pool())
-        .await?
-        .map(|row| chain_link(&row, epoch))
-        .transpose()?)
-    }
-
-    async fn put_chain_link(&self, store: Id, link: &ChainLink) -> StorageResult<()> {
-        sqlx::query(self.sql(
-            "INSERT INTO chain_links (store, epoch, prev_names, prev_data) VALUES ($1, $2, $3, $4)",
-        ))
-        .bind(store.to_string())
-        .bind(to_i64(link.epoch))
-        .bind(link.prev_names.0.clone())
-        .bind(link.prev_data.0.clone())
-        .execute(self.pool())
-        .await?;
-        Ok(())
     }
 
     async fn objects_read_by(&self, org: Id, user: Id, store: Id) -> StorageResult<BTreeSet<Id>> {

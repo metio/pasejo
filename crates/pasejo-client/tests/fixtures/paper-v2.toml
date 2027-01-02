@@ -1,0 +1,9 @@
+version = 2
+server = "https://pasejo.example"
+org = "bd4307c6257f841db943c99b37e6065c"
+org_name = "Acme"
+genesis = "AfSo3dv1TWDm9QmIv6sITj_wPGa7KHUo0yQC0cAXeag"
+device = "86485d681146ae78ec369748cbb0fd00"
+user = "b10f95ac064a8f4e964131aa83d7b678"
+signing_key = "v1:mldsa87-p384:Wh9-byCRtRFLn81p4umQe9jjcH4aUYOTMcq9iHGl3eTtvUgLIkT9uHTTTNSsHRtTaQXpMwT9TowRe7Zt_b0795qQU8A5l3qGMimjXyzFHpc"
+identity = "AGE-SECRET-KEY-PQ-1WMVAGWQ6DGQJUHY6U6H498MSGSZQWHG5K90QJ220EVR7DH3F49QQHJ9EQ2"

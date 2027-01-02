@@ -357,7 +357,7 @@ async fn devices_short_of_the_key_protection_policy_are_refused_and_replaced() {
             &[common::stores::Target::Age(&alice)],
         )
         .await
-        .expect(StatusCode::NO_CONTENT, "");
+        .ok::<Appended>();
     alice
         .append(
             org,
@@ -428,19 +428,26 @@ async fn devices_short_of_the_key_protection_policy_are_refused_and_replaced() {
             .contains(&Action::RotateEpoch { store, epoch: 1 })
     );
     let next = pasejo_protocol::crypto::EpochKeys::generate();
-    let epoch = |full: Vec<Id>| Body::StoreEpoch {
-        store,
-        epoch: 1,
-        names_commit: pasejo_protocol::crypto::names_commitment(store, 1, &next.names),
-        data_commit: pasejo_protocol::crypto::data_commitment(store, 1, next.data().unwrap()),
-        full,
-        names_only: Vec::new(),
-    };
-    refused_by(
-        &alice.append(org, epoch(vec![alice.record.id])).await,
-        "key_protection",
+    let rotated = alice
+        .start_epoch(
+            org,
+            store,
+            1,
+            &next,
+            Some(&keys),
+            &[common::stores::Target::Age(&alice)],
+        )
+        .await;
+    refused_by(&rotated, "key_protection");
+    // Without her device nobody could open the epoch.
+    alice
+        .start_epoch(org, store, 1, &next, Some(&keys), &[])
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
+    assert_eq!(
+        alice.log(org).await.state().stores[&store].current_epoch(),
+        Some(0)
     );
-    alice.append(org, epoch(Vec::new())).await.ok::<Appended>();
 }
 
 #[tokio::test]
@@ -673,7 +680,9 @@ async fn a_refused_request_from_outside_the_allowed_networks_is_audited() {
 }
 
 mod attestation {
-    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::testing::{
+        Authority, Description, LeafKey, PivIssuer, hybrid_recipient,
+    };
     use pasejo_protocol::attestation::{BootState, DeviceAttestation};
     use pasejo_protocol::device::agreement_key;
 
@@ -976,6 +985,16 @@ mod attestation {
         bob.record.recipient = recipient;
         bob.record.attestation = Some(piv(&yubikey().1));
         refused_by(&bob.enroll(org).await, "attestation_required");
+        bob.record.attestation = Some(DeviceAttestation {
+            agreement: authority.piv_chain_through(
+                &key,
+                &[PivIssuer::new(true), PivIssuer::new(false)],
+                now - DAY,
+                now + DAY,
+            ),
+            ..piv(&key)
+        });
+        refused_by(&bob.enroll(org).await, "attestation_required");
         bob.record.attestation = Some(piv(&key));
         bob.enroll(org).await.ok::<Value>();
 
@@ -986,6 +1005,52 @@ mod attestation {
         let mut carol = harness.member("carol").await;
         let (recipient, key) = yubikey();
         carol.record.recipient = recipient;
+        carol.record.attestation = Some(piv(&key));
+        refused_by(&carol.enroll(org).await, "attestation_required");
+    }
+
+    #[tokio::test]
+    async fn a_post_quantum_yubikey_enrolls_under_hardware_with_post_quantum_wrappings() {
+        let authority = Authority::new();
+        let harness = harness(&authority).await;
+        let mut alice = harness.member("alice").await;
+        alice.record.recipient = age::pq::Identity::generate().to_public().to_string();
+        let settings = Settings {
+            pq_wrappings: true,
+            ..Settings::default()
+        };
+        let org = harness.org(&alice, settings).await;
+        let require = |level: &str| {
+            patch(
+                &[("attestation_required", Scope::Server, json!(level))],
+                &[],
+            )
+        };
+        alice
+            .append(org, require("hardware"))
+            .await
+            .ok::<Appended>();
+        let now = harness.now() / 1000;
+        let piv = |key: &p256::PublicKey| DeviceAttestation {
+            platform: "yubikey-piv".into(),
+            signing: Vec::new(),
+            agreement: authority.piv_chain(key, now - DAY, now + DAY),
+        };
+
+        let (_, key) = yubikey();
+        let mut bob = harness.member("bob").await;
+        bob.record.recipient = hybrid_recipient(&[3; 1184], &key);
+        bob.record.attestation = Some(piv(&yubikey().1));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+        bob.record.attestation = Some(piv(&key));
+        bob.enroll(org).await.ok::<Value>();
+
+        alice
+            .append(org, require("verified_boot"))
+            .await
+            .ok::<Appended>();
+        let mut carol = harness.member("carol").await;
+        carol.record.recipient = hybrid_recipient(&[3; 1184], &key);
         carol.record.attestation = Some(piv(&key));
         refused_by(&carol.enroll(org).await, "attestation_required");
     }

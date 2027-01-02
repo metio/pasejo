@@ -3,7 +3,7 @@
 
 //! The storage of an organization's membership log and its proposals.
 
-use pasejo_protocol::api::Proposal;
+use pasejo_protocol::api::{ChainLink, Proposal, WrappingUpload};
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::{Id, Millis};
 
@@ -19,6 +19,18 @@ pub struct NewOrg<'a> {
     pub genesis: &'a Envelope,
     /// The time the genesis names.
     pub time: Millis,
+}
+
+/// What is stored with the entry that starts an epoch.
+#[derive(Debug, Clone, Copy)]
+pub struct NewEpoch<'a> {
+    pub store: Id,
+    pub epoch: u64,
+    /// The device that made the wrappings.
+    pub uploader: Id,
+    /// The link into the epoch; `None` for a store's first epoch.
+    pub chain: Option<&'a ChainLink>,
+    pub wrappings: &'a [WrappingUpload],
 }
 
 /// The storage of one organization's membership log.
@@ -40,6 +52,18 @@ pub trait LogStorage {
         seq: u64,
         envelope: &Envelope,
         time: Millis,
+    ) -> StorageResult<bool>;
+
+    /// Stores an accepted `store.epoch` entry at `seq` with the chain link
+    /// and the wrappings of its epoch atomically. Answers `false` and stores
+    /// none of it when another entry holds `seq` already.
+    async fn append_epoch(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        epoch: NewEpoch<'_>,
     ) -> StorageResult<bool>;
 
     /// Creates the organization and stores its genesis entry atomically.

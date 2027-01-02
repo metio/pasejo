@@ -10,7 +10,7 @@
 
 use std::net::IpAddr;
 
-use pasejo_protocol::api::{Me, OrgSummary, TokenResponse};
+use pasejo_protocol::api::{AccountSessions, Me, OrgSummary, SessionsEnded, TokenResponse};
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_protocol::envelope::PublicKey;
@@ -20,8 +20,9 @@ use pasejo_server_core::api::Reply;
 use pasejo_server_core::api::grants::{self, GrantStorage};
 use pasejo_server_core::api::logins;
 use pasejo_server_core::api::passkeys::verify_sign_in;
+use pasejo_server_core::api::sessions;
 use pasejo_server_core::auth::{
-    PERSON_LIFETIME, SessionGrant, SessionKind, account_token, start_session,
+    PERSON_LIFETIME, SessionGrant, SessionKind, SessionSource, account_token, start_session,
 };
 use pasejo_server_core::error::{ApiError, ApiResult};
 use pasejo_server_core::passkeys::{AccountEventDraft, Assertion, RelyingParty, action};
@@ -52,6 +53,13 @@ pub const GRANT_DECIDE_PATH: &str = "/_pasejo/grant/decide";
 pub const SESSION_PATH: &str = "/_pasejo/session";
 /// Ends the session a [`Check`] proves, at its account object.
 pub const LOGOUT_PATH: &str = "/_pasejo/logout";
+/// Lists the account's live sessions for the session a [`SessionsCall`]
+/// proves.
+pub const SESSIONS_PATH: &str = "/_pasejo/sessions";
+/// Ends the session a [`SessionsCall`] names.
+pub const SESSION_END_PATH: &str = "/_pasejo/sessions/end";
+/// Ends every session of the account but the one a [`SessionsCall`] proves.
+pub const SESSIONS_END_OTHERS_PATH: &str = "/_pasejo/sessions/end-others";
 /// Answers `GET /v1/me` for the session a [`Check`] proves.
 pub const ME_PATH: &str = "/_pasejo/me";
 /// Records or removes an organization of the account.
@@ -92,6 +100,26 @@ pub struct Decide {
 pub struct PersonSession {
     pub user: Id,
     pub signing_key: PublicKey,
+    /// The sign-in route the session comes from.
+    #[serde(default)]
+    pub source: Option<SessionSource>,
+}
+
+/// A request about the account's own sessions, and the identifier of the
+/// session it names, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsCall {
+    pub check: Check,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// The session identifier in `path`, when it is
+/// `/v1/me/sessions/<identifier>`.
+#[must_use]
+pub fn session_in_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/me/sessions/")
+        .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// An organization of the account: one it is a member of, or one it is
@@ -233,7 +261,7 @@ impl<C: Connection> AccountDatabase<C> {
             },
             MEMBERSHIPS_PATH => Reply::from_result(self.memberships()),
             REVOKE_SESSIONS_PATH => match parse::<RevokeSessions>(body) {
-                Ok(request) => match self.revoke_keys(&request).await {
+                Ok(request) => match self.revoke_keys(&request) {
                     Ok(()) => no_content(),
                     Err(error) => Reply::error(error),
                 },
@@ -265,6 +293,21 @@ impl<C: Connection> AccountDatabase<C> {
                 },
                 Err(error) => Reply::error(error),
             },
+            SESSIONS_PATH => match parse::<SessionsCall>(body) {
+                Ok(call) => Reply::from_result(self.list_sessions(&call, now).await),
+                Err(error) => Reply::error(error),
+            },
+            SESSION_END_PATH => match parse::<SessionsCall>(body) {
+                Ok(call) => match self.end_session(&call, now).await {
+                    Ok(()) => no_content(),
+                    Err(error) => Reply::error(error),
+                },
+                Err(error) => Reply::error(error),
+            },
+            SESSIONS_END_OTHERS_PATH => match parse::<SessionsCall>(body) {
+                Ok(call) => Reply::from_result(self.end_other_sessions(&call, now).await),
+                Err(error) => Reply::error(error),
+            },
             _ => unavailable(),
         }
     }
@@ -293,8 +336,10 @@ impl<C: Connection> AccountDatabase<C> {
             user: Some(request.user),
             key: &request.signing_key,
             kind: SessionKind::Person,
+            source: request.source,
             lifetime: PERSON_LIFETIME,
             ends_by: None,
+            binding: None,
         };
         let expires = start_session(self, &token, grant, now).await?;
         self.append_account_event(
@@ -310,6 +355,7 @@ impl<C: Connection> AccountDatabase<C> {
             token,
             expires,
             user: Some(request.user),
+            org: None,
         })
     }
 
@@ -428,12 +474,23 @@ impl<C: Connection> AccountDatabase<C> {
     pub async fn logout(&self, check: &Check, now: Millis) -> ApiResult<()> {
         let authenticated = self.authenticate(check, now).await?;
         self.revoke_session(&authenticated.token_hash.0).await?;
-        if let Some(user) = authenticated.user {
+        self.record_ending(authenticated.user, action::LOGOUT, now)
+            .await
+    }
+
+    /// Records `action` in the chain of the session's user, if it has one.
+    async fn record_ending(
+        &self,
+        user: Option<Id>,
+        action: &'static str,
+        now: Millis,
+    ) -> ApiResult<()> {
+        if let Some(user) = user {
             self.append_account_event(
                 user,
                 &AccountEventDraft {
                     time: now,
-                    action: action::LOGOUT,
+                    action,
                     credential: None,
                 },
             )
@@ -442,14 +499,65 @@ impl<C: Connection> AccountDatabase<C> {
         Ok(())
     }
 
+    /// The account's live sessions, for the session `call` proves.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`AccountDatabase::authenticate`] and [`sessions::list`]
+    /// do.
+    pub async fn list_sessions(
+        &self,
+        call: &SessionsCall,
+        now: Millis,
+    ) -> ApiResult<AccountSessions> {
+        let session = self.authenticate(&call.check, now).await?.session()?;
+        sessions::list(self, &session, now).await
+    }
+
+    /// Ends the session `call` names and records it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`AccountDatabase::authenticate`] and [`sessions::end`] do.
+    pub async fn end_session(&self, call: &SessionsCall, now: Millis) -> ApiResult<()> {
+        let session = self.authenticate(&call.check, now).await?.session()?;
+        let id = call.id.as_deref().unwrap_or_default();
+        let ended = sessions::end(self, &session, id, now).await?;
+        let action = if ended.current {
+            action::LOGOUT
+        } else {
+            action::SESSION_END
+        };
+        self.record_ending(session.user, action, now).await
+    }
+
+    /// Ends every session of the account but the one `call` proves, and
+    /// records it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`AccountDatabase::authenticate`] and
+    /// [`sessions::end_others`] do.
+    pub async fn end_other_sessions(
+        &self,
+        call: &SessionsCall,
+        now: Millis,
+    ) -> ApiResult<SessionsEnded> {
+        let session = self.authenticate(&call.check, now).await?.session()?;
+        let ended = sessions::end_others(self, &session, now).await?;
+        self.record_ending(session.user, action::SESSION_END, now)
+            .await?;
+        Ok(ended)
+    }
+
     /// Ends the live sessions bound to the keys `request` names.
     ///
     /// # Errors
     ///
     /// Fails with `internal` when the database does.
-    pub async fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
+    pub fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
         for signing_key in &request.signing_keys {
-            self.revoke_sessions_of_key(signing_key).await?;
+            self.end_sessions_of_key(signing_key)?;
         }
         Ok(())
     }

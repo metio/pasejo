@@ -6,10 +6,11 @@
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::passkeys::{
-    AccountEvent, AccountEventDraft, StoredCredential, cose_algorithm,
+    AccountEvent, AccountEventDraft, AccountKeys, AccountRefusal, Authority, HeldPasskey,
+    StoredCredential, cose_algorithm,
 };
 use pasejo_server_core::storage::passkeys::{
-    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary, Removal,
+    NewAccount, NewPasskey, PasskeyStorage, PasskeySummary,
 };
 use pasejo_server_core::storage::{StorageError, StorageResult};
 
@@ -75,6 +76,33 @@ impl<C: Connection> AccountDatabase<C> {
         Ok(event)
     }
 
+    /// The passkeys of `user` and its refusal of classic ones. A change reads
+    /// them inside its transaction.
+    fn read_keys(&self, user: Id) -> anyhow::Result<AccountKeys> {
+        let refuses_classic = self.db.exists(
+            "SELECT 1 AS refuses FROM users WHERE id = $1 AND refuse_classic <> 0",
+            params![user],
+        )?;
+        let held = self
+            .db
+            .query(
+                "SELECT credential_id, static_state FROM passkeys WHERE user_id = $1 ORDER BY created, credential_id",
+                params![user],
+            )?
+            .iter()
+            .map(|row| {
+                Ok(HeldPasskey {
+                    id: row.blob("credential_id")?,
+                    algorithm: cose_algorithm(&row.blob("static_state")?),
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(AccountKeys {
+            refuses_classic,
+            held,
+        })
+    }
+
     /// Inserts a passkey; answers `false` when its credential identifier
     /// is taken.
     fn insert_passkey(&self, passkey: &NewPasskey<'_>) -> anyhow::Result<bool> {
@@ -119,48 +147,65 @@ impl<C: Connection> PasskeyStorage for AccountDatabase<C> {
     async fn add_passkey(
         &self,
         passkey: NewPasskey<'_>,
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Option<AccountEvent>> {
-        unless_refused(self.db.transaction(|| {
-            if !self.insert_passkey(&passkey)? {
-                return Err(Refused::Nothing);
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
+        self.db.transaction(|| {
+            let keys = self.read_keys(passkey.user)?;
+            if let Err(refusal) = keys.may_add(by, cose_algorithm(passkey.static_state)) {
+                return Ok(Err(refusal));
             }
-            Ok(self.append(passkey.user, event)?)
-        }))
+            if !self.insert_passkey(&passkey)? {
+                return Ok(Err(AccountRefusal::Registered));
+            }
+            Ok(Ok(self.append(passkey.user, event)?))
+        })
     }
 
     async fn remove_passkey(
         &self,
         user: Id,
         id: &[u8],
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Removal> {
-        let outcome = self.db.transaction(|| -> Result<Removal, Refused> {
-            let held = self.db.query(
-                "SELECT credential_id FROM passkeys WHERE user_id = $1",
-                params![user],
-            )?;
-            let held = held
-                .iter()
-                .map(|row| row.blob("credential_id"))
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            if !held.iter().any(|held| held == id) {
-                return Ok(Removal::Unknown);
-            }
-            if held.len() < 2 {
-                return Ok(Removal::Last);
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
+        self.db.transaction(|| {
+            if let Err(refusal) = self.read_keys(user)?.may_remove(by, id) {
+                return Ok(Err(refusal));
             }
             self.db.query(
                 "DELETE FROM passkeys WHERE user_id = $1 AND credential_id = $2 RETURNING credential_id",
                 params![user, id],
             )?;
-            Ok(Removal::Removed(self.append(user, event)?))
-        });
-        match outcome {
-            Ok(removal) => Ok(removal),
-            Err(Refused::Nothing) => Ok(Removal::Unknown),
-            Err(Refused::Storage(error)) => Err(error),
-        }
+            Ok(Ok(self.append(user, event)?))
+        })
+    }
+
+    async fn account_keys(&self, user: Id) -> StorageResult<AccountKeys> {
+        Ok(self.read_keys(user)?)
+    }
+
+    async fn set_classic_refusal(
+        &self,
+        user: Id,
+        refuse: bool,
+        by: Authority<'_>,
+        event: &AccountEventDraft,
+    ) -> StorageResult<Result<Option<AccountEvent>, AccountRefusal>> {
+        self.db.transaction(|| {
+            let keys = self.read_keys(user)?;
+            if let Err(refusal) = keys.may_set_refusal(by, refuse) {
+                return Ok(Err(refusal));
+            }
+            if keys.refuses_classic == refuse {
+                return Ok(Ok(None));
+            }
+            self.db.run(
+                "UPDATE users SET refuse_classic = $1 WHERE id = $2",
+                params![u64::from(refuse), user],
+            )?;
+            Ok(Ok(Some(self.append(user, event)?)))
+        })
     }
 
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>> {
@@ -216,16 +261,20 @@ impl<C: Connection> PasskeyStorage for AccountDatabase<C> {
         &self,
         user: Id,
         codes: &[[u8; 32]],
+        by: Authority<'_>,
         event: &AccountEventDraft,
         time: Millis,
-    ) -> StorageResult<AccountEvent> {
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>> {
         self.db.transaction(|| {
+            if let Err(refusal) = self.read_keys(user)?.may_replace_codes(by) {
+                return Ok(Err(refusal));
+            }
             self.db.run(
                 "DELETE FROM recovery_codes WHERE user_id = $1",
                 params![user],
             )?;
             self.insert_codes(user, codes, time)?;
-            Ok(self.append(user, event)?)
+            Ok(Ok(self.append(user, event)?))
         })
     }
 

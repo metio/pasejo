@@ -58,9 +58,22 @@ regexes = ['''^browser-log-kind-password = ''']
 [[allowlists]]
 description = "Subjects the server tests sign in as at the mock identity provider; they are user names, not passwords"
 regexTarget = "line"
-regexes = ['''\.login\(&harness, "[a-z]+"\)''']
+regexes = ['''\.login\(&(harness|other), "[a-z]+"\)''']
 
 [[allowlists]]
 description = "Made-up Paddle client-side tokens of the checkout tests; Paddle never issued them, and real client-side tokens are public by design"
 regexTarget = "line"
 regexes = ['''(test|live)_(7d279f61a3499fed520f7cd8c08|not_a_real_client_token)''']
+
+[[allowlists]]
+description = "JWT-SVID test vectors: RFC 9964's published token, and tokens crates/pasejo-protocol/tests/spiffe/mint.mjs signed with keys it threw away; no server accepts them"
+paths = ['''^crates/pasejo-protocol/tests/(rfc9964/ml-dsa-87|spiffe/svids)\.json$''']
+
+[[allowlists]]
+description = "Paper key files that pin the format, generated for the tests; their devices belong to no organization"
+paths = ['''^crates/pasejo-client/tests/fixtures/paper-v2(-x25519)?\.toml$''']
+
+[[allowlists]]
+description = "Public recipient of a YubiKey, used by the recipient and attestation tests; a recipient only encrypts"
+regexTarget = "line"
+regexes = ['''age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu''']

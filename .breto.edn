@@ -1,4 +1,103 @@
 ;; SPDX-FileCopyrightText: The pasejo Authors
 ;; SPDX-License-Identifier: 0BSD
 
-{:packages ["@lint" "@rust" "cargo-deny" "cyclonedx-cli"]}
+;; ci-local is the gate before a push, ci-full adds every other check of
+;; .github/workflows/verify.yml that one host can run. The commands do not
+;; queue for a build slot; on a shared machine the caller does.
+{:packages ["@lint" "@rust" "cargo-deny" "cyclonedx-cli"]
+ ;; The workspace and crates/pasejo-git share both values. rustfmt.toml needs
+ ;; a nightly rustfmt, and a dated one formats the same on every day.
+ :env {"PASEJO_RUSTFMT_TOOLCHAIN" "nightly-2026-12-26"
+       "PASEJO_CLIPPY_LINTS" "-W clippy::pedantic -W clippy::nursery -W clippy::unwrap_used -W clippy::expect_used"}
+ :commands
+ {"ci-rustfmt-toolchain"
+  {:run "rustup run \"$PASEJO_RUSTFMT_TOOLCHAIN\" rustfmt --version || rustup toolchain install \"$PASEJO_RUSTFMT_TOOLCHAIN\" --profile minimal --component rustfmt --no-self-update"
+   :description "Install the pinned nightly rustfmt unless it is there"}
+
+  "format"
+  {:depends ["ci-rustfmt-toolchain"]
+   :run "set -e\ncargo \"+$PASEJO_RUSTFMT_TOOLCHAIN\" fmt --all\ncargo \"+$PASEJO_RUSTFMT_TOOLCHAIN\" fmt --manifest-path crates/pasejo-git/Cargo.toml"
+   :description "Format the workspace and pasejo-git in place"}
+
+  "ci-format"
+  {:depends ["ci-rustfmt-toolchain"]
+   :run "cargo \"+$PASEJO_RUSTFMT_TOOLCHAIN\" fmt --all --check"
+   :description "Check the formatting of the workspace"}
+
+  ;; cargo's own manifest lints ignore -D warnings and heed this variable.
+  ;; $PASEJO_CLIPPY_LINTS stays unquoted to split into its flags.
+  "ci-clippy"
+  {:run "cargo clippy --locked --workspace -- $PASEJO_CLIPPY_LINTS"
+   :env {"CARGO_BUILD_WARNINGS" "deny"}
+   :description "Lint the workspace without its tests; every warning fails"}
+
+  "ci-check"
+  {:run ["cargo" "check" "--locked" "--workspace" "--all-targets"]
+   :description "Type-check every target, the integration tests included"}
+
+  ;; One cargo command: the snapshot suites alone select other features and
+  ;; rebuild a part of the graph.
+  "ci-test"
+  {:run ["cargo" "test" "--locked" "--workspace" "--lib" "--bins" "--test" "trycmd_tests"]
+   :description "Run the unit tests and the CLI snapshot suites in every language"}
+
+  "ci-local"
+  {:depends ["ci-format" "ci-clippy" "ci-check" "ci-test"]
+   :description "The gate before a push: format, clippy, type check, unit tests and CLI snapshots"}
+
+  "ci-changes"
+  {:run ["uv" "run" "--no-project" "--python" ">=3.11" "python" "dev/ci_changes_test.py"]
+   :env {"CI_CHANGES_REQUIRE_CARGO" "1"}
+   :description "Test the change detection of the Verify workflow"}
+
+  "ci-deny"
+  {:run "set -e\ncargo deny --locked check\ncargo deny --manifest-path crates/pasejo-git/Cargo.toml --locked check"
+   :description "Check advisories, licences and sources of the workspace and of pasejo-git"}
+
+  "ci-git-format"
+  {:depends ["ci-rustfmt-toolchain"]
+   :run "cargo \"+$PASEJO_RUSTFMT_TOOLCHAIN\" fmt --manifest-path crates/pasejo-git/Cargo.toml --check"
+   :description "Check the formatting of pasejo-git"}
+
+  "ci-git-clippy"
+  {:run "cargo clippy --manifest-path crates/pasejo-git/Cargo.toml --all-targets --locked -- $PASEJO_CLIPPY_LINTS"
+   :env {"CARGO_BUILD_WARNINGS" "deny"}
+   :description "Lint pasejo-git and its tests; every warning fails"}
+
+  "ci-git-test"
+  {:run ["cargo" "test" "--manifest-path" "crates/pasejo-git/Cargo.toml" "--locked"]
+   :description "Test pasejo-git, against the host's git"}
+
+  "ci-console"
+  {:run ["node" "--test" "tests/"]
+   :dir "crates/pasejo-server/web"
+   :description "Test the browser console under Node"}
+
+  ;; The command itself is defined in crates/pasejo-server-workers/.breto.edn,
+  ;; whose tools its tests do not need.
+  "ci-deploy"
+  {:run ["node" "--test" "tests/*.test.mjs"]
+   :dir "crates/pasejo-server-workers/deploy"
+   :description "Test the Worker's deployment command against fakes"}
+
+  "ci-wasm"
+  {:run "set -e\ncargo build --locked --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown\ncargo build --locked --package pasejo-console-core --target wasm32-unknown-unknown\ndev/build-console-wasm-test.sh\ndev/build-console-wasm.sh --check"
+   :description "Build the wasm32 crates and compare the console's committed modules with a rebuild"}
+
+  "ci-workspace"
+  {:run ["cargo" "test" "--locked" "--workspace" "--no-fail-fast"]
+   :description "Run every test of the workspace, the server's on SQLite, and the doc tests"}
+
+  "ci-yubikey"
+  {:run ["cargo" "test" "--locked" "--features" "yubikey" "--bin" "pasejo"]
+   :description "Test the CLI with the yubikey feature, which links PC/SC"}
+
+  "ci-models"
+  {:run "set -e\nnpm ci\nnpm run typecheck\nnpm test\nnpm run simulate\n./replay.sh files 300\n./replay.sh device 100"
+   :dir "crates/pasejo-mobile/model"
+   :description "Check the Quint models of the mobile core and replay fresh traces against it"}
+
+  "ci-full"
+  {:depends ["ci-local" "ci-changes" "ci-deny" "ci-git-format" "ci-git-clippy" "ci-git-test"
+             "ci-console" "ci-deploy" "ci-wasm" "ci-workspace" "ci-yubikey" "ci-models"]
+   :description "ci-local and every other check of Verify that one host can run"}}}

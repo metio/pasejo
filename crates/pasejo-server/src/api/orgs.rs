@@ -18,6 +18,7 @@ use pasejo_server_core::api as core;
 use pasejo_server_core::api::{ServerFacts, server_info};
 pub use pasejo_server_core::orgs::{MAX_ENTRY_SKEW, require_fresh};
 use pasejo_server_core::storage::{Directory, ScimStorage};
+use pasejo_server_core::workloads::require_binding;
 
 use crate::audit::{self, Event};
 use crate::auth::flows::emergency_until;
@@ -37,6 +38,7 @@ pub async fn server(State(state): State<AppState>) -> ApiResult<Json<ServerInfo>
         operator: &state.config.policy,
         checkout: state.config.billing.checkout().is_some(),
         billing_portal: state.paddle_portal.is_some(),
+        require_pq_wrappings: state.config.orgs.require_pq_wrappings,
     })))
 }
 
@@ -54,18 +56,33 @@ async fn orgs_of(state: &AppState, user: Id) -> ApiResult<Vec<OrgSummary>> {
 }
 
 /// `GET /v1/me`
+///
+/// A session confined to an organization sees that one only, and founds
+/// none.
 pub async fn me(State(state): State<AppState>, authed: Authed) -> ApiResult<Json<Me>> {
     let user = authed.user()?;
     let summary = users::summary(&state, user)
         .await?
         .ok_or_else(|| ApiError::unauthorized("unknown user"))?;
-    let org_creation = founding::verdict(&state, user, &summary.email).await?;
+    let (orgs, org_creation) = match require_binding(&state, &authed.session).await? {
+        Some(log) => {
+            let org = OrgSummary {
+                id: log.state().org,
+                name: log.state().name.clone(),
+            };
+            (vec![org], OrgCreation::Forbidden)
+        }
+        None => (
+            orgs_of(&state, user).await?,
+            founding::verdict(&state, user, &summary.email).await?,
+        ),
+    };
     Ok(Json(Me {
         user,
         name: summary.name,
         email: summary.email,
         machine: summary.machine,
-        orgs: orgs_of(&state, user).await?,
+        orgs,
         org_creation: Some(org_creation),
         founding_request: None,
         invite_only: false,

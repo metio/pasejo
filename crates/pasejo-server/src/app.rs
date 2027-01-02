@@ -14,7 +14,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, post};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::{org_in_path, refusal};
@@ -24,7 +24,9 @@ use pasejo_server_core::maintenance::{Outcome, Policy, Task, run_due};
 use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
-use crate::api::{audit as audit_api, export, invitations, orgs, reviews, stores, webhooks};
+use crate::api::{
+    audit as audit_api, export, invitations, machines, orgs, reviews, sessions, stores, webhooks,
+};
 use crate::audit;
 use crate::auth::{break_glass, flows, paper, passkeys};
 use crate::state::{AppState, RequestCtx};
@@ -46,6 +48,9 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/paper", post(paper::sign_in))
         .route("/auth/logout", post(flows::logout))
         .route("/me", get(orgs::me))
+        .route("/me/sessions", get(sessions::list))
+        .route("/me/sessions/revoke-others", post(sessions::end_others))
+        .route("/me/sessions/{id}", delete(sessions::end))
         .route("/orgs", post(orgs::create))
         .route("/invitations/redeem", post(invitations::redeem))
         .route("/billing/{provider}", post(billing::notify))
@@ -70,14 +75,18 @@ pub fn router(state: AppState) -> Router {
             get(invitations::list).post(invitations::create),
         )
         .route("/orgs/{org}/invitations/{id}", delete(invitations::revoke))
+        .route(
+            "/orgs/{org}/machines",
+            get(machines::list).post(machines::create),
+        )
         .route("/orgs/{org}/actions", get(actions::list))
         .route("/orgs/{org}/stores", get(stores::list))
         .route("/orgs/{org}/recovery", get(stores::recovery))
         .route("/orgs/{org}/export", get(export::export))
         .route("/orgs/{org}/stores/{store}/keys", get(stores::keys))
         .route(
-            "/orgs/{org}/stores/{store}/epochs/{epoch}",
-            put(stores::upload_epoch),
+            "/orgs/{org}/stores/{store}/epochs",
+            post(stores::start_epoch).layer(DefaultBodyLimit::max(limits.commit_body_bytes)),
         )
         .route(
             "/orgs/{org}/stores/{store}/wrappings",
@@ -204,6 +213,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/auth/passkey/add", post(passkeys::add_passkey))
         .route("/auth/passkey/remove", post(passkeys::remove_passkey))
+        .route("/auth/passkey/classic", post(passkeys::set_classic_refusal))
         .route(
             "/auth/passkey/recovery-codes",
             post(passkeys::replace_recovery_codes),

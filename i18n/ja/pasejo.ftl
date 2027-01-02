@@ -296,6 +296,9 @@ error-provider-session-failed = secretspec プロバイダーのセッション�
 error-provider-register-invalid-scheme = '{ $scheme }' は有効な secretspec プロバイダースキームではありません。小文字の英字で始まり、小文字の英字、数字、'-' のみを含む必要があります。
 error-provider-register-no-directory = secretspec がプロバイダー登録を読み込むディレクトリを特定できませんでした。
 error-provider-register-write-failed = secretspec プロバイダー登録 { $path } を書き込めませんでした
+provider-register-writable-directory = { $path } がグループまたは他のユーザーから書き込み可能な間、secretspec はこの登録を拒否します。'chmod go-w "{ $path }"' で修正できます。
+provider-register-foreign-directory = { $path } の所有者があなたでも root でもない間、secretspec はこの登録を拒否します。
+provider-register-writable-executable = { $path } がグループまたは他のユーザーから書き込み可能な間、secretspec はその起動を拒否します。'chmod go-w "{ $path }"' で修正できます。
 provider-registered = { $scheme }:// プロバイダー URI 用に pasejo を secretspec に登録しました: { $path }
 error-identity-passphrase-needs-terminal = このストアのすべての ID はパスフレーズで保護されており、ここではそれを尋ねることができません。このストアには暗号化されていない ID またはプラグインベースの ID を使用してください。
 error-identity-passphrase-needs-pinentry = このストアのすべての ID はパスフレーズで保護されています。stderr が端末でない場合、pasejo は pinentry でパスフレーズを尋ねますが、pinentry が見つかりませんでした。pinentry をインストールするか、PINENTRY_PROGRAM を設定するか、端末でコマンドを実行してください。
@@ -314,6 +317,7 @@ browser-log-header-caller = 呼び出し元
 browser-log-header-kind = 種類
 browser-log-kind-password = パスワード
 browser-log-kind-passkey = パスキー
+browser-log-kind-passkey-prf = パスキー (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' は YYYY-MM-DD 形式の日付ではありません。
@@ -325,6 +329,7 @@ error-remote-concurrent-change = 他の誰かが同時に '{ $name }' を変更�
 error-remote-conflict = サーバーにより新しいバージョンがあります。コマンドを再実行してください。
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } に PEM 証明書がありません。
+        [length] { $file } には証明書がちょうど 2 つ必要です。YubiKey のスロットの構成証明、続いてスロット f9 にある YubiKey 自身の証明書です。
         [foreign] { $file } の構成証明は受信者 { $recipient } とは別の鍵のものです。
        *[invalid] { $file } の構成証明を Yubico の PIV アンカーで検証できません。
     }
@@ -363,12 +368,23 @@ error-remote-no-server = サーバーが登録されていません。'pasejo se
 error-remote-no-session = このデバイスはサインインしていません。
 error-remote-not-found = サーバーは要求されたものを認識していません。
 error-remote-outdated = この組織はこれより新しい pasejo を使用しています。この組織で作業するには pasejo を更新してください。
+error-remote-server-outdated = このサーバーは古すぎてストアの新しい鍵を安全に保存できないため、何も変更されていません。先にサーバーの運用者が pasejo-server を更新する必要があります。
+error-remote-rotating-device = このデバイスは自分が作成する鍵を開けないため、何も変更されていません。'pasejo server keys' で別の鍵を設定するか、ストアの別の管理者のデバイスを使用してください。
+error-remote-recovery-recipient = 組織の復旧用受信者に対してストアの鍵を暗号化できないため、何も変更されていません。その age プラグインがインストールされている環境で実行するか、'pasejo org recovery set' で置き換えてください。
 error-remote-policy = 組織のポリシー { $policy } により禁止されています。
 error-remote-plan-limit = 組織のプランではこれ以上追加できません。管理者がプランを変更できます。
 error-remote-plan-lapsed = 組織のサブスクリプションが失効しました。再度支払われるまで、アクセスの取り消しと削除、および既存エントリの1件ずつの更新を除いて読み取り専用です。
 error-remote-plan-lapsed-limit = 組織のサブスクリプションが失効しており、本日の既存エントリの更新回数を使い切りました。明日、または再度支払われるとすぐに更新できます。
-error-remote-plan-disabled = サブスクリプションが失効したため、組織は無効になっています。データのエクスポートのみ可能です。
+error-remote-plan-disabled = サブスクリプションが失効したため、組織は無効になっています。再び支払われるまで、管理者が使えるのは 'pasejo org plan'、'pasejo org billing'、'pasejo org export'、'pasejo org recover' だけです。
 error-remote-plan-not-reported = { $url } のサーバーは組織のプランを報告しません。
+error-remote-billing-no-portal = { $url } のサーバーはカスタマーポータルを開きません。
+error-remote-billing-no-subscription = この組織の料金を支払っているサブスクリプションはありません。
+error-remote-billing-unavailable = カスタマーポータルを開けませんでした。後でもう一度お試しください。
+remote-billing-overview = カスタマーポータル: { $url }
+remote-billing-subscription = サブスクリプション: { $url }
+remote-billing-payment-method = 支払い方法を変更: { $url }
+remote-billing-cancel = サブスクリプションを解約: { $url }
+remote-billing-notice = これらのリンクはパスワードなしで決済プロバイダーのポータルにサインインし、まもなく期限切れになります。今すぐいずれかを開き、誰とも共有しないでください。
 remote-plan-name = プラン: { $plan }
 remote-plan-none = プランなし: サーバーはこの組織に制限を設けていません。
 remote-plan-unknown = サーバーのカタログにこのプランがないため、サーバーの運営者が修正するまで何も追加できません。
@@ -393,14 +409,23 @@ error-remote-pending-device = このデバイスは組織の管理者または�
 error-remote-rate-limited = サーバーは再試行の前に待つよう求めています。
 error-remote-recipient-required = このデバイス用の age 受信者を提供するグローバル ID がありません。--recipient で指定してください。
 error-remote-rejected = 組織のメンバーシップログが変更を拒否しました。
+error-remote-device-not-listed = このデバイスは、どの管理者によってもマシンユーザーの一覧に登録されていません。先に管理者がそのダイジェストを登録する必要があります: { $digest }
+error-remote-device-keys-refused = 組織 { $org } が新しい鍵を拒否したため、どの組織でも鍵は変更されていません。
+error-remote-workload-role = このユーザーはマシンとして記録されています。記録されたマシンはメンバーにしかなれません。
 error-remote-server-ambiguous = 複数のサーバーが登録されています。サーバーの URL を指定してください。
 error-remote-server-failed = サーバーはリクエストに応答できませんでした。
 error-remote-session-rejected = サーバーはこのデバイスのセッションを受け付けなくなりました。'pasejo server login' を再実行してください。
 error-remote-signing-key-unreadable = { $path } にあるデバイスの署名鍵を読み取れません。
 error-remote-signing-key-outdated = { $path } にあるデバイスの署名鍵は、この pasejo が必要とする ML-DSA-87 と ECDSA P-384 の複合鍵ではありません。デバイスを登録し直してください: 'pasejo server logout --forget' を実行してから 'pasejo server login' を実行します。
 error-remote-checkpoint-key-outdated = { $url } に固定されたチェックポイント鍵は、この pasejo が必要とする ML-DSA-87 と ECDSA P-384 の複合鍵ではありません。デバイスを登録し直してください: 'pasejo server logout --forget { $url }' を実行してから 'pasejo server login { $url }' を実行します。
+error-remote-device-keys-retired = 組織 { $org } はこのデバイスの登録を拒否しました。署名鍵または識別子が、取り消されたデバイスなど、組織が既に把握しているデバイスのものであり、取り消された鍵が再び有効になることはありません。新しいデバイス鍵を作成してください: 'pasejo server logout --forget { $url }' を実行してから 'pasejo server login { $url }' を実行し、もう一度参加します。
 error-remote-store-command-not-applicable = ストア '{ $store_name }' はリモートストアです。受信者、フック、マージは適用されません。
 error-remote-store-name-taken = '{ $name }' という名前のストアは既に存在します。
+error-remote-store-not-created = ストアは作成されず、何も残っていません。原因を解決してから、次を実行してください: { $command }
+error-remote-store-deletion-proposed = ストアは完成しませんでした。残った { $store } は使用できず、これを削除する提案 { $proposal } は、2 人目の管理者を待っています。先に 'pasejo org cosign' で連署してもらってください。その前に組織に他の変更を加えると、提案は無効になります。削除が連署され、原因を解決してから、次を実行してください: { $command }
+error-remote-store-left-over = ストアは完成せず、残った { $store } がまだ組織にある可能性があります。中身は空で、再試行しても完成せず、組織のプランのストア数に数えられます。'{ $list }' で一覧に表示されます。原因を解決してから、次を実行してください: { $command }
+error-remote-store-not-registered = ストアは作成されましたが、ここに登録できませんでした。原因を解決してから、次を実行してください: { $command }
+error-remote-org-created-without-store = 組織 { $org } は作成され、ここに登録されています。'pasejo org create' を再度実行しないでください。2 つ目の組織が作成されます。
 error-remote-store-required = ストア '{ $store_name }' はリモートストアではありません。
 error-remote-team-exists = '{ $name }' という名前のチームは既に存在します。
 error-remote-too-large = リクエストがサーバーの受け付ける上限を超えています。
@@ -431,9 +456,9 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] フィンガープリント { $fingerprint } (承認コード { $code }) は相手側に表示されたものと一致しますか？
     }
 prompt-remote-delete-store = サーバー上のストア '{ $name }' をすべてのデバイスから削除しますか？
-remote-action-approve-device = { $email } のデバイス '{ $label }' を承認 (フィンガープリント { $fingerprint })
+remote-action-approve-device = { $user } のデバイス '{ $label }' を承認 (フィンガープリント { $fingerprint })
 remote-action-cosign-checkpoint = 監査チェックポイント { $seq } に連署
-remote-action-join-member = { $email } をメンバーとして追加
+remote-action-join-member = { $user } をメンバーとして追加
 remote-action-remove-member = { $user } を組織から削除
 remote-action-revoke-grant = ストア { $store } に対する { $principal } の権限を取り消し
 remote-action-rotate-epoch = ストア { $store } の鍵をローテーション
@@ -447,10 +472,12 @@ remote-device-state-active = 有効
 remote-device-state-pending = 保留中
 remote-action-done = 完了: { $action }
 remote-action-skipped = スキップ: { $action } ({ $reason })
+remote-action-unlisted-device = ダイジェスト { $digest } のデバイスは、どの管理者によってもマシンユーザーの一覧に登録されていません
 remote-action-failed = 失敗: { $action }: { $error }
 remote-action-pending = 保留中: { $action }
 remote-audit-line = { $seq }  { $time }  { $actor }  { $action }  { $outcome }  { $store }  { $detail }
-remote-device-line = { $id }  { $label }  { $email }  { $fingerprint }  { $state }
+remote-device-line = { $id }  { $label }  { $user }  { $fingerprint }  { $state }
+remote-user-without-email = { $name } (アカウント { $id })
 remote-proposal-line = { $proposal }  { $kind }  { $author }
 remote-store-line = { $store }  { $label }  { $role }  { $local }
 remote-member-line = { $user }  { $role }  { $teams }
@@ -475,7 +502,18 @@ remote-own-device-pending = あなたのデバイス '{ $label }' は { $request
 remote-own-device-pending-automatic = あなたのデバイス '{ $label }' (承認コード { $code }) は { $requested } に { $org } への参加を要求しました。組織がデバイスを自動承認するため、誰もフィンガープリントを比較せずに承認されます。自分のデバイスでない場合は、他の誰かがあなたとしてサインインしています。'pasejo org refuse --org { $id } { $device }' で拒否してください。
 remote-own-devices-more = ほかに { $count } 台のあなたのデバイスが { $org } で承認待ちです。'pasejo org devices --org { $id }' で一覧表示できます。
 remote-own-devices-unchecked = 承認待ちのデバイスを確認できませんでした: { $error }
-remote-logged-in = { $url } に { $email } としてサインインしました。
+remote-logged-in = { $url } に { $user } としてサインインしました。
+remote-next-create-with-store = このサーバーではまだどの組織にも所属していません。最初のストアとともに自分の組織を作成するには、次を実行してください: { $command }
+remote-next-change-keys = このサーバーはポスト量子の鍵を持つデバイスだけを受け入れますが、このデバイスの鍵は従来型です。組織を作成または組織に参加する前に、ポスト量子のアイデンティティの受信者をこのデバイスに設定してください。それには、次を実行してください: { $command }
+remote-next-create = このサーバーではまだどの組織にも所属していません。自分の組織を作成するには、次を実行してください: { $command }
+remote-next-buy = このサーバーではまだどの組織にも所属していません。コンソールで組織を購入できます: { $url }
+remote-next-request-access = このサーバーでは、組織は招待制で作成されます。コンソールでアーリーアクセスをリクエストしてください: { $url }
+remote-next-request-again = アーリーアクセスのリクエストは却下されました。コンソールでもう一度リクエストできます: { $url }
+remote-next-request-pending = アーリーアクセスのリクエストはサーバーの運用者の確認待ちです。許可されたら、もう一度サインインすると組織の作成方法が表示されます。
+remote-next-ask-operator = このサーバーでは、あなたのアカウントは組織を作成できません。アカウントを伝えて、運用者に許可を依頼してください: { $account }
+remote-next-join-invited = 誰かの組織に招待された場合は、その組織の識別子とフィンガープリントを尋ねてください。'--invitation TOKEN' は未使用のトークンにだけ付けてください。トークンで登録すると使用済みになります。次を実行してください: { $command }
+remote-next-join = 誰かの組織に参加する場合は、その組織の識別子とフィンガープリントを尋ねてから、次を実行してください: { $command }
+remote-org-only-device = このデバイスは組織で唯一のデバイスです。失うと、組織にアクセスできなくなります。紙に復帰手段を残すには、次を実行してください: { $command }
 remote-logged-out = { $url } からサインアウトしました。
 remote-login-key-fingerprint = 承認ページにサインイン鍵のフィンガープリント { $fingerprint } が表示されている場合にのみ承認してください。
 remote-login-visit = ブラウザーで { $url } を開き、コード { $code } を確認してください。
@@ -488,6 +526,7 @@ remote-org-created = 組織 { $name } を識別子 { $org }、フィンガープ
 remote-rotation-access-continues = { $user } は引き続きストアにアクセスできます。
 remote-rotation-nothing = { $user } が取得したもので、まだローテーションが必要なものはありません。
 remote-settings-unchanged = 設定は既にこれらの値です。
+remote-recovery-unchanged = これは既に組織の復旧用の受信者です。
 remote-automatic-approval-warning = 自動承認では、`pasejo org actions --run` が組織のメンバーが登録したすべてのデバイスを、誰もフィンガープリントを比較せずに追加します。侵害されたサーバーや ID プロバイダーは自分のデバイスを登録し、ストアの鍵を受け取れます。`pasejo org devices` を定期的に確認してください。
 remote-offline-reads-warning = オフライン読み取りを許可すると、デバイスはシークレットのコピーを保持し、サーバーなしで読み取れます。その読み取りは、デバイスが再接続後に報告したときにのみ監査ログに記録されます。紛失または侵害されたデバイスは何も報告せず、メンバーを削除してもそのデバイス上のコピーは残ります。ネットワークなしで読めることが完全な監査ログより重要な場合にのみ許可してください。
 remote-audit-offline-reads-open = オフライン読み取りは { $from } から許可されています。オフラインコピーからの読み取りは、デバイスが報告した範囲でのみこのログに表示されます。
@@ -523,12 +562,23 @@ org-exported = 組織 { $org } を { $path } にエクスポートしました�
 error-remote-emergency-unregistered = 緊急サインインには { $url } に登録済みのデバイスが必要です。
 error-remote-unknown-review = 識別子 { $review } のアクセスレビューはありません。
 error-remote-not-under-review = { $principal } はレビュー { $review } に権限を持っていません。
-remote-emergency-logged-in = 緊急ウィンドウを通じて { $email } として { $url } にサインインしました（{ $expires } まで）。
+remote-emergency-logged-in = 緊急ウィンドウを通じて { $user } として { $url } にサインインしました（{ $expires } まで）。
 remote-paper-device-created = 指紋 { $fingerprint } の紙デバイス { $device } を { $path } に書き込み、{ $count } 個のストアの鍵をラップしました。ファイルを印刷してオフラインで保管し、このコンピューターから削除してください。
 remote-paper-device-approved = 紙デバイスで { $device } を承認し、{ $count } 個のストアの鍵をラップしました。
 remote-paper-device-revoked = 紙デバイスで { $device } を失効させました。
 remote-device-keys-waiting = { $count } 個のストアがまだ { $device } に鍵を渡していません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
+remote-device-left-out = { $device } はストアの鍵を受け取っていません: { $reason ->
+        [plugin] 受信者の age プラグインがここにインストールされていません。プラグインのあるデバイスで 'pasejo org actions --run' を実行してください。
+        [classic] 受信者は従来型ですが、ポスト量子の受信者が必須です。所有者が 'pasejo server keys' で別の受信者を設定します。
+       *[unusable] pasejo はこの受信者に対して暗号化できません。所有者が 'pasejo server keys' で別の受信者を設定します。
+    }
+remote-recovery-left-out = 組織の復旧用受信者がストアの鍵を受け取っていないため、'pasejo org recover' でこのストアを開けません: { $reason ->
+        [plugin] その age プラグインがここにインストールされていません。プラグインのあるデバイスで 'pasejo org actions --run' を実行してください。
+        [classic] 従来型ですが、ポスト量子の受信者が必須です。'pasejo org recovery set' で置き換えてください。
+       *[unusable] pasejo はこの受信者に対して暗号化できません。'pasejo org recovery set' で置き換えてください。
+    }
 remote-paper-keys-not-wrapped = ストア { $store } の鍵は { $device } 向けにラップされていません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
+remote-paper-keys-excluded = ポリシー key_protection が紙デバイスを除外しているため、紙デバイスはストア { $store } の現在の鍵を持っていません。鍵を持つデバイスで 'pasejo org actions --run' を実行すると、{ $device } が鍵を受け取ります。そのようなデバイスが残っていない場合は、管理者が復旧用のアイデンティティでストアを復号します: 'pasejo org recover'。
 error-remote-paper-key-exists = { $path } は既に存在します。紙の鍵が他のファイルを上書きすることはありません。
 error-remote-paper-key-unwritable = 紙の鍵ファイル { $path } を書き込めませんでした。
 error-remote-paper-key-unreadable = 紙の鍵ファイル { $path } を読み取れませんでした。
@@ -536,6 +586,7 @@ error-remote-paper-key-invalid = { $path } は紙の鍵ファイルではあり�
 error-remote-paper-requires-admin = 紙デバイスを追加できるのは { $org } の管理者だけです。
 error-remote-paper-device-inactive = 紙デバイス { $device } は { $org } で有効ではありません。
 error-remote-paper-other-user = デバイス { $device } は別の人のものです。紙デバイスが承認・失効できるのは所有者のデバイスだけです。
+error-remote-paper-outcome-unknown = 紙デバイス { $device } が追加されたかどうかは不明です。{ $path } は残してあります。'pasejo org devices' にそのデバイスが表示される場合、このファイルにはその鍵が入っています。表示されない場合はファイルを削除してください。
 remote-scim-token-created = SCIM トークン { $id } を作成しました。以下に一度だけ表示され、再表示はできません。
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 有効な SCIM トークンはありません。
@@ -547,7 +598,7 @@ remote-no-webhook = 組織には Webhook がありません。
 remote-webhook-removed = 組織の Webhook を削除しました。今後イベントは送信されません。
 remote-webhook-rotated = 新しい署名シークレットを生成し、下に一度だけ表示します。以前のシークレットは配信に署名しなくなります。
 remote-invitation-created = 招待 { $id } を作成しました。有効期限は { $expires } です。トークンは下に一度だけ表示され、再表示できません。
-remote-invitation-usage = トークンを渡してください。新しい人は { $url }/auth/signup?invitation=TOKEN で登録し、その後招待された全員が次を実行します: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = トークンをフィンガープリント { $fingerprint } とともに渡してください。アカウントを持つ人は { $url }/console/#invitation=TOKEN を開くか、次を実行します: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN 。新しい人は { $url }/auth/signup?invitation=TOKEN で登録し (トークンは使用済みになります)、その後 { $url }/console/ のコンソールで組織を開くか、次を実行します: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 招待はありません。
 remote-invitation-revoked = 招待 { $id } を取り消しました。
@@ -578,7 +629,7 @@ error-policy-device-approval = { $org } はデバイスを承認する前にフ�
 error-policy-clipboard-allowed = { $org } はシークレットのクリップボードへのコピーを許可していません。
 error-policy-export-allowed = { $org } はストアのエクスポートや復号を許可していません。
 error-policy-file-stores-allowed = { $org } は、そのストアを持つインストールでのファイルストアを許可していません。
-error-policy-stdout-reveal-allowed = { $org } はシークレット値の表示を許可していません。代わりに --clip でコピーしてください。
+error-policy-stdout-reveal-allowed = { $org } はシークレット値の表示を許可していません。代わりに `pasejo secret show --clip` でコピーしてください。
 error-policy-offline-reads = { $org } はシークレット値のオフラインコピーを許可していません。
 error-policy-forbidden = { $org } のポリシー { $policy } により禁止されています。
 policy-source-organization = 管理者が { $date } にログエントリ { $seq } で設定しました。
@@ -628,23 +679,26 @@ prompt-remove-passkey = パスキーを削除しますか?
 error-no-passkey-found = '{ $name }' にパスキーが見つかりません
 error-not-allowed-to-remove-passkey = '{ $name }' のパスキーの削除は許可されていません
 passkey-setting-allowed = このストアはパスキーを受け入れます。
+passkey-setting-allowed-prf = また、読む人は全員、パスキーから同じ PRF の結果を得るため、サイトがそのパスキーで暗号化したデータは全員が開けます。
 passkey-setting-refused = このストアは新しいパスキーを拒否します。
 passkey-setting-default-accepts = このストアにはパスキーの設定がなく、読む人が一人の間はパスキーを受け入れます。
 passkey-setting-default-refuses = このストアにはパスキーの設定がなく、複数の人が読むためパスキーを拒否します。
 error-passkeys-refused = このストアはパスキーを拒否するため、何も書き込まれませんでした: { $names }。ストア内のパスキーは読む人全員が持つ認証情報です。読む人全員が持ってよい場合にのみ 'pasejo passkey setting allow' を実行してください。
-passkey-shared-warning = 警告: このストアは複数の人が読んでおり、全員が次のパスキーでサインインできます: { $names }。読む人を外してもパスキーは取り戻せません。依拠当事者で新しいパスキーを登録し、古いものをそこで削除する必要があります。
+passkey-shared-warning = 警告: このストアは複数の人が読んでおり、全員が次のパスキーでサインインできます: { $names }。読む人を外してもパスキーは取り戻せません。依拠当事者で新しいパスキーを登録し、古いものをそこで削除する必要があります。また、読む人は全員、パスキーから同じ PRF の結果を得るため、サイトがそのパスキーで暗号化したデータは全員が開けます。
 error-invalid-passkey = パスキー '{ $name }' は使用できません: { $reason ->
     [rp-id] 依拠当事者がドメインではありません。
     [credential-id] 認証情報 ID が base64url の 1〜1023 バイトではありません。
     [user-handle] ユーザーハンドルが base64url の 1〜64 バイトではありません。
     [user-name] ユーザー名に制御文字が含まれるか、1024 文字を超えています。
     [algorithm] アルゴリズムが ML-DSA-87、ML-DSA-65、ES256、EdDSA のいずれでもありません。
+    [prf] PRF シークレットが base64url の 32 バイトではありません。
    *[key] 鍵がそのアルゴリズムの秘密鍵ではありません。
 }
 error-store-format = このストアは、このバージョンの pasejo が知らない形式で書かれているか、内容が形式と矛盾しています。pasejo を更新してください。
 import-bitwarden-unreadable-passkeys = 警告: 次のログインは、単一の ES256 パスキーではないため、パスキーなしでインポートされました: { $names }
 export-passkeys-not-requested = 次のパスキーはエクスポートに含まれていません。秘密鍵ごとエクスポートするには --passkeys を指定してください: { $names }
 export-passkeys-unsupported = 警告: Bitwarden は ES256 パスキーのみを保存するため、次のものはエクスポートに含まれていません: { $names }
+export-passkeys-prf-omitted = 警告: Bitwarden は PRF シークレットを保存しないため、次のパスキーはシークレットなしでエクスポートされました: { $names }。サイトがこれらのパスキーで暗号化したデータは、エクスポートしたコピーでは開けません。
 export-passkeys-warning = 警告: エクスポートには { $count } 個のパスキーの秘密鍵が含まれています。これを持つ人は誰でもそれらでサインインできます。
 export-google-csv-passkeys-omitted = 警告: Google の CSV 形式にはパスキーがないため、次のものはエクスポートに含まれていません: { $names }
 remote-rotation-passkey = { $name }: { $rp_id } のパスキー。そこで新しいパスキーを登録し、これを削除してください。pasejo では取り戻せません。
@@ -700,8 +754,38 @@ transfer-target-readers = ストア '{ $target_store }' にはストア '{ $sour
 error-transfer-same-store-file = ストア '{ $source_store }' と '{ $target_store }' は同じファイル '{ $path }' を使用しています。1 つのストア内でコピーするには --to-store を省略してください。
 error-transfer-source-kept = '{ $target_path }' をストア '{ $target_store }' に書き込みましたが、ストア '{ $source_store }' から '{ $source_path }' を削除できませんでした。エントリは両方のストアに存在します。
 
+docker-credential-refused = pasejo はレジストリのログイン情報を渡しませんでした。理由は標準エラー出力にあります。
+docker-credential-read-only = pasejo はレジストリのログイン情報を保存も削除もしません。代わりに pasejo でシークレットを編集してください。
+docker-credential-failed = ストア '{ $store }' からレジストリのログイン要求に応答できませんでした: { $error }
+docker-credential-several-matches = ストア '{ $store }' の複数のシークレットがレジストリ '{ $registry }' を指定しています: { $names }。その pasejo-registry フィールドを 1 つのシークレットだけに残してください。
+docker-credential-needs-confirmation = ストア '{ $store }' のシークレット '{ $name }' は入力前の確認を求めていますが、レジストリへのログインでは確認できません。
+docker-credential-no-username = ストア '{ $store }' のシークレット '{ $name }' はレジストリを指定していますが、レジストリへのログインに必要なユーザー名がありません。
+docker-credential-store-in-pull-hook = ストア '{ $store }' のプルフックが、同じストアのレジストリのログイン情報を要求しています。フックの実行中、このストアはロックされたままです。そのログイン情報は別のストアに保存してください。
+
 git-credential-store-in-pull-hook = ストア '{ $store }' のプルフックが、git を通じて同じストアの認証情報を要求しています。フックの実行中、このストアはロックされたままです。そのリモートの認証情報は別のストアに保存してください。
 git-credential-failed = ストア '{ $store }' から git に応答できませんでした: { $error }
 git-credential-several-matches = ストア '{ $store }' の複数のシークレットが '{ $host }' に一致します: { $names }。リモートの URL または credential.<url>.username でユーザー名を指定して 1 つを選んでください。
 git-credential-needs-confirmation = ストア '{ $store }' のシークレット '{ $name }' は入力前の確認を求めていますが、git では確認できません。
 git-credential-unsafe-value = ストア '{ $store }' のシークレット '{ $name }' のユーザー名またはパスワードに、git が受け取れない改行または NUL 文字が含まれています。
+
+# File-store integrity
+error-store-changed = ストア '{ $store }' はこのデバイスが行っていない方法で変更されたため、pasejo は読み書きしません:
+error-store-changed-in-merge = ストア '{ $store }' のもう一方のバージョンはこのデバイスが行っていない方法で変更されたため、マージを中止します:
+error-store-changed-hint = この変更を信頼する場合は 'pasejo store ack --store { $store }' を実行してください。そうでない場合は、たとえば 'git revert' でストアファイルを履歴から復元してください。
+error-store-unconfirmed = ストア '{ $store }' は既存のファイルから追加され、このデバイスではまだ受信者が確認されていません。'pasejo store ack --store { $store }' を実行して確認してください。
+store-changed-recipient-added = 追加された受信者: { $recipient }
+store-changed-recipient-removed = 削除された受信者: { $recipient }
+store-changed-store-key-missing = ストアキーがありません: これより古い pasejo のリリースがストアを書き直したか、誰かが一から書きました
+store-changed-store-key-replaced = ストアキーが置き換えられました: このストアを読んだことのない誰かが書いたか、別のデバイスが受信者を削除しました
+store-changed-rolled-back = 世代 { $pinned } から { $found } に戻りました
+error-pin-unreadable = ストアの固定された状態を読み込めませんでした: { $path }
+error-pin-unwritable = ストアの固定された状態を書き込めませんでした: { $path }
+store-ack-recipients = ストア '{ $store }' の暗号化先:
+store-ack-changes = このデバイスが最後に見てから、ストア '{ $store }' は変更されました:
+store-ack-other-version = マージがストア '{ $store }' の別のバージョンを拒否しました。その変更点:
+prompt-store-ack = 表示されたとおりにストア '{ $store }' を信頼しますか?
+store-ack-success = ストア '{ $store }' を表示されたとおりに信頼しました
+store-ack-nothing = ストア '{ $store }' はこのデバイスが最後に見た状態と一致しています。確認するものはありません
+error-store-ack-declined = ストア '{ $store }' は信頼されないままです
+error-store-ack-needs-yes = 端末がない場合は、ストア '{ $store }' を信頼するために --yes を指定してください
+store-add-unconfirmed = ストアファイルはすでに存在します: 使用する前に 'pasejo store ack --store { $store }' で受信者を確認してください

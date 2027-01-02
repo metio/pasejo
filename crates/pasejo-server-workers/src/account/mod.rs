@@ -13,11 +13,11 @@ mod passkeys;
 use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::auth::{SessionKind, SessionRecord};
+use pasejo_server_core::auth::{SessionKind, SessionRecord, SessionSource};
 use pasejo_server_core::flows::DeviceGrant;
 use pasejo_server_core::storage::{
     AccountStorage, AppLogin, AppReturn, ApprovalFlow, ExpiryCutoffs, NewDeviceGrant, NewSession,
-    NewUser, PendingGrant, SignInFlow, StorageError, StorageResult, WebLogin,
+    NewUser, PendingGrant, SessionSummary, SignInFlow, StorageError, StorageResult, WebLogin,
 };
 
 use crate::grant::Grants;
@@ -64,6 +64,18 @@ impl<C: Connection> AccountDatabase<C> {
     fn changed(&self, sql: &str, params: &[Value]) -> anyhow::Result<u64> {
         Ok(u64::try_from(self.db.query(sql, params)?.len()).unwrap_or(u64::MAX))
     }
+
+    /// Ends the live sessions bound to `signing_key` and answers how many.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database does.
+    pub fn end_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
+        Ok(self.changed(
+            "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 RETURNING token_hash",
+            params![signing_key.bytes()],
+        )?)
+    }
 }
 
 fn summary(row: &Row) -> anyhow::Result<UserSummary> {
@@ -73,6 +85,25 @@ fn summary(row: &Row) -> anyhow::Result<UserSummary> {
         email: row.text("email")?,
         machine: row.flag("machine")?,
         active: row.flag("active")?,
+    })
+}
+
+fn session_kind(row: &Row) -> anyhow::Result<SessionKind> {
+    let kind = row.text("kind")?;
+    SessionKind::parse(&kind).ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))
+}
+
+fn session_summary(row: &Row) -> anyhow::Result<SessionSummary> {
+    Ok(SessionSummary {
+        token_hash: row.blob("token_hash")?,
+        signing_key: row.signing_key("signing_key")?,
+        kind: session_kind(row)?,
+        source: row
+            .optional_text("source")?
+            .and_then(|source| SessionSource::parse(&source)),
+        created: row.uint("created")?,
+        expires: row.uint("expires")?,
+        last_used: row.optional_uint("last_used")?,
     })
 }
 
@@ -124,13 +155,6 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2",
-            params![user, issuer],
-        )?)
-    }
-
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool> {
         Ok(self.db.exists(
             "UPDATE users SET active = $1 WHERE id = $2 RETURNING id",
@@ -161,14 +185,21 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
             .collect::<anyhow::Result<_>>()?)
     }
 
+    /// Refuses a session confined to an organization: the table has no
+    /// columns for its binding, and without them it would reach every
+    /// organization of the account.
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
+        if session.binding.is_some() {
+            return Err(anyhow::anyhow!("an account object stores no session of a binding").into());
+        }
         Ok(self.db.run(
-            "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)",
+            "INSERT INTO sessions (token_hash, user_id, signing_key, kind, source, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)",
             params![
                 session.token_hash,
                 session.user,
                 session.signing_key.bytes(),
                 session.kind.label(),
+                session.source.map(|source| source.label().to_owned()),
                 session.created,
                 session.expires
             ],
@@ -177,23 +208,54 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
         let Some(row) = self.db.optional(
-            "SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
+            "SELECT s.user_id, s.signing_key, s.kind, s.expires, s.last_used, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1",
             params![token_hash],
         )?
         else {
             return Ok(None);
         };
-        let kind = row.text("kind")?;
         Ok(Some(SessionRecord {
             token_hash: token_hash.to_vec(),
             user: row.optional_id("user_id")?,
             signing_key: row.signing_key("signing_key")?,
-            kind: SessionKind::parse(&kind)
-                .ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))?,
+            kind: session_kind(&row)?,
             expires: row.uint("expires")?,
+            last_used: row.optional_uint("last_used")?,
             revoked: row.flag("revoked")?,
             user_active: row.optional_int("active")?.map(|active| active == 1),
+            binding: None,
         }))
+    }
+
+    async fn touch_session(&self, token_hash: &[u8], now: Millis) -> StorageResult<()> {
+        Ok(self.db.run(
+            "UPDATE sessions SET last_used = $1 WHERE token_hash = $2",
+            params![now, token_hash],
+        )?)
+    }
+
+    async fn sessions_of_user(&self, user: Id, now: Millis) -> StorageResult<Vec<SessionSummary>> {
+        Ok(self
+            .db
+            .query(
+                "SELECT token_hash, signing_key, kind, source, created, expires, last_used FROM sessions WHERE user_id = $1 AND revoked = 0 AND expires > $2 ORDER BY created DESC",
+                params![user, now],
+            )?
+            .iter()
+            .map(session_summary)
+            .collect::<anyhow::Result<_>>()?)
+    }
+
+    async fn revoke_other_sessions(
+        &self,
+        user: Id,
+        keep: &[u8],
+        now: Millis,
+    ) -> StorageResult<u64> {
+        Ok(self.changed(
+            "UPDATE sessions SET revoked = 1 WHERE user_id = $1 AND token_hash <> $2 AND revoked = 0 AND expires > $3 RETURNING token_hash",
+            params![user, keep, now],
+        )?)
     }
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()> {
@@ -210,11 +272,14 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
-        Ok(self.changed(
-            "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 RETURNING token_hash",
-            params![signing_key.bytes()],
-        )?)
+    /// Every session here spans the account's organizations, so the
+    /// organization narrows nothing.
+    async fn revoke_sessions_of_key(
+        &self,
+        signing_key: &PublicKey,
+        _org: Id,
+    ) -> StorageResult<u64> {
+        self.end_sessions_of_key(signing_key)
     }
 
     /// Counts every session of the kind, revoked before or not, as the

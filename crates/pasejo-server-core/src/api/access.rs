@@ -11,6 +11,7 @@ use pasejo_protocol::device::DeviceRecord;
 use pasejo_protocol::log::{OrgLog, Role};
 
 use super::{Authed, Backend};
+use crate::admission::require_binding_session;
 use crate::auth::SessionKind;
 use crate::error::{ApiError, ApiResult};
 use crate::policy;
@@ -50,7 +51,10 @@ impl OrgAccess {
     ///
     /// # Errors
     ///
-    /// Fails with `unknown_org` for an unknown organization, with `policy`
+    /// Fails with `unknown_org` for an unknown organization, with
+    /// `forbidden` for a session confined to another one, whether or not
+    /// this one exists, with `unauthorized` once the binding that started a
+    /// confined session has ended, with `policy`
     /// for a request from outside the organization's `allowed_networks`,
     /// and with `plan_lapsed` or `plan_disabled` for a request the
     /// organization's plan does not allow now.
@@ -59,8 +63,19 @@ impl OrgAccess {
         authed: &Authed,
         org: Id,
     ) -> ApiResult<Self> {
+        let binding = authed.session.binding.as_ref();
+        if binding.is_some_and(|binding| binding.org != org) {
+            return Err(ApiError::forbidden(
+                "this session reaches only its own organization",
+            ));
+        }
         let log = backend.log(org).await?;
+        if let Some(binding) = binding {
+            binding.require(authed.session.user, &log)?;
+        }
         policy::require_network(backend.operator(), &log, authed.ctx.ip)?;
+        require_binding_session(backend.storage(), backend.operator(), &log, &authed.session)
+            .await?;
         backend
             .admit_route(org, &authed.method, &authed.path)
             .await?;

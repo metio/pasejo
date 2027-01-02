@@ -40,6 +40,11 @@ export function fieldValue(event, name) {
   return event.target.elements[name]?.value ?? "";
 }
 
+/** Whether the checkbox `name` of a submitted form is ticked. */
+export function fieldChecked(event, name) {
+  return event.target.elements[name]?.checked === true;
+}
+
 /** Replaces the contents of `container` with the rendered tree. */
 export function mount(container, node, document) {
   container.replaceChildren(render(node, document));

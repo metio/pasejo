@@ -25,7 +25,7 @@ use crate::api::{ChainLink, CheckpointEntry, Review, Wrapping};
 use crate::checkpoint::{AuditEvent, verify_chain};
 use crate::encoding::Bytes;
 use crate::envelope::{Context, Envelope, PublicKey, Signer, sign, verify};
-use crate::log::OrgLog;
+use crate::log::{Body, Entry, OrgLog};
 use crate::rules::stores::{HISTORY, IndexVersion, MAX_OBJECT, MAX_WRAPPING, existing_at};
 use crate::store::{IndexPayload, Pin, SealedObject, check_chain};
 use crate::{Error, Hash, Id, Millis};
@@ -228,6 +228,22 @@ pub fn check(archive: &OrgArchive) -> Result<OrgLog, ArchiveError> {
     if log.state().org != archive.org || log.state().name != archive.name {
         return Err(invalid("the log belongs to another organization"));
     }
+    // The state does not show a keyholder that was removed again, so the
+    // entries are asked.
+    for envelope in &archive.log {
+        let entry: Entry = envelope
+            .open()
+            .map_err(|error| ArchiveError::Malformed(error.to_string()))?;
+        if matches!(
+            entry.body,
+            Body::KeyholderAdd { .. } | Body::KeyholderRemove { .. }
+        ) {
+            return Err(invalid(format!(
+                "entry {} concerns a keyholder, which only file stores have",
+                entry.seq
+            )));
+        }
+    }
     let mut stores = BTreeSet::new();
     for store in &archive.stores {
         if !stores.insert(store.id) {
@@ -273,7 +289,16 @@ pub fn check(archive: &OrgArchive) -> Result<OrgLog, ArchiveError> {
     Ok(log)
 }
 
-fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
+/// Checks one store of an archive against the log on its own.
+///
+/// It checks index versions chained and attributed, the head and lookup
+/// object, objects named by the index within the history, and wrappings and
+/// chain links of known epochs.
+///
+/// # Errors
+///
+/// Fails with what does not match.
+pub fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
     let id = store.id;
     let fail = |what: &str| invalid(format!("store {id}: {what}"));
     let state = log
@@ -293,6 +318,9 @@ fn check_store(log: &OrgLog, store: &StoreArchive) -> Result<(), ArchiveError> {
             .map_err(|error| fail(&format!("index version {}: {error}", offset + 1)))?;
         if payload.version != offset as u64 + 1 {
             return Err(fail("index versions are not contiguous"));
+        }
+        if !payload.merges.is_empty() {
+            return Err(fail("an index version merges others"));
         }
         previous = Some((payload.version, version.envelope.hash()));
         last = Some(payload);
@@ -425,7 +453,6 @@ mod tests {
     use super::*;
     use crate::checkpoint::{Checkpoint, CheckpointPayload};
     use crate::composite::CompositeKey;
-    use crate::log::Body;
     use crate::rules::fixtures::{Org, TIME};
 
     fn event(org: Id, seq: u64, prev: Hash, action: &str) -> AuditEvent {
@@ -492,6 +519,11 @@ mod tests {
     /// An organization with one store of two index versions: the first
     /// writes one object, the second deletes nothing and writes another.
     fn with_store(key: &CompositeKey) -> OrgArchive {
+        with_store_merging(key, Vec::new())
+    }
+
+    /// The same, whose second index version merges `merges`.
+    fn with_store_merging(key: &CompositeKey, merges: Vec<Hash>) -> OrgArchive {
         let mut org = Org::new();
         let store = Id::random();
         org.append(Body::StoreCreate { store });
@@ -509,6 +541,7 @@ mod tests {
             store,
             version,
             prev,
+            merges: Vec::new(),
             epoch: 0,
             log_head: org.log.head(),
             time: TIME,
@@ -522,7 +555,10 @@ mod tests {
             time: TIME,
         };
         let first = seal(&payload(1, None, objects[0].id));
-        let second = seal(&payload(2, Some(first.envelope.hash()), objects[1].id));
+        let second = seal(&IndexPayload {
+            merges,
+            ..payload(2, Some(first.envelope.hash()), objects[1].id)
+        });
         let head = second.envelope.hash();
         let mut archive = archive_of(&org, key);
         archive.stores.push(StoreArchive {
@@ -710,6 +746,27 @@ mod tests {
         let mut archive = with_store(&key);
         archive.stores[0].lookup = Some(Bytes(vec![6; 64]));
         assert!(refusal(&archive).contains("the lookup object does not match"));
+    }
+
+    #[test]
+    fn what_only_file_stores_have_is_refused() {
+        let key = CompositeKey::generate();
+        let mut org = Org::new();
+        let store = Id::random();
+        org.append(Body::StoreCreate { store });
+        let recipient = "age1keyholder".to_owned();
+        let keyholder = crate::device::keyholder_id(store, &recipient);
+        org.append(Body::KeyholderAdd {
+            store,
+            recipient,
+            label: "host".into(),
+        });
+        assert!(refusal(&archive_of(&org, &key)).contains("entry 2 concerns a keyholder"));
+        org.append(Body::KeyholderRemove { store, keyholder });
+        assert!(refusal(&archive_of(&org, &key)).contains("entry 2 concerns a keyholder"));
+
+        let merging = with_store_merging(&key, vec![Hash([1; 32])]);
+        assert!(refusal(&merging).contains("an index version merges others"));
     }
 
     #[test]

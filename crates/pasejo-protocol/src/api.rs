@@ -85,11 +85,14 @@ pub enum ErrorCode {
     /// The organization's subscription lapsed: it is read-only except for
     /// writes that protect what it holds.
     PlanLapsed,
-    /// The organization is disabled: only its data export remains.
+    /// The organization is disabled until its subscription is paid again.
     PlanDisabled,
     /// The organization's subscription lapsed and it replaced as many
     /// existing objects today as a lapsed organization may.
     PlanLapsedLimit,
+    /// Only post-quantum account passkeys are accepted here, and this one's
+    /// key is classic.
+    ClassicPasskey,
 }
 
 impl ErrorCode {
@@ -103,7 +106,7 @@ impl ErrorCode {
             | Self::ExpiredToken
             | Self::AccessDenied => 400,
             Self::Unauthorized | Self::InvalidProof => 401,
-            Self::Forbidden | Self::PendingDevice | Self::Policy => 403,
+            Self::Forbidden | Self::PendingDevice | Self::Policy | Self::ClassicPasskey => 403,
             Self::NotFound | Self::UnknownOrg | Self::UnknownStore => 404,
             Self::PlanLimit | Self::PlanLapsed | Self::PlanDisabled | Self::PlanLapsedLimit => 402,
             Self::Conflict => 409,
@@ -155,6 +158,14 @@ pub struct ServerInfo {
     /// `POST /v1/orgs/{org}/billing/portal`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub billing_portal: bool,
+    /// Whether the server takes an epoch with its wrappings in one request
+    /// ([`EpochStart`]). Clients start no epoch on a server without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub epoch_start: bool,
+    /// Whether the server takes post-quantum wrappings only, whatever an
+    /// organization's `pq_wrappings` setting says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_pq_wrappings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +203,12 @@ pub struct TokenResponse {
     pub token: String,
     pub expires: Millis,
     pub user: Option<Id>,
+    /// The only organization the session reaches, when a binding in its log
+    /// started the session. A client that named an organization refuses an
+    /// answer without it: a server that does not know the field may have
+    /// started a session that reaches every organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +236,45 @@ pub struct Me {
     /// accounts it granted founding, and sells no organization.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invite_only: bool,
+}
+
+/// A live session of the signed-in account, as `GET /v1/me/sessions` lists
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSession {
+    /// Names the session to its account. It is derived one way from the
+    /// session token's hash and grants nothing.
+    pub id: String,
+    /// What the session may do: `person`, `machine`, `workload`,
+    /// `emergency` or `paper`.
+    pub kind: String,
+    /// The sign-in route that created the session. Absent for sessions
+    /// whose route was not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The device key the session's requests are signed with.
+    pub signing_key: PublicKey,
+    pub created: Millis,
+    pub expires: Millis,
+    /// When the session last made a request, to about a minute. Absent
+    /// before its first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<Millis>,
+    /// Whether this is the session that asked.
+    pub current: bool,
+}
+
+/// The answer to `GET /v1/me/sessions`: the session that asked first, then
+/// the most recently used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSessions {
+    pub sessions: Vec<AccountSession>,
+}
+
+/// The answer to `POST /v1/me/sessions/revoke-others`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsEnded {
+    pub ended: u64,
 }
 
 /// Where an account's request to found organizations stands.
@@ -290,6 +346,14 @@ pub struct CreateOrg {
     pub genesis: Envelope,
 }
 
+/// Creates a machine user of an organization: 1 to 64 of `a-z`, `0-9`, `.`,
+/// `-` and `_`, starting with a letter or digit. A name the organization
+/// used before answers the same user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMachine {
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogPage {
     pub entries: Vec<Envelope>,
@@ -344,6 +408,10 @@ pub struct Enrollment {
     pub requested: Millis,
     pub user_name: String,
     pub user_email: String,
+    /// Whether the enrolling user is a machine. A server that does not say
+    /// so leaves it out, which reads as a person.
+    #[serde(default)]
+    pub user_machine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,9 +502,15 @@ pub struct WrappingUpload {
     pub ciphertext: Bytes,
 }
 
+/// `POST /v1/orgs/{org}/stores/{store}/epochs`: the `store.epoch` entry that
+/// starts an epoch together with what opens it. A server stores all of it
+/// or nothing, so no epoch is current that nobody can open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpochUpload {
+pub struct EpochStart {
+    pub entry: Envelope,
+    /// The link into this epoch; `None` for a store's first epoch.
     pub chain: Option<ChainLink>,
+    /// One wrapping for every device the entry names.
     pub wrappings: Vec<WrappingUpload>,
 }
 
@@ -966,6 +1040,37 @@ mod tests {
         assert_eq!(ErrorCode::InvalidProof.status(), 401);
         assert_eq!(ErrorCode::PendingDevice.status(), 403);
         assert_eq!(ErrorCode::RateLimited.status(), 429);
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::ClassicPasskey).unwrap(),
+            "\"classic_passkey\""
+        );
+        assert_eq!(ErrorCode::ClassicPasskey.status(), 403);
+    }
+
+    #[test]
+    fn an_enrollment_without_the_machine_flag_is_a_persons() {
+        let mut enrollment = serde_json::json!({
+            "device": {
+                "id": Id([1; 16]),
+                "user": Id([2; 16]),
+                "kind": "age",
+                "recipient": "age1",
+                "signing_key": crate::envelope::Signer::public_key(
+                    &crate::composite::CompositeKey::generate(),
+                ),
+                "label": "laptop",
+            },
+            "fingerprint": "",
+            "requested": 0,
+            "user_name": "Alice",
+            "user_email": "",
+        });
+        let read = |value: &serde_json::Value| {
+            serde_json::from_value::<Enrollment>(value.clone()).unwrap()
+        };
+        assert!(!read(&enrollment).user_machine);
+        enrollment["user_machine"] = true.into();
+        assert!(read(&enrollment).user_machine);
     }
 
     #[test]

@@ -31,7 +31,7 @@ for package in pasejo pasejo-protocol pasejo-admin pasejo-client pasejo-match pa
     exit 1
   fi
 done
-if [ "$(grep -c "version = \"=${version}\"" "${root}/Cargo.toml" "${root}/crates/pasejo-admin/Cargo.toml" "${root}/crates/pasejo-client/Cargo.toml" "${root}/crates/pasejo-match/Cargo.toml" "${root}/crates/pasejo-store/Cargo.toml" | awk -F: '{ sum += $2 } END { print sum }')" != 11 ]; then
+if [ "$(grep -c "version = \"=${version}\"" "${root}/Cargo.toml" "${root}/crates/pasejo-admin/Cargo.toml" "${root}/crates/pasejo-client/Cargo.toml" "${root}/crates/pasejo-match/Cargo.toml" "${root}/crates/pasejo-store/Cargo.toml" | awk -F: '{ sum += $2 } END { print sum }')" != 12 ]; then
   echo "the published crates do not require each other at ${version}" >&2
   exit 1
 fi
