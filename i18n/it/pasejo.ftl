@@ -742,6 +742,14 @@ transfer-target-readers = L'archivio '{ $target_store }' ha lettori diversi dall
 error-transfer-same-store-file = Gli archivi '{ $source_store }' e '{ $target_store }' usano lo stesso file '{ $path }'. Copiare all'interno di un archivio omettendo --to-store.
 error-transfer-source-kept = '{ $target_path }' è stato scritto nell'archivio '{ $target_store }', ma non è stato possibile rimuovere '{ $source_path }' dall'archivio '{ $source_store }': la voce ora esiste in entrambi gli archivi.
 
+docker-credential-refused = pasejo non ha fornito credenziali di registro; il motivo è nello standard error.
+docker-credential-read-only = pasejo non salva né rimuove credenziali di registri. Modificare invece il segreto con pasejo.
+docker-credential-failed = Impossibile rispondere alla richiesta di credenziali del registro dall'archivio '{ $store }': { $error }
+docker-credential-several-matches = Più segreti dell'archivio '{ $store }' indicano il registro '{ $registry }': { $names }. Mantenere il suo campo pasejo-registry in uno solo di essi.
+docker-credential-needs-confirmation = Il segreto '{ $name }' dell'archivio '{ $store }' richiede una conferma prima della compilazione, cosa non possibile per l'accesso a un registro.
+docker-credential-no-username = Il segreto '{ $name }' dell'archivio '{ $store }' indica un registro ma nessun nome utente, necessario per l'accesso a un registro.
+docker-credential-store-in-pull-hook = Un hook di pull dell'archivio '{ $store }' chiede credenziali di un registro allo stesso archivio, che resta bloccato durante l'esecuzione dell'hook. Conservare quelle credenziali in un altro archivio.
+
 git-credential-store-in-pull-hook = Un hook di pull dell'archivio '{ $store }' chiede a git una credenziale dello stesso archivio, che resta bloccato durante l'esecuzione dell'hook. Conservare la credenziale di quel remoto in un altro archivio.
 git-credential-failed = Impossibile rispondere a git dall'archivio '{ $store }': { $error }
 git-credential-several-matches = Più segreti dell'archivio '{ $store }' corrispondono a '{ $host }': { $names }. Indicare l'utente nell'URL del remoto o in credential.<url>.username per sceglierne uno.

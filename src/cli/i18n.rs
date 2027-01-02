@@ -349,6 +349,43 @@ fl_log!(
     recipient
 );
 fl_log!(warn, export_hotp_omitted, "export-hotp-omitted", names);
+fl_string!(docker_credential_refused, "docker-credential-refused");
+fl_string!(docker_credential_read_only, "docker-credential-read-only");
+fl_log!(
+    warn,
+    docker_credential_failed,
+    "docker-credential-failed",
+    store,
+    error
+);
+fl_log!(
+    warn,
+    docker_credential_several_matches,
+    "docker-credential-several-matches",
+    store,
+    registry,
+    names
+);
+fl_log!(
+    warn,
+    docker_credential_needs_confirmation,
+    "docker-credential-needs-confirmation",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    docker_credential_no_username,
+    "docker-credential-no-username",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    docker_credential_store_in_pull_hook,
+    "docker-credential-store-in-pull-hook",
+    store
+);
 fl_log!(
     warn,
     git_credential_store_in_pull_hook,

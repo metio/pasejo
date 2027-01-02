@@ -53,6 +53,10 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
+    /// Answer Docker's and Podman's registry credential requests from a store
+    /// (they start this)
+    DockerCredential(DockerCredentialArgs),
+
     /// Run a command with values from secrets in its environment
     Exec(ExecArgs),
 
@@ -1092,6 +1096,33 @@ pub struct QueryArgs {
     /// Toggle whether to print pretty JSON or not
     #[arg(long, default_missing_value="true", default_value("false"), num_args=0..=1)]
     pub pretty: Option<bool>,
+}
+
+#[derive(Args)]
+pub struct DockerCredentialArgs {
+    #[command(flatten)]
+    pub store: StoreSelectionArgs,
+
+    #[arg(long, default_values_t = default_username_keys())]
+    pub username_keys: Vec<String>,
+
+    /// The operation the client appends
+    #[arg(value_enum)]
+    pub operation: DockerCredentialOperation,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum DockerCredentialOperation {
+    /// Print the login of the registry named on standard input
+    Get,
+    /// Print the registries `get` answers for, with their usernames
+    List,
+    /// Refused: pasejo saves no login a client sends
+    Store,
+    /// Refused: pasejo removes no login for a client
+    Erase,
+    /// Print the version
+    Version,
 }
 
 #[derive(Args)]

@@ -742,6 +742,14 @@ transfer-target-readers = ストア '{ $target_store }' にはストア '{ $sour
 error-transfer-same-store-file = ストア '{ $source_store }' と '{ $target_store }' は同じファイル '{ $path }' を使用しています。1 つのストア内でコピーするには --to-store を省略してください。
 error-transfer-source-kept = '{ $target_path }' をストア '{ $target_store }' に書き込みましたが、ストア '{ $source_store }' から '{ $source_path }' を削除できませんでした。エントリは両方のストアに存在します。
 
+docker-credential-refused = pasejo はレジストリのログイン情報を渡しませんでした。理由は標準エラー出力にあります。
+docker-credential-read-only = pasejo はレジストリのログイン情報を保存も削除もしません。代わりに pasejo でシークレットを編集してください。
+docker-credential-failed = ストア '{ $store }' からレジストリのログイン要求に応答できませんでした: { $error }
+docker-credential-several-matches = ストア '{ $store }' の複数のシークレットがレジストリ '{ $registry }' を指定しています: { $names }。その pasejo-registry フィールドを 1 つのシークレットだけに残してください。
+docker-credential-needs-confirmation = ストア '{ $store }' のシークレット '{ $name }' は入力前の確認を求めていますが、レジストリへのログインでは確認できません。
+docker-credential-no-username = ストア '{ $store }' のシークレット '{ $name }' はレジストリを指定していますが、レジストリへのログインに必要なユーザー名がありません。
+docker-credential-store-in-pull-hook = ストア '{ $store }' のプルフックが、同じストアのレジストリのログイン情報を要求しています。フックの実行中、このストアはロックされたままです。そのログイン情報は別のストアに保存してください。
+
 git-credential-store-in-pull-hook = ストア '{ $store }' のプルフックが、git を通じて同じストアの認証情報を要求しています。フックの実行中、このストアはロックされたままです。そのリモートの認証情報は別のストアに保存してください。
 git-credential-failed = ストア '{ $store }' から git に応答できませんでした: { $error }
 git-credential-several-matches = ストア '{ $store }' の複数のシークレットが '{ $host }' に一致します: { $names }。リモートの URL または credential.<url>.username でユーザー名を指定して 1 つを選んでください。

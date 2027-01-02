@@ -2598,6 +2598,72 @@ async fn git_credential_answers_nothing_when_a_policy_refuses_to_fill() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_credential_answers_from_a_remote_store() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret(
+        "ci/registry",
+        "hunter2\nusername: alice\npasejo-registry: registry.example.com:5000\n",
+    );
+    alice.add_secret(
+        "web/registry",
+        "nope\nusername: alice\nurl: https://web.example.com\n",
+    );
+    let reads = |log: &str, action: &str| log.matches(action).count();
+    let before = alice.ok(&["audit", "log"]).stdout;
+
+    let get = alice.run_with_input(&["docker-credential", "get"], "registry.example.com:5000");
+    assert!(get.success, "{}", get.all());
+    assert_eq!(
+        get.stdout,
+        "{\"ServerURL\":\"registry.example.com:5000\",\"Username\":\"alice\",\"Secret\":\"hunter2\"}\n"
+    );
+    let after_get = alice.ok(&["audit", "log"]).stdout;
+    for action in ["lookup.read", "object.read"] {
+        assert_eq!(
+            reads(&after_get, action) - reads(&before, action),
+            1,
+            "{action}: {after_get}"
+        );
+    }
+
+    let list = alice.ok(&["docker-credential", "list"]);
+    assert_eq!(list.stdout, "{\"registry.example.com:5000\":\"alice\"}\n");
+    let unknown = alice.run_with_input(&["docker-credential", "get"], "web.example.com");
+    assert!(!unknown.success);
+    assert_eq!(unknown.stdout, "credentials not found in native keychain\n");
+    let after = alice.ok(&["audit", "log"]).stdout;
+    assert_eq!(
+        reads(&after, "object.read"),
+        reads(&after_get, "object.read"),
+        "neither a list nor an unknown registry reads a secret: {after}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn docker_credential_refuses_when_a_policy_refuses_to_fill() {
+    let harness = Harness::start().await;
+    let (alice, _, _) = founder(&harness).await;
+    alice.add_secret(
+        "ci/registry",
+        "hunter2\nusername: alice\npasejo-registry: ghcr.io\n",
+    );
+    alice.ok(&["org", "policy", "set", "min_client_version=9999.1.1"]);
+    let run = alice.run_with_input(&["docker-credential", "get"], "ghcr.io");
+    assert!(!run.success, "{}", run.all());
+    assert_eq!(
+        run.stdout,
+        "pasejo did not release a registry login; the reason is on standard error.\n"
+    );
+    assert!(
+        run.stderr
+            .contains("Could not answer the registry login request from store 'team'"),
+        "{}",
+        run.all()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_browser_host_creates_and_signs_with_passkeys_of_a_remote_store() {
     let harness = Harness::start().await;
     let (alice, org, fingerprint) = founder(&harness).await;

@@ -742,6 +742,14 @@ transfer-target-readers = Le coffre '{ $target_store }' a d'autres lecteurs que 
 error-transfer-same-store-file = Les coffres '{ $source_store }' et '{ $target_store }' utilisent le même fichier '{ $path }'. Copiez au sein d'un seul coffre en omettant --to-store.
 error-transfer-source-kept = '{ $target_path }' a été écrit dans le coffre '{ $target_store }', mais '{ $source_path }' n'a pas pu être supprimé du coffre '{ $source_store }' : l'entrée existe maintenant dans les deux coffres.
 
+docker-credential-refused = pasejo n'a pas fourni d'identifiants de registre ; la raison figure sur la sortie d'erreur standard.
+docker-credential-read-only = pasejo n'enregistre ni ne supprime d'identifiants de registre. Modifiez plutôt le secret avec pasejo.
+docker-credential-failed = Impossible de répondre à la demande d'identifiants de registre depuis le coffre '{ $store }' : { $error }
+docker-credential-several-matches = Plusieurs secrets du coffre '{ $store }' nomment le registre '{ $registry }' : { $names }. Ne conservez son champ pasejo-registry que dans l'un d'eux.
+docker-credential-needs-confirmation = Le secret '{ $name }' du coffre '{ $store }' demande une confirmation avant d'être rempli, ce qui n'est pas possible pour la connexion à un registre.
+docker-credential-no-username = Le secret '{ $name }' du coffre '{ $store }' nomme un registre mais aucun nom d'utilisateur, nécessaire pour se connecter à un registre.
+docker-credential-store-in-pull-hook = Un hook de pull du coffre '{ $store }' demande des identifiants de registre du même coffre, qui reste verrouillé pendant l'exécution du hook. Conservez ces identifiants dans un autre coffre.
+
 git-credential-store-in-pull-hook = Un hook de pull du coffre '{ $store }' demande à git un identifiant du même coffre, qui reste verrouillé pendant l'exécution du hook. Conservez l'identifiant de ce dépôt distant dans un autre coffre.
 git-credential-failed = Impossible de répondre à git depuis le coffre '{ $store }' : { $error }
 git-credential-several-matches = Plusieurs secrets du coffre '{ $store }' correspondent à '{ $host }' : { $names }. Indiquez l'utilisateur dans l'URL du dépôt distant ou dans credential.<url>.username pour en choisir un.

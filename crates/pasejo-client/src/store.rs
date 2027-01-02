@@ -29,9 +29,15 @@ use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::transport::Client;
 
-/// The browser policy fields the lookup object carries beside the lookup
-/// keys.
-pub const POLICY_KEYS: [&str; 3] = ["pasejo-fill", "pasejo-confirm", "android-cert"];
+/// The fields the lookup object carries beside the lookup keys: the browser
+/// policies, the certificates of Android apps, and the registries a secret is
+/// the login of.
+pub const POLICY_KEYS: [&str; 4] = [
+    "pasejo-fill",
+    "pasejo-confirm",
+    "android-cert",
+    "pasejo-registry",
+];
 
 /// A store this client created.
 #[derive(Debug)]
@@ -1443,11 +1449,10 @@ mod tests {
     #[test]
     fn lookup_text_keeps_lookup_and_policy_fields_only() {
         let settings = StoreSettings::default();
-        let secret =
-            "hunter2\nurl: https://example.com\nnote: private\nUser: alice\npasejo-fill: never\n";
+        let secret = "hunter2\nurl: https://example.com\nnote: private\nUser: alice\npasejo-fill: never\nPasejo-Registry: ghcr.io\n";
         assert_eq!(
             lookup_text(secret, &settings),
-            "url: https://example.com\nUser: alice\npasejo-fill: never"
+            "url: https://example.com\nUser: alice\npasejo-fill: never\nPasejo-Registry: ghcr.io"
         );
         assert_eq!(lookup_text("only a password", &settings), "");
         assert_eq!(

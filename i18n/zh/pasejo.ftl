@@ -742,6 +742,14 @@ transfer-target-readers = 存储 '{ $target_store }' 的读取者与存储 '{ $s
 error-transfer-same-store-file = 存储 '{ $source_store }' 和 '{ $target_store }' 使用同一个文件 '{ $path }'。要在一个存储内复制，请省略 --to-store。
 error-transfer-source-kept = 已将 '{ $target_path }' 写入存储 '{ $target_store }'，但无法从存储 '{ $source_store }' 中删除 '{ $source_path }'：该条目现在同时存在于两个存储中。
 
+docker-credential-refused = pasejo 未提供镜像仓库的登录信息；原因见标准错误输出。
+docker-credential-read-only = pasejo 不保存也不删除镜像仓库的登录信息。请改用 pasejo 编辑密文。
+docker-credential-failed = 无法从存储 '{ $store }' 应答镜像仓库的登录请求：{ $error }
+docker-credential-several-matches = 存储 '{ $store }' 中有多个密文指定了镜像仓库 '{ $registry }'：{ $names }。请只在其中一个密文中保留该 pasejo-registry 字段。
+docker-credential-needs-confirmation = 存储 '{ $store }' 中的密文 '{ $name }' 要求在填充前确认，而镜像仓库登录无法进行确认。
+docker-credential-no-username = 存储 '{ $store }' 中的密文 '{ $name }' 指定了镜像仓库，但没有镜像仓库登录所需的用户名。
+docker-credential-store-in-pull-hook = 存储 '{ $store }' 的拉取钩子正在请求同一存储中的镜像仓库登录信息，而该存储在钩子运行期间保持锁定。请将该登录信息保存在另一个存储中。
+
 git-credential-store-in-pull-hook = 存储 '{ $store }' 的拉取钩子正通过 git 请求同一存储中的凭据，而该存储在钩子运行期间保持锁定。请将该远程仓库的凭据保存在另一个存储中。
 git-credential-failed = 无法从存储 '{ $store }' 应答 git：{ $error }
 git-credential-several-matches = 存储 '{ $store }' 中有多个密文与 '{ $host }' 匹配：{ $names }。请在远程仓库的 URL 或 credential.<url>.username 中指定用户名以选择其中一个。
