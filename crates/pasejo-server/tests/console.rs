@@ -18,11 +18,12 @@ use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    AccountSessions, Action, Actions, Committed, Enrollments, InvitationCreated, LogPage, Redeemed,
+    AccountSessions, Action, Actions, Committed, CreateMachine, Enrollments, InvitationCreated,
+    LogPage, Redeemed, TokenResponse, UserSummary,
 };
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
-use pasejo_protocol::device::{DeviceKind, DeviceRecord, org_fingerprint};
+use pasejo_protocol::device::{DeviceKind, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::encoding::{b64, unb64};
 use pasejo_protocol::envelope::{PublicKey, Signer};
 use pasejo_protocol::log::{
@@ -31,6 +32,7 @@ use pasejo_protocol::log::{
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::store::IndexPlain;
 use pasejo_protocol::wrapping::hpke_keypair;
+use pasejo_server::auth::{Binding, create_bound_session};
 use pasejo_server_core::plans::{PlanRecord, Status};
 use pasejo_server_core::storage::LogStorage;
 use pasejo_server_core::storage::plans::PlanStorage;
@@ -1111,4 +1113,126 @@ async fn two_admins_change_settings_and_policies_in_the_console() {
     );
     let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
     assert_eq!(page.entries.last().unwrap().signatures.len(), 2);
+}
+
+/// Waits for `org` to bind `user` and returns the binding.
+async fn next_binding(admin: &Member, org: Id, user: Id) -> Binding {
+    for _ in 0..600 {
+        let log = admin.log(org).await;
+        let bound = log
+            .state()
+            .workloads
+            .get(&user)
+            .and_then(|workload| workload.spiffe_id.clone().zip(workload.bound_seq));
+        if let Some((spiffe_id, seq)) = bound {
+            return Binding {
+                org,
+                spiffe_id,
+                seq,
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("nobody bound the machine");
+}
+
+#[tokio::test]
+async fn an_admin_binds_a_machine_and_approves_its_device_in_the_console() {
+    let Some(node) = node() else {
+        return;
+    };
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let created: UserSummary = alice
+        .client
+        .post(
+            &format!("/v1/orgs/{org}/machines"),
+            &CreateMachine { name: "ci".into() },
+        )
+        .await
+        .ok();
+    let user = created.id;
+    let role = RoleChange::Member;
+    alice
+        .append(org, Body::MemberRole { user, role })
+        .await
+        .ok::<Value>();
+
+    // The session starts only once the console bound the machine, so the
+    // device the machine will enroll is made before its session.
+    let key = CompositeKey::generate();
+    let session = |token: String, expires| {
+        harness.client(
+            key.clone(),
+            TokenResponse {
+                token,
+                expires,
+                user: Some(user),
+                org: None,
+            },
+        )
+    };
+    let mut machine = Member::new(session(String::new(), 0));
+    let before = alice.log(org).await.state().next_seq;
+    let config = json!({
+        "url": harness.url,
+        "device": add_browser(&alice, org).await,
+        "cookie": console_cookie(&harness, "alice").await,
+        "machine": {
+            "user": user,
+            "code": machine.record.approval_code(),
+            "fingerprint": machine.record.fingerprint(),
+            "digest": digest_text(&machine.record.digest()),
+        },
+    });
+    let enrolled = async {
+        let binding = next_binding(&alice, org, user).await;
+        let (token, expires) = create_bound_session(
+            &harness.state,
+            user,
+            &key.public_key(),
+            &binding,
+            harness.now() + 3_600_000,
+        )
+        .await
+        .unwrap();
+        machine.client = session(token, expires);
+        machine.enroll(org).await.ok::<Value>();
+        machine
+    };
+    let (stdout, machine) = tokio::join!(run_console(node, "e2e-workloads.js", &config), enrolled);
+    assert!(stdout.contains("distrusted the domain"), "{stdout}");
+
+    let page: LogPage = alice.client.get(&format!("/v1/orgs/{org}/log")).await.ok();
+    let kinds: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| open_entry(entry).unwrap())
+        .filter(|entry| entry.seq > before)
+        .map(|entry| entry.body.kind())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "spiffe.trust",
+            "member.workload",
+            "member.workload",
+            "device.add",
+            "member.workload",
+            "spiffe.trust",
+        ]
+    );
+    let log = alice.log(org).await;
+    let state = log.state();
+    assert!(state.trust_domains.is_empty());
+    let workload = &state.workloads[&user];
+    assert!(workload.spiffe_id.is_none());
+    assert!(workload.devices.contains(&machine.record.digest()));
+    assert!(state.devices[&machine.record.id].active);
+    machine
+        .client
+        .get(&format!("/v1/orgs/{org}/log"))
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "unauthorized");
 }
