@@ -42,7 +42,7 @@ use crate::crypto::{
 };
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope};
-use crate::log::{Entry, OrgLog, OrgState, Rejection, Signatures, open_entry, step};
+use crate::log::{Entry, OrgLog, OrgState, Rejection, Signatures, step};
 use crate::store::{IndexEntry, ObjectPlain, open_object};
 
 const LABEL: &[u8] = b"pasejo log v1";
@@ -174,9 +174,12 @@ pub enum Skip {
     Unreadable,
     /// It opens, but holds no envelope of a log entry.
     Malformed,
-    /// It opens and holds an entry of a kind this release does not know,
-    /// which a newer one wrote.
-    UnknownKind(String),
+    /// It opens and holds a signed entry of this store that this release
+    /// cannot read: of a kind, or with a value, that only a newer one knows.
+    Newer,
+    /// It follows such an entry, directly or through others. What it changes
+    /// may be valid, and only a newer release can tell.
+    AfterNewer { seq: u64 },
     /// Another file holds the same entry; the one with the lower file hash
     /// counts.
     Duplicate,
@@ -246,6 +249,10 @@ pub enum Refusal {
     /// leads to, so entries before it are missing or refused.
     #[error("entries before entry {seq} are missing")]
     Withheld { seq: u64, signer: Id, file: Hash },
+    /// The entry at `seq`, which the device pinned or an active device
+    /// signed, is one that only a newer release can read, or follows one.
+    #[error("entry {seq} needs a newer release")]
+    NewerRelease { seq: u64 },
     /// The log ends before the store's first epoch.
     #[error("the log commits to no keys")]
     NoEpoch,
@@ -296,6 +303,15 @@ impl Opened {
         self.skipped
             .iter()
             .any(|skipped| skipped.reason == Skip::Unreadable)
+    }
+
+    /// Whether some file holds an entry that only a newer release can read
+    /// or judge.
+    #[must_use]
+    pub fn newer(&self) -> bool {
+        self.skipped
+            .iter()
+            .any(|skipped| matches!(skipped.reason, Skip::Newer | Skip::AfterNewer { .. }))
     }
 
     /// Opens the object `entry` names from the bytes of its file.
@@ -501,8 +517,9 @@ pub fn open<'f>(
         return Err(Refusal::MissingKeys { epoch });
     }
     let mut skips = Skips::default();
-    let candidates = unseal_all(reader.ids, &sets, files, &mut skips);
+    let (candidates, newer) = unseal_all(reader.ids, &sets, files, &mut skips);
     let known = entry_files(&candidates);
+    let newer = descendants(&known, newer);
     let mut by_prev = by_predecessor(candidates);
     let roots = by_prev.remove(&None).unwrap_or_default();
     let root = pick_genesis(reader, verified, roots, &mut skips)?;
@@ -510,7 +527,7 @@ pub fn open<'f>(
     let mut tree = grow(reader.ids, verified, root, &mut by_prev, &mut skips);
     let unattached: Vec<Candidate> = by_prev.into_values().flatten().collect();
 
-    let leaf = choose_branch(&tree, reader.pin, &unattached)?;
+    let leaf = choose_branch(&tree, reader.pin, &unattached, &newer)?;
     let mut accepted: Vec<usize> = tree.path(leaf).collect();
     accepted.reverse();
     let state = tree.nodes[leaf].state.take().ok_or(Refusal::NoGenesis)?;
@@ -534,17 +551,23 @@ pub fn open<'f>(
     }
     for candidate in &unattached {
         let seq = candidate.entry.seq;
-        if !foreign.contains(&candidate.envelope.hash())
+        let hash = candidate.envelope.hash();
+        let after_newer = newer.contains(&hash);
+        if !foreign.contains(&hash)
             && sealed_as_committed(log.state(), store, candidate)
             && let Some(signer) = active_signer(log.state(), verified, candidate)
         {
-            return Err(Refusal::Withheld {
-                seq,
-                signer,
-                file: candidate.file,
+            return Err(if after_newer {
+                Refusal::NewerRelease { seq }
+            } else {
+                Refusal::Withheld {
+                    seq,
+                    signer,
+                    file: candidate.file,
+                }
             });
         }
-        skips.add(candidate.file, Skip::Unchained { seq });
+        skips.add(candidate.file, unattached_reason(seq, after_newer));
     }
     let keys = committed_keys(reader, &log, &sets)?;
     for node in &tree.nodes {
@@ -581,14 +604,16 @@ pub fn sift<'f>(
 ) -> Vec<Skipped> {
     let sets = walk_back(reader);
     let mut skips = Skips::default();
-    let candidates = unseal_all(reader.ids, &sets, files, &mut skips);
+    let (candidates, newer) = unseal_all(reader.ids, &sets, files, &mut skips);
+    let newer = descendants(&entry_files(&candidates), newer);
     let mut by_prev = by_predecessor(candidates);
     let roots = by_prev.remove(&None).unwrap_or_default();
     let tree = pick_genesis(reader, verified, roots, &mut skips)
         .map(|root| grow(reader.ids, verified, root, &mut by_prev, &mut skips));
     for candidate in by_prev.into_values().flatten() {
-        let seq = candidate.entry.seq;
-        skips.add(candidate.file, Skip::Unchained { seq });
+        let after_newer = newer.contains(&candidate.envelope.hash());
+        let reason = unattached_reason(candidate.entry.seq, after_newer);
+        skips.add(candidate.file, reason);
     }
     for node in tree.iter().flat_map(|tree| &tree.nodes) {
         skips.0.remove(&node.file);
@@ -608,29 +633,40 @@ fn by_predecessor(candidates: Vec<Candidate>) -> BTreeMap<Option<Hash>, Vec<Cand
     by_prev
 }
 
-/// Whether the entry in `envelope` names the organization `org`, whatever
-/// its kind.
+/// Why an entry at `seq` that no accepted one leads to does not count.
+const fn unattached_reason(seq: u64, after_newer: bool) -> Skip {
+    if after_newer {
+        Skip::AfterNewer { seq }
+    } else {
+        Skip::Unchained { seq }
+    }
+}
+
+/// Whether `envelope`, which holds no entry this release can read, is signed
+/// and names the organization `org`, as an entry of a newer release is.
 fn names_org(envelope: &Envelope, org: Id) -> bool {
     #[derive(Deserialize)]
     struct Owned {
         org: Id,
     }
-    envelope.open::<Owned>().is_ok_and(|entry| entry.org == org)
+    !envelope.signatures.is_empty() && envelope.open::<Owned>().is_ok_and(|entry| entry.org == org)
 }
 
 /// Opens every distinct file that a key set of its epoch opens and that
 /// holds an entry of the file store's organization, ordered by file hash.
+/// Also answers the hashes of the entries only a newer release can read.
 fn unseal_all<'f>(
     ids: StoreIds,
     sets: &KeySets,
     files: impl IntoIterator<Item = &'f [u8]>,
     skips: &mut Skips,
-) -> Vec<Candidate> {
+) -> (Vec<Candidate>, BTreeSet<Hash>) {
     let files: BTreeMap<Hash, &[u8]> = files
         .into_iter()
         .map(|bytes| (Hash::of(bytes), bytes))
         .collect();
     let mut candidates = Vec::new();
+    let mut newer = BTreeSet::new();
     for (file, bytes) in files {
         let Ok(epoch) = epoch_of(bytes) else {
             skips.add(file, Skip::Unreadable);
@@ -649,7 +685,7 @@ fn unseal_all<'f>(
                 continue;
             };
             opened = true;
-            match open_entry(&envelope) {
+            match envelope.open::<Entry>() {
                 Ok(entry) if entry.org == ids.org => candidates.push(Candidate {
                     file,
                     epoch,
@@ -657,8 +693,9 @@ fn unseal_all<'f>(
                     envelope,
                     entry,
                 }),
-                Err(Rejection::UnknownKind(kind)) if names_org(&envelope, ids.org) => {
-                    skips.add(file, Skip::UnknownKind(kind));
+                Err(_) if names_org(&envelope, ids.org) => {
+                    newer.insert(envelope.hash());
+                    skips.add(file, Skip::Newer);
                 }
                 _ => skips.add(file, Skip::Malformed),
             }
@@ -667,7 +704,7 @@ fn unseal_all<'f>(
             skips.add(file, Skip::Unreadable);
         }
     }
-    candidates
+    (candidates, newer)
 }
 
 /// The entries among `candidates` with the files that hold them.
@@ -812,6 +849,7 @@ fn choose_branch(
     tree: &Tree,
     pin: Option<LogPin>,
     unattached: &[Candidate],
+    newer: &BTreeSet<Hash>,
 ) -> Result<usize, Refusal> {
     let mut leaves = tree.leaves();
     if let Some(pin) = pin {
@@ -820,6 +858,10 @@ fn choose_branch(
             .iter()
             .position(|node| node.hash == pin.hash && node.seq == pin.seq)
         else {
+            // As after going back to an older release.
+            if newer.contains(&pin.hash) {
+                return Err(Refusal::NewerRelease { seq: pin.seq });
+            }
             return Err(unattached
                 .iter()
                 .find(|candidate| candidate.envelope.hash() == pin.hash)

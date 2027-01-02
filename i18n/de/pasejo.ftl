@@ -803,6 +803,7 @@ error-file-store-forked = Das Verzeichnis der Zugriffsrechte dieses Speichers ha
 error-file-store-pin-gone = Eintrag { $seq } im Verzeichnis der Zugriffsrechte war vorhanden, als dieses Gerät den Speicher zuletzt geöffnet hat, und fehlt jetzt. Entweder wurde er von der Person, die ihn erstellt hat, zurückgezogen, oder jemand hat den Speicher zurückgesetzt. Fragen Sie nach, bevor Sie den Speicher so übernehmen.
 error-file-store-pinned-version-gone = Eine Version des Speichers, die dieses Gerät gesehen hat, fehlt. Jemand könnte den Speicher zurückgesetzt haben: Stellen Sie die fehlenden Dateien wieder her, oder übernehmen Sie den Speicher so, nachdem Sie die anderen gefragt haben, die ihn verwenden.
 error-file-store-withheld = Im Verzeichnis der Zugriffsrechte fehlen Einträge vor Eintrag { $seq }. Warten Sie, bis alle Dateien angekommen sind. Hilft das nicht, muss die Person mit dem Gerät { $device } die fehlenden Dateien beisteuern.
+error-file-store-newer-log = Eintrag { $seq } im Verzeichnis der Zugriffsrechte stammt von einer neueren Version von pasejo oder folgt auf einen solchen Eintrag; diese Version kann den Speicher deshalb nicht öffnen. Aktualisieren Sie pasejo.
 error-file-store-keys-differ = Die Schlüssel der Epoche { $epoch } sind nicht die, die das Verzeichnis der Zugriffsrechte nennt. Bitten Sie eine Person mit Adminrechten für den Speicher, diesem Gerät die Schlüssel erneut zu geben.
 error-file-store-not-entitled = Dieses Gerät hat keinen Zugriff mehr auf den Speicher. Eine Person mit Adminrechten für den Speicher kann ihn wieder gewähren.
 error-file-store-read-only = { $reason ->
@@ -820,9 +821,9 @@ error-file-store-unseen-rotation = { $count ->
        *[other] { $count } Dateien des Speichers gehören
     } zu Schlüsseln, die dieses Gerät nicht hat; es wird nichts geschrieben, denn jemand könnte den Zugriff verloren haben, ohne dass dieses Gerät es weiß, oder zwei Personen mit Adminrechten haben die Schlüssel gleichzeitig ersetzt. Warten Sie, bis alle Dateien angekommen sind, oder bitten Sie eine Person mit Adminrechten für den Speicher um die Schlüssel.
 error-file-store-newer-release = { $count ->
-        [one] Einen Eintrag im Protokoll des Speichers hat
-       *[other] { $count } Einträge im Protokoll des Speichers hat
-    } eine neuere Version von pasejo geschrieben; es wird nichts geschrieben, denn diese Version kann nicht beurteilen, wer Zugriff auf den Speicher hat. Aktualisieren Sie pasejo.
+        [one] Ein Eintrag im Protokoll des Speichers stammt von einer neueren Version von pasejo oder folgt
+       *[other] { $count } Einträge im Protokoll des Speichers stammen von einer neueren Version von pasejo oder folgen
+    } auf einen solchen Eintrag; es wird nichts geschrieben, denn diese Version kann nicht beurteilen, wer Zugriff auf den Speicher hat. Aktualisieren Sie pasejo.
 error-file-store-only-waiting = Die Personen, die in diesen Speicher geschrieben haben, dürfen es nicht mehr, und niemand hat ihre Versionen bisher übernommen. Wählen Sie die Version, von der aus es weitergeht.
 error-file-store-not-waiting = Die gewählte Version wartet nicht darauf, übernommen zu werden. Öffnen Sie den Speicher erneut.
 error-file-store-lookup-missing = Der Wert von '{ $name }' ist noch nicht angekommen, und beim Schreiben gingen jetzt seine Suchfelder verloren. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.

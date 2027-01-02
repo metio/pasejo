@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use common::*;
 use pasejo_protocol::api::{Commit, ErrorCode};
 use pasejo_protocol::encoding::{Hash, Id};
-use pasejo_protocol::envelope::Context;
+use pasejo_protocol::envelope::{Context, Envelope};
 use pasejo_protocol::filestore::index::{
     AdoptError, Blocker, Fault, Index, IndexPin, PinnedVersionGone, Pins, Standing, View,
 };
@@ -21,7 +21,7 @@ use pasejo_protocol::filestore::merge::{
 };
 use pasejo_protocol::filestore::names::FilePath;
 use pasejo_protocol::filestore::sealed::{Opened, Refusal};
-use pasejo_protocol::log::{RoleChange, StoreRoleChange};
+use pasejo_protocol::log::{RoleChange, StoreRoleChange, next_entry};
 use pasejo_protocol::policy::Protection;
 use pasejo_protocol::rules::stores::check_serialized_commit;
 use pasejo_protocol::store::{IndexPayload, IndexPlain, SealedObject};
@@ -1354,6 +1354,17 @@ fn a_rotation_whose_entry_is_missing_keeps_its_wrappings_and_links() {
     // The entry is there and the keys are not.
     let opened = before.open_files(founder.id(), &store.files).unwrap();
     assert!(opened.unreadable());
+    assert_eq!(listed(&before, &opened), paths[3..]);
+
+    // The entry of a newer release may be the rotation.
+    let time = before.log.state().last_time + 1;
+    let entry = next_entry(&before.log, founder.id(), time, settings(&before));
+    let mut json = serde_json::to_value(&entry).unwrap();
+    json["kind"] = "store.future".into();
+    let newer = Envelope::seal(Context::LogEntry, &json, founder.id(), &founder.key).unwrap();
+    let mut files = before.files.clone();
+    files.push(before.seal(&newer));
+    let opened = before.open_files(founder.id(), &files).unwrap();
     assert_eq!(listed(&before, &opened), paths[3..]);
 }
 

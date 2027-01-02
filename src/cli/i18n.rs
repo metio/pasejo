@@ -3211,6 +3211,9 @@ fn file_store_refusal(loader: &FluentLanguageLoader, refusal: &Refusal) -> Strin
             seq = seq.to_string(),
             device = signer.to_string()
         ),
+        Refusal::NewerLog { seq } => {
+            fl!(loader, "error-file-store-newer-log", seq = seq.to_string())
+        }
         Refusal::KeysDiffer { epoch } => fl!(
             loader,
             "error-file-store-keys-differ",
@@ -3507,6 +3510,7 @@ mod tests {
                 },
                 vec!["42", "cdcdcdcd"],
             ),
+            (Refusal::NewerLog { seq: 44 }, vec!["44", "pasejo"]),
             (Refusal::KeysDiffer { epoch: 43 }, vec!["43"]),
             (Refusal::NotEntitled, vec![]),
             (Refusal::ReadOnly(ReadOnly::Keyholder), vec![]),

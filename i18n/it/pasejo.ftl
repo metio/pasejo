@@ -803,6 +803,7 @@ error-file-store-forked = Il registro degli accessi dell'archivio ha { $count } 
 error-file-store-pin-gone = La voce { $seq } del registro degli accessi era presente quando questo dispositivo ha aperto l'archivio l'ultima volta e ora manca. O l'ha ritirata chi l'ha creata, o qualcuno ha riportato l'archivio a uno stato precedente. Chiedi prima di accettare l'archivio così com'è.
 error-file-store-pinned-version-gone = Manca una versione dell'archivio che questo dispositivo aveva già visto. Qualcuno potrebbe aver riportato l'archivio a uno stato precedente: ripristina i file mancanti oppure accetta l'archivio così com'è dopo aver chiesto alle altre persone che lo usano.
 error-file-store-withheld = Mancano voci precedenti alla voce { $seq } del registro degli accessi. Attendi che siano arrivati tutti i file. Se non basta, la persona che usa il dispositivo { $device } deve fornire i file mancanti.
+error-file-store-newer-log = La voce { $seq } del registro degli accessi è stata scritta da una versione più recente di pasejo o segue una voce di questo tipo, quindi questa versione non può aprire l'archivio. Aggiorna pasejo.
 error-file-store-keys-differ = Le chiavi dell'epoca { $epoch } non sono quelle indicate dal registro degli accessi. Chiedi a un amministratore dell'archivio di dare di nuovo le chiavi a questo dispositivo.
 error-file-store-not-entitled = Questo dispositivo non ha più accesso all'archivio. Un amministratore dell'archivio può darglielo di nuovo.
 error-file-store-read-only = { $reason ->
@@ -820,9 +821,9 @@ error-file-store-unseen-rotation = { $count ->
        *[other] { $count } file dell'archivio appartengono
     } a chiavi che questo dispositivo non ha, quindi non viene scritto nulla: qualcuno potrebbe aver perso l'accesso senza che questo dispositivo lo sappia, oppure due amministratori potrebbero aver sostituito le chiavi nello stesso momento. Attendi che siano arrivati tutti i file oppure chiedi a un amministratore dell'archivio di dare le chiavi a questo dispositivo.
 error-file-store-newer-release = { $count ->
-        [one] Una versione più recente di pasejo ha scritto una voce
-       *[other] Una versione più recente di pasejo ha scritto { $count } voci
-    } del registro dell'archivio, quindi non viene scritto nulla: questa versione non può sapere chi ha accesso all'archivio. Aggiorna pasejo.
+        [one] Una voce del registro dell'archivio è stata scritta da una versione più recente di pasejo o segue
+       *[other] { $count } voci del registro dell'archivio sono state scritte da una versione più recente di pasejo o seguono
+    } una voce di questo tipo, quindi non viene scritto nulla: questa versione non può sapere chi ha accesso all'archivio. Aggiorna pasejo.
 error-file-store-only-waiting = Le persone che hanno scritto in questo archivio non hanno più il diritto di farlo e nessuno ha ancora ripreso le loro versioni. Scegli la versione da cui continuare.
 error-file-store-not-waiting = La versione scelta non è in attesa di essere ripresa. Apri di nuovo l'archivio.
 error-file-store-lookup-missing = Il valore di '{ $name }' non è ancora arrivato e scrivere ora farebbe perdere i suoi campi di ricerca. Attendi la fine della sincronizzazione e riprova.

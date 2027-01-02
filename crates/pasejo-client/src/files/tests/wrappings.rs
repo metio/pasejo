@@ -181,6 +181,82 @@ fn an_absent_or_failing_identity_teaches_nothing() {
     assert_eq!(locked.remembered().unwrap().wrappings.len(), 1);
 }
 
+/// An identity that fails the first time it is asked, as after a touch that
+/// did not come.
+struct MissedOnce {
+    inner: age::pq::Identity,
+    missed: Cell<bool>,
+}
+
+impl age::Identity for MissedOnce {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
+        self.inner.unwrap_stanza(stanza)
+    }
+
+    fn unwrap_stanzas(&self, stanzas: &[Stanza]) -> Option<Result<FileKey, age::DecryptError>> {
+        if self.missed.replace(true) {
+            self.inner.unwrap_stanzas(stanzas)
+        } else {
+            Some(Err(age::DecryptError::KeyDecryptionFailed))
+        }
+    }
+}
+
+#[test]
+fn a_missed_touch_is_no_lost_entry() {
+    let (_, bert, mut hand, real, _) = rotated();
+    let memory = bert.open_new(hand.files.clone()).unwrap().memory();
+    assert_eq!(memory.wrappings.get(&real), Some(&WrappingOutcome::Opens));
+    let missing = |files: &PackFiles, limits: Limits, complete: bool, absent: bool| {
+        let mut list: Vec<Box<dyn age::Identity>> = vec![Box::new(MissedOnce {
+            inner: bert.identity.clone(),
+            missed: Cell::new(false),
+        })];
+        if absent {
+            list = Member::new("Key").identities();
+        }
+        Found::new(files.clone(), known(memory.clone()))
+            .unwrap()
+            .within(limits)
+            .read(bert.seat())
+            .unwrap()
+            .unlock(&Identities {
+                list: &list,
+                complete,
+            })
+            .unwrap_err()
+    };
+    let locked = missing(&hand.files, Limits::default(), true, false);
+    assert!(
+        matches!(locked.error(), Error::Protocol(_)),
+        "{}",
+        locked.error()
+    );
+    assert!(locked.heads().is_empty());
+    assert!(locked.removable().is_empty());
+    let again = locked.remembered().unwrap();
+    assert_eq!(again.wrappings, memory.wrappings);
+    let store = bert.open(hand.files.clone(), known(again)).unwrap();
+    assert_eq!(store.view().access, Access::Writable);
+
+    let locked = missing(&hand.files, Limits::default(), false, true);
+    let refused = refusal(locked.error());
+    assert_eq!(refused, &Refusal::MissingKeys { epoch: Some(1) });
+    assert!(locked.heads().is_empty());
+
+    // Nor does a store over a limit list what the missing keys would open.
+    for _ in 0..30 {
+        junk_entry(&mut hand, 9, 1);
+    }
+    let limits = Limits {
+        log_files: 20,
+        ..Limits::default()
+    };
+    let locked = missing(&hand.files, limits, true, false);
+    assert!(matches!(locked.error(), Error::Protocol(_)));
+    assert!(locked.removable().is_empty());
+}
+
 #[test]
 fn an_absent_identity_lists_no_wrapping_even_when_the_tries_run_out() {
     let (_, bert, mut hand, real, _) = rotated();

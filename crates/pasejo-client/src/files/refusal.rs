@@ -52,6 +52,10 @@ pub enum Refusal {
     /// Entries before the one at `seq` have not arrived or do not count.
     #[error("log entries before entry {seq}, signed by device {signer}, are missing")]
     Withheld { seq: u64, signer: Id },
+    /// The log goes on past an entry only a newer release can read, up to
+    /// the one at `seq` at least.
+    #[error("log entry {seq} needs a newer release")]
+    NewerLog { seq: u64 },
     #[error("the keys of epoch {epoch} are not the ones the log commits to")]
     KeysDiffer { epoch: u64 },
     #[error("the membership log does not entitle this device to the store's keys")]
@@ -77,7 +81,7 @@ pub enum Refusal {
     /// not told of, or a rotation on another branch.
     #[error("{} files of the log belong to keys this device does not hold", .0.len())]
     UnseenRotation(Vec<UnreadEntry>),
-    /// Log entries of a kind this release does not know.
+    /// Log entries only a newer release can read, and those after them.
     #[error("a newer release wrote {} entries of the log", .0.len())]
     NewerRelease(Vec<UnreadEntry>),
     /// Every index version waits for somebody to go on from it.
@@ -207,6 +211,7 @@ impl Refusal {
                 heads,
             },
             sealed::Refusal::Withheld { seq, signer, .. } => Self::Withheld { seq, signer },
+            sealed::Refusal::NewerRelease { seq } => Self::NewerLog { seq },
             sealed::Refusal::Commitment { epoch } => Self::KeysDiffer { epoch },
             sealed::Refusal::NotEntitled => Self::NotEntitled,
         }

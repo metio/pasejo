@@ -803,6 +803,7 @@ error-file-store-forked = Le registre des accès du coffre a { $count } branches
 error-file-store-pin-gone = L'entrée { $seq } du registre des accès était présente lors de la dernière ouverture du coffre sur cet appareil et a disparu. Soit la personne qui l'a créée l'a retirée, soit quelqu'un a ramené le coffre à un état antérieur. Posez la question avant d'accepter le coffre tel quel.
 error-file-store-pinned-version-gone = Une version du coffre que cet appareil avait vue a disparu. Quelqu'un a peut-être ramené le coffre à un état antérieur : restaurez les fichiers manquants, ou acceptez le coffre tel quel après avoir demandé aux autres personnes qui l'utilisent.
 error-file-store-withheld = Des entrées antérieures à l'entrée { $seq } du registre des accès manquent. Attendez que tous les fichiers soient arrivés. Si cela ne suffit pas, la personne qui utilise l'appareil { $device } doit fournir les fichiers manquants.
+error-file-store-newer-log = L'entrée { $seq } du registre des accès a été écrite par une version plus récente de pasejo ou suit une telle entrée ; cette version ne peut donc pas ouvrir le coffre. Mettez pasejo à jour.
 error-file-store-keys-differ = Les clés de l'époque { $epoch } ne sont pas celles que nomme le registre des accès. Demandez à un administrateur du coffre de redonner les clés à cet appareil.
 error-file-store-not-entitled = Cet appareil n'a plus accès au coffre. Un administrateur du coffre peut le lui redonner.
 error-file-store-read-only = { $reason ->
@@ -820,9 +821,9 @@ error-file-store-unseen-rotation = { $count ->
        *[other] { $count } fichiers du coffre relèvent
     } de clés que cet appareil n'a pas ; rien n'est écrit, car quelqu'un a peut-être perdu l'accès sans que cet appareil le sache, ou deux administrateurs ont remplacé les clés en même temps. Attendez que tous les fichiers soient arrivés, ou demandez à un administrateur du coffre de donner les clés à cet appareil.
 error-file-store-newer-release = { $count ->
-        [one] Une version plus récente de pasejo a écrit une entrée
-       *[other] Une version plus récente de pasejo a écrit { $count } entrées
-    } du journal du coffre ; rien n'est écrit, car cette version ne peut pas savoir qui a accès au coffre. Mettez pasejo à jour.
+        [one] Une entrée du journal du coffre a été écrite par une version plus récente de pasejo ou suit
+       *[other] { $count } entrées du journal du coffre ont été écrites par une version plus récente de pasejo ou suivent
+    } une telle entrée ; rien n'est écrit, car cette version ne peut pas savoir qui a accès au coffre. Mettez pasejo à jour.
 error-file-store-only-waiting = Les personnes qui ont écrit dans ce coffre n'en ont plus le droit, et personne n'a encore repris leurs versions. Choisissez la version à partir de laquelle continuer.
 error-file-store-not-waiting = La version choisie n'attend pas d'être reprise. Ouvrez à nouveau le coffre.
 error-file-store-lookup-missing = La valeur de '{ $name }' n'est pas encore arrivée, et écrire maintenant ferait perdre ses champs de recherche. Attendez la fin de la synchronisation, puis réessayez.

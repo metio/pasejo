@@ -242,7 +242,12 @@ impl Inputs {
             }
         }
         if !self.tried.incomplete {
-            unproven.extend(&self.tried.failed);
+            // One that opened before is real, whatever its identity answers
+            // now.
+            let failed = self.tried.failed.iter();
+            unproven.extend(
+                failed.filter(|path| self.wrappings.get(path) != Some(&WrappingOutcome::Opens)),
+            );
             // Without the whole log, the entry that brings the keys in may be
             // missing.
             if self.loaded.log_whole() {
@@ -515,7 +520,9 @@ fn heads_of(refusal: &sealed::Refusal) -> &[Head] {
 const fn lacks_keys(refusal: &sealed::Refusal) -> bool {
     !matches!(
         refusal,
-        sealed::Refusal::Forked { .. } | sealed::Refusal::AmbiguousGenesis
+        sealed::Refusal::Forked { .. }
+            | sealed::Refusal::AmbiguousGenesis
+            | sealed::Refusal::NewerRelease { .. }
     )
 }
 
@@ -546,6 +553,7 @@ impl<F: StoreFiles> Sealed<F> {
         };
         self.inputs.tried.incomplete = !identities.complete;
         let mut failure = None;
+        let mut missed = None;
         let mut log = Err(sealed::Refusal::NoGenesis);
         let exhausted = loop {
             match next_step(&at) {
@@ -575,12 +583,21 @@ impl<F: StoreFiles> Sealed<F> {
                                 keys,
                             });
                         }
-                        Err(Error::Protocol(pasejo_protocol::Error::Decryption)) => {}
+                        Err(Error::Protocol(pasejo_protocol::Error::Decryption)) => {
+                            if wrapping.at.opened_before && !identities.complete {
+                                let epoch = Some(wrapping.at.epoch);
+                                missed.get_or_insert_with(|| Refusal::MissingKeys { epoch }.into());
+                            }
+                        }
                         // A file somebody planted can make a plugin fail,
                         // so the others get their turn.
                         Err(error) => {
                             self.inputs.tried.failed.push(wrapping.path);
-                            failure.get_or_insert(error);
+                            if wrapping.at.opened_before {
+                                missed.get_or_insert(error);
+                            } else {
+                                failure.get_or_insert(error);
+                            }
                         }
                     }
                 }
@@ -588,6 +605,11 @@ impl<F: StoreFiles> Sealed<F> {
                 Step::Exhausted => break true,
             }
         };
+        // A wrapping that opened before holds keys of this log. Without them
+        // its entries seem gone, so nothing the files say now is offered.
+        if let Some(error) = missed.filter(|_| log.is_err()) {
+            return Err(self.locked(error, Vec::new()));
+        }
         // A branch to choose is a way on that no planted wrapping may hide.
         let stuck = log
             .as_ref()

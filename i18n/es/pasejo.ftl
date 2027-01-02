@@ -803,6 +803,7 @@ error-file-store-forked = El registro de accesos del almacén tiene { $count } r
 error-file-store-pin-gone = La entrada { $seq } del registro de accesos estaba presente cuando este dispositivo abrió el almacén por última vez y ya no está. O bien la retiró quien la creó, o bien alguien devolvió el almacén a un estado anterior. Pregúnteles antes de aceptar el almacén tal como está.
 error-file-store-pinned-version-gone = Falta una versión del almacén que este dispositivo ya había visto. Es posible que alguien haya devuelto el almacén a un estado anterior: restaure los archivos que faltan o acepte el almacén tal como está después de preguntar a quienes lo usan.
 error-file-store-withheld = Faltan entradas anteriores a la entrada { $seq } del registro de accesos. Espere a que lleguen todos los archivos. Si eso no ayuda, la persona que usa el dispositivo { $device } tiene que aportar los archivos que faltan.
+error-file-store-newer-log = La entrada { $seq } del registro de accesos la escribió una versión más reciente de pasejo o sigue a una entrada así, por lo que esta versión no puede abrir el almacén. Actualice pasejo.
 error-file-store-keys-differ = Las claves de la época { $epoch } no son las que nombra el registro de accesos. Pida a un administrador del almacén que vuelva a dar las claves a este dispositivo.
 error-file-store-not-entitled = Este dispositivo ya no tiene acceso al almacén. Un administrador del almacén puede volver a dárselo.
 error-file-store-read-only = { $reason ->
@@ -820,9 +821,9 @@ error-file-store-unseen-rotation = { $count ->
        *[other] { $count } archivos del almacén pertenecen
     } a claves que este dispositivo no tiene, así que no se escribe nada: alguien puede haber perdido el acceso sin que este dispositivo lo sepa, o dos administradores pueden haber reemplazado las claves al mismo tiempo. Espere a que lleguen todos los archivos o pida a un administrador del almacén que dé las claves a este dispositivo.
 error-file-store-newer-release = { $count ->
-        [one] Una versión más reciente de pasejo escribió una entrada
-       *[other] Una versión más reciente de pasejo escribió { $count } entradas
-    } del registro del almacén, así que no se escribe nada: esta versión no puede saber quién tiene acceso al almacén. Actualice pasejo.
+        [one] Una entrada del registro del almacén la escribió una versión más reciente de pasejo o sigue
+       *[other] { $count } entradas del registro del almacén las escribió una versión más reciente de pasejo o siguen
+    } a una entrada así, por lo que no se escribe nada: esta versión no puede saber quién tiene acceso al almacén. Actualice pasejo.
 error-file-store-only-waiting = Las personas que escribieron en este almacén ya no tienen permiso para hacerlo, y nadie ha asumido todavía sus versiones. Elija la versión desde la que continuar.
 error-file-store-not-waiting = La versión elegida no espera a que nadie la asuma. Abra el almacén de nuevo.
 error-file-store-lookup-missing = El valor de '{ $name }' todavía no ha llegado, y escribir ahora perdería sus campos de búsqueda. Espere a que termine la sincronización e inténtelo de nuevo.

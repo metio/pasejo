@@ -803,6 +803,7 @@ error-file-store-forked = The store's record of who has access has { $count } br
 error-file-store-pin-gone = Entry { $seq } of the store's record of who has access was there when this device last opened the store, and is gone. Either its author withdrew it or somebody rolled the store back. Ask them before you accept the store as it is.
 error-file-store-pinned-version-gone = A version of the store this device has seen is gone. Somebody may have rolled the store back: restore the missing files, or accept the store as it is after you asked the others who use it.
 error-file-store-withheld = Entries before entry { $seq } of the store's record of who has access are missing. Wait until all files have arrived. If that does not help, the person using device { $device } has to bring the missing files.
+error-file-store-newer-log = Entry { $seq } of the store's record of who has access was written by a newer release of pasejo or follows an entry that was, so this release cannot open the store. Upgrade pasejo.
 error-file-store-keys-differ = The store's keys of epoch { $epoch } are not the ones its record of who has access names. Ask an admin of the store to give this device the keys again.
 error-file-store-not-entitled = This device has no access to the store any more. An admin of the store can give it access again.
 error-file-store-read-only = { $reason ->
@@ -820,9 +821,9 @@ error-file-store-unseen-rotation = { $count ->
        *[other] { $count } files of the store belong
     } to keys this device does not have, so nothing is written: somebody may have lost access without this device knowing it, or two admins may have replaced the keys at the same time. Wait until all files have arrived, or ask an admin of the store to give this device the keys.
 error-file-store-newer-release = { $count ->
-        [one] One entry of the store's log was
-       *[other] { $count } entries of the store's log were
-    } written by a newer release of pasejo, so nothing is written: this release cannot tell who has access to the store. Upgrade pasejo.
+        [one] One entry of the store's log was written by a newer release of pasejo or follows
+       *[other] { $count } entries of the store's log were written by a newer release of pasejo or follow
+    } an entry that was, so nothing is written: this release cannot tell who has access to the store. Upgrade pasejo.
 error-file-store-only-waiting = The people who wrote this store have lost the right to do so, and nobody has taken over their versions yet. Choose the version to continue from.
 error-file-store-not-waiting = The chosen version does not wait to be taken over. Open the store again.
 error-file-store-lookup-missing = The value of '{ $name }' has not arrived yet, and writing now would lose its search fields. Wait until the sync has finished, then try again.

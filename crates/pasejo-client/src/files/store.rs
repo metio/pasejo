@@ -58,8 +58,8 @@ pub struct Report {
     /// Log files that no key of this device opens, whether set aside or
     /// not.
     pub unread: Vec<UnreadEntry>,
-    /// Log files with an entry of a kind only a newer release knows, whether
-    /// set aside or not.
+    /// Log files with an entry only a newer release can read or that follows
+    /// one, whether set aside or not.
     pub newer: Vec<UnreadEntry>,
     /// Files of no use, wrappings for this device among them, which
     /// [`remove_listed`](super::remove_listed) takes once the person
@@ -250,7 +250,7 @@ fn removable_log(
         let skip = skips.get(file).copied();
         match skip {
             Some(Skip::Malformed) => listed.junk.push(*path),
-            Some(Skip::UnknownKind(_)) => listed.unproven.push(*path),
+            Some(Skip::Newer) => listed.unproven.push(*path),
             // Without an open log a missing chain link may be why a file of
             // an older epoch does not open.
             Some(Skip::Unreadable) => {
@@ -285,11 +285,9 @@ fn removable_log(
         }
     }
     // An entry no accepted one leads to says something only when the device
-    // reads every epoch and every kind before it.
+    // reads every epoch and every entry before it.
     let readable = newest.is_some_and(|newest| (0..=newest).all(|epoch| sets.contains_key(&epoch)))
-        && !skipped
-            .iter()
-            .any(|skipped| matches!(skipped.reason, Skip::UnknownKind(_)))
+        && !skipped.iter().any(|skipped| skipped.reason == Skip::Newer)
         && !inputs
             .loaded
             .damaged
@@ -304,9 +302,8 @@ fn removable_log(
     for reading in readings {
         // Of files equal in every respect that counts, the first by path is
         // enough. Everybody keeps the same one, so two people who clean up
-        // at once do not take all of them. An
-        // entry's hash leaves the signatures out, which were checked for the
-        // sound ones alone.
+        // at once do not take all of them. An entry's hash leaves the
+        // signatures out, which were checked for the sound ones alone.
         let same = if reading.sound() {
             Some(reading.envelope.hash())
         } else {
@@ -323,8 +320,11 @@ fn removable_log(
             None | Some(Skip::Duplicate) => {
                 !reading.committed && committed.contains(&reading.envelope.hash())
             }
-            Some(Skip::Unchained { .. }) => log.map_or(readable, |log| {
-                !signed_by_known(log, &mut inputs.verified, &reading.envelope)
+            // Under other keys than the log's anybody can claim any author,
+            // and a check that fails is paid for at every opening.
+            Some(Skip::Unchained { .. } | Skip::AfterNewer { .. }) => log.map_or(readable, |log| {
+                !(reading.committed
+                    && signed_by_known(log, &mut inputs.verified, &reading.envelope))
             }),
             Some(_) => true,
         };
@@ -471,7 +471,13 @@ fn removable_links(
             // this device may lack.
             None => listed.unproven.push(*path),
             Some((set, back)) => {
-                let data = back.data.as_ref().map(|data| Hash::of(&data.0));
+                // A reader of names alone cannot open the part that leads to
+                // the data key, so only the same bytes make a copy. Others
+                // are on no list: one of them is the real link.
+                let data = match &back.data {
+                    Some(data) => Hash::of(&data.0),
+                    None => Hash::of(&link.prev_data),
+                };
                 let leads_to = (epoch, set, Hash::of(&back.names.0), data);
                 if !seen.insert(leads_to) {
                     listed.junk.push(*path);
@@ -524,7 +530,7 @@ impl Judged {
         let merged = merge(&index, |version| open_version(&log, version).ok()).unwrap_or_default();
         let unread = unread_entries(inputs, &log);
         let newer = skipped_entries(inputs, &log, |reason| {
-            matches!(reason, Skip::UnknownKind(_))
+            matches!(reason, Skip::Newer | Skip::AfterNewer { .. })
         });
         let tips = match index.view() {
             View::Tips(tips) => tips.iter().map(|version| version.hash).collect(),

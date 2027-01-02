@@ -223,11 +223,11 @@ impl Loaded {
         }
     }
 
-    /// A hash over the names of the log files.
+    /// A hash over the names of the log files and this release, which may
+    /// read entries that another one cannot.
     pub fn log_files(&self) -> Hash {
-        let names: Vec<String> = self
-            .area(Area::Log)
-            .map(|(path, _)| path.to_string())
+        let names: Vec<String> = std::iter::once(env!("CARGO_PKG_VERSION").to_owned())
+            .chain(self.area(Area::Log).map(|(path, _)| path.to_string()))
             .collect();
         Hash::of(names.join("\n").as_bytes())
     }

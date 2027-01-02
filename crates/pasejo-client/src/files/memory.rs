@@ -39,8 +39,9 @@ pub struct Memory {
     /// another wrapping, which opens to nothing.
     #[serde(with = "by_path")]
     pub wrappings: BTreeMap<FilePath, WrappingOutcome>,
-    /// A hash over the names of the log files of the last opening. Another
-    /// log may commit to keys this one does not.
+    /// A hash over the names of the log files of the last opening and the
+    /// release that read them. Another log may commit to keys this one does
+    /// not, and another release may read more of it.
     pub log_files: Hash,
 }
 

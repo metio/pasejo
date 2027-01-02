@@ -788,9 +788,10 @@ impl Index {
     /// while a version that is not invalid shows that files are missing: its
     /// log entry or a parent is not there, or `open`, which decrypts a
     /// version's index, answers `None` for it. Wrappings and links also stay
-    /// while the log has another branch or an unreadable file, and while the
-    /// device holds keys of their epoch. What a pending or foreign version
-    /// names stays, because its log entry may still arrive or win.
+    /// while the log has another branch, an unreadable file or an entry of a
+    /// newer release, and while the device holds keys of their epoch. What a
+    /// pending or foreign version names stays, because its log entry may still
+    /// arrive or win.
     ///
     /// Files whose version or entry is missing without a trace are listed,
     /// so a caller deletes only after a transfer that ran to its end.
@@ -828,7 +829,7 @@ impl Index {
                     .map(FilePath::of_object),
             );
         }
-        let complete = log.foreign.is_empty() && !log.unreadable();
+        let complete = log.foreign.is_empty() && !log.unreadable() && !log.newer();
         let unknown_epoch =
             |epoch: u64| complete && epoch >= log.keys.len() as u64 && !log.ahead.contains(&epoch);
         paths

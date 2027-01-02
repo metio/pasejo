@@ -94,13 +94,26 @@ fn plant(hand: &mut Hand, position: u64, epoch: usize, envelope: &Envelope) -> F
 
 /// The next entry of the log in a kind no release knows.
 fn future_entry(hand: &mut Hand, author: &Member) -> FilePath {
-    let time = hand.log.state().last_time + 10;
     let body = Body::OrgSettings {
         settings: hand.log.state().settings,
     };
+    newer_entry(hand, author, body, "/kind", "member.future").0
+}
+
+/// The next entry of the log with `body`, where the value at the
+/// JSON pointer `field` is a `value` this release does not know. Also answers
+/// the entry's hash.
+fn newer_entry(
+    hand: &mut Hand,
+    author: &Member,
+    body: Body,
+    field: &str,
+    value: &str,
+) -> (FilePath, Hash) {
+    let time = hand.log.state().last_time + 10;
     let entry = next_entry(&hand.log, author.device.id, time, body);
     let mut json = serde_json::to_value(&entry).unwrap();
-    json["kind"] = "member.future".into();
+    *json.pointer_mut(field).unwrap() = value.into();
     let envelope = Envelope::seal(
         Context::LogEntry,
         &json,
@@ -109,7 +122,136 @@ fn future_entry(hand: &mut Hand, author: &Member) -> FilePath {
     )
     .unwrap();
     let epoch = hand.keys.len() - 1;
-    plant(hand, entry.seq, epoch, &envelope)
+    let path = plant(hand, entry.seq, epoch, &envelope);
+    (path, envelope.hash())
+}
+
+/// An entry by `author` that follows the one with the hash `prev`, which
+/// the log does not hold, `ahead` positions after the log's next.
+fn follower(
+    hand: &mut Hand,
+    author: &Member,
+    prev: Hash,
+    ahead: u64,
+    body: Body,
+) -> (FilePath, Hash) {
+    let time = hand.log.state().last_time + 20 + ahead;
+    let mut entry = next_entry(&hand.log, author.device.id, time, body);
+    entry.prev = Some(prev);
+    entry.seq += ahead;
+    let envelope = seal_entry(&entry, &*author.device.signer).unwrap();
+    let epoch = hand.keys.len() - 1;
+    let path = plant(hand, entry.seq, epoch, &envelope);
+    (path, envelope.hash())
+}
+
+#[test]
+fn a_removal_behind_a_newer_entry_blocks_until_it_is_set_aside_itself() {
+    let (anna, bert, mut hand, _, _) = rotated();
+    let dora = hand.add(&anna, StoreRoleChange::Writer);
+    let settings = Body::OrgSettings {
+        settings: hand.log.state().settings,
+    };
+    let (_, first) = newer_entry(&mut hand, &anna, settings, "/kind", "member.future");
+    let mut store = bert.open_new(hand.files.clone()).unwrap();
+    store.set_aside(&store.report().newer.clone());
+    assert_eq!(store.view().access, Access::Writable);
+
+    // A device only the newer entry brings in removes Dora and rotates.
+    let removal = Body::MemberRole {
+        user: dora.user,
+        role: RoleChange::None,
+    };
+    let guest = Member::new("Guest");
+    let (_, removed) = follower(&mut hand, &guest, first, 1, removal.clone());
+    let keys = hand.prepare_rotation(&[&bert]);
+    let epoch = hand.keys.len() as u64;
+    let rotation = Body::StoreEpoch {
+        store: hand.ids.store,
+        epoch,
+        names_commit: names_commitment(hand.ids.store, epoch, &keys.names),
+        data_commit: data_commitment(hand.ids.store, epoch, keys.data().unwrap()),
+        full: vec![bert.device.id],
+        names_only: vec![],
+    };
+    hand.keys.push(keys);
+    follower(&mut hand, &guest, removed, 2, rotation);
+    let mut store = bert
+        .open(hand.files.clone(), known(store.memory()))
+        .unwrap();
+    let newer = store.report().newer.clone();
+    assert_eq!(newer.len(), 3);
+    let behind: Vec<_> = newer
+        .iter()
+        .filter(|entry| entry.position > hand.log.state().next_seq)
+        .copied()
+        .collect();
+    assert_eq!(behind.len(), 2);
+    assert_eq!(blocks(&store), [Block::NewerRelease(behind.clone())]);
+    let error = store.commit(&secret("b", "2"), &[]).unwrap_err();
+    assert_eq!(refusal(&error), &Refusal::NewerRelease(behind.clone()));
+    assert!(store.report().removable.junk.is_empty());
+
+    // What was set aside stays so, whatever a later opening calls the file.
+    store.set_aside(&behind);
+    assert_eq!(store.view().access, Access::Writable);
+    let again = bert
+        .open(hand.files.clone(), known(store.memory()))
+        .unwrap();
+    assert_eq!(again.view().access, Access::Writable);
+
+    // Signed by a device the log knows, it keeps the log from opening, and
+    // waiting for files would not help.
+    hand.keys.pop();
+    let (path, _) = follower(&mut hand, &anna, first, 1, removal);
+    let FilePath::Log { seq, .. } = path else {
+        panic!("{path}");
+    };
+    let locked = bert.open_new(hand.files).unwrap_err();
+    assert_eq!(refusal(locked.error()), &Refusal::NewerLog { seq });
+    assert!(locked.heads().is_empty());
+}
+
+#[test]
+fn a_known_kind_with_a_value_of_a_newer_release_blocks_and_is_no_junk() {
+    let (anna, bert, mut hand, _, _) = rotated();
+    let body = Body::MemberRole {
+        user: bert.user,
+        role: RoleChange::Member,
+    };
+    let (path, _) = newer_entry(&mut hand, &anna, body, "/body/role", "viewer");
+    let store = bert.open_new(hand.files).unwrap();
+    let newer = store.report().newer.clone();
+    assert_eq!(newer.len(), 1);
+    assert_eq!(blocks(&store), [Block::NewerRelease(newer)]);
+    assert!(store.report().removable.junk.is_empty());
+    assert_eq!(store.report().removable.unproven, [path]);
+}
+
+#[test]
+fn a_known_author_keeps_an_entry_off_the_lists_only_under_the_logs_keys() {
+    let (anna, _, mut hand, _, _) = rotated();
+    let carla = hand.add(&anna, StoreRoleChange::Writer);
+    hand.expel(&anna, &carla);
+    hand.rotate(&anna, &[&anna]);
+    let settings = Body::OrgSettings {
+        settings: hand.log.state().settings,
+    };
+    let (own, _) = follower(&mut hand, &carla, Hash([7; 32]), 1, settings);
+    let bytes = hand.files.read(&own).unwrap().unwrap();
+    let epoch = hand.keys.len() as u64 - 1;
+    let envelope = sealed::unseal(hand.ids, hand.keys.last().unwrap(), &bytes).unwrap();
+    let keys = EpochKeys::generate();
+    hand.wrap(epoch, &keys, anna.device.id, &anna.device.recipient);
+    let bytes = sealed::seal(hand.ids, epoch, &keys, &envelope).unwrap();
+    let file = Hash::of(&bytes);
+    let planted = hand.put(FilePath::Log { seq: 99, file }, &bytes);
+    // Both wrappings of the newest epoch are tried while the file of one of
+    // them is unread.
+    let store = anna.open_new(hand.files).unwrap();
+    let listed = &store.report().removable;
+    assert!(listed.unproven.contains(&planted));
+    assert!(!listed.unproven.contains(&own) && !listed.junk.contains(&own));
 }
 
 #[test]
@@ -500,6 +642,53 @@ fn copies_of_a_link_go_and_one_stays() {
     let mut files = store.files().clone();
     remove_listed(&mut files, &listed, &listed.junk).unwrap();
     assert_eq!(value(&anna.open_new(files).unwrap(), "a"), "1");
+}
+
+#[test]
+fn a_reader_of_names_lists_no_link_it_cannot_tell_from_the_real_one() {
+    let (anna, bert, mut hand, wrapping, _) = rotated();
+    hand.files.remove(&wrapping).unwrap();
+    let names = hand.keys[1].names_only();
+    hand.wrap(1, &names, bert.device.id, &bert.device.recipient);
+    let real = paths(&hand.files)
+        .into_iter()
+        .find(|path| matches!(path, FilePath::Chain { .. }))
+        .unwrap();
+    let FilePath::Chain {
+        file: real_file, ..
+    } = real
+    else {
+        panic!("{real}");
+    };
+    let bytes = hand.files.read(&real).unwrap().unwrap();
+    // A copy that sorts first, with a part that Bert cannot check garbled.
+    let garbled = (0_u32..)
+        .find_map(|turn| {
+            let mut link: ChainLink = serde_json::from_slice(&bytes).unwrap();
+            link.prev_data.0[20..24].copy_from_slice(&turn.to_be_bytes());
+            let copy = serde_json::to_vec(&link).unwrap();
+            (Hash::of(&copy) < real_file).then_some(copy)
+        })
+        .unwrap();
+    let file = Hash::of(&garbled);
+    let garbled = hand.put(FilePath::Chain { epoch: 1, file }, &garbled);
+    // The same link written once more is a copy for him as well.
+    let mut spaced = bytes;
+    spaced.push(b' ');
+    let file = Hash::of(&spaced);
+    let spaced = hand.put(FilePath::Chain { epoch: 1, file }, &spaced);
+    let store = bert.open_new(hand.files.clone()).unwrap();
+    let listed = store.report().removable.clone();
+    assert!(listed.unproven.is_empty());
+    assert_eq!(listed.junk, [real.max(spaced)]);
+
+    // Who joins after he cleaned up still reads the older values, and who
+    // holds the data key tells the two apart.
+    remove_listed(&mut hand.files, &listed, &listed.junk).unwrap();
+    let erik = hand.add(&anna, StoreRoleChange::Writer);
+    let store = erik.open_new(hand.files).unwrap();
+    assert_eq!(value(&store, "a"), "1");
+    assert_eq!(store.report().removable.unproven, [garbled]);
 }
 
 #[test]
