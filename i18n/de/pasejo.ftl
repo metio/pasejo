@@ -750,6 +750,14 @@ transfer-target-readers = Speicher '{ $target_store }' hat andere Leser als Spei
 error-transfer-same-store-file = Die Speicher '{ $source_store }' und '{ $target_store }' verwenden dieselbe Datei '{ $path }'. Kopieren Sie innerhalb eines Speichers, indem Sie --to-store weglassen.
 error-transfer-source-kept = '{ $target_path }' wurde in Speicher '{ $target_store }' geschrieben, aber '{ $source_path }' konnte nicht aus Speicher '{ $source_store }' entfernt werden: Der Eintrag existiert jetzt in beiden Speichern.
 
+docker-credential-refused = pasejo hat keine Registry-Anmeldedaten herausgegeben; der Grund steht in der Standardfehlerausgabe.
+docker-credential-read-only = pasejo speichert und entfernt keine Registry-Anmeldedaten. Bearbeiten Sie stattdessen das Geheimnis mit pasejo.
+docker-credential-failed = Die Anfrage nach Registry-Anmeldedaten konnte nicht aus Speicher '{ $store }' beantwortet werden: { $error }
+docker-credential-several-matches = Mehrere Geheimnisse in Speicher '{ $store }' nennen die Registry '{ $registry }': { $names }. Behalten Sie deren Feld pasejo-registry nur in einem davon.
+docker-credential-needs-confirmation = Das Geheimnis '{ $name }' in Speicher '{ $store }' verlangt vor dem Ausfüllen eine Bestätigung, was für eine Registry-Anmeldung nicht möglich ist.
+docker-credential-no-username = Das Geheimnis '{ $name }' in Speicher '{ $store }' nennt eine Registry, aber keinen Benutzernamen, den eine Registry-Anmeldung braucht.
+docker-credential-store-in-pull-hook = Ein Pull-Hook des Speichers '{ $store }' fragt nach Registry-Anmeldedaten aus demselben Speicher, der gesperrt bleibt, solange der Hook läuft. Bewahren Sie diese Anmeldedaten in einem anderen Speicher auf.
+
 git-credential-store-in-pull-hook = Ein Pull-Hook des Speichers '{ $store }' fragt über git nach Zugangsdaten aus demselben Speicher, der gesperrt bleibt, solange der Hook läuft. Bewahren Sie die Zugangsdaten für dieses Remote in einem anderen Speicher auf.
 git-credential-failed = git konnte nicht aus Speicher '{ $store }' beantwortet werden: { $error }
 git-credential-several-matches = Mehrere Geheimnisse in Speicher '{ $store }' passen zu '{ $host }': { $names }. Geben Sie den Benutzernamen in der URL des Remotes oder in credential.<url>.username an, um eines auszuwählen.

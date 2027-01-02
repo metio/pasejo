@@ -750,6 +750,14 @@ transfer-target-readers = Store '{ $target_store }' has other readers than store
 error-transfer-same-store-file = Stores '{ $source_store }' and '{ $target_store }' use the same file '{ $path }'. Copy within one store by leaving out --to-store.
 error-transfer-source-kept = Wrote '{ $target_path }' to store '{ $target_store }', but could not remove '{ $source_path }' from store '{ $source_store }': the entry now exists in both stores.
 
+docker-credential-refused = pasejo did not release a registry login; the reason is on standard error.
+docker-credential-read-only = pasejo saves and removes no registry logins. Edit the secret with pasejo instead.
+docker-credential-failed = Could not answer the registry login request from store '{ $store }': { $error }
+docker-credential-several-matches = Several secrets in store '{ $store }' name registry '{ $registry }': { $names }. Keep its pasejo-registry field in one of them.
+docker-credential-needs-confirmation = Secret '{ $name }' in store '{ $store }' asks for a confirmation before it is filled, which is not possible for a registry login.
+docker-credential-no-username = Secret '{ $name }' in store '{ $store }' names a registry and no username, which a registry login needs.
+docker-credential-store-in-pull-hook = A pull hook of store '{ $store }' asks for a registry login of the same store, which stays locked while the hook runs. Keep that login in another store.
+
 git-credential-store-in-pull-hook = A pull hook of store '{ $store }' asks git for a credential of the same store, which stays locked while the hook runs. Keep the credential of that remote in another store.
 git-credential-failed = Could not answer git from store '{ $store }': { $error }
 git-credential-several-matches = Several secrets in store '{ $store }' match '{ $host }': { $names }. Name the user in the remote's URL or in credential.<url>.username to choose one.

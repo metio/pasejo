@@ -750,6 +750,14 @@ transfer-target-readers = 저장소 '{ $target_store }'에는 저장소 '{ $sour
 error-transfer-same-store-file = 저장소 '{ $source_store }'와(과) '{ $target_store }'이(가) 같은 파일 '{ $path }'을(를) 사용합니다. 한 저장소 안에서 복사하려면 --to-store를 생략하세요.
 error-transfer-source-kept = '{ $target_path }'을(를) 저장소 '{ $target_store }'에 기록했지만 저장소 '{ $source_store }'에서 '{ $source_path }'을(를) 제거하지 못했습니다. 항목이 이제 두 저장소 모두에 있습니다.
 
+docker-credential-refused = pasejo가 레지스트리 로그인 정보를 제공하지 않았습니다. 이유는 표준 오류에 있습니다.
+docker-credential-read-only = pasejo는 레지스트리 로그인 정보를 저장하거나 제거하지 않습니다. 대신 pasejo로 비밀을 편집하세요.
+docker-credential-failed = 저장소 '{ $store }'에서 레지스트리 로그인 요청에 응답할 수 없습니다: { $error }
+docker-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 레지스트리 '{ $registry }'을(를) 지정합니다: { $names }. 해당 pasejo-registry 필드를 그중 하나에만 남겨 두세요.
+docker-credential-needs-confirmation = 저장소 '{ $store }'의 비밀 '{ $name }'은(는) 채우기 전에 확인을 요구하지만 레지스트리 로그인에서는 확인할 수 없습니다.
+docker-credential-no-username = 저장소 '{ $store }'의 비밀 '{ $name }'에는 레지스트리가 지정되어 있지만 레지스트리 로그인에 필요한 사용자 이름이 없습니다.
+docker-credential-store-in-pull-hook = 저장소 '{ $store }'의 풀 훅이 같은 저장소의 레지스트리 로그인 정보를 요청합니다. 이 저장소는 훅이 실행되는 동안 잠겨 있습니다. 해당 로그인 정보를 다른 저장소에 보관하세요.
+
 git-credential-store-in-pull-hook = 저장소 '{ $store }'의 풀 훅이 git을 통해 같은 저장소의 자격 증명을 요청합니다. 이 저장소는 훅이 실행되는 동안 잠겨 있습니다. 해당 원격의 자격 증명은 다른 저장소에 보관하세요.
 git-credential-failed = 저장소 '{ $store }'에서 git에 응답할 수 없습니다: { $error }
 git-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 '{ $host }'와(과) 일치합니다: { $names }. 원격 URL 또는 credential.<url>.username에 사용자 이름을 지정하여 하나를 선택하세요.

@@ -4,6 +4,7 @@
 pub mod audit;
 pub mod browser;
 pub mod config;
+pub mod docker_credential;
 pub mod environment;
 pub mod export;
 pub mod git_credential;

@@ -750,6 +750,14 @@ transfer-target-readers = El almacén '{ $target_store }' tiene otros lectores q
 error-transfer-same-store-file = Los almacenes '{ $source_store }' y '{ $target_store }' usan el mismo archivo '{ $path }'. Copie dentro de un almacén omitiendo --to-store.
 error-transfer-source-kept = Se escribió '{ $target_path }' en el almacén '{ $target_store }', pero no se pudo eliminar '{ $source_path }' del almacén '{ $source_store }': la entrada existe ahora en ambos almacenes.
 
+docker-credential-refused = pasejo no entregó credenciales de registro; el motivo está en la salida de error estándar.
+docker-credential-read-only = pasejo no guarda ni elimina credenciales de registros. Edite el secreto con pasejo.
+docker-credential-failed = No se pudo responder a la solicitud de credenciales de registro desde el almacén '{ $store }': { $error }
+docker-credential-several-matches = Varios secretos del almacén '{ $store }' nombran el registro '{ $registry }': { $names }. Conserve su campo pasejo-registry solo en uno de ellos.
+docker-credential-needs-confirmation = El secreto '{ $name }' del almacén '{ $store }' pide una confirmación antes de rellenarse, lo que no es posible para el acceso a un registro.
+docker-credential-no-username = El secreto '{ $name }' del almacén '{ $store }' nombra un registro pero ningún usuario, necesario para acceder a un registro.
+docker-credential-store-in-pull-hook = Un hook de pull del almacén '{ $store }' pide credenciales de registro del mismo almacén, que permanece bloqueado mientras se ejecuta el hook. Guarde esas credenciales en otro almacén.
+
 git-credential-store-in-pull-hook = Un hook de pull del almacén '{ $store }' pide a git una credencial del mismo almacén, que permanece bloqueado mientras se ejecuta el hook. Guarde la credencial de ese remoto en otro almacén.
 git-credential-failed = No se pudo responder a git desde el almacén '{ $store }': { $error }
 git-credential-several-matches = Varios secretos del almacén '{ $store }' coinciden con '{ $host }': { $names }. Indique el usuario en la URL del remoto o en credential.<url>.username para elegir uno.

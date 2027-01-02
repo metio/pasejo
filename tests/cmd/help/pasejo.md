@@ -8,6 +8,7 @@ Commands:
   audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
+  docker-credential   Answer Docker's and Podman's registry credential requests from a store (they start this)
   exec                Run a command with values from secrets in its environment
   export              Export passwords
   git-credential      Answer git's credential requests from a store (git starts this)
@@ -45,6 +46,7 @@ Commands:
   audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
+  docker-credential   Answer Docker's and Podman's registry credential requests from a store (they start this)
   exec                Run a command with values from secrets in its environment
   export              Export passwords
   git-credential      Answer git's credential requests from a store (git starts this)
@@ -82,6 +84,7 @@ Commands:
   audit               Read and verify the audit trails of an organization and of your account
   browser             Browser integration
   config              Manage pasejo configuration
+  docker-credential   Answer Docker's and Podman's registry credential requests from a store (they start this)
   exec                Run a command with values from secrets in its environment
   export              Export passwords
   git-credential      Answer git's credential requests from a store (git starts this)

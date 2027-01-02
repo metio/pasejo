@@ -4,6 +4,7 @@
 mod browser;
 mod cli;
 mod commands;
+mod docker_credential;
 mod downloader;
 mod exporters;
 mod git_credential;
@@ -78,6 +79,9 @@ fn main() -> Result<()> {
             commands::browser::dispatch(command, configuration, cli.offline)
         }
         Commands::Config { command } => commands::config::dispatch(command, configuration),
+        Commands::DockerCredential(args) => {
+            commands::docker_credential::dispatch(args, configuration, cli.offline)
+        }
         Commands::Exec(args) => commands::environment::exec(configuration, args, cli.offline),
         Commands::Export { command } => {
             commands::export::dispatch(command, configuration, cli.offline)
@@ -119,6 +123,7 @@ fn main() -> Result<()> {
 const fn announces_pending_devices(command: &Commands) -> bool {
     match command {
         Commands::Browser { .. }
+        | Commands::DockerCredential(_)
         | Commands::GitCredential(_)
         | Commands::Provider(_)
         | Commands::SecretService { .. }
@@ -154,6 +159,7 @@ mod tests {
         for arguments in [
             &["browser", "host"][..],
             &["browser", "query", "example.com"],
+            &["docker-credential", "get"],
             &["git-credential", "get"],
             &["provider"],
             &["secret-service", "serve"],

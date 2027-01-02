@@ -14,13 +14,15 @@ use pasejo_protocol::policy::Action;
 use crate::cli::i18n;
 use crate::hooks::executor::HookExecutor;
 use crate::identities;
+use crate::integrity;
 use crate::models::configuration::{
-    Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, decrypt_store_with,
-    encrypt_store,
+    Configuration, DEFAULT_CLIPBOARD_TIMEOUT_SECONDS, StoreRegistration, decrypt_store_bytes,
+    decrypt_store_with, encrypt_store,
 };
 use crate::models::password_store::PasswordStore;
 use crate::recipients::protection;
 use crate::remote::funnel::{self, Fetch, Opened};
+use crate::secrets;
 
 /// How a store flow reads identities that need the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,13 +403,71 @@ pub fn open_locked<'a>(
             registration.path(),
             &read_identities(configuration, registration, prompts)?,
         )?;
-        crate::integrity::verify(&registration.name, registration.path(), &store)?;
+        integrity::verify(&registration.name, registration.path(), &store)?;
         store
     };
     Ok(OpenStore {
         registration,
         hooks: Some(hooks),
         lock,
+        store,
+        remote: None,
+    })
+}
+
+/// A store read to release a value. No lock is held, so nothing may be
+/// written back.
+pub struct ReadStore {
+    pub store: PasswordStore,
+    pub remote: Option<Box<Opened>>,
+}
+
+/// Reads the store of `registration` for `action`, waiting at most `wait`
+/// for its lock.
+///
+/// A file store is locked only while its pull hooks run and the file is read.
+/// Identities may wait for a touch or a pinentry dialog, and other processes
+/// need not wait for that. A remote store takes no lock: its index pin is the
+/// only file written, and it is replaced as a whole.
+pub fn read_store(
+    configuration: &Configuration,
+    registration: &StoreRegistration,
+    wait: Duration,
+    offline: bool,
+    fetch: &Fetch,
+    action: Action,
+    prompts: Prompts,
+) -> Result<ReadStore> {
+    if let Some(location) = &registration.remote {
+        let (opened, store) = funnel::open_with(
+            configuration,
+            registration,
+            location,
+            read_identities(configuration, registration, prompts)?,
+            fetch,
+            ClientKind::Cli,
+            Some(action),
+        )?;
+        return Ok(ReadStore {
+            store,
+            remote: Some(Box::new(opened)),
+        });
+    }
+    crate::remote::policy::allow_file_store(configuration)?;
+    let lock = try_acquire_store_lock(registration.path(), wait)?;
+    HookExecutor::new(configuration, registration, offline).execute_pull_commands()?;
+    let pin = integrity::load(registration.path())?;
+    let encrypted = secrets::read_encrypted(registration.path())?;
+    drop(lock);
+    let identities = read_identities(configuration, registration, prompts)?;
+    let store = decrypt_store_bytes(&encrypted, &identities)?;
+    integrity::verify_seen(
+        &registration.name,
+        registration.path(),
+        pin.as_ref(),
+        &store,
+    )?;
+    Ok(ReadStore {
         store,
         remote: None,
     })
@@ -596,6 +656,9 @@ where
 
 #[cfg(test)]
 mod tests {
+    // Classic keys stay supported next to post-quantum ones.
+    #![allow(deprecated)]
+
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -771,6 +834,66 @@ mod tests {
         assert!(attempt.is_err());
         drop(held);
         assert!(try_acquire_store_lock(file.path(), Duration::from_millis(100)).is_ok());
+    }
+
+    fn read(configuration: &Configuration, wait: Duration) -> Result<ReadStore> {
+        read_store(
+            configuration,
+            &configuration.stores[0],
+            wait,
+            true,
+            &Fetch::Lookup,
+            Action::Fill,
+            Prompts::PinentryOnly,
+        )
+    }
+
+    #[test]
+    fn read_store_returns_the_store_with_its_lock_free_and_gives_up_on_a_held_one() {
+        crate::cli::i18n::init_for_tests();
+        let temp = TempDir::new().unwrap();
+        let identity = age::x25519::Identity::generate();
+        let identity_file = temp.child("identity");
+        identity_file
+            .write_str(age::secrecy::ExposeSecret::expose_secret(
+                &identity.to_string(),
+            ))
+            .unwrap();
+        let mut store = PasswordStore::default();
+        store
+            .recipients
+            .push(crate::models::password_store::Recipient {
+                name: String::from("test"),
+                public_key: identity.to_public().to_string(),
+            });
+        store
+            .secrets
+            .insert(String::from("a"), String::from("hunter2"));
+        let registration = StoreRegistration {
+            path: temp.child("store").path().to_path_buf(),
+            identities: vec![crate::models::configuration::Identity {
+                file: identity_file.path().to_path_buf(),
+            }],
+            ..registration("alpha")
+        };
+        encrypt_store(&registration, &store).unwrap();
+        let path = registration.path().to_path_buf();
+        let configuration = config_with(vec![registration]);
+
+        let opened = read(&configuration, Duration::ZERO).unwrap();
+        assert_eq!(opened.store.secrets["a"], "hunter2");
+        let held = try_acquire_store_lock(&path, Duration::ZERO)
+            .expect("the lock is free while the caller keeps the store");
+
+        let refused = read(&configuration, Duration::from_millis(100))
+            .err()
+            .unwrap();
+        assert_eq!(
+            refused.to_string(),
+            i18n::error_store_lock_wait_timed_out(&path.display().to_string())
+        );
+        drop(held);
+        assert!(read(&configuration, Duration::ZERO).is_ok());
     }
 
     #[test]
