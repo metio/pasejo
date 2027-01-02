@@ -26,8 +26,8 @@ use super::access::{Area, StoreFiles};
 use super::limits::{Limits, size_limit};
 use super::load::Loaded;
 use super::memory::{Memory, WrappingOutcome};
-use super::refusal::Refusal;
-use super::store::{FileStore, Judged, removable};
+use super::refusal::{Refusal, Removable};
+use super::store::{FileStore, Judged, removable, unread_entries};
 use crate::error::{Error, Result};
 use crate::transport::DeviceIdentity;
 
@@ -110,11 +110,29 @@ pub(super) struct Inputs {
     pub seat: Seat,
     pub limits: Limits,
     pub loaded: Loaded,
+    /// The keys the wrappings gave.
     pub held: Vec<HeldKeys>,
+    pub tried: Tried,
     pub trust: Trust,
     pub verified: Verified,
     pub aside: BTreeSet<Hash>,
-    pub wrappings: BTreeMap<Hash, WrappingOutcome>,
+    pub wrappings: BTreeMap<FilePath, WrappingOutcome>,
+    /// A hash over the names of the log files the outcomes go by.
+    pub log_files: Hash,
+}
+
+/// What this opening learned of the wrappings and does not remember.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Tried {
+    /// The wrappings behind `Inputs::held`, in the same order.
+    gave: Vec<FilePath>,
+    /// Those that made an identity fail.
+    failed: Vec<FilePath>,
+    /// Those whose bytes do not match their name.
+    damaged: Vec<FilePath>,
+    /// Whether an identity was missing. A wrapping made for it gives no
+    /// keys either, so nothing tried says anything about the files.
+    incomplete: bool,
 }
 
 impl Inputs {
@@ -148,7 +166,60 @@ impl Inputs {
             verified: self.verified.clone(),
             aside: self.aside.clone(),
             wrappings: self.wrappings.clone(),
+            log_files: self.log_files,
         })
+    }
+
+    /// Remembers what the keys of this opening are worth under the accepted
+    /// `log`.
+    fn remember(&mut self, log: &Opened) {
+        for (path, held) in self.tried.gave.iter().zip(&self.held) {
+            let outcome = WrappingOutcome::of_keys(held, log);
+            if outcome == WrappingOutcome::Opens || !self.loaded.opened_by(self.ids, held) {
+                self.wrappings.insert(*path, outcome);
+            } else {
+                self.wrappings.remove(path);
+            }
+        }
+    }
+
+    /// The wrappings for this device that gave no keys of use.
+    pub fn useless_wrappings(&self) -> Removable {
+        let mut listed = Removable::default();
+        listed.add_damaged(&self.tried.damaged);
+        let unsure: BTreeSet<&FilePath> = if self.tried.incomplete {
+            self.tried.gave.iter().collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut unproven: BTreeSet<FilePath> = BTreeSet::new();
+        for (path, outcome) in &self.wrappings {
+            match outcome {
+                WrappingOutcome::NoMatch { recipient } if recipient == self.seat.recipient() => {
+                    listed.junk.push(*path);
+                }
+                WrappingOutcome::Uncommitted | WrappingOutcome::Early { .. }
+                    if !unsure.contains(path) =>
+                {
+                    unproven.insert(*path);
+                }
+                _ => {}
+            }
+        }
+        if !self.tried.incomplete {
+            unproven.extend(&self.tried.failed);
+            // Without the whole log, the entry the keys open may be missing.
+            if !self.loaded.over {
+                let given = self.tried.gave.iter().zip(&self.held);
+                unproven.extend(
+                    given
+                        .filter(|(_, held)| !self.loaded.opened_by(self.ids, held))
+                        .map(|(path, _)| *path),
+                );
+            }
+        }
+        listed.unproven.extend(unproven);
+        listed
     }
 }
 
@@ -212,18 +283,26 @@ impl<F: StoreFiles> Found<F> {
     pub fn read(self, seat: Seat) -> Result<Sealed<F>> {
         let mut loaded = Loaded::default();
         loaded.refresh(&self.files, &self.limits)?;
+        let log_files = loaded.log_files();
         let (trust, verified, aside, wrappings) = match self.opening {
-            Opening::Known(memory) => (
-                Trust {
-                    genesis: Genesis::Pinned(memory.genesis),
-                    head: Some(memory.pins.log),
-                    index: memory.pins.index,
-                    known: true,
-                },
-                memory.verified,
-                memory.aside,
-                memory.wrappings,
-            ),
+            Opening::Known(mut memory) => {
+                if memory.log_files != log_files {
+                    memory
+                        .wrappings
+                        .retain(|_, outcome| outcome.outlives_the_log());
+                }
+                (
+                    Trust {
+                        genesis: Genesis::Pinned(memory.genesis),
+                        head: Some(memory.pins.log),
+                        index: memory.pins.index,
+                        known: true,
+                    },
+                    memory.verified,
+                    memory.aside,
+                    memory.wrappings,
+                )
+            }
             Opening::FirstUse { genesis, head } => (
                 Trust {
                     genesis: genesis.map_or(Genesis::FirstUse, Genesis::Pinned),
@@ -242,10 +321,12 @@ impl<F: StoreFiles> Found<F> {
             limits: self.limits,
             loaded,
             held: Vec::new(),
+            tried: Tried::default(),
             trust,
             verified,
             aside,
             wrappings,
+            log_files,
         };
         let (candidates, more) = read_wrappings(&self.files, &mut inputs)?;
         Ok(Sealed {
@@ -261,88 +342,96 @@ impl<F: StoreFiles> Found<F> {
 #[derive(Debug, Clone)]
 struct Wrapping {
     path: FilePath,
-    file: Hash,
-    epoch: u64,
+    at: Untried,
     bytes: Vec<u8>,
 }
 
 /// Reads the wrappings worth trying, in the order to try them: those that
 /// opened before, then from the newest epoch down. Also answers whether
 /// there are more than the limits allow.
+///
+/// Every rotation has a log entry that names its epoch, so a wrapping of an
+/// epoch no log file names is what a rotation left that stopped before its
+/// entry, or junk.
 fn read_wrappings(files: &impl StoreFiles, inputs: &mut Inputs) -> Result<(Vec<Wrapping>, bool)> {
     let reader = inputs.seat.id(inputs.ids.store);
-    let named = inputs.loaded.newest_named_epoch();
     let mut present = BTreeSet::new();
-    let mut found: Vec<(bool, u64, Hash)> = Vec::new();
+    let mut found: Vec<(bool, u64, FilePath)> = Vec::new();
     files.list(Area::Keys, &mut |path, size| {
-        let FilePath::Keys {
-            epoch,
-            device,
-            file,
-        } = path
-        else {
+        let FilePath::Keys { epoch, device, .. } = path else {
             return;
         };
         if device != reader || size > size_limit(&path) {
             return;
         }
-        present.insert(file);
-        let outcome = inputs.wrappings.get(&file);
-        if outcome.is_none_or(|outcome| outcome.worth_trying(inputs.seat.recipient(), named)) {
+        present.insert(path);
+        let outcome = inputs.wrappings.get(&path);
+        if inputs.loaded.names(epoch)
+            && outcome.is_none_or(|outcome| outcome.worth_trying(inputs.seat.recipient()))
+        {
             let opened_before = outcome == Some(&WrappingOutcome::Opens);
-            found.push((opened_before, epoch, file));
+            found.push((opened_before, epoch, path));
         }
     })?;
-    inputs.wrappings.retain(|file, _| present.contains(file));
+    inputs.wrappings.retain(|path, _| present.contains(path));
     found.sort_unstable_by(|a, b| b.cmp(a));
     let mut per_epoch: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut read = 0_usize;
     let mut wrappings = Vec::new();
     let mut more = false;
-    for (_, epoch, file) in found {
-        let tries = per_epoch.entry(epoch).or_default();
-        if *tries == inputs.limits.tries_per_epoch || wrappings.len() == inputs.limits.tries {
+    for (opened_before, epoch, path) in found {
+        let of_epoch = per_epoch.entry(epoch).or_default();
+        if *of_epoch == inputs.limits.wrappings_per_epoch || read == inputs.limits.wrappings {
             more = true;
             continue;
         }
-        let path = FilePath::Keys {
-            epoch,
-            device: reader,
-            file,
-        };
-        if let Some(bytes) = files.read(&path)? {
-            *tries += 1;
-            wrappings.push(Wrapping {
+        *of_epoch += 1;
+        read += 1;
+        match files.read(&path)? {
+            Some(bytes) => wrappings.push(Wrapping {
                 path,
-                file,
-                epoch,
+                at: Untried {
+                    epoch,
+                    opened_before,
+                },
                 bytes,
-            });
+            }),
+            None => inputs.tried.damaged.push(path),
         }
     }
     Ok((wrappings, more))
 }
 
 /// What the held keys do for the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum LogState {
     /// Not tried since the last keys came in.
     Untried,
-    Opens,
+    /// It opens, and the files no key opens name the epochs `unread`.
+    Opens { unread: BTreeSet<u64> },
     /// It is refused, and keys that are still wrapped may change that.
     LacksKeys,
     /// It is refused whatever keys the device holds.
     Refused,
 }
 
+/// A wrapping that is left to try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Untried {
+    epoch: u64,
+    /// Whether it gave keys the log commits to at an earlier opening.
+    opened_before: bool,
+}
+
 /// How far the wrappings have been tried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Unlocking {
     log: LogState,
-    /// The epochs of the wrappings left to try, in order.
-    untried: Vec<u64>,
-    /// The newest epoch the device holds keys of.
-    newest: Option<u64>,
-    /// Whether the store holds more wrappings than one opening tries.
+    /// In the order to try them.
+    untried: Vec<Untried>,
+    /// How many wrappings this opening may still try.
+    tries: usize,
+    /// Whether the store holds more wrappings than were read.
     more: bool,
 }
 
@@ -353,22 +442,24 @@ enum Step {
     /// Open the log with the keys held now.
     Open,
     Finish,
-    /// Nothing tried opened the log, and wrappings are left that one
-    /// opening does not try.
+    /// Nothing tried opened the log, and this opening tries no more.
     Exhausted,
 }
 
-/// What to do next. An open log ends the work, unless a wrapping names a
-/// newer epoch than the device holds keys of: a rotation whose entry it
-/// would not see otherwise.
+/// What to do next. An open log ends the work, unless it leaves a file
+/// unread whose epoch a wrapping names: that may be a rotation this device
+/// was not told of, on its own branch or on another one. Which epochs the
+/// held keys belong to says nothing, since anybody can wrap keys for any.
 fn next_step(at: &Unlocking) -> Step {
-    match at.log {
+    match &at.log {
         LogState::Untried => Step::Open,
-        LogState::Opens => at
+        LogState::Opens { .. } if at.tries == 0 => Step::Finish,
+        LogState::Opens { unread } => at
             .untried
             .iter()
-            .position(|epoch| Some(*epoch) > at.newest)
+            .position(|wrapping| !wrapping.opened_before && unread.contains(&wrapping.epoch))
             .map_or(Step::Finish, Step::Try),
+        LogState::LacksKeys if at.tries == 0 => Step::Exhausted,
         LogState::LacksKeys if !at.untried.is_empty() => Step::Try(0),
         LogState::LacksKeys if at.more => Step::Exhausted,
         LogState::LacksKeys | LogState::Refused => Step::Finish,
@@ -404,12 +495,11 @@ impl<F: StoreFiles> Sealed<F> {
         let mut candidates = std::mem::take(&mut self.candidates);
         let mut at = Unlocking {
             log: LogState::Untried,
-            untried: candidates.iter().map(|wrapping| wrapping.epoch).collect(),
-            newest: None,
+            untried: candidates.iter().map(|wrapping| wrapping.at).collect(),
+            tries: self.inputs.limits.tries,
             more: self.more,
         };
-        let mut gave: Vec<Hash> = Vec::new();
-        let mut empty: Vec<FilePath> = Vec::new();
+        self.inputs.tried.incomplete = !identities.complete;
         let mut failure = None;
         let mut log = Err(sealed::Refusal::NoGenesis);
         let exhausted = loop {
@@ -417,30 +507,34 @@ impl<F: StoreFiles> Sealed<F> {
                 Step::Open => {
                     log = self.inputs.open_log(self.inputs.trust.head);
                     at.log = match &log {
-                        Ok(_) => LogState::Opens,
+                        Ok(log) => LogState::Opens {
+                            unread: unread_entries(&self.inputs, log)
+                                .iter()
+                                .map(|entry| entry.epoch)
+                                .collect(),
+                        },
                         Err(refusal) if lacks_keys(refusal) => LogState::LacksKeys,
                         Err(_) => LogState::Refused,
                     };
                 }
                 Step::Try(next) => {
                     at.untried.remove(next);
+                    at.tries -= 1;
                     let wrapping = candidates.remove(next);
                     match self.unwrap(&wrapping, identities) {
                         Ok(keys) => {
-                            at.newest = at.newest.max(Some(wrapping.epoch));
                             at.log = LogState::Untried;
-                            gave.push(wrapping.file);
+                            self.inputs.tried.gave.push(wrapping.path);
                             self.inputs.held.push(HeldKeys {
-                                epoch: wrapping.epoch,
+                                epoch: wrapping.at.epoch,
                                 keys,
                             });
                         }
-                        Err(Error::Protocol(pasejo_protocol::Error::Decryption)) => {
-                            empty.push(wrapping.path);
-                        }
+                        Err(Error::Protocol(pasejo_protocol::Error::Decryption)) => {}
                         // A file somebody planted can make a plugin fail,
                         // so the others get their turn.
                         Err(error) => {
+                            self.inputs.tried.failed.push(wrapping.path);
                             failure.get_or_insert(error);
                         }
                     }
@@ -449,36 +543,34 @@ impl<F: StoreFiles> Sealed<F> {
                 Step::Exhausted => break true,
             }
         };
-        match log {
-            Ok(log) => {
-                for (file, held) in gave.iter().zip(&self.inputs.held) {
-                    let outcome = WrappingOutcome::of_keys(held, &log);
-                    self.inputs.wrappings.insert(*file, outcome);
+        if at.log == LogState::LacksKeys {
+            if exhausted {
+                let listed = self.inputs.useless_wrappings();
+                if !listed.is_empty() {
+                    let error = Refusal::TooManyWrappings(listed).into();
+                    return Err(self.locked(error, Vec::new()));
                 }
-                self.assemble(Ok(log))
             }
-            Err(_) if failure.is_some() && at.log == LogState::LacksKeys => {
-                let error = failure.unwrap_or(Error::NoSession);
-                Err(self.locked(error, Vec::new()))
+            // Over a limit, files the person can remove help more than
+            // another try.
+            let flooded = self.inputs.loaded.over && !removable(&self.inputs, None).is_empty();
+            if let Some(error) = failure.filter(|_| !flooded) {
+                return Err(self.locked(error, Vec::new()));
             }
-            Err(_) if exhausted => {
-                let error = Refusal::TooManyWrappings(empty).into();
-                Err(self.locked(error, Vec::new()))
-            }
-            Err(refusal) => self.assemble(Err(refusal)),
         }
+        self.assemble(log)
     }
 
     /// The keys in `wrapping`, remembering when it holds none for this
     /// device.
     fn unwrap(&mut self, wrapping: &Wrapping, identities: &Identities<'_>) -> Result<EpochKeys> {
         let store = self.inputs.ids.store;
-        let opened = unwrap_age(store, wrapping.epoch, &wrapping.bytes, identities.list);
+        let opened = unwrap_age(store, wrapping.at.epoch, &wrapping.bytes, identities.list);
         if matches!(opened, Err(pasejo_protocol::Error::Decryption)) && identities.complete {
             let recipient = self.inputs.seat.recipient().to_owned();
             self.inputs
                 .wrappings
-                .insert(wrapping.file, WrappingOutcome::NoMatch { recipient });
+                .insert(wrapping.path, WrappingOutcome::NoMatch { recipient });
         }
         Ok(opened?)
     }
@@ -511,6 +603,9 @@ impl<F: StoreFiles> Sealed<F> {
                 return Err(self.locked(refusal.into(), heads));
             }
         };
+        if !self.inputs.loaded.over {
+            self.inputs.remember(&log);
+        }
         let head = head_of(&log);
         match Judged::new(&mut self.inputs, log) {
             Ok(judged) => Ok(FileStore::new(self.files, self.inputs, judged)),
@@ -593,7 +688,8 @@ impl<F: StoreFiles> Locked<F> {
     }
 
     /// The entries of the branch that ends in `head` which the others do
-    /// not share, or those since the entry this device last accepted.
+    /// not share. Without another branch nothing tells where the one this
+    /// device followed parted from it, so every entry is answered.
     ///
     /// # Errors
     ///
@@ -601,7 +697,6 @@ impl<F: StoreFiles> Locked<F> {
     pub fn describe(&mut self, head: &Head) -> Result<Vec<BranchEntry>> {
         let inputs = &mut self.sealed.inputs;
         let key_sets = inputs.held.len();
-        let pinned = inputs.trust.head;
         let mut open = |head: &Head| {
             inputs
                 .open_log(Some(head.pin()))
@@ -609,9 +704,7 @@ impl<F: StoreFiles> Locked<F> {
         };
         let branch = open(head)?;
         let entries = branch.log.entries();
-        let mut shared = pinned
-            .and_then(|pin| usize::try_from(pin.seq).ok())
-            .unwrap_or(usize::MAX);
+        let mut shared: Option<usize> = None;
         for other in self.heads.iter().filter(|other| *other != head) {
             let other = open(other)?;
             let common = entries
@@ -619,12 +712,12 @@ impl<F: StoreFiles> Locked<F> {
                 .zip(other.log.entries())
                 .take_while(|(ours, theirs)| ours.hash() == theirs.hash())
                 .count();
-            shared = shared.min(common);
+            shared = Some(shared.map_or(common, |shared| shared.min(common)));
         }
         let devices = &branch.log.state().devices;
         entries
             .iter()
-            .skip(shared)
+            .skip(shared.unwrap_or_default())
             .map(|envelope| {
                 let entry: Entry = envelope.open()?;
                 let device = devices.get(&entry.author).map(|state| &state.record);
@@ -669,25 +762,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_are_tried_until_the_log_opens_and_no_newer_epoch_is_left() {
-        let at = |log, untried: &[u64], newest, more| Unlocking {
+    fn keys_are_tried_until_the_log_opens_and_no_wrapping_names_an_unread_epoch() {
+        let at = |log, untried: &[u64], tries, more| Unlocking {
             log,
-            untried: untried.to_vec(),
-            newest,
+            untried: untried
+                .iter()
+                .map(|epoch| Untried {
+                    epoch: *epoch,
+                    opened_before: *epoch == 9,
+                })
+                .collect(),
+            tries,
             more,
         };
+        let opens = |unread: &[u64]| LogState::Opens {
+            unread: unread.iter().copied().collect(),
+        };
+        let lacks = || LogState::LacksKeys;
         for (state, step) in [
-            (at(LogState::Untried, &[3], None, false), Step::Open),
-            (at(LogState::LacksKeys, &[3, 2], None, false), Step::Try(0)),
-            (at(LogState::Opens, &[3, 2], Some(3), false), Step::Finish),
-            (
-                at(LogState::Opens, &[1, 4, 2], Some(3), false),
-                Step::Try(1),
-            ),
-            (at(LogState::Opens, &[], Some(3), true), Step::Finish),
-            (at(LogState::LacksKeys, &[], Some(3), true), Step::Exhausted),
-            (at(LogState::LacksKeys, &[], None, false), Step::Finish),
-            (at(LogState::Refused, &[4], Some(3), true), Step::Finish),
+            (at(LogState::Untried, &[3], 9, false), Step::Open),
+            (at(lacks(), &[3, 2], 9, false), Step::Try(0)),
+            (at(lacks(), &[3, 2], 0, false), Step::Exhausted),
+            (at(lacks(), &[], 9, true), Step::Exhausted),
+            (at(lacks(), &[], 9, false), Step::Finish),
+            (at(opens(&[]), &[3, 2], 9, true), Step::Finish),
+            (at(opens(&[2]), &[3, 2], 9, false), Step::Try(1)),
+            (at(opens(&[2]), &[3, 2], 0, false), Step::Finish),
+            (at(opens(&[5]), &[3, 2], 9, false), Step::Finish),
+            // What opened before gives keys the log commits to.
+            (at(opens(&[9]), &[9], 9, false), Step::Finish),
+            (at(LogState::Refused, &[4], 9, true), Step::Finish),
         ] {
             assert_eq!(next_step(&state), step, "{state:?}");
         }

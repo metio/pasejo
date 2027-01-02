@@ -78,3 +78,28 @@ fn a_save_unites_with_what_another_device_wrote_meanwhile() {
         1
     );
 }
+
+#[test]
+fn a_write_refused_for_a_change_by_somebody_else_is_taken_after_a_refresh() {
+    let anna = Member::new("Laptop");
+    let mut founded = anna.found();
+    write(&mut founded, &secret("a", "1"));
+    let mut hand = Hand::of(&founded);
+    let bert = hand.add(&anna, StoreRoleChange::Writer);
+    let mut theirs = bert.open_new(hand.files.clone()).unwrap();
+    let mut pack = PackStore::new(anna.open_new(hand.files).unwrap());
+    write(&mut theirs, &secret("a", "2"));
+    let newest = theirs.files().encode().unwrap();
+    for _ in 0..2 {
+        let error = pack.save(&newest, &secret("a", "3"), &[]).unwrap_err();
+        assert!(matches!(error, Error::ConcurrentChange(_)), "{error}");
+        assert_eq!(value(pack.store(), "a"), "1");
+    }
+    assert!(pack.refresh(b"no pack").is_err());
+    pack.refresh(&newest).unwrap();
+    assert_eq!(value(pack.store(), "a"), "2");
+    let saved = pack.save(&newest, &secret("a", "3"), &[]).unwrap();
+    assert!(pack.refresh(&newest).is_err(), "a save is pending");
+    pack.written(Hash::of(&saved)).unwrap();
+    assert_eq!(value(pack.store(), "a"), "3");
+}

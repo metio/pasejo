@@ -3,12 +3,14 @@
 
 //! Why a file store does not open, or takes no write.
 
+use std::collections::BTreeSet;
+
 use pasejo_protocol::Id;
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::filestore::names::FilePath;
 use pasejo_protocol::filestore::sealed::{self, Head};
 
-use super::access::StoreFiles;
+use super::access::{Area, StoreFiles};
 use crate::error::Result;
 use crate::opened::ReadOnly;
 
@@ -71,7 +73,8 @@ pub enum Refusal {
         /// Who can appoint somebody, when nobody can replace them.
         rescuers: Vec<Person>,
     },
-    /// Log files of a newer epoch whose keys this device lacks.
+    /// Log files no key of this device opens. One may be a rotation it was
+    /// not told of, or a rotation on another branch.
     #[error("{} files of the log belong to keys this device does not hold", .0.len())]
     UnseenRotation(Vec<UnreadEntry>),
     /// Every index version waits for somebody to go on from it.
@@ -94,9 +97,10 @@ pub enum Refusal {
     Unsafe(String),
     #[error("the store holds too many files")]
     TooManyFiles(Removable),
-    /// Wrappings for this device that gave no keys, as many as it tries.
-    #[error("{} wrappings for this device give no keys", .0.len())]
-    TooManyWrappings(Vec<FilePath>),
+    /// Wrappings for this device that gave no keys of use, while more of them
+    /// are left than one opening tries.
+    #[error("{} wrappings for this device give no keys of use", .0.junk.len() + .0.unproven.len())]
+    TooManyWrappings(Removable),
     /// What a write would bring to `size`, over the `limit` every release
     /// refuses to read.
     #[error("{part} would reach {size} of at most {limit} bytes")]
@@ -123,15 +127,38 @@ pub struct UnreadEntry {
     pub file: Hash,
 }
 
-/// The files a store over its limits can lose, in two lists that the person
-/// confirms apart. Both are empty when the store simply outgrew the limits.
+/// Files a store can lose, in two lists that the person confirms apart.
+/// Both are empty for a store that simply outgrew the limits.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Removable {
-    /// Files that can never count.
+    /// Files that can count on no branch and for no device.
     pub junk: Vec<FilePath>,
-    /// Files this device cannot place. They may belong to somebody whose
+    /// Files this device cannot place. They may be somebody's work whose
     /// log entry or keys are still on their way.
     pub unproven: Vec<FilePath>,
+    /// Those of `junk` whose bytes do not match their name.
+    pub damaged: BTreeSet<FilePath>,
+}
+
+impl Removable {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.junk.is_empty() && self.unproven.is_empty()
+    }
+
+    pub(super) fn add_damaged<'a>(&mut self, paths: impl IntoIterator<Item = &'a FilePath>) {
+        for path in paths {
+            self.junk.push(*path);
+            self.damaged.insert(*path);
+        }
+    }
+
+    pub(super) fn and(mut self, other: Self) -> Self {
+        self.junk.extend(other.junk);
+        self.unproven.extend(other.unproven);
+        self.damaged.extend(other.damaged);
+        self
+    }
 }
 
 impl Refusal {
@@ -146,13 +173,10 @@ impl Refusal {
     /// The files of this refusal that
     /// [`remove_listed`](super::remove_listed) may remove.
     #[must_use]
-    pub fn removable(&self) -> Vec<FilePath> {
+    pub const fn removable(&self) -> Option<&Removable> {
         match self {
-            Self::TooManyFiles(listed) => {
-                [listed.junk.as_slice(), listed.unproven.as_slice()].concat()
-            }
-            Self::TooManyWrappings(files) => files.clone(),
-            _ => Vec::new(),
+            Self::TooManyFiles(listed) | Self::TooManyWrappings(listed) => Some(listed),
+            _ => None,
         }
     }
 }
@@ -185,22 +209,45 @@ impl Refusal {
     }
 }
 
-/// Removes those of the files `confirmed` that `refusal` lists, and answers
-/// how many it removed. The names carry hashes, so a file is still the one
-/// the refusal judged; one that is damaged by now stays.
+/// Whether a file stands at `path`, whatever it holds.
+fn stands(files: &impl StoreFiles, path: &FilePath) -> Result<bool> {
+    let area = match path {
+        FilePath::Log { .. } => Area::Log,
+        FilePath::Index { .. } => Area::Index,
+        FilePath::Chain { .. } => Area::Chain,
+        FilePath::Keys { .. } => Area::Keys,
+        FilePath::Format | FilePath::Lookup { .. } | FilePath::Object { .. } => return Ok(false),
+    };
+    let mut found = false;
+    files.list(area, &mut |other, _| found |= other == *path)?;
+    Ok(found)
+}
+
+/// Removes those of the files `confirmed` that `listed` holds, and answers
+/// how many it removed.
+///
+/// A file goes only while it is what was judged: one
+/// listed for its content while its name still proves the content, and a
+/// damaged one while its bytes still do not match its name.
 ///
 /// # Errors
 ///
 /// Fails when a file cannot be removed. Those before it are gone.
 pub fn remove_listed(
     files: &mut impl StoreFiles,
-    refusal: &Refusal,
+    listed: &Removable,
     confirmed: &[FilePath],
 ) -> Result<usize> {
-    let listed = refusal.removable();
+    let all: BTreeSet<&FilePath> = listed.junk.iter().chain(&listed.unproven).collect();
     let mut removed = 0;
-    for path in confirmed.iter().filter(|path| listed.contains(path)) {
-        if files.read(path)?.is_some() {
+    for path in confirmed.iter().filter(|path| all.contains(path)) {
+        let whole = files.read(path)?.is_some();
+        let judged = if listed.damaged.contains(path) {
+            !whole && stands(files, path)?
+        } else {
+            whole
+        };
+        if judged {
             files.remove(path)?;
             removed += 1;
         }

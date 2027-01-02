@@ -816,17 +816,17 @@ error-file-store-files-missing = Alcuni file dell'archivio non sono ancora arriv
 error-file-store-rotation-due = Qualcuno che ha perso l'accesso all'archivio potrebbe averne ancora le chiavi, quindi non viene scritto nulla finché non sono sostituite. Possono farlo queste persone: { $people }.
 error-file-store-rotation-due-no-admin = Qualcuno che ha perso l'accesso all'archivio potrebbe averne ancora le chiavi, e l'archivio non ha un amministratore che possa sostituirle. Queste persone possono nominarne uno: { $people }.
 error-file-store-unseen-rotation = { $count ->
-        [one] Un file dell'archivio usa
-       *[other] { $count } file dell'archivio usano
-    } chiavi più recenti di quelle di questo dispositivo, quindi non viene scritto nulla: qualcuno potrebbe aver perso l'accesso senza che questo dispositivo lo sappia. Attendi che siano arrivati tutti i file oppure chiedi a un amministratore dell'archivio di dare le chiavi a questo dispositivo.
+        [one] Un file dell'archivio appartiene
+       *[other] { $count } file dell'archivio appartengono
+    } a chiavi che questo dispositivo non ha, quindi non viene scritto nulla: qualcuno potrebbe aver perso l'accesso senza che questo dispositivo lo sappia, oppure due amministratori potrebbero aver sostituito le chiavi nello stesso momento. Attendi che siano arrivati tutti i file oppure chiedi a un amministratore dell'archivio di dare le chiavi a questo dispositivo.
 error-file-store-only-waiting = Le persone che hanno scritto in questo archivio non hanno più il diritto di farlo e nessuno ha ancora ripreso le loro versioni. Scegli la versione da cui continuare.
 error-file-store-not-waiting = La versione scelta non è in attesa di essere ripresa. Apri di nuovo l'archivio.
 error-file-store-lookup-missing = Il valore di '{ $name }' non è ancora arrivato e scrivere ora farebbe perdere i suoi campi di ricerca. Attendi la fine della sincronizzazione e riprova.
 error-file-store-object-missing = Il valore di '{ $name }' non è ancora arrivato. Attendi la fine della sincronizzazione e riprova.
 error-file-store-open-again = Le chiavi dell'archivio sono state sostituite mentre era aperto. Apri di nuovo l'archivio.
 error-file-store-unsafe = { $path } nell'archivio è un collegamento o un altro file speciale. pasejo non ne segue nessuno: scopri chi l'ha messo lì e rimuovilo.
-error-file-store-too-many-files = L'archivio contiene più file di quanti pasejo ne legga. { $junk } di questi non possono mai contare e { $unproven } non appartengono a nessuno che questo dispositivo conosca. Rimuovi i primi dopo averli esaminati e gli altri solo dopo aver chiesto a tutti quelli che usano l'archivio.
+error-file-store-too-many-files = L'archivio contiene più file di quanti pasejo ne legga. { $junk } di questi non possono mai contare e { $unproven } non sono attribuibili da questo dispositivo. Rimuovi i primi dopo averli esaminati e gli altri solo dopo aver chiesto a tutti quelli che usano l'archivio.
 error-file-store-outgrown = L'archivio è cresciuto oltre ciò che questa versione di pasejo legge. Aggiorna pasejo.
-error-file-store-too-many-wrappings = { $count } file di chiavi per questo dispositivo non danno alcuna chiave. Rimuovili se nessuno sa dire da dove vengono, poi riprova.
+error-file-store-too-many-wrappings = I file di chiavi per questo dispositivo non danno alcuna chiave utile e sono più di quanti pasejo ne provi in una volta. { $junk } di questi non possono mai darne e { $unproven } potrebbero essere di qualcuno i cui file sono ancora in arrivo. Rimuovi i primi dopo averli esaminati e gli altri solo se nessuno sa dire da dove vengono. Poi riprova.
 error-file-store-too-large = { $part } arriverebbe a { $size } byte, e un archivio ne accetta lì al massimo { $limit }. Non è stato scritto nulla.
 error-file-store-io = Impossibile leggere o scrivere il file { $path } dell'archivio: { $reason }

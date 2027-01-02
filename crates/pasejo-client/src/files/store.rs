@@ -6,8 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::Id;
-use pasejo_protocol::crypto::open_chain;
+use pasejo_protocol::crypto::{EpochKeys, open_chain};
 use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::filestore::StoreIds;
 use pasejo_protocol::filestore::entries::RotationDue;
 use pasejo_protocol::filestore::index::{
@@ -15,15 +16,15 @@ use pasejo_protocol::filestore::index::{
 };
 use pasejo_protocol::filestore::merge::{NameConflict, merge, open_version};
 use pasejo_protocol::filestore::names::FilePath;
-use pasejo_protocol::filestore::sealed::{Genesis, Opened, Skip, epoch_of};
-use pasejo_protocol::log::{OrgLog, OrgState};
+use pasejo_protocol::filestore::sealed::{Genesis, Opened, Skip, epoch_of, unseal};
+use pasejo_protocol::log::{Entry, OrgLog, OrgState};
 use pasejo_protocol::store::{
     IndexEntry, IndexPlain, LookupPlain, ObjectPlain, OtpParams, open_lookup,
 };
 
 use super::access::{Area, StoreFiles};
 use super::limits::Filling;
-use super::load::parse_link;
+use super::load::{key_sets, parse_link};
 use super::memory::Memory;
 use super::open::{Inputs, Seat};
 use super::pack::PackFiles;
@@ -56,6 +57,10 @@ pub struct Report {
     /// Log files that no key of this device opens, whether set aside or
     /// not.
     pub unread: Vec<UnreadEntry>,
+    /// Files of no use, wrappings for this device among them, which
+    /// [`remove_listed`](super::remove_listed) takes once the person
+    /// confirmed them.
+    pub removable: Removable,
     /// Versions whose index does not decrypt.
     pub undecipherable: Vec<Hash>,
     /// Epochs the device holds keys of and the log does not reach, as after
@@ -75,9 +80,10 @@ pub(super) struct Judged {
     pub report: Report,
 }
 
-/// Log files no key opens, which say that they belong to an epoch the log
-/// does not reach.
-fn unread_entries(inputs: &Inputs, log: &Opened) -> Vec<UnreadEntry> {
+/// Log files no key opens. Of a newer epoch than the log reaches, one may be
+/// a rotation this device was not told of; of any other, the rotation of
+/// somebody who did not know of this branch. One without a header is junk.
+pub(super) fn unread_entries(inputs: &Inputs, log: &Opened) -> Vec<UnreadEntry> {
     let unreadable: BTreeSet<Hash> = log
         .skipped
         .iter()
@@ -92,7 +98,7 @@ fn unread_entries(inputs: &Inputs, log: &Opened) -> Vec<UnreadEntry> {
                 return None;
             };
             let epoch = epoch_of(bytes).ok()?;
-            (unreadable.contains(file) && epoch >= log.keys.len() as u64).then_some(UnreadEntry {
+            unreadable.contains(file).then_some(UnreadEntry {
                 position: *seq,
                 epoch,
                 file: *file,
@@ -178,46 +184,55 @@ pub(super) fn refusal_of(block: &Block, state: &OrgState) -> Refusal {
     }
 }
 
-/// The files a store over its limits can lose. Without an open log only
-/// log files are judged, and only when some of them open: a device whose
-/// keys open nothing cannot tell its own store from junk.
-pub(super) fn removable(inputs: &Inputs, judged: Option<(&Opened, &Index)>) -> Removable {
+/// The log and chain files that can go while the log does not open.
+///
+/// A missing chain link may be why an older file does not open, so below
+/// the newest epoch held only files of epochs whose keys are held are
+/// listed. A device without any keys cannot tell its own store from junk.
+fn removable_unopened(inputs: &Inputs, sets: &BTreeMap<u64, Vec<EpochKeys>>) -> Removable {
     let mut listed = Removable::default();
-    let Some((log, index)) = judged else {
-        let opens = |bytes: &[u8]| {
-            inputs.held.iter().any(|held| {
-                pasejo_protocol::filestore::sealed::unseal(inputs.ids, &held.keys, bytes).is_ok()
-            })
+    let newest = sets.keys().next_back().copied();
+    for (path, bytes) in inputs.loaded.area(Area::Log) {
+        let Ok(epoch) = epoch_of(bytes) else {
+            listed.junk.push(*path);
+            continue;
         };
-        let files: Vec<(FilePath, bool, bool)> = inputs
-            .loaded
-            .area(Area::Log)
-            .map(|(path, bytes)| (*path, epoch_of(bytes).is_err(), opens(bytes)))
-            .collect();
-        let any = files.iter().any(|(_, _, opens)| *opens);
-        for (path, unparsable, opens) in files {
-            if unparsable {
-                listed.junk.push(path);
-            } else if any && !opens {
-                listed.unproven.push(path);
+        let keys = sets.get(&epoch);
+        let mut envelopes = keys
+            .into_iter()
+            .flatten()
+            .filter_map(|keys| unseal(inputs.ids, keys, bytes).ok())
+            .peekable();
+        if envelopes.peek().is_some() {
+            let an_entry = |envelope: Envelope| {
+                envelope
+                    .open::<Entry>()
+                    .is_ok_and(|entry| entry.org == inputs.ids.org)
+            };
+            if !envelopes.any(an_entry) {
+                listed.junk.push(*path);
             }
+        } else if keys.is_some() || newest.is_some_and(|newest| epoch > newest) {
+            listed.unproven.push(*path);
         }
-        return listed;
-    };
+    }
+    listed
+}
+
+/// The log files and index versions that can go, going by the open log.
+fn removable_opened(inputs: &Inputs, log: &Opened, index: &Index) -> Removable {
+    let mut listed = Removable::default();
     let skips: BTreeMap<Hash, &Skip> = log
         .skipped
         .iter()
         .map(|skipped| (skipped.file, &skipped.reason))
         .collect();
-    let epochs = log.keys.len() as u64;
     for (path, bytes) in inputs.loaded.area(Area::Log) {
         let FilePath::Log { file, .. } = path else {
             continue;
         };
         match skips.get(file) {
-            Some(Skip::Unreadable) if epoch_of(bytes).is_ok_and(|epoch| epoch >= epochs) => {
-                listed.unproven.push(*path);
-            }
+            Some(Skip::Unreadable) if epoch_of(bytes).is_ok() => listed.unproven.push(*path),
             Some(Skip::Unreadable | Skip::Malformed) => listed.junk.push(*path),
             _ => {}
         }
@@ -249,17 +264,32 @@ pub(super) fn removable(inputs: &Inputs, judged: Option<(&Opened, &Index)>) -> R
             listed.unproven.push(*path);
         }
     }
+    listed
+}
+
+/// The files read by this opening that the store can lose, wrappings aside.
+pub(super) fn removable(inputs: &Inputs, judged: Option<(&Opened, &Index)>) -> Removable {
+    let store = inputs.ids.store;
+    let sets = key_sets(store, &inputs.held, &inputs.loaded.links());
+    let mut listed = match judged {
+        Some((log, index)) => removable_opened(inputs, log, index),
+        None => removable_unopened(inputs, &sets),
+    };
+    listed.add_damaged(&inputs.loaded.damaged);
     for (path, bytes) in inputs.loaded.area(Area::Chain) {
-        let Some((epoch, link)) = parse_link(path, bytes) else {
-            listed.junk.push(*path);
-            continue;
-        };
-        match usize::try_from(epoch).ok().and_then(|at| log.keys.get(at)) {
-            None => listed.unproven.push(*path),
-            Some(keys) if epoch == 0 || open_chain(log.ids.store, epoch, keys, &link).is_err() => {
-                listed.junk.push(*path);
+        match parse_link(path, bytes) {
+            None | Some((0, _)) => listed.junk.push(*path),
+            // A rotation on another branch has a link of its own, which
+            // opens with keys this device may lack.
+            Some((epoch, link)) => {
+                if let Some(keys) = sets.get(&epoch)
+                    && !keys
+                        .iter()
+                        .any(|keys| open_chain(store, epoch, keys, &link).is_ok())
+                {
+                    listed.unproven.push(*path);
+                }
             }
-            Some(_) => {}
         }
     }
     listed
@@ -318,7 +348,8 @@ impl Judged {
             ),
         };
         let malformed: BTreeSet<Hash> = index.malformed().iter().copied().collect();
-        let mut unusable = inputs.loaded.unusable.clone();
+        let mut unusable = inputs.loaded.oversized.clone();
+        unusable.extend(&inputs.loaded.damaged);
         unusable.extend(inputs.loaded.area(Area::Index).filter_map(|(path, _)| {
             matches!(path, FilePath::Index { file, .. } if malformed.contains(file))
                 .then_some(*path)
@@ -326,6 +357,7 @@ impl Judged {
         let report = Report {
             unusable,
             unread,
+            removable: removable(inputs, Some((&log, &index))).and(inputs.useless_wrappings()),
             undecipherable: merged.unreadable,
             ahead: log.ahead.clone(),
             filling: inputs.loaded.filling.clone(),
@@ -396,8 +428,9 @@ impl<F: StoreFiles> FileStore<F> {
     /// person decided who was shown them. Files that [`Report::unread`]
     /// does not list are left alone.
     ///
-    /// A real rotation looks the same as junk. If one of the files belongs
-    /// to one, whoever it removed can read what is written from now on.
+    /// A real rotation looks the same as junk, be it on this branch or on
+    /// another one. If one of the files belongs to one, whoever it removed
+    /// can read what is written from now on.
     /// The files stay part of every opening and count once their keys
     /// arrive.
     pub fn set_aside(&mut self, shown: &[UnreadEntry]) {

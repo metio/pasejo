@@ -816,17 +816,17 @@ error-file-store-files-missing = Todavía no han llegado todos los archivos del 
 error-file-store-rotation-due = Alguien que perdió el acceso al almacén puede tener todavía sus claves, así que no se escribe nada hasta que se sustituyan. Pueden hacerlo estas personas: { $people }.
 error-file-store-rotation-due-no-admin = Alguien que perdió el acceso al almacén puede tener todavía sus claves, y el almacén no tiene ningún administrador que pueda sustituirlas. Estas personas pueden nombrar uno: { $people }.
 error-file-store-unseen-rotation = { $count ->
-        [one] Un archivo del almacén usa
-       *[other] { $count } archivos del almacén usan
-    } claves más nuevas que las de este dispositivo, así que no se escribe nada: alguien puede haber perdido el acceso sin que este dispositivo lo sepa. Espere a que lleguen todos los archivos o pida a un administrador del almacén que dé las claves a este dispositivo.
+        [one] Un archivo del almacén pertenece
+       *[other] { $count } archivos del almacén pertenecen
+    } a claves que este dispositivo no tiene, así que no se escribe nada: alguien puede haber perdido el acceso sin que este dispositivo lo sepa, o dos administradores pueden haber reemplazado las claves al mismo tiempo. Espere a que lleguen todos los archivos o pida a un administrador del almacén que dé las claves a este dispositivo.
 error-file-store-only-waiting = Las personas que escribieron en este almacén ya no tienen permiso para hacerlo, y nadie ha asumido todavía sus versiones. Elija la versión desde la que continuar.
 error-file-store-not-waiting = La versión elegida no espera a que nadie la asuma. Abra el almacén de nuevo.
 error-file-store-lookup-missing = El valor de '{ $name }' todavía no ha llegado, y escribir ahora perdería sus campos de búsqueda. Espere a que termine la sincronización e inténtelo de nuevo.
 error-file-store-object-missing = El valor de '{ $name }' todavía no ha llegado. Espere a que termine la sincronización e inténtelo de nuevo.
 error-file-store-open-again = Las claves del almacén se sustituyeron mientras estaba abierto. Abra el almacén de nuevo.
 error-file-store-unsafe = { $path } en el almacén es un enlace u otro archivo especial. pasejo no sigue ninguno: averigüe quién lo puso ahí y elimínelo.
-error-file-store-too-many-files = El almacén contiene más archivos de los que pasejo lee. { $junk } de ellos nunca pueden contar y { $unproven } no pertenecen a nadie que este dispositivo conozca. Elimine los primeros después de revisarlos y los demás solo después de preguntar a todos los que usan el almacén.
+error-file-store-too-many-files = El almacén contiene más archivos de los que pasejo lee. { $junk } de ellos nunca pueden contar y { $unproven } no los puede atribuir este dispositivo. Elimine los primeros después de revisarlos y los demás solo después de preguntar a todos los que usan el almacén.
 error-file-store-outgrown = El almacén ha crecido más de lo que lee esta versión de pasejo. Actualice pasejo.
-error-file-store-too-many-wrappings = { $count } archivos de claves para este dispositivo no dan ninguna clave. Elimínelos si nadie puede decir de dónde vienen e inténtelo de nuevo.
+error-file-store-too-many-wrappings = Los archivos de claves para este dispositivo no dan ninguna clave útil y son más de los que pasejo prueba de una vez. { $junk } de ellos nunca pueden darla y { $unproven } pueden ser de alguien cuyos archivos aún están en camino. Elimine los primeros después de revisarlos y los demás solo si nadie puede decir de dónde vienen. Después, inténtelo de nuevo.
 error-file-store-too-large = { $part } crecería hasta { $size } bytes, y un almacén admite ahí como máximo { $limit }. No se ha escrito nada.
 error-file-store-io = No se pudo leer o escribir el archivo { $path } del almacén: { $reason }

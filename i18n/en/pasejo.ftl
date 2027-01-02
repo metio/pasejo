@@ -816,17 +816,17 @@ error-file-store-files-missing = Files of the store have not arrived yet. Wait u
 error-file-store-rotation-due = Somebody who lost access to the store may still have its keys, so nothing is written until they are replaced. These people can do that: { $people }.
 error-file-store-rotation-due-no-admin = Somebody who lost access to the store may still have its keys, and the store has no admin who could replace them. These people can appoint one: { $people }.
 error-file-store-unseen-rotation = { $count ->
-        [one] One file of the store uses
-       *[other] { $count } files of the store use
-    } newer keys than this device has, so nothing is written: somebody may have lost access without this device knowing it. Wait until all files have arrived, or ask an admin of the store to give this device the keys.
+        [one] One file of the store belongs
+       *[other] { $count } files of the store belong
+    } to keys this device does not have, so nothing is written: somebody may have lost access without this device knowing it, or two admins may have replaced the keys at the same time. Wait until all files have arrived, or ask an admin of the store to give this device the keys.
 error-file-store-only-waiting = The people who wrote this store have lost the right to do so, and nobody has taken over their versions yet. Choose the version to continue from.
 error-file-store-not-waiting = The chosen version does not wait to be taken over. Open the store again.
 error-file-store-lookup-missing = The value of '{ $name }' has not arrived yet, and writing now would lose its search fields. Wait until the sync has finished, then try again.
 error-file-store-object-missing = The value of '{ $name }' has not arrived yet. Wait until the sync has finished, then try again.
 error-file-store-open-again = The store's keys were replaced while it was open. Open the store again.
 error-file-store-unsafe = { $path } in the store is a link or another special file. pasejo follows none of them: find out who put it there and remove it.
-error-file-store-too-many-files = The store holds more files than pasejo reads. { $junk } of them can never count, and { $unproven } belong to nobody this device knows. Remove the first after you looked at them, and the others only after you asked everybody who uses the store.
+error-file-store-too-many-files = The store holds more files than pasejo reads. { $junk } of them can never count, and { $unproven } cannot be placed by this device. Remove the first after you looked at them, and the others only after you asked everybody who uses the store.
 error-file-store-outgrown = The store has outgrown what this release of pasejo reads. Upgrade pasejo.
-error-file-store-too-many-wrappings = { $count } key files for this device give no keys. Remove them if nobody can say where they come from, then try again.
+error-file-store-too-many-wrappings = The key files for this device give no keys of use, and there are more than pasejo tries at once. { $junk } of them can never give any, and { $unproven } may belong to somebody whose files are still on their way. Remove the first after you looked at them, and the others only if nobody can say where they come from. Then try again.
 error-file-store-too-large = { $part } would grow to { $size } bytes, and a store takes at most { $limit } there. Nothing was written.
 error-file-store-io = The store's file { $path } could not be read or written: { $reason }

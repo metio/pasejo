@@ -816,17 +816,17 @@ error-file-store-files-missing = Dateien des Speichers sind noch nicht angekomme
 error-file-store-rotation-due = Jemand, der keinen Zugriff mehr auf den Speicher hat, könnte noch seine Schlüssel haben; es wird nichts geschrieben, bis sie ersetzt sind. Das können diese Personen tun: { $people }.
 error-file-store-rotation-due-no-admin = Jemand, der keinen Zugriff mehr auf den Speicher hat, könnte noch seine Schlüssel haben, und der Speicher hat niemanden mit Adminrechten, der sie ersetzen könnte. Diese Personen können jemanden ernennen: { $people }.
 error-file-store-unseen-rotation = { $count ->
-        [one] Eine Datei des Speichers verwendet
-       *[other] { $count } Dateien des Speichers verwenden
-    } neuere Schlüssel, als dieses Gerät hat; es wird nichts geschrieben, denn jemand könnte den Zugriff verloren haben, ohne dass dieses Gerät es weiß. Warten Sie, bis alle Dateien angekommen sind, oder bitten Sie eine Person mit Adminrechten für den Speicher um die Schlüssel.
+        [one] Eine Datei des Speichers gehört
+       *[other] { $count } Dateien des Speichers gehören
+    } zu Schlüsseln, die dieses Gerät nicht hat; es wird nichts geschrieben, denn jemand könnte den Zugriff verloren haben, ohne dass dieses Gerät es weiß, oder zwei Personen mit Adminrechten haben die Schlüssel gleichzeitig ersetzt. Warten Sie, bis alle Dateien angekommen sind, oder bitten Sie eine Person mit Adminrechten für den Speicher um die Schlüssel.
 error-file-store-only-waiting = Die Personen, die in diesen Speicher geschrieben haben, dürfen es nicht mehr, und niemand hat ihre Versionen bisher übernommen. Wählen Sie die Version, von der aus es weitergeht.
 error-file-store-not-waiting = Die gewählte Version wartet nicht darauf, übernommen zu werden. Öffnen Sie den Speicher erneut.
 error-file-store-lookup-missing = Der Wert von '{ $name }' ist noch nicht angekommen, und beim Schreiben gingen jetzt seine Suchfelder verloren. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.
 error-file-store-object-missing = Der Wert von '{ $name }' ist noch nicht angekommen. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.
 error-file-store-open-again = Die Schlüssel des Speichers wurden ersetzt, während er geöffnet war. Öffnen Sie den Speicher erneut.
 error-file-store-unsafe = { $path } im Speicher ist ein Link oder eine andere besondere Datei. pasejo folgt keiner davon: Finden Sie heraus, wer sie dort abgelegt hat, und entfernen Sie sie.
-error-file-store-too-many-files = Der Speicher enthält mehr Dateien, als pasejo liest. { $junk } davon können nie zählen, und { $unproven } gehören niemandem, den dieses Gerät kennt. Entfernen Sie die ersten, nachdem Sie sie angesehen haben, und die anderen erst, wenn Sie alle gefragt haben, die den Speicher verwenden.
+error-file-store-too-many-files = Der Speicher enthält mehr Dateien, als pasejo liest. { $junk } davon können nie zählen, und { $unproven } kann dieses Gerät nicht zuordnen. Entfernen Sie die ersten, nachdem Sie sie angesehen haben, und die anderen erst, wenn Sie alle gefragt haben, die den Speicher verwenden.
 error-file-store-outgrown = Der Speicher ist größer geworden, als diese Version von pasejo lesen kann. Aktualisieren Sie pasejo.
-error-file-store-too-many-wrappings = { $count } Schlüsseldateien für dieses Gerät ergeben keine Schlüssel. Entfernen Sie sie, wenn niemand sagen kann, woher sie stammen, und versuchen Sie es erneut.
+error-file-store-too-many-wrappings = Die Schlüsseldateien für dieses Gerät ergeben keine brauchbaren Schlüssel, und es sind mehr, als pasejo auf einmal versucht. { $junk } davon können nie welche ergeben, und { $unproven } könnten jemandem gehören, dessen Dateien noch unterwegs sind. Entfernen Sie die ersten, nachdem Sie sie angesehen haben, und die anderen nur, wenn niemand sagen kann, woher sie stammen. Versuchen Sie es dann erneut.
 error-file-store-too-large = { $part } würde auf { $size } Bytes wachsen, und ein Speicher fasst dort höchstens { $limit }. Es wurde nichts geschrieben.
 error-file-store-io = Die Datei { $path } des Speichers konnte nicht gelesen oder geschrieben werden: { $reason }

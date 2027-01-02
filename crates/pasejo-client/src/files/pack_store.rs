@@ -59,6 +59,25 @@ impl PackStore {
         }
     }
 
+    /// Takes in `newest`, the document as it stands now, without writing. A
+    /// write refused because somebody changed the same entry is possible
+    /// again once the person saw what they changed.
+    ///
+    /// # Errors
+    ///
+    /// Fails while a save is pending, when `newest` is no pack of this
+    /// store, and like [`FileStore::refresh`]. The store stays as it was.
+    pub fn refresh(&mut self, newest: &[u8]) -> Result<()> {
+        let State::Settled(store) = &mut self.state else {
+            return Err(Error::verification("a save is still pending"));
+        };
+        let mut united = store.clone();
+        united.unite(&PackFiles::decode(newest)?)?;
+        united.refresh()?;
+        *store = united;
+        Ok(())
+    }
+
     /// Commits `changes` on the store united with `newest`, the document as
     /// it stands now, and answers the document to write in its place. A
     /// save that is still pending is given up.

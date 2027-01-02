@@ -6,10 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pasejo_protocol::Id;
 use pasejo_protocol::api::ChainLink;
-use pasejo_protocol::crypto::Chain;
+use pasejo_protocol::crypto::{Chain, EpochKeys, open_chain};
+use pasejo_protocol::encoding::Hash;
+use pasejo_protocol::filestore::StoreIds;
 use pasejo_protocol::filestore::names::FilePath;
-use pasejo_protocol::filestore::sealed::epoch_of;
+use pasejo_protocol::filestore::sealed::{HeldKeys, epoch_of, unseal};
 
 use super::access::{Area, StoreFiles};
 use super::limits::{Filling, Limits, size_limit};
@@ -20,11 +23,30 @@ use crate::error::Result;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Loaded {
     files: BTreeMap<FilePath, Vec<u8>>,
-    /// Files that never count: damaged, or larger than any release writes.
-    pub unusable: BTreeSet<FilePath>,
+    /// Files whose bytes do not match their name.
+    pub damaged: BTreeSet<FilePath>,
+    /// Files larger than any release writes.
+    pub oversized: BTreeSet<FilePath>,
     pub filling: Vec<Filling>,
     /// Whether files were left out because the store is over a limit.
     pub over: bool,
+    /// The epochs the log files say they are sealed under.
+    epochs: Epochs,
+}
+
+/// The epochs that log files name. Nobody signs that, but every rotation
+/// has an entry that names its epoch.
+#[derive(Debug, Clone)]
+enum Epochs {
+    Named(BTreeSet<u64>),
+    /// The log was not read whole, so a file left out may name any.
+    Unknown,
+}
+
+impl Default for Epochs {
+    fn default() -> Self {
+        Self::Named(BTreeSet::new())
+    }
 }
 
 const fn area_of(path: &FilePath) -> Option<Area> {
@@ -39,26 +61,40 @@ const fn area_of(path: &FilePath) -> Option<Area> {
 
 impl Loaded {
     /// Brings the files up to date with `files`, reading only those it does
-    /// not hold. Over a limit it holds those of the lowest positions.
+    /// not hold. Over a limit it holds the log files and index versions of
+    /// the lowest positions, and the chain links of the newest epochs, which
+    /// lead back to the older ones. Chain links of an epoch no log file
+    /// names are left out.
     pub fn refresh(&mut self, files: &(impl StoreFiles + ?Sized), limits: &Limits) -> Result<()> {
         let mut next = Self::default();
         let mut bytes = 0_u64;
-        for area in [Area::Log, Area::Index, Area::Chain] {
+        for area in [Area::Log, Area::Chain, Area::Index] {
             let limit = limits.files(area);
+            let most = match area {
+                Area::Log => limits.log_bytes(),
+                _ => limits.bytes,
+            };
             let mut count = 0_usize;
-            let mut lowest: BTreeMap<FilePath, u64> = BTreeMap::new();
+            let mut first: BTreeMap<FilePath, u64> = BTreeMap::new();
             files.list(area, &mut |path, size| {
+                if matches!(path, FilePath::Chain { epoch, .. } if !next.names(epoch)) {
+                    return;
+                }
                 if size > size_limit(&path) {
-                    next.unusable.insert(path);
+                    next.oversized.insert(path);
                     return;
                 }
                 count += 1;
-                lowest.insert(path, size);
-                if lowest.len() > limit {
-                    lowest.pop_last();
+                first.insert(path, size);
+                if first.len() > limit {
+                    if area == Area::Chain {
+                        first.pop_first();
+                    } else {
+                        first.pop_last();
+                    }
                 }
             })?;
-            next.over |= count > limit;
+            let mut whole = count <= limit;
             if count >= limit.div_ceil(2) {
                 next.filling.push(Filling::Files {
                     area,
@@ -66,21 +102,38 @@ impl Loaded {
                     limit: limit as u64,
                 });
             }
-            for (path, size) in lowest {
-                bytes += size;
-                if bytes > limits.bytes {
-                    next.over = true;
+            let mut first: Vec<(FilePath, u64)> = first.into_iter().collect();
+            if area == Area::Chain {
+                first.reverse();
+            }
+            for (path, size) in first {
+                if bytes + size > most {
+                    whole = false;
                     break;
                 }
+                bytes += size;
                 let held = self.files.remove(&path);
                 match held.map_or_else(|| files.read(&path), |held| Ok(Some(held)))? {
                     Some(read) => {
                         next.files.insert(path, read);
                     }
                     None => {
-                        next.unusable.insert(path);
+                        next.damaged.insert(path);
                     }
                 }
+            }
+            next.over |= !whole;
+            if area == Area::Log {
+                next.epochs = if whole {
+                    let named = next.area(Area::Log);
+                    Epochs::Named(
+                        named
+                            .filter_map(|(_, bytes)| epoch_of(bytes).ok())
+                            .collect(),
+                    )
+                } else {
+                    Epochs::Unknown
+                };
             }
         }
         if bytes >= limits.bytes.div_ceil(2) {
@@ -114,12 +167,29 @@ impl Loaded {
             .map(|(path, bytes)| (path, bytes.as_slice()))
     }
 
-    /// The newest epoch a log file says it is sealed under. Nobody signs
-    /// that.
-    pub fn newest_named_epoch(&self) -> Option<u64> {
-        self.area(Area::Log)
-            .filter_map(|(_, bytes)| epoch_of(bytes).ok())
-            .max()
+    /// Whether a log file may be sealed under keys of `epoch`.
+    pub fn names(&self, epoch: u64) -> bool {
+        match &self.epochs {
+            Epochs::Named(epochs) => epochs.contains(&epoch),
+            Epochs::Unknown => true,
+        }
+    }
+
+    /// Whether `held` opens a log file of its epoch.
+    pub fn opened_by(&self, ids: StoreIds, held: &HeldKeys) -> bool {
+        self.area(Area::Log).any(|(_, bytes)| {
+            epoch_of(bytes).is_ok_and(|epoch| epoch == held.epoch)
+                && unseal(ids, &held.keys, bytes).is_ok()
+        })
+    }
+
+    /// A hash over the names of the log files.
+    pub fn log_files(&self) -> Hash {
+        let names: Vec<String> = self
+            .area(Area::Log)
+            .map(|(path, _)| path.to_string())
+            .collect();
+        Hash::of(names.join("\n").as_bytes())
     }
 
     /// The chain links that parse, with the epoch each leads back from.
@@ -143,4 +213,36 @@ pub(super) fn parse_link(path: &FilePath, bytes: &[u8]) -> Option<(u64, Chain)> 
             prev_data: link.prev_data.0,
         },
     ))
+}
+
+/// Every key set that `held` and the chain links lead to, by epoch.
+pub(super) fn key_sets(
+    store: Id,
+    held: &[HeldKeys],
+    links: &[(u64, Chain)],
+) -> BTreeMap<u64, Vec<EpochKeys>> {
+    let mut by_epoch: BTreeMap<u64, Vec<&Chain>> = BTreeMap::new();
+    for (epoch, link) in links {
+        by_epoch.entry(*epoch).or_default().push(link);
+    }
+    let mut sets: BTreeMap<u64, Vec<EpochKeys>> = BTreeMap::new();
+    let mut open = held.to_vec();
+    while let Some(HeldKeys { epoch, keys }) = open.pop() {
+        let known = sets.entry(epoch).or_default();
+        if known.contains(&keys) {
+            continue;
+        }
+        if let Some(previous) = epoch.checked_sub(1) {
+            for link in by_epoch.get(&epoch).into_iter().flatten() {
+                if let Ok(keys) = open_chain(store, epoch, &keys, link) {
+                    open.push(HeldKeys {
+                        epoch: previous,
+                        keys,
+                    });
+                }
+            }
+        }
+        known.push(keys);
+    }
+    sets
 }

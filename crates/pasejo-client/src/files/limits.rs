@@ -42,8 +42,11 @@ pub struct Limits {
     pub chain_files: usize,
     /// Of log, index and chain together.
     pub bytes: u64,
-    /// How many wrappings of one epoch are tried.
-    pub tries_per_epoch: usize,
+    /// How many wrappings of one epoch are read.
+    pub wrappings_per_epoch: usize,
+    /// How many wrappings are read.
+    pub wrappings: usize,
+    /// How many wrappings are tried, each of which may cost a touch.
     pub tries: usize,
 }
 
@@ -54,23 +57,30 @@ impl Default for Limits {
             index_files: 50_000,
             chain_files: 10_000,
             bytes: MAX_BYTES,
-            tries_per_epoch: 4,
+            wrappings_per_epoch: 4,
+            wrappings: 256,
             tries: 16,
         }
     }
 }
 
 impl Limits {
-    /// The most files of `area` an opening reads. Wrappings are bounded by
-    /// how many are tried.
+    /// The most files of `area` an opening reads.
     #[must_use]
     pub const fn files(&self, area: Area) -> usize {
         match area {
             Area::Log => self.log_files,
             Area::Index => self.index_files,
             Area::Chain => self.chain_files,
-            Area::Keys => self.tries,
+            Area::Keys => self.wrappings,
         }
+    }
+
+    /// The bytes the log may take. The rest is enough for every chain link,
+    /// so a flooded log does not keep the keys of older epochs away.
+    #[must_use]
+    pub const fn log_bytes(&self) -> u64 {
+        self.bytes - self.bytes / 16
     }
 }
 

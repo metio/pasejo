@@ -9,6 +9,7 @@ mod directory;
 mod founding;
 mod opening;
 mod packs;
+mod wrappings;
 mod writing;
 
 use std::cell::Cell;
@@ -362,4 +363,58 @@ fn lay_out(files: &PackFiles, root: &std::path::Path) -> Directory {
         directory.create(&path, &bytes).unwrap();
     }
     directory
+}
+
+/// A founded store with one secret and a second person in it.
+fn shared() -> (Member, Member, Hand, Memory) {
+    let anna = Member::new("Laptop");
+    let mut store = anna.found();
+    write(&mut store, &secret("a", "1"));
+    let mut hand = Hand::of(&store);
+    let bert = hand.add(&anna, StoreRoleChange::Writer);
+    let memory = anna.open_new(hand.files.clone()).unwrap().memory();
+    (anna, bert, hand, memory)
+}
+
+/// Opens `files` with an identity that counts its unwraps.
+fn counted(
+    member: &Member,
+    files: &PackFiles,
+    opening: Opening,
+) -> (usize, Result<FileStore<PackFiles>, Box<Locked<PackFiles>>>) {
+    let asked = Rc::new(Cell::new(0));
+    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Counting {
+        inner: member.identity.clone(),
+        asked: Rc::clone(&asked),
+    })];
+    let opened = Found::new(files.clone(), opening)
+        .unwrap()
+        .read(member.seat())
+        .unwrap()
+        .unlock(&Identities {
+            list: &identities,
+            complete: true,
+        });
+    (asked.get(), opened)
+}
+
+/// A wrapping for nobody in particular in a file named for `member`.
+fn junk_wrapping(hand: &mut Hand, epoch: u64, member: &Member) -> FilePath {
+    let stranger = Member::new("Stranger").device.recipient;
+    hand.wrap(epoch, &EpochKeys::generate(), member.device.id, &stranger)
+}
+
+/// A log file named for `position` that says it is sealed under `epoch`
+/// and that nobody's keys open.
+fn junk_entry(hand: &mut Hand, position: u64, epoch: u64) -> FilePath {
+    let envelope = hand.log.entries()[0].clone();
+    let bytes = sealed::seal(hand.ids, epoch, &EpochKeys::generate(), &envelope).unwrap();
+    let file = Hash::of(&bytes);
+    hand.put(
+        FilePath::Log {
+            seq: position,
+            file,
+        },
+        &bytes,
+    )
 }

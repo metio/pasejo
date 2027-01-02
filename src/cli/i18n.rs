@@ -3260,7 +3260,7 @@ fn file_store_refusal(loader: &FluentLanguageLoader, refusal: &Refusal) -> Strin
         Refusal::Unsafe(path) => {
             fl!(loader, "error-file-store-unsafe", path = path.as_str())
         }
-        Refusal::TooManyFiles(listed) if listed.junk.is_empty() && listed.unproven.is_empty() => {
+        Refusal::TooManyFiles(listed) if listed.is_empty() => {
             fl!(loader, "error-file-store-outgrown")
         }
         Refusal::TooManyFiles(listed) => fl!(
@@ -3269,10 +3269,11 @@ fn file_store_refusal(loader: &FluentLanguageLoader, refusal: &Refusal) -> Strin
             junk = listed.junk.len(),
             unproven = listed.unproven.len()
         ),
-        Refusal::TooManyWrappings(files) => fl!(
+        Refusal::TooManyWrappings(listed) => fl!(
             loader,
             "error-file-store-too-many-wrappings",
-            count = files.len()
+            junk = listed.junk.len(),
+            unproven = listed.unproven.len()
         ),
         Refusal::TooLarge { part, size, limit } => fl!(
             loader,
@@ -3466,11 +3467,10 @@ mod tests {
             user: Id([0xab; 16]),
             devices: vec!["Laptop".into(), "Phone".into()],
         };
-        let listed = |junk, unproven| {
-            Refusal::TooManyFiles(Removable {
-                junk: vec![FilePath::Format; junk],
-                unproven: vec![FilePath::Format; unproven],
-            })
+        let listed = |junk, unproven| Removable {
+            junk: vec![FilePath::Format; junk],
+            unproven: vec![FilePath::Format; unproven],
+            ..Removable::default()
         };
         let unread = UnreadEntry {
             position: 4,
@@ -3532,12 +3532,9 @@ mod tests {
             (Refusal::ObjectMissing("web/mail".into()), vec!["web/mail"]),
             (Refusal::OpenAgain, vec![]),
             (Refusal::Unsafe("objects/ab".into()), vec!["objects/ab"]),
-            (listed(5, 6), vec!["5", "6"]),
-            (listed(0, 0), vec![]),
-            (
-                Refusal::TooManyWrappings(vec![FilePath::Format; 4]),
-                vec!["4"],
-            ),
+            (Refusal::TooManyFiles(listed(5, 6)), vec!["5", "6"]),
+            (Refusal::TooManyFiles(listed(0, 0)), vec![]),
+            (Refusal::TooManyWrappings(listed(7, 8)), vec!["7", "8"]),
             (
                 Refusal::TooLarge {
                     part: "objects/x".into(),

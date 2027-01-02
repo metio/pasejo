@@ -5,218 +5,10 @@
 
 use std::collections::BTreeSet;
 
-use pasejo_protocol::filestore::names::FilePath;
 use pasejo_protocol::log::Body;
 
 use super::*;
 use crate::opened::Remembered;
-
-/// A founded store with one secret and a second person in it.
-fn shared() -> (Member, Member, Hand, Memory) {
-    let anna = Member::new("Laptop");
-    let mut store = anna.found();
-    write(&mut store, &secret("a", "1"));
-    let mut hand = Hand::of(&store);
-    let bert = hand.add(&anna, StoreRoleChange::Writer);
-    let memory = anna.open_new(hand.files.clone()).unwrap().memory();
-    (anna, bert, hand, memory)
-}
-
-/// Opens `files` with an identity that counts its unwraps.
-fn counted(
-    member: &Member,
-    files: &PackFiles,
-    opening: Opening,
-) -> (usize, Result<FileStore<PackFiles>, Box<Locked<PackFiles>>>) {
-    let asked = Rc::new(Cell::new(0));
-    let identities: Vec<Box<dyn age::Identity>> = vec![Box::new(Counting {
-        inner: member.identity.clone(),
-        asked: Rc::clone(&asked),
-    })];
-    let opened = Found::new(files.clone(), opening)
-        .unwrap()
-        .read(member.seat())
-        .unwrap()
-        .unlock(&Identities {
-            list: &identities,
-            complete: true,
-        });
-    (asked.get(), opened)
-}
-
-/// A wrapping for nobody in particular in a file named for `member`.
-fn junk_wrapping(hand: &mut Hand, epoch: u64, member: &Member) -> FilePath {
-    let stranger = Member::new("Stranger").device.recipient;
-    hand.wrap(epoch, &EpochKeys::generate(), member.device.id, &stranger)
-}
-
-fn hash_of(path: &FilePath) -> Hash {
-    match path {
-        FilePath::Keys { file, .. }
-        | FilePath::Log { file, .. }
-        | FilePath::Index { file, .. }
-        | FilePath::Chain { file, .. } => *file,
-        other => panic!("{other} carries no hash here"),
-    }
-}
-
-#[test]
-fn a_rotated_store_opens_with_one_unwrap_from_the_second_opening_on() {
-    let (anna, bert, mut hand, _) = shared();
-    hand.rotate(&anna, &[&anna, &bert]);
-    hand.rotate(&anna, &[&anna, &bert]);
-    let (asked, opened) = counted(&bert, &hand.files, FIRST_USE);
-    assert_eq!(asked, 1, "the newest keys lead to all others");
-    let store = opened.unwrap();
-    assert_eq!(value(&store, "a"), "1");
-    for _ in 0..3 {
-        junk_wrapping(&mut hand, 2, &bert);
-    }
-    let (asked, opened) = counted(&bert, &hand.files, known(store.memory()));
-    assert_eq!(asked, 1, "the wrapping that opened comes first");
-    opened.unwrap();
-}
-
-#[test]
-fn a_wrapping_for_somebody_else_is_tried_once() {
-    let (anna, bert, mut hand, _) = shared();
-    hand.rotate(&anna, &[&anna]);
-    let keys = hand.keys[1].clone();
-    let junk: BTreeSet<Hash> = (0..3)
-        .map(|_| hash_of(&junk_wrapping(&mut hand, 1, &bert)))
-        .collect();
-    hand.wrap(1, &keys, bert.device.id, &bert.device.recipient);
-    let store = bert.open_new(hand.files.clone()).unwrap();
-    let memory = store.memory();
-    for (file, outcome) in &memory.wrappings {
-        let recipient = bert.device.recipient.clone();
-        let expected = if junk.contains(file) {
-            WrappingOutcome::NoMatch { recipient }
-        } else {
-            WrappingOutcome::Opens
-        };
-        assert_eq!(outcome, &expected);
-    }
-    // A wrapping of the epoch the device knows nothing of any more.
-    let gone = junk.iter().next().unwrap();
-    if memory.wrappings.contains_key(gone) {
-        let path = FilePath::Keys {
-            epoch: 1,
-            device: bert.device.id,
-            file: *gone,
-        };
-        hand.files.remove(&path).unwrap();
-        let store = bert.open(hand.files.clone(), known(memory)).unwrap();
-        assert!(!store.memory().wrappings.contains_key(gone));
-    }
-}
-
-#[test]
-fn an_absent_or_failing_identity_teaches_nothing() {
-    let (anna, _, hand, memory) = shared();
-    let stranger = Member::new("Stranger");
-    let attempts: [(Vec<Box<dyn age::Identity>>, bool); 2] = [
-        (stranger.identities(), false),
-        (vec![Box::new(Failing)], true),
-    ];
-    for (list, complete) in attempts {
-        let mut forgetful = memory.clone();
-        forgetful.wrappings.clear();
-        let locked = Found::new(hand.files.clone(), known(forgetful))
-            .unwrap()
-            .read(anna.seat())
-            .unwrap()
-            .unlock(&Identities {
-                list: &list,
-                complete,
-            })
-            .unwrap_err();
-        let remembered = locked.remembered().unwrap();
-        assert!(remembered.wrappings.is_empty());
-        if complete {
-            assert!(
-                matches!(locked.error(), Error::Protocol(_)),
-                "the plugin's error comes through: {}",
-                locked.error()
-            );
-        } else {
-            let refused = refusal(locked.error());
-            assert_eq!(refused, &Refusal::MissingKeys { epoch: None });
-        }
-    }
-    // All identities were there, so the wrapping is for somebody else.
-    let mut forgetful = memory;
-    forgetful.wrappings.clear();
-    let locked = Found::new(hand.files, known(forgetful))
-        .unwrap()
-        .read(anna.seat())
-        .unwrap()
-        .unlock(&Identities {
-            list: &stranger.identities(),
-            complete: true,
-        })
-        .unwrap_err();
-    assert_eq!(locked.remembered().unwrap().wrappings.len(), 1);
-}
-
-#[test]
-fn keys_the_log_does_not_commit_to_are_remembered_and_open_nothing() {
-    let (anna, _, mut hand, memory) = shared();
-    let recipient = anna.device.recipient.clone();
-    let false_keys = EpochKeys::generate();
-    // The store's real keys come first, and then a later epoch it lacks.
-    let early = hand.wrap(1, &false_keys, anna.device.id, &recipient);
-    let store = anna.open(hand.files.clone(), known(memory)).unwrap();
-    assert_eq!(store.report().ahead, [1]);
-    assert_eq!(store.view().access, Access::Writable);
-    let memory = store.memory();
-    let outcome = &memory.wrappings[&hash_of(&early)];
-    assert_eq!(outcome, &WrappingOutcome::Early { epoch: 1 });
-    let (asked, opened) = counted(&anna, &hand.files, known(memory));
-    assert_eq!(asked, 1);
-    let memory = opened.unwrap().memory();
-
-    // Once the epoch exists, the keys turn out to be others.
-    hand.rotate(&anna, &[&anna]);
-    let store = anna.open(hand.files.clone(), known(memory)).unwrap();
-    let outcome = store.memory().wrappings.get(&hash_of(&early)).cloned();
-    assert_ne!(outcome, Some(WrappingOutcome::Opens));
-    assert_eq!(value(&store, "a"), "1");
-}
-
-#[test]
-fn the_tries_of_one_opening_are_limited_and_the_junk_can_be_removed() {
-    let (anna, bert, mut hand, _) = shared();
-    hand.rotate(&anna, &[&anna]);
-    for _ in 0..6 {
-        junk_wrapping(&mut hand, 1, &bert);
-    }
-    let sealed = Found::new(hand.files.clone(), FIRST_USE)
-        .unwrap()
-        .within(Limits {
-            tries: 4,
-            ..Limits::default()
-        })
-        .read(bert.seat())
-        .unwrap();
-    let locked = sealed
-        .unlock(&Identities {
-            list: &bert.identities(),
-            complete: true,
-        })
-        .unwrap_err();
-    let refused = refusal(locked.error()).clone();
-    let Refusal::TooManyWrappings(files) = &refused else {
-        panic!("{refused}");
-    };
-    assert_eq!(files.len(), 4);
-    let mut pack = hand.files.clone();
-    let real = hand.wrap_current(&bert);
-    let confirmed = [files[0], files[1], real];
-    assert_eq!(remove_listed(&mut pack, &refused, &confirmed).unwrap(), 2);
-    assert_eq!(pack.read(&files[0]).unwrap(), None);
-    assert!(pack.read(&files[2]).unwrap().is_some());
-}
 
 #[test]
 fn a_device_without_a_wrapping_of_the_newest_epoch_reads_on_and_writes_nothing() {
@@ -258,24 +50,36 @@ fn a_device_without_a_wrapping_of_the_newest_epoch_reads_on_and_writes_nothing()
 }
 
 #[test]
-fn junk_that_claims_an_epoch_the_log_has_blocks_nothing() {
-    let (anna, _, mut hand, memory) = shared();
-    let other = Member::new("Stranger").found();
-    let envelope = &other.log().entries()[0];
-    for epoch in [0, 1] {
-        let bytes = sealed::seal(hand.ids, epoch, &EpochKeys::generate(), envelope).unwrap();
-        let file = Hash::of(&bytes);
-        hand.put(FilePath::Log { seq: 9, file }, &bytes);
-        let store = anna
+fn a_log_file_no_key_opens_blocks_at_every_epoch_until_it_is_set_aside() {
+    let (anna, bert, mut hand, _) = shared();
+    hand.rotate(&anna, &[&anna, &bert]);
+    hand.rotate(&anna, &[&anna, &bert]);
+    let memory = anna.open_new(hand.files.clone()).unwrap().memory();
+    for epoch in [0, 1, 2, 3] {
+        let mut hand = hand.clone();
+        junk_entry(&mut hand, 9, epoch);
+        let mut store = anna
             .open(hand.files.clone(), known(memory.clone()))
             .unwrap();
-        if epoch == 0 {
-            assert_eq!(store.view().access, Access::Writable);
-            assert!(store.report().unread.is_empty());
-        } else {
-            assert!(matches!(blocks(&store)[..], [Block::UnseenRotation(_)]));
-        }
+        let shown = store.report().unread.clone();
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].position, shown[0].epoch), (9, epoch));
+        assert_eq!(blocks(&store), [Block::UnseenRotation(shown.clone())]);
+        assert_eq!(value(&store, "a"), "1");
+        store.set_aside(&shown);
+        assert_eq!(store.view().access, Access::Writable);
+
+        junk_entry(&mut hand, 9, epoch);
+        let again = anna.open(hand.files, known(store.memory())).unwrap();
+        assert!(matches!(&blocks(&again)[..], [Block::UnseenRotation(left)] if left.len() == 1));
     }
+    // Too short to name an epoch, a file is no entry of anybody.
+    let file = Hash::of(b"short");
+    let path = hand.put(FilePath::Log { seq: 9, file }, b"short");
+    let store = anna.open(hand.files, known(memory)).unwrap();
+    assert_eq!(store.view().access, Access::Writable);
+    assert!(store.report().unread.is_empty());
+    assert_eq!(store.report().removable.junk, [path]);
 }
 
 #[test]
@@ -393,32 +197,59 @@ fn a_new_device_settles_on_the_branch_the_person_was_shown() {
 
 #[test]
 fn a_withdrawn_entry_is_reported_and_the_memory_moves_when_the_person_says_so() {
-    let (anna, _, ours, theirs) = forked();
-    let mut memory = anna.open_new(ours.files).unwrap().memory();
-    memory
-        .wrappings
-        .insert(Hash([5; 32]), WrappingOutcome::Uncommitted);
-    let mut locked = anna.open(theirs.files.clone(), known(memory)).unwrap_err();
+    let (anna, _, mut ours, mut theirs) = forked();
+    let recipient = anna.device.recipient.clone();
+    let mut planted = Vec::new();
+    for hand in [&mut ours, &mut theirs] {
+        // The same bytes on both sides, tried because a file names epoch 1.
+        if planted.is_empty() {
+            let keys = EpochKeys::generate();
+            planted.push(hand.wrap(1, &keys, anna.device.id, &recipient));
+            planted.push(hand.wrap(0, &keys, anna.device.id, &recipient));
+            planted.push(junk_entry(hand, 9, 0));
+            planted.push(junk_entry(hand, 9, 1));
+        }
+    }
+    for path in &planted {
+        let bytes = ours.files.read(path).unwrap().unwrap();
+        theirs.put(*path, &bytes);
+    }
+    let memory = anna.open_new(ours.files).unwrap().memory();
+    let outcome = |memory: &Memory, at: usize| memory.wrappings.get(&planted[at]).cloned();
+    assert_eq!(
+        outcome(&memory, 0),
+        Some(WrappingOutcome::Early { epoch: 1 })
+    );
+    assert_eq!(outcome(&memory, 1), Some(WrappingOutcome::Uncommitted));
+
+    let mut same_files = memory;
+    let mut loaded = load::Loaded::default();
+    loaded.refresh(&theirs.files, &Limits::default()).unwrap();
+    same_files.log_files = loaded.log_files();
+    let mut locked = anna
+        .open(theirs.files.clone(), known(same_files))
+        .unwrap_err();
     assert!(matches!(
         refusal(locked.error()),
         Refusal::PinGone { heads, .. } if heads.len() == 1
     ));
+    let remembered = locked.remembered().unwrap();
+    assert!(outcome(&remembered, 0).is_some() && outcome(&remembered, 1).is_some());
     let head = locked.heads()[0];
-    assert!(
-        !locked
-            .describe(&head)
-            .unwrap_or_default()
-            .iter()
-            .any(|entry| { entry.kind == "org.genesis" })
-    );
+    let described = locked.describe(&head).unwrap();
+    assert_eq!(described.len(), theirs.log.entries().len());
+    assert_eq!(described[0].kind, "org.genesis");
+    assert_eq!(described.last().unwrap().kind, "org.settings");
     let store = locked.settle(&head).unwrap();
     assert_eq!(store.log().head(), theirs.log.head());
+    let memory = store.memory();
     assert!(
-        store
-            .memory()
+        memory
             .wrappings
             .values()
-            .all(|outcome| *outcome == WrappingOutcome::Opens)
+            .all(|outcome| *outcome == WrappingOutcome::Opens),
+        "what depends on the branch is forgotten: {:?}",
+        memory.wrappings
     );
 }
 
@@ -497,7 +328,7 @@ fn a_store_over_its_limits_lists_what_can_go_and_loses_nothing_else() {
     );
     assert!(!listed.junk.is_empty());
     let count = hand.files.files().count();
-    let removed = remove_listed(&mut hand.files, &refused, &listed.junk).unwrap();
+    let removed = remove_listed(&mut hand.files, listed, &listed.junk).unwrap();
     assert_eq!(hand.files.files().count(), count - removed);
     for path in &listed.unproven {
         assert!(hand.files.read(path).unwrap().is_some());
@@ -506,7 +337,7 @@ fn a_store_over_its_limits_lists_what_can_go_and_loses_nothing_else() {
     assert_eq!(value(&store, "a"), "1");
 
     // A store that is simply full has nothing to lose.
-    let full = Found::new(hand.files, FIRST_USE)
+    let full = Found::new(shared().2.files, FIRST_USE)
         .unwrap()
         .within(Limits {
             log_files: 3,
@@ -518,15 +349,264 @@ fn a_store_over_its_limits_lists_what_can_go_and_loses_nothing_else() {
             list: &anna.identities(),
             complete: true,
         });
-    assert_eq!(
-        why(full),
-        Refusal::TooManyFiles(Removable {
-            junk: junk
-                .into_iter()
-                .filter(|path| !listed.junk.contains(path))
-                .collect(),
-            unproven: listed.unproven.clone(),
+    assert_eq!(why(full), Refusal::TooManyFiles(Removable::default()));
+}
+
+/// Opens `files` within `limits` for `member`, who sees them first.
+fn open_within(
+    member: &Member,
+    files: &PackFiles,
+    limits: Limits,
+) -> Result<FileStore<PackFiles>, Box<Locked<PackFiles>>> {
+    Found::new(files.clone(), FIRST_USE)
+        .unwrap()
+        .within(limits)
+        .read(member.seat())
+        .unwrap()
+        .unlock(&Identities {
+            list: &member.identities(),
+            complete: true,
         })
+}
+
+fn flooded(refused: &Refusal) -> &Removable {
+    match refused {
+        Refusal::TooManyFiles(listed) => listed,
+        other => panic!("{other}"),
+    }
+}
+
+/// Puts a file at `path` whose bytes its name does not fit.
+fn damage(root: &std::path::Path, path: &FilePath) {
+    let at = root.join(path.to_string());
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(at, b"damaged").unwrap();
+}
+
+#[test]
+fn damaged_files_that_fill_a_store_are_junk_and_go_while_they_are_damaged() {
+    let (anna, _, hand, _) = shared();
+    let root = tempfile::tempdir().unwrap();
+    let mut directory = lay_out(&hand.files, root.path());
+    let names: Vec<FilePath> = (0..21)
+        .map(|byte| FilePath::Log {
+            seq: 0,
+            file: Hash([byte; 32]),
+        })
+        .collect();
+    for path in &names {
+        damage(root.path(), path);
+    }
+    let open = || {
+        Found::new(Directory::open(root.path()).unwrap(), FIRST_USE)
+            .unwrap()
+            .within(Limits {
+                log_files: 20,
+                ..Limits::default()
+            })
+            .read(anna.seat())
+            .unwrap()
+            .unlock(&Identities {
+                list: &anna.identities(),
+                complete: true,
+            })
+    };
+    let refused = why(open());
+    let listed = flooded(&refused);
+    assert!(listed.junk.len() >= 19, "{listed:?}");
+    assert!(listed.unproven.is_empty());
+    assert!(listed.junk.iter().all(|path| names.contains(path)));
+    // One is whole by now, and one is gone.
+    let mut listed = listed.clone();
+    let whole = *hand
+        .files
+        .files()
+        .map(|(path, _)| path)
+        .find(|path| matches!(path, FilePath::Log { .. }))
+        .iter()
+        .next()
+        .unwrap();
+    listed.junk.push(whole);
+    listed.damaged.insert(whole);
+    std::fs::remove_file(root.path().join(listed.junk[0].to_string())).unwrap();
+    let removed = remove_listed(&mut directory, &listed, &listed.junk).unwrap();
+    assert_eq!(removed, listed.junk.len() - 2);
+    assert!(directory.read(&whole).unwrap().is_some());
+    assert_eq!(value(&open().unwrap(), "a"), "1");
+}
+
+#[test]
+fn a_flood_of_log_files_goes_step_by_step_and_takes_nothing_of_the_store() {
+    let (anna, bert, mut hand, _) = shared();
+    hand.rotate(&anna, &[&anna, &bert]);
+    let own: BTreeSet<FilePath> = hand.files.files().map(|(path, _)| path).collect();
+    let log = own
+        .iter()
+        .filter(|path| matches!(path, FilePath::Log { .. }))
+        .count();
+    let size: u64 = hand
+        .files
+        .files()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum();
+    // Files of epoch 0 open with a key the chain link leads to, which has to
+    // be read beside them.
+    let mut oldest = hand.clone();
+    for epoch in (0..3).cycle().take(40) {
+        junk_entry(&mut hand, 0, epoch);
+        junk_entry(&mut oldest, 0, 0);
+    }
+    for limits in [
+        Limits {
+            log_files: log + 4,
+            ..Limits::default()
+        },
+        Limits {
+            bytes: size + size / 4,
+            ..Limits::default()
+        },
+    ] {
+        drain(&anna, hand.files.clone(), &own, limits);
+        drain(&anna, oldest.files.clone(), &own, limits);
+    }
+}
+
+/// Removes what the refusals of the flooded `files` list until the store
+/// opens, and checks that nothing of its `own` is among it.
+fn drain(anna: &Member, mut files: PackFiles, own: &BTreeSet<FilePath>, limits: Limits) {
+    let mut steps = 0;
+    let store = loop {
+        let refused = match open_within(anna, &files, limits) {
+            Ok(store) => break store,
+            Err(locked) => refusal(locked.error()).clone(),
+        };
+        let listed = flooded(&refused);
+        assert!(!listed.unproven.is_empty(), "stuck after {steps} steps");
+        assert!(listed.junk.is_empty(), "{listed:?}");
+        assert!(listed.unproven.iter().all(|path| !own.contains(path)));
+        remove_listed(&mut files, listed, &listed.unproven).unwrap();
+        steps += 1;
+    };
+    assert!(steps > 1);
+    assert_eq!(value(&store, "a"), "1");
+    let left: BTreeSet<FilePath> = files.files().map(|(path, _)| path).collect();
+    assert!(own.is_subset(&left));
+}
+
+#[test]
+fn the_newest_chain_links_are_read_when_the_bytes_run_out() {
+    let (anna, bert, mut hand, _) = shared();
+    hand.rotate(&anna, &[&anna, &bert]);
+    hand.rotate(&anna, &[&anna, &bert]);
+    let log: u64 = hand
+        .files
+        .files()
+        .filter(|(path, _)| matches!(path, FilePath::Log { .. }))
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum();
+    let limits = Limits {
+        bytes: log * 16 / 15 + 16,
+        ..Limits::default()
+    };
+    // A log that would take every byte leaves room for the links.
+    let mut loaded = load::Loaded::default();
+    let full = Limits {
+        bytes: log,
+        ..Limits::default()
+    };
+    loaded.refresh(&hand.files, &full).unwrap();
+    assert!(loaded.over);
+    assert_eq!(loaded.links().len(), 2);
+
+    // More junk at epoch 1 than the room the log leaves.
+    for byte in 0..=limits.bytes / 16 / 3000 {
+        let bytes = vec![u8::try_from(byte).unwrap(); 3000];
+        let file = Hash::of(&bytes);
+        hand.put(FilePath::Chain { epoch: 1, file }, &bytes);
+    }
+    let mut loaded = load::Loaded::default();
+    loaded.refresh(&hand.files, &limits).unwrap();
+    assert!(loaded.over);
+    assert!(loaded.links().iter().any(|(epoch, _)| *epoch == 2));
+}
+
+#[test]
+fn without_a_chain_link_no_older_entry_of_the_store_is_listed() {
+    let (anna, bert, mut hand, _) = shared();
+    hand.rotate(&anna, &[&anna, &bert]);
+    hand.rotate(&anna, &[&anna, &bert]);
+    let links: Vec<FilePath> = hand
+        .files
+        .files()
+        .map(|(path, _)| path)
+        .filter(|path| matches!(path, FilePath::Chain { .. }))
+        .collect();
+    for path in &links {
+        hand.files.remove(path).unwrap();
+    }
+    let old: Vec<FilePath> = hand
+        .files
+        .files()
+        .map(|(path, _)| path)
+        .filter(|path| matches!(path, FilePath::Keys { epoch: 0 | 1, .. }))
+        .collect();
+    for path in &old {
+        hand.files.remove(path).unwrap();
+    }
+    let newer = junk_entry(&mut hand, 0, 7);
+    let limits = Limits {
+        log_files: hand.log.entries().len(),
+        ..Limits::default()
+    };
+    // The newest rotation falls to the limit, so nothing held opens a file.
+    let refused = why(open_within(&bert, &hand.files, limits));
+    assert_eq!(flooded(&refused).unproven, [newer]);
+    assert!(flooded(&refused).junk.is_empty());
+
+    // Without any keys, nothing that might be somebody's is listed.
+    let stranger = Member::new("Stranger");
+    let refused = why(open_within(&stranger, &hand.files, limits));
+    assert!(flooded(&refused).is_empty());
+}
+
+#[test]
+fn chain_links_are_read_from_the_newest_epoch_down_and_junk_ones_are_listed() {
+    let (anna, bert, mut hand, _) = shared();
+    hand.rotate(&anna, &[&anna, &bert]);
+    hand.rotate(&anna, &[&anna, &bert]);
+    let link = |hand: &mut Hand, epoch: u64, byte: u8| {
+        let bytes = serde_json::to_vec(&ChainLink {
+            epoch,
+            prev_names: Bytes(vec![byte; 60]),
+            prev_data: Bytes(vec![byte; 60]),
+        })
+        .unwrap();
+        let file = Hash::of(&bytes);
+        hand.put(FilePath::Chain { epoch, file }, &bytes)
+    };
+    let zero = link(&mut hand, 0, 1);
+    let other = link(&mut hand, 1, 2);
+    let unnamed = link(&mut hand, 9, 3);
+    let file = Hash::of(b"none");
+    let none = hand.put(FilePath::Chain { epoch: 2, file }, b"none");
+    let store = anna.open_new(hand.files.clone()).unwrap();
+    let listed = &store.report().removable;
+    assert_eq!(
+        BTreeSet::from_iter(listed.junk.iter().copied()),
+        BTreeSet::from([zero, none])
+    );
+    assert_eq!(listed.unproven, [other], "{unnamed} says nothing");
+    assert_eq!(store.view().access, Access::Writable);
+
+    let limits = Limits {
+        chain_files: 4,
+        ..Limits::default()
+    };
+    let refused = why(open_within(&anna, &hand.files, limits));
+    let listed = flooded(&refused);
+    assert_eq!(
+        (&listed.junk[..], &listed.unproven[..]),
+        (&[none][..], &[other][..])
     );
 }
 
