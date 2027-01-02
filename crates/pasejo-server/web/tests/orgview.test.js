@@ -618,7 +618,7 @@ describe("policies", () => {
   test("rows show the organization's own values beside the operator's, and every held key", () => {
     const own = holding({ unlock_max_seconds: 600, allowed_networks: ["10.0.0.0/8", "::1/128"], org_future: 7, clipboard_allowed: "maybe" });
     const rows = policyRows(own, { unlock_max_seconds: { scope: "client", value: 60 }, clipboard_allowed: { scope: "client", value: false } });
-    assert.equal(rows.length, 14);
+    assert.equal(rows.length, 15);
     const unlock = row(rows, "unlock_max_seconds");
     assert.deepEqual([unlock.held.value, unlock.text, unlock.operator], [600, "600", 60]);
     assert.equal(row(rows, "allowed_networks").text, "10.0.0.0/8\n::1/128");
@@ -641,6 +641,7 @@ describe("policies", () => {
       attestation_required: "none",
       attestation_boot_keys: "aa\n\n  bb\n",
       attestation_max_age_seconds: "86400",
+      machine_sign_in: "spiffe",
     });
     assert.deepEqual(policiesChange(own, form), {
       operation: "set_policy",
@@ -653,9 +654,10 @@ describe("policies", () => {
         attestation_required: { scope: "server", value: "none" },
         attestation_boot_keys: { scope: "server", value: ["aa", "bb"] },
         attestation_max_age_seconds: { scope: "server", value: 86_400 },
+        machine_sign_in: { scope: "server", value: "spiffe" },
       },
     });
-    assert.equal(typedPolicies(own, form).size, 8);
+    assert.equal(typedPolicies(own, form).size, 9);
   });
 
   test("a cleared held key and a release newer than the server's are problems", () => {

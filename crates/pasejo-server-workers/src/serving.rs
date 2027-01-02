@@ -137,6 +137,7 @@ impl Authenticated {
             // The account object recorded the use when it authenticated
             // the request.
             last_used: None,
+            binding: None,
         })
     }
 }
@@ -481,7 +482,13 @@ pub fn account_call(effect: &Effect) -> anyhow::Result<(Id, &'static str, Vec<u8
                 present: change.present,
             })?,
         ),
-        Effect::RevokeSessions { user, signing_keys } => (
+        // Every session of an account object spans its organizations, so
+        // the account needs no organization to find those to end.
+        Effect::RevokeSessions {
+            user,
+            org: _,
+            signing_keys,
+        } => (
             *user,
             REVOKE_SESSIONS_PATH,
             serde_json::to_vec(&RevokeSessions {

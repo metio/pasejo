@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "Die Hardware-Attestierung, die die Schlüssel eines neuen Geräts brauchen.",
   "policy-about-attestation-boot-keys": "SHA-256-Hashes der Boot-Schlüssel, die neben denen der Hersteller gelten, hexadezimal in Kleinbuchstaben.",
   "policy-about-attestation-max-age-seconds": "Nach wie vielen Sekunden das Gerät einer Person zum Ersetzen aufgeführt wird, ob attestiert oder nicht. Zählt ab dem Hinzufügen des Geräts.",
+  "policy-about-machine-sign-in": "Wie sich Maschinenbenutzer anmelden. Mit spiffe nur über eine SPIFFE-ID, die ihnen in dieser Organisation zugeordnet ist, auch während eines Notfall-Anmeldefensters.",
   "change-invalid-value": "{key} akzeptiert diesen Wert nicht.",
   "change-unknown-key": "Diese Konsole kennt die Richtlinie {key} nicht.",
   "change-invalid-key": "{key} ist kein gültiger Name einer Richtlinie.",

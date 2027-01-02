@@ -78,6 +78,7 @@ impl Person {
             source: None,
             created: NOW,
             expires: NOW + 3_600_000,
+            binding: None,
         }))
         .unwrap();
         Self {

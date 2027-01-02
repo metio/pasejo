@@ -3,6 +3,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+use pasejo_protocol::spiffe::SpiffeId;
+use pasejo_server_core::auth::Binding;
 use pasejo_server_core::flows::GrantStatus;
 use pasejo_server_core::passkeys::{
     AccountEventDraft, AccountRefusal, Authority, action, verify_chain,
@@ -87,6 +89,7 @@ fn session<'a>(
         source: None,
         created: 1,
         expires: 100,
+        binding: None,
     }
 }
 
@@ -128,10 +131,9 @@ fn users_link_only_from_their_issuer_and_deactivate() {
     let id = Id::random();
     ready(db.insert_user(user(id, "a", 1))).unwrap();
     ready(db.link_user(id, "https://other", "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), Some(id));
     ready(db.link_user(id, ISSUER, "https://idp", "x", "Linked")).unwrap();
-    assert!(ready(db.user_has_issuer(id, "https://idp")).unwrap());
-    assert!(!ready(db.user_has_issuer(id, ISSUER)).unwrap());
+    assert_eq!(ready(db.user_by_identity(ISSUER, "a")).unwrap(), None);
     assert_eq!(
         ready(db.user_by_identity("https://idp", "x")).unwrap(),
         Some(id)
@@ -164,8 +166,14 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
     assert!(ready(db.session(b"t1")).unwrap().unwrap().revoked);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 1);
     assert_eq!(ready(db.revoke_sessions_of_user(id)).unwrap(), 0);
-    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 1);
-    assert_eq!(ready(db.revoke_sessions_of_key(&key_2)).unwrap(), 0);
+    assert_eq!(
+        ready(db.revoke_sessions_of_key(&key_2, Id::random())).unwrap(),
+        1
+    );
+    assert_eq!(
+        ready(db.revoke_sessions_of_key(&key_2, Id::random())).unwrap(),
+        0
+    );
     assert_eq!(
         ready(db.revoke_sessions_of_kind(SessionKind::BreakGlass)).unwrap(),
         1
@@ -174,6 +182,25 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
         ready(db.revoke_sessions_of_kind(SessionKind::Machine)).unwrap(),
         0
     );
+}
+
+/// Without columns for the binding the session would span the account's
+/// organizations.
+#[test]
+fn a_session_confined_to_an_organization_is_not_stored() {
+    let db = open();
+    let key = test_key(1);
+    let binding = Binding {
+        org: Id::random(),
+        spiffe_id: SpiffeId::parse("spiffe://example.org/ci").unwrap(),
+        seq: 3,
+    };
+    let confined = NewSession {
+        binding: Some(&binding),
+        ..session(b"t1", None, &key, SessionKind::Workload)
+    };
+    assert!(ready(db.insert_session(confined)).is_err());
+    assert!(ready(db.session(b"t1")).unwrap().is_none());
 }
 
 #[test]

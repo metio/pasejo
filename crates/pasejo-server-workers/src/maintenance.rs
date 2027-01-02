@@ -715,6 +715,7 @@ mod tests {
             source: None,
             created: T0,
             expires: T0 + MINUTE,
+            binding: None,
         }))
         .unwrap();
         let (_, next) = ready(db.alarm(T0)).unwrap();

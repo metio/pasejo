@@ -5,10 +5,11 @@
 
 use std::str::FromStr;
 
-use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::api::{ErrorCode, purpose};
 use pasejo_protocol::encoding::{b64, random, sha256};
 use pasejo_protocol::envelope::{Context, Envelope, PublicKey, TokenClaim, verify_signature};
 use pasejo_protocol::request::{Digested, MAX_SKEW_MILLIS, check_digested};
+use pasejo_protocol::spiffe::SpiffeId;
 use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,11 @@ pub enum SessionKind {
     /// A paper device signed in with its key alone; [`crate::paper`] limits
     /// what the session may do.
     Paper,
+    /// A machine signed in by the SPIFFE ID an organization's log binds to
+    /// it; [`crate::workloads`] confines the session to that organization.
+    /// A release that does not know the kind refuses the session instead of
+    /// taking it for an unconfined one.
+    Workload,
 }
 
 impl SessionKind {
@@ -51,6 +57,7 @@ impl SessionKind {
             Self::BreakGlass => "break-glass",
             Self::Emergency => "emergency",
             Self::Paper => "paper",
+            Self::Workload => "workload",
         }
     }
 
@@ -62,9 +69,25 @@ impl SessionKind {
             "break-glass" => Some(Self::BreakGlass),
             "emergency" => Some(Self::Emergency),
             "paper" => Some(Self::Paper),
+            "workload" => Some(Self::Workload),
             _ => None,
         }
     }
+
+    /// Whether a machine signed in with a token of its workload.
+    #[must_use]
+    pub const fn is_machine(self) -> bool {
+        matches!(self, Self::Machine | Self::Workload)
+    }
+}
+
+/// The binding in an organization's log that started a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub org: Id,
+    pub spiffe_id: SpiffeId,
+    /// The sequence number of the log entry that made the binding.
+    pub seq: u64,
 }
 
 /// The sign-in route that created a session.
@@ -109,6 +132,27 @@ impl SessionSource {
     }
 }
 
+/// Refuses a session of `kind` a request it may not make.
+///
+/// Paper devices' and workloads' sessions reach a few routes only. `route` is
+/// the pattern the request matched, so a path naming a resource never widens
+/// what a session reaches.
+///
+/// # Errors
+///
+/// Fails with `forbidden`.
+pub fn admit_route(kind: SessionKind, method: &str, route: &str) -> ApiResult<()> {
+    match kind {
+        SessionKind::Paper if !crate::paper::in_scope(method, route) => Err(ApiError::forbidden(
+            "a paper device's session may not do this",
+        )),
+        SessionKind::Workload if !crate::workloads::in_scope(method, route) => {
+            Err(ApiError::forbidden("a workload's session may not do this"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A live session.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -120,6 +164,9 @@ pub struct Session {
     pub expires: Millis,
     /// The last use storage held when the session was loaded.
     pub last_used: Option<Millis>,
+    /// The binding that started the session; only [`SessionKind::Workload`]
+    /// has one.
+    pub binding: Option<Binding>,
 }
 
 /// A session as storage holds it, with the state of its user.
@@ -135,11 +182,13 @@ pub struct SessionRecord {
     /// Whether the session's user may sign in; `None` when the user is
     /// unknown or the session has none.
     pub user_active: Option<bool>,
+    pub binding: Option<Binding>,
 }
 
 impl SessionRecord {
-    /// The session, unless it was revoked, expired by `now`, or belongs to
-    /// a suspended or unknown user.
+    /// The session, unless it was revoked, expired by `now`, belongs to a
+    /// suspended or unknown user, or has a binding its kind does not go
+    /// with.
     ///
     /// # Errors
     ///
@@ -151,6 +200,9 @@ impl SessionRecord {
         if self.user.is_some() && self.user_active != Some(true) {
             return Err(ApiError::unauthorized("user suspended"));
         }
+        if (self.kind == SessionKind::Workload) != self.binding.is_some() {
+            return Err(ApiError::unauthorized("malformed session"));
+        }
         Ok(Session {
             token_hash: self.token_hash,
             user: self.user,
@@ -158,6 +210,7 @@ impl SessionRecord {
             kind: self.kind,
             expires: self.expires,
             last_used: self.last_used,
+            binding: self.binding,
         })
     }
 }
@@ -225,6 +278,7 @@ pub struct SessionGrant<'a> {
     pub lifetime: Millis,
     /// A time the session must end by, whatever its lifetime.
     pub ends_by: Option<Millis>,
+    pub binding: Option<&'a Binding>,
 }
 
 /// Stores a session for `token`, minted by the caller in its backend's
@@ -249,6 +303,7 @@ pub async fn start_session<S: AccountStorage>(
             source: grant.source,
             created: now,
             expires,
+            binding: grant.binding,
         })
         .await?;
     Ok(expires)
@@ -306,12 +361,13 @@ pub fn token_account(token: &str) -> Option<Id> {
 }
 
 /// Checks a `token/v1` claim: its signature by the key it names, its
-/// purpose and its freshness.
+/// purpose and its freshness, and that only a `workload` claim names an
+/// organization.
 ///
 /// # Errors
 ///
 /// Fails with `bad_request` or `invalid_proof`.
-pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult<TokenClaim> {
+pub fn check_claim(envelope: &Envelope, expected: &str, now: Millis) -> ApiResult<TokenClaim> {
     let claim: TokenClaim = envelope.open()?;
     let signature = envelope
         .signatures
@@ -328,8 +384,13 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
         signature,
     )
     .map_err(|_| ApiError::new(ErrorCode::InvalidProof, "claim signature does not verify"))?;
-    if claim.purpose != purpose {
+    if claim.purpose != expected {
         return Err(ApiError::bad_request("claim has another purpose"));
+    }
+    if claim.org.is_some() && expected != purpose::WORKLOAD {
+        return Err(ApiError::bad_request(
+            "only a workload claim names an organization",
+        ));
     }
     if claim.time.abs_diff(now) > MAX_SKEW_MILLIS {
         return Err(ApiError::new(ErrorCode::InvalidProof, "claim is stale"));
@@ -339,7 +400,6 @@ pub fn check_claim(envelope: &Envelope, purpose: &str, now: Millis) -> ApiResult
 
 #[cfg(test)]
 mod tests {
-    use pasejo_protocol::api::purpose;
     use pasejo_protocol::composite::CompositeKey;
     use pasejo_protocol::envelope::Signer as _;
 
@@ -355,6 +415,7 @@ mod tests {
                 value: "code".to_owned(),
                 signing_key: key.public_key(),
                 time,
+                org: None,
             },
             Id::random(),
             key,
@@ -372,6 +433,15 @@ mod tests {
             last_used: Some(NOW - 5),
             revoked: false,
             user_active: Some(true),
+            binding: None,
+        }
+    }
+
+    fn binding() -> Binding {
+        Binding {
+            org: Id::random(),
+            spiffe_id: SpiffeId::parse("spiffe://example.org/ci").unwrap(),
+            seq: 7,
         }
     }
 
@@ -394,10 +464,40 @@ mod tests {
             SessionKind::BreakGlass,
             SessionKind::Emergency,
             SessionKind::Paper,
+            SessionKind::Workload,
         ] {
             assert_eq!(SessionKind::parse(kind.label()), Some(kind));
+            assert_eq!(
+                kind.is_machine(),
+                matches!(kind, SessionKind::Machine | SessionKind::Workload)
+            );
         }
         assert_eq!(SessionKind::parse("admin"), None);
+    }
+
+    #[test]
+    fn a_binding_goes_with_a_workload_session_and_no_other() {
+        let bound = SessionRecord {
+            kind: SessionKind::Workload,
+            binding: Some(binding()),
+            ..record()
+        };
+        assert_eq!(bound.clone().check(NOW).unwrap().binding, bound.binding);
+        for (kind, binding) in [
+            (SessionKind::Workload, None),
+            (SessionKind::Machine, Some(binding())),
+            (SessionKind::Person, Some(binding())),
+        ] {
+            let error = SessionRecord {
+                kind,
+                binding,
+                ..record()
+            }
+            .check(NOW)
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Unauthorized);
+            assert_eq!(error.message, "malformed session");
+        }
     }
 
     #[test]
@@ -551,6 +651,7 @@ mod tests {
                 value: "code".to_owned(),
                 signing_key: PublicKey::MlDsa87P384(pasejo_protocol::Bytes(public)),
                 time: NOW,
+                org: None,
             },
             Id::random(),
             &key,

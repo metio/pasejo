@@ -203,6 +203,12 @@ pub struct TokenResponse {
     pub token: String,
     pub expires: Millis,
     pub user: Option<Id>,
+    /// The only organization the session reaches, when a binding in its log
+    /// started the session. A client that named an organization refuses an
+    /// answer without it: a server that does not know the field may have
+    /// started a session that reaches every organization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,8 +245,8 @@ pub struct AccountSession {
     /// Names the session to its account. It is derived one way from the
     /// session token's hash and grants nothing.
     pub id: String,
-    /// What the session may do: `person`, `machine`, `emergency` or
-    /// `paper`.
+    /// What the session may do: `person`, `machine`, `workload`,
+    /// `emergency` or `paper`.
     pub kind: String,
     /// The sign-in route that created the session. Absent for sessions
     /// whose route was not recorded.
@@ -338,6 +344,14 @@ pub enum OrgCreation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateOrg {
     pub genesis: Envelope,
+}
+
+/// Creates a machine user of an organization: 1 to 64 of `a-z`, `0-9`, `.`,
+/// `-` and `_`, starting with a letter or digit. A name the organization
+/// used before answers the same user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateMachine {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

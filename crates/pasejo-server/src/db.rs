@@ -57,6 +57,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         15,
         include_str!("../migrations/sqlite/0015_session_use.sql"),
     ),
+    (
+        16,
+        include_str!("../migrations/sqlite/0016_workload_sessions.sql"),
+    ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/postgres/0001_initial.sql")),
@@ -102,6 +106,10 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     (
         15,
         include_str!("../migrations/postgres/0015_session_use.sql"),
+    ),
+    (
+        16,
+        include_str!("../migrations/postgres/0016_workload_sessions.sql"),
     ),
 ];
 
@@ -372,6 +380,12 @@ pub fn bytes32(row: &AnyRow, column: &str) -> anyhow::Result<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
+    use pasejo_protocol::composite::CompositeKey;
+    use pasejo_protocol::envelope::Signer as _;
+    use pasejo_protocol::spiffe::SpiffeId;
+    use pasejo_server_core::auth::{Binding, SessionKind, SessionSource, load_session};
+    use pasejo_server_core::storage::{AccountStorage, NewSession};
+
     use super::*;
 
     #[test]
@@ -396,6 +410,54 @@ mod tests {
         db.ping().await.unwrap();
         assert!(db.is_sqlite());
         assert_eq!(db.sql("SELECT $1"), "SELECT ?1");
+    }
+
+    #[tokio::test]
+    async fn sessions_survive_the_upgrade_that_adds_bindings() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("db").display()
+        );
+        let db = Db::connect(&url).await.unwrap();
+        db.migrate_until(15).await.unwrap();
+        let key = CompositeKey::generate().public_key();
+        sqlx::query(db.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, NULL, $2, 'break-glass', 1, 100, 0)"))
+            .bind(b"old".to_vec())
+            .bind(key.bytes().to_vec())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        db.migrate().await.unwrap();
+        let session = load_session(&db, b"old", 50).await.unwrap();
+        assert_eq!(session.signing_key, key);
+        assert_eq!(session.binding, None);
+
+        let binding = Binding {
+            org: Id::random(),
+            spiffe_id: SpiffeId::parse("spiffe://example.org/ci").unwrap(),
+            seq: 3,
+        };
+        db.insert_session(NewSession {
+            token_hash: b"new",
+            user: None,
+            signing_key: &key,
+            kind: SessionKind::Workload,
+            source: Some(SessionSource::Workload),
+            created: 1,
+            expires: 100,
+            binding: Some(&binding),
+        })
+        .await
+        .unwrap();
+        let session = load_session(&db, b"new", 50).await.unwrap();
+        assert_eq!(session.binding, Some(binding));
+        // A row with part of a binding is no session.
+        sqlx::query("UPDATE sessions SET bound_seq = NULL")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(load_session(&db, b"new", 50).await.is_err());
     }
 
     #[tokio::test]

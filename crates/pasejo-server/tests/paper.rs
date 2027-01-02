@@ -391,6 +391,7 @@ async fn a_forged_signature_is_refused() {
             value: challenge.clone(),
             signing_key: paper.key.public_key(),
             time: harness.now(),
+            org: None,
         },
         Id::random(),
         &forger,

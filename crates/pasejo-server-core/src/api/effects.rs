@@ -30,10 +30,13 @@ pub struct MembershipChange {
 /// One thing a backend does beyond the organization's storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// End the live sessions of `user` bound to any of `signing_keys`: the
-    /// devices holding them were revoked, or their user removed.
+    /// End the live sessions of `user` that are bound to any of
+    /// `signing_keys` and reach `org`, which revoked the devices holding
+    /// them or removed their user. Sessions confined to another
+    /// organization go on.
     RevokeSessions {
         user: Id,
+        org: Id,
         signing_keys: Vec<PublicKey>,
     },
     /// The account's standing in an organization changed.

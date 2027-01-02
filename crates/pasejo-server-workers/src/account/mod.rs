@@ -64,6 +64,18 @@ impl<C: Connection> AccountDatabase<C> {
     fn changed(&self, sql: &str, params: &[Value]) -> anyhow::Result<u64> {
         Ok(u64::try_from(self.db.query(sql, params)?.len()).unwrap_or(u64::MAX))
     }
+
+    /// Ends the live sessions bound to `signing_key` and answers how many.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database does.
+    pub fn end_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
+        Ok(self.changed(
+            "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 RETURNING token_hash",
+            params![signing_key.bytes()],
+        )?)
+    }
 }
 
 fn summary(row: &Row) -> anyhow::Result<UserSummary> {
@@ -143,13 +155,6 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn user_has_issuer(&self, user: Id, issuer: &str) -> StorageResult<bool> {
-        Ok(self.db.exists(
-            "SELECT 1 AS present FROM users WHERE id = $1 AND issuer = $2",
-            params![user, issuer],
-        )?)
-    }
-
     async fn set_user_active(&self, user: Id, active: bool) -> StorageResult<bool> {
         Ok(self.db.exists(
             "UPDATE users SET active = $1 WHERE id = $2 RETURNING id",
@@ -180,7 +185,13 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
             .collect::<anyhow::Result<_>>()?)
     }
 
+    /// Refuses a session confined to an organization: the table has no
+    /// columns for its binding, and without them it would reach every
+    /// organization of the account.
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
+        if session.binding.is_some() {
+            return Err(anyhow::anyhow!("an account object stores no session of a binding").into());
+        }
         Ok(self.db.run(
             "INSERT INTO sessions (token_hash, user_id, signing_key, kind, source, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)",
             params![
@@ -212,6 +223,7 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
             last_used: row.optional_uint("last_used")?,
             revoked: row.flag("revoked")?,
             user_active: row.optional_int("active")?.map(|active| active == 1),
+            binding: None,
         }))
     }
 
@@ -260,11 +272,14 @@ impl<C: Connection> AccountStorage for AccountDatabase<C> {
         )?)
     }
 
-    async fn revoke_sessions_of_key(&self, signing_key: &PublicKey) -> StorageResult<u64> {
-        Ok(self.changed(
-            "UPDATE sessions SET revoked = 1 WHERE signing_key = $1 AND revoked = 0 RETURNING token_hash",
-            params![signing_key.bytes()],
-        )?)
+    /// Every session here spans the account's organizations, so the
+    /// organization narrows nothing.
+    async fn revoke_sessions_of_key(
+        &self,
+        signing_key: &PublicKey,
+        _org: Id,
+    ) -> StorageResult<u64> {
+        self.end_sessions_of_key(signing_key)
     }
 
     /// Counts every session of the kind, revoked before or not, as the

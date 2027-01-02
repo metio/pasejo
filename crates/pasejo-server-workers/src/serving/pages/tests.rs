@@ -222,6 +222,7 @@ impl Setup {
                 value: value.to_owned(),
                 signing_key: self.device.public_key(),
                 time: NOW,
+                org: None,
             },
             Id::random(),
             &self.device,

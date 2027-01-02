@@ -388,6 +388,7 @@ export default {
   "policy-about-attestation-required": "新设备的密钥所需的硬件证明。",
   "policy-about-attestation-boot-keys": "除制造商密钥外还接受的启动密钥的 SHA-256 哈希（小写十六进制）。",
   "policy-about-attestation-max-age-seconds": "个人设备在添加多少秒后被列为需要更换，无论是否经过证明。",
+  "policy-about-machine-sign-in": "机器用户的登录方式。设为 spiffe 时，只能通过在此组织中绑定的 SPIFFE ID 登录，紧急登录窗口期间也是如此。",
   "change-invalid-value": "{key} 不接受此值。",
   "change-unknown-key": "此控制台不认识策略 {key}。",
   "change-invalid-key": "{key} 不是有效的策略名称。",

@@ -287,7 +287,7 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
         | ["audit", "checkpoints", _, "cosign"]
         | ["reviews", _, "decisions"]
         | ["enrollments" | "invitations" | "scim-tokens", _] => Gate::Protect,
-        ["enrollments" | "invitations"] => Gate::Grow,
+        ["enrollments" | "invitations" | "machines"] => Gate::Grow,
         _ => Gate::Change,
     }
 }
@@ -980,6 +980,8 @@ mod tests {
         assert_eq!(route_gate("POST", &["enrollments"]), Gate::Grow);
         assert_eq!(route_gate("DELETE", &["enrollments", "d"]), Gate::Protect);
         assert_eq!(route_gate("POST", &["invitations"]), Gate::Grow);
+        assert_eq!(route_gate("POST", &["machines"]), Gate::Grow);
+        assert_eq!(route_gate("GET", &["machines"]), Gate::Read);
         assert_eq!(route_gate("POST", &["reviews"]), Gate::Change);
         assert_eq!(route_gate("POST", &["scim-tokens"]), Gate::Change);
         assert_eq!(route_gate("POST", &["something", "new"]), Gate::Change);

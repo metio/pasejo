@@ -10,7 +10,6 @@ use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::storage::{AccountStorage, MemberStorage, StorageResult, StoredEnrollment};
-use pasejo_server_core::users::MACHINE;
 use sqlx::Row;
 use sqlx::any::AnyRow;
 
@@ -150,7 +149,13 @@ impl MemberStorage for Db {
     }
 
     async fn machine_user(&self, user: Id) -> StorageResult<bool> {
-        self.user_has_issuer(user, MACHINE).await
+        Ok(
+            sqlx::query(self.sql("SELECT 1 AS present FROM users WHERE id = $1 AND machine <> 0"))
+                .bind(user.to_string())
+                .fetch_optional(self.pool())
+                .await?
+                .is_some(),
+        )
     }
 
     async fn member_summary(&self, user: Id) -> StorageResult<Option<UserSummary>> {

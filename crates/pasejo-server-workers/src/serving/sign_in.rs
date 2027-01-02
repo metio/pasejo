@@ -261,7 +261,7 @@ impl<C: Connection> AccountDatabase<C> {
             },
             MEMBERSHIPS_PATH => Reply::from_result(self.memberships()),
             REVOKE_SESSIONS_PATH => match parse::<RevokeSessions>(body) {
-                Ok(request) => match self.revoke_keys(&request).await {
+                Ok(request) => match self.revoke_keys(&request) {
                     Ok(()) => no_content(),
                     Err(error) => Reply::error(error),
                 },
@@ -339,6 +339,7 @@ impl<C: Connection> AccountDatabase<C> {
             source: request.source,
             lifetime: PERSON_LIFETIME,
             ends_by: None,
+            binding: None,
         };
         let expires = start_session(self, &token, grant, now).await?;
         self.append_account_event(
@@ -354,6 +355,7 @@ impl<C: Connection> AccountDatabase<C> {
             token,
             expires,
             user: Some(request.user),
+            org: None,
         })
     }
 
@@ -553,9 +555,9 @@ impl<C: Connection> AccountDatabase<C> {
     /// # Errors
     ///
     /// Fails with `internal` when the database does.
-    pub async fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
+    pub fn revoke_keys(&self, request: &RevokeSessions) -> ApiResult<()> {
         for signing_key in &request.signing_keys {
-            self.revoke_sessions_of_key(signing_key).await?;
+            self.end_sessions_of_key(signing_key)?;
         }
         Ok(())
     }

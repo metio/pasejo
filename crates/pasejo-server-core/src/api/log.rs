@@ -4,6 +4,8 @@
 //! Appending to the membership log, and the proposals that wait for a
 //! second admin.
 
+use std::collections::BTreeSet;
+
 use pasejo_protocol::api::{Append, Appended, Cosign, ErrorCode, Proposal, Proposals};
 use pasejo_protocol::envelope::{Context, Envelope, verify_signature};
 use pasejo_protocol::log::{Body, Entry, OrgLog, Rejection, Role};
@@ -13,7 +15,8 @@ use super::enrollments::membership_of;
 use super::orgs::pending_enrollments;
 use super::{Authed, Backend, Effect, OrgAccess};
 use crate::admission::{
-    admit, admit_attestation, admit_machine, admit_network, admit_post_quantum, describe,
+    admit, admit_attestation, admit_machine, admit_machine_sign_in, admit_network,
+    admit_post_quantum, describe,
 };
 use crate::audit::Event;
 use crate::auth::SessionKind;
@@ -23,11 +26,15 @@ use crate::orgs::require_fresh;
 use crate::policy::operator;
 use crate::storage::{LogStorage, MemberStorage, NewEpoch};
 use crate::stores::{check_post_quantum, post_quantum_required};
+use crate::workloads::ended;
 
-/// Where [`store_entry`] stored an entry.
+/// Where [`store_entry`] stored an entry, and what it made of the log.
 struct Stored {
     seq: u64,
     head: Hash,
+    log: OrgLog,
+    /// The machine users whose binding the entry ended.
+    unbound: BTreeSet<Id>,
 }
 
 /// What an accepted entry asks of the accounts it concerns, session
@@ -52,6 +59,7 @@ async fn effects_of<S: MemberStorage>(
             if let Some(revoked) = log.state().devices.get(device) {
                 effects.push(Effect::RevokeSessions {
                     user: revoked.record.user,
+                    org,
                     signing_keys: vec![revoked.record.signing_key.clone()],
                 });
             }
@@ -67,6 +75,7 @@ async fn effects_of<S: MemberStorage>(
                     .collect();
                 effects.push(Effect::RevokeSessions {
                     user: *user,
+                    org,
                     signing_keys,
                 });
             }
@@ -124,19 +133,62 @@ async fn store_entry<B: Backend>(
     Ok(Stored {
         seq: entry.seq,
         head: envelope.hash(),
+        unbound: ended(&before, &after),
+        log: after,
     })
 }
 
 /// What the organization's storage drops or creates once an entry is
-/// accepted: the enrollment or join request the entry settled, and the
-/// store it names.
-async fn after_append<B: Backend>(backend: &B, org: Id, entry: &Entry) -> ApiResult<()> {
+/// accepted: the enrollment or join request the entry settled, the store
+/// it names, and the enrollments of the machines it unbound.
+async fn after_append<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    org: Id,
+    entry: &Entry,
+    stored: &Stored,
+) -> ApiResult<()> {
     let storage = backend.storage();
     match &entry.body {
         Body::DeviceAdd { device } => storage.delete_enrollment(org, device.id).await?,
         Body::MemberRole { user, .. } => storage.delete_join_request(org, *user).await?,
         Body::StoreCreate { store } => storage.create_store(org, *store, entry.time).await?,
         _ => {}
+    }
+    drop_enrollments(backend, authed, org, stored).await
+}
+
+/// Deletes the enrollments still waiting of the machine users whose binding
+/// an entry ended: the sign-in that asked for them no longer counts.
+async fn drop_enrollments<B: Backend>(
+    backend: &B,
+    authed: &Authed,
+    org: Id,
+    stored: &Stored,
+) -> ApiResult<()> {
+    if stored.unbound.is_empty() {
+        return Ok(());
+    }
+    let storage = backend.storage();
+    let devices = &stored.log.state().devices;
+    for enrollment in storage.enrollments(org).await? {
+        let record = enrollment.record;
+        if !stored.unbound.contains(&record.user) || devices.contains_key(&record.id) {
+            continue;
+        }
+        storage.delete_enrollment(org, record.id).await?;
+        backend
+            .record(
+                &authed.ctx,
+                Event::ok("device.enrollment.end")
+                    .org(org)
+                    .detail(record.id.to_string()),
+            )
+            .await?;
+        let change = membership_of(storage, &stored.log, org, record.user).await?;
+        if !change.member {
+            backend.carry_out(Effect::Membership(change)).await?;
+        }
     }
     Ok(())
 }
@@ -228,6 +280,10 @@ pub(super) async fn append_entry<B: Backend>(
         Err(error) => Err(error),
     };
     let admitted = match admitted {
+        Ok(()) => admit_machine_sign_in(backend.storage(), &authed.session, &entry).await,
+        Err(error) => Err(error),
+    };
+    let admitted = match admitted {
         Ok(()) => admit_paper(backend, authed, org, &entry).await,
         Err(error) => Err(error),
     };
@@ -272,7 +328,7 @@ pub(super) async fn append_entry<B: Backend>(
     }
     backend.record(&authed.ctx, event).await?;
     let stored = result?;
-    after_append(backend, org, &entry).await?;
+    after_append(backend, authed, org, &entry, &stored).await?;
     Ok(Appended {
         seq: stored.seq,
         head: stored.head,
@@ -347,6 +403,7 @@ pub async fn propose<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRe
     admit_recipients(backend, &entry, &access.log)?;
     admit_network(&entry, authed.ctx.ip)?;
     admit_machine(backend.storage(), &entry).await?;
+    admit_machine_sign_in(backend.storage(), &authed.session, &entry).await?;
     admit_attestation(
         backend.operator(),
         backend.anchors(),

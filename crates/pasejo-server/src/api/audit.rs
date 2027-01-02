@@ -11,6 +11,7 @@ use pasejo_protocol::api::{
 };
 use pasejo_protocol::log::Role;
 use pasejo_server_core::audit::ACCOUNT_PREFIX;
+use pasejo_server_core::workloads::require_binding;
 
 use crate::audit::{self, Event, SERVER_CHAIN, account_chain};
 use crate::auth::{Authed, OrgAccess};
@@ -183,8 +184,9 @@ pub async fn server_tree(
 pub async fn tree_heads(
     State(state): State<AppState>,
     Query(query): Query<HashMap<String, String>>,
-    _authed: Authed,
+    authed: Authed,
 ) -> ApiResult<Json<TreeHeads>> {
+    require_binding(&state, &authed.session).await?;
     let (since, limit) = paging(&query);
     let until = query
         .get("until")

@@ -209,7 +209,7 @@ impl Remote {
     /// Fails when no token can be read or the server refuses it.
     pub fn workload_login(&mut self, source: WorkloadTokenSource<'_>) -> Result<()> {
         let token = read_workload_token(source)?;
-        let session = self.client.workload_login(token.trim()).localized()?;
+        let session = self.client.workload_login(token.trim(), None).localized()?;
         self.files.save_session(&session)
     }
 

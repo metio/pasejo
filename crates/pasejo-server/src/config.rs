@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use pasejo_protocol::spiffe::TrustDomain;
+use pasejo_protocol::spiffe::audience::Origin;
 use pasejo_server_core::passkeys::{RegistrationPolicy, RelyingParty, RequirePostQuantum};
 use pasejo_server_core::plans::Limits as PlanLimits;
 use serde::Deserialize;
@@ -27,6 +30,10 @@ pub struct Config {
     pub oidc: Option<Oidc>,
     #[serde(default)]
     pub workload: Vec<WorkloadIssuer>,
+    /// The SPIFFE trust domains whose workloads sign in by a binding in an
+    /// organization's log.
+    #[serde(default)]
+    pub spiffe: Vec<SpiffeDomain>,
     #[serde(default)]
     pub break_glass: BreakGlass,
     #[serde(default)]
@@ -84,6 +91,18 @@ pub struct Oidc {
 
 fn default_scopes() -> Vec<String> {
     ["openid", "email", "profile"].map(String::from).to_vec()
+}
+
+/// A SPIFFE trust domain and the file holding its JWT-SVID keys. Each
+/// organization decides in its log whether it trusts the domain.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpiffeDomain {
+    pub trust_domain: TrustDomain,
+    /// The domain's bundle, a JWK set as `spire-server bundle show -format
+    /// spiffe` prints it. It is read at every sign-in, so it is replaced in
+    /// one step.
+    pub bundle_file: PathBuf,
 }
 
 /// A workload token issuer and the rules mapping its subjects to machines.
@@ -535,6 +554,15 @@ impl Config {
                 bail!("workload issuer {} has no rules", issuer.issuer);
             }
         }
+        let mut domains = BTreeSet::new();
+        for domain in &self.spiffe {
+            if !domains.insert(&domain.trust_domain) {
+                bail!("spiffe names {} twice", domain.trust_domain.as_str());
+            }
+        }
+        if !self.spiffe.is_empty() {
+            self.origin()?;
+        }
         if self.passkeys.enabled {
             self.relying_party()?;
         }
@@ -588,6 +616,17 @@ impl Config {
     #[must_use]
     pub fn https(&self) -> bool {
         self.public_url.scheme() == "https"
+    }
+
+    /// The origin of `public_url`, which the audience of a JWT-SVID names.
+    ///
+    /// # Errors
+    ///
+    /// Fails when workloads and the server could write the origin
+    /// differently.
+    pub fn origin(&self) -> anyhow::Result<Origin> {
+        Origin::of_url(self.public_url.as_str())
+            .with_context(|| format!("public_url {} has no usable origin", self.public_url))
     }
 
     /// The relying party of the `[passkeys]` section. Every origin must be
@@ -652,6 +691,38 @@ master_key_file = "master.key"
             config.url("/auth/verify"),
             "https://pasejo.example.com/auth/verify"
         );
+    }
+
+    #[test]
+    fn spiffe_trust_domains_are_canonical_and_named_once() {
+        let domain = |name: &str| {
+            format!("[[spiffe]]\ntrust_domain = \"{name}\"\nbundle_file = \"b.json\"\n")
+        };
+        let config = Config::parse(&format!(
+            "{MINIMAL}{}{}",
+            domain("a.example"),
+            domain("b.example")
+        ))
+        .unwrap();
+        assert_eq!(config.spiffe.len(), 2);
+        assert_eq!(
+            config.origin().unwrap().as_str(),
+            "https://pasejo.example.com"
+        );
+        for refused in [
+            domain("A.example"),
+            domain("spiffe://a.example"),
+            domain("a.example") + &domain("a.example"),
+            "[[spiffe]]\ntrust_domain = \"a.example\"\n".to_owned(),
+        ] {
+            assert!(
+                Config::parse(&format!("{MINIMAL}{refused}")).is_err(),
+                "{refused}"
+            );
+        }
+        let mapped = MINIMAL.replace("pasejo.example.com", "[::ffff:192.0.2.1]");
+        assert!(Config::parse(&mapped).is_ok());
+        assert!(Config::parse(&format!("{mapped}{}", domain("a.example"))).is_err());
     }
 
     #[test]

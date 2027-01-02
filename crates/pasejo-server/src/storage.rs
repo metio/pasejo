@@ -9,6 +9,7 @@ mod audit;
 mod billing;
 mod directory;
 mod log;
+mod machines;
 mod members;
 mod passkeys;
 mod plans;

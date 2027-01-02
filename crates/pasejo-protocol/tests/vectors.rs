@@ -2751,6 +2751,7 @@ fn claim() -> Value {
         value: String::new(),
         signing_key: key.public_key(),
         time: 1_700_000_000_000,
+        org: None,
     };
     json!({
         "seed": key_json(21),

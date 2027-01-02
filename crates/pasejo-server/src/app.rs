@@ -25,7 +25,7 @@ use pasejo_server_core::storage::plans::PlanStorage;
 use pasejo_server_core::storage::{AccountStorage, Directory, ExpiryCutoffs};
 
 use crate::api::{
-    audit as audit_api, export, invitations, orgs, reviews, sessions, stores, webhooks,
+    audit as audit_api, export, invitations, machines, orgs, reviews, sessions, stores, webhooks,
 };
 use crate::audit;
 use crate::auth::{break_glass, flows, paper, passkeys};
@@ -75,6 +75,10 @@ pub fn router(state: AppState) -> Router {
             get(invitations::list).post(invitations::create),
         )
         .route("/orgs/{org}/invitations/{id}", delete(invitations::revoke))
+        .route(
+            "/orgs/{org}/machines",
+            get(machines::list).post(machines::create),
+        )
         .route("/orgs/{org}/actions", get(actions::list))
         .route("/orgs/{org}/stores", get(stores::list))
         .route("/orgs/{org}/recovery", get(stores::recovery))
