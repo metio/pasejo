@@ -583,6 +583,9 @@ impl From<pasejo_client::Error> for MobileError {
             Error::Outdated(_) => Self::Outdated,
             Error::ServerOutdated => Self::ServerOutdated,
             Error::ConcurrentChange(name) => WriteRefusal::ConcurrentChange { name }.into(),
+            Error::Renewal(reason) => Self::Refused {
+                reason: reason.to_string(),
+            },
         }
     }
 }

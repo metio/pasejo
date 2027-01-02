@@ -117,7 +117,7 @@ impl Bridge {
         if self
             .client
             .session()
-            .is_some_and(|session| session_valid(session, now))
+            .is_some_and(|session| session_valid(&session, now))
         {
             return Ok(());
         }
@@ -131,7 +131,7 @@ impl Bridge {
                 })?)
             }
             TokenSource::Command(command) => {
-                run_token_command(command, DEFAULT_TOKEN_COMMAND_TIMEOUT)
+                run_token_command(command, None, DEFAULT_TOKEN_COMMAND_TIMEOUT)
                     .map_err(Failure::unavailable)?
             }
         };

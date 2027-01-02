@@ -192,8 +192,22 @@ impl Client {
     ///
     /// Fails when the server does not accept the token, and when its answer
     /// does not confine the session to `org`, as that of a server that does
-    /// not know bindings; the client keeps no session then.
+    /// not know bindings; the client holds no session then, an earlier one
+    /// included.
     pub fn workload_login(&mut self, jwt: &str, org: Option<Id>) -> Result<Session> {
+        self.set_session(None);
+        let session = self.workload_session(jwt, org)?;
+        self.set_session(Some(session.clone()));
+        Ok(session)
+    }
+
+    /// The session [`Self::workload_login`] signs in to, which this leaves
+    /// to the caller: the client keeps the one it has.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Self::workload_login`].
+    pub fn workload_session(&self, jwt: &str, org: Option<Id>) -> Result<Session> {
         let value = b64(&sha256(jwt.as_bytes()));
         let claim = self.claim_for(purpose::WORKLOAD, value, org)?;
         let request = TokenRequest {
@@ -204,12 +218,11 @@ impl Client {
         let response: TokenResponse =
             self.anonymous("POST", "/v1/auth/workload", Some(&request))?;
         if org.is_some() && response.org != org {
-            self.set_session(None);
             return Err(Error::Verification(
                 "the server did not confine the session to the organization".into(),
             ));
         }
-        Ok(self.adopt(response))
+        Ok(response.into())
     }
 
     /// Signs an enrolled device in while an emergency window is open.
@@ -250,11 +263,7 @@ impl Client {
     }
 
     fn adopt(&mut self, response: TokenResponse) -> Session {
-        let session = Session {
-            token: Zeroizing::new(response.token),
-            expires: response.expires,
-            user: response.user,
-        };
+        let session = Session::from(response);
         self.set_session(Some(session.clone()));
         session
     }
@@ -295,6 +304,16 @@ impl Client {
                 note: note.map(str::to_owned),
             },
         )
+    }
+}
+
+impl From<TokenResponse> for Session {
+    fn from(response: TokenResponse) -> Self {
+        Self {
+            token: Zeroizing::new(response.token),
+            expires: response.expires,
+            user: response.user,
+        }
     }
 }
 

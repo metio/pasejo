@@ -6,10 +6,10 @@
 //! to the device key, and JSON in both directions.
 
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pasejo_protocol::api::{ClientKind, ErrorBody, user_agent};
+use pasejo_protocol::api::{ClientKind, ErrorBody, ErrorCode, user_agent};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::request::{NONCE_HEADER, PROOF_HEADER, TIMESTAMP_HEADER, prove};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, RenewalError, Result};
 
 /// The time in milliseconds since the Unix epoch. Replaceable so tests can
 /// share a server's clock.
@@ -111,6 +111,57 @@ impl std::fmt::Debug for Session {
     }
 }
 
+/// Signs in again after the server refused the client's session. The sign-in
+/// goes through the client it receives, which still holds the refused
+/// session.
+pub type Renewal = Arc<dyn Fn(&Client) -> Result<Session, RenewalError> + Send + Sync>;
+
+/// The session of a client, which a renewal replaces while other threads
+/// send requests. A clone is a session of its own.
+#[derive(Default)]
+struct HeldSession(Mutex<Option<Session>>);
+
+impl HeldSession {
+    fn get(&self) -> Option<Session> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, session: Option<Session>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = session;
+    }
+}
+
+impl Clone for HeldSession {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.get()))
+    }
+}
+
+/// What follows a request the server refused with `unauthorized`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// The client holds another session by now; send the request with it.
+    Repeat,
+    /// Sign in again, then send the request with the new session.
+    Renew,
+    /// The refusal stands.
+    Fail,
+}
+
+/// Decides what follows the refusal of a request sent with `used`, by a
+/// client that holds `held` now and can sign in again when `renewable`.
+fn after_unauthorized(used: &Session, held: Option<&Session>, renewable: bool) -> Next {
+    match held {
+        _ if !renewable => Next::Fail,
+        None => Next::Fail,
+        Some(held) if held.token == used.token => Next::Renew,
+        Some(_) => Next::Repeat,
+    }
+}
+
 /// A connection to one server as one device. A clone shares the
 /// connection pool and the signer, and keeps the session it was cloned
 /// with.
@@ -120,7 +171,8 @@ pub struct Client {
     agent: ureq::Agent,
     clock: Clock,
     pub device: DeviceIdentity,
-    session: Option<Session>,
+    session: HeldSession,
+    renewal: Option<Renewal>,
     user_agent: String,
     operator: std::sync::OnceLock<pasejo_protocol::policy::Policy>,
     timeout: Duration,
@@ -172,7 +224,8 @@ impl Client {
             roots: roots.to_vec(),
             clock,
             device,
-            session: None,
+            session: HeldSession::default(),
+            renewal: None,
             user_agent: user_agent(ClientKind::Cli),
             operator: std::sync::OnceLock::new(),
         }
@@ -262,12 +315,22 @@ impl Client {
     }
 
     pub fn set_session(&mut self, session: Option<Session>) {
-        self.session = session;
+        self.session.set(session);
     }
 
+    /// The session requests are sent with.
     #[must_use]
-    pub const fn session(&self) -> Option<&Session> {
-        self.session.as_ref()
+    pub fn session(&self) -> Option<Session> {
+        self.session.get()
+    }
+
+    /// Signs in through `renewal` when the server answers `unauthorized` to
+    /// a request, and sends that request once more. Without this a refused
+    /// session stays refused.
+    #[must_use]
+    pub fn renew_with(mut self, renewal: Renewal) -> Self {
+        self.renewal = Some(renewal);
+        self
     }
 
     /// The signed-in user.
@@ -276,48 +339,87 @@ impl Client {
     ///
     /// Fails without a session naming a user.
     pub fn user(&self) -> Result<Id> {
-        self.session
-            .as_ref()
+        self.session()
             .and_then(|session| session.user)
             .ok_or(Error::NoSession)
     }
 
+    /// Runs `send` with the client's session, and once more with another
+    /// session when the server answers `unauthorized`.
+    ///
+    /// Repeating is safe for changes too: a server checks session and proof
+    /// before it acts on a request, so a refused one did nothing. Every
+    /// other refusal is final, and so is the answer to the second request.
+    /// No lock is held meanwhile, so threads whose requests are refused at
+    /// the same time may each sign in; all their sessions are valid.
+    fn authenticated<T>(&self, send: impl Fn(&Session) -> Result<T>) -> Result<T> {
+        let used = self.session().ok_or(Error::NoSession)?;
+        let refused = match send(&used) {
+            Err(error) if error.is(ErrorCode::Unauthorized) => error,
+            answer => return answer,
+        };
+        let held = self.session();
+        let next = match after_unauthorized(&used, held.as_ref(), self.renewal.is_some()) {
+            Next::Fail => return Err(refused),
+            Next::Repeat => held.ok_or(Error::NoSession)?,
+            Next::Renew => self.renewed(&used)?,
+        };
+        send(&next)
+    }
+
+    /// A session in place of `refused`, which the client keeps.
+    fn renewed(&self, refused: &Session) -> Result<Session> {
+        let renewal = self.renewal.as_ref().ok_or(Error::NoSession)?;
+        let session = renewal(self).map_err(Error::Renewal)?;
+        // The token may name somebody else by now, and what the caller
+        // started as one user must not go on as another.
+        if session.user != refused.user {
+            return Err(Error::verification(
+                "the renewed session belongs to another user",
+            ));
+        }
+        self.session.set(Some(session.clone()));
+        Ok(session)
+    }
+
     /// Sends a request with a proof when `authenticated`, and returns the
-    /// status and body.
+    /// body of a successful answer.
     fn send(
         &self,
         method: &str,
         path: &str,
-        body: Option<Vec<u8>>,
+        body: Option<&[u8]>,
         authenticated: bool,
-    ) -> Result<(u16, Vec<u8>)> {
-        self.send_limited(method, path, body, authenticated, ANSWER_LIMIT)
+    ) -> Result<Vec<u8>> {
+        if authenticated {
+            self.send_limited(method, path, body, ANSWER_LIMIT)
+        } else {
+            self.send_with(method, path, body, None, ANSWER_LIMIT)
+        }
     }
 
-    /// [`Client::send`] for answers up to `limit` bytes.
+    /// Sends an authenticated request whose answer has up to `limit` bytes.
     fn send_limited(
         &self,
         method: &str,
         path: &str,
-        body: Option<Vec<u8>>,
-        authenticated: bool,
+        body: Option<&[u8]>,
         limit: u64,
-    ) -> Result<(u16, Vec<u8>)> {
-        let signer = authenticated.then_some(&*self.device.signer);
-        self.send_signed(method, path, body, signer, limit)
+    ) -> Result<Vec<u8>> {
+        self.authenticated(|session| self.send_with(method, path, body, Some(session), limit))
     }
 
-    /// Sends a request with a proof by `signer`, if any, and accepts answers
-    /// up to `limit` bytes.
-    fn send_signed(
+    /// Sends one request with a proof over `session`, if any, and accepts
+    /// answers up to `limit` bytes.
+    fn send_with(
         &self,
         method: &str,
         path: &str,
-        body: Option<Vec<u8>>,
-        signer: Option<&dyn Signer>,
+        body: Option<&[u8]>,
+        session: Option<&Session>,
         limit: u64,
-    ) -> Result<(u16, Vec<u8>)> {
-        let mut response = self.request(method, path, body, signer)?;
+    ) -> Result<Vec<u8>> {
+        let mut response = self.request(method, path, body, session)?;
         let status = response.status().as_u16();
         let bytes = response
             .body_mut()
@@ -325,20 +427,24 @@ impl Client {
             .limit(limit)
             .read_to_vec()
             .map_err(|error| Error::Transport(error.to_string()))?;
-        Ok((status, bytes))
+        if (200..300).contains(&status) {
+            Ok(bytes)
+        } else {
+            Err(api_error(status, &bytes))
+        }
     }
 
-    /// Sends a request with a proof by `signer`, if any, and returns the
+    /// Sends a request with a proof over `session`, if any, and returns the
     /// response with its body unread.
     fn request(
         &self,
         method: &str,
         path: &str,
-        body: Option<Vec<u8>>,
-        signer: Option<&dyn Signer>,
+        body: Option<&[u8]>,
+        session: Option<&Session>,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let url = format!("{}{path}", self.base);
-        let headers = self.headers(method, path, body.as_deref().unwrap_or_default(), signer)?;
+        let headers = self.headers(method, path, body.unwrap_or_default(), session)?;
         let response = match (method, body) {
             ("GET", _) => {
                 let mut request = self.agent.get(&url);
@@ -369,18 +475,18 @@ impl Client {
         response.map_err(|error| Error::Transport(error.to_string()))
     }
 
-    /// The headers of a request: the program's name and, with a `signer`,
-    /// the session and the proof over method, path and `body`.
+    /// The headers of a request: the program's name and, with a `session`,
+    /// its token and a fresh proof over method, path and `body`.
     fn headers(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
-        signer: Option<&dyn Signer>,
+        session: Option<&Session>,
     ) -> Result<Vec<(&'static str, String)>> {
         let mut headers = vec![("user-agent", self.user_agent.clone())];
-        if let Some(signer) = signer {
-            let session = self.session.as_ref().ok_or(Error::NoSession)?;
+        if let Some(session) = session {
+            let signer = &*self.device.signer;
             let proof = prove(method, path, self.now(), body, &session.token, signer)?;
             headers.push(("authorization", proof.authorization));
             headers.push((TIMESTAMP_HEADER, proof.timestamp));
@@ -390,13 +496,9 @@ impl Client {
         Ok(headers)
     }
 
-    fn decode<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Result<T> {
-        if (200..300).contains(&status) {
-            serde_json::from_slice(bytes)
-                .map_err(|error| Error::verification(format!("malformed answer: {error}")))
-        } else {
-            Err(api_error(status, bytes))
-        }
+    fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+        serde_json::from_slice(bytes)
+            .map_err(|error| Error::verification(format!("malformed answer: {error}")))
     }
 
     fn encode<B: Serialize>(body: &B) -> Result<Vec<u8>> {
@@ -409,8 +511,7 @@ impl Client {
     ///
     /// Fails when the server refuses or answers something malformed.
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        let (status, bytes) = self.send("GET", path, None, true)?;
-        Self::decode(status, &bytes)
+        Self::decode(&self.send("GET", path, None, true)?)
     }
 
     /// An authenticated `GET` whose answer, up to `limit` bytes, is
@@ -420,23 +521,13 @@ impl Client {
     ///
     /// Fails when the server refuses.
     pub fn get_bytes(&self, path: &str, limit: u64) -> Result<Vec<u8>> {
-        let (status, bytes) = self.send_limited("GET", path, None, true, limit)?;
-        if (200..300).contains(&status) {
-            Ok(bytes)
-        } else {
-            Err(api_error(status, &bytes))
-        }
+        self.send_limited("GET", path, None, limit)
     }
 
     /// An authenticated `POST` without a body whose answer is returned as it
     /// came, for answers whose content must stay out of errors.
     pub(crate) fn post_bytes(&self, path: &str) -> Result<Vec<u8>> {
-        let (status, bytes) = self.send("POST", path, None, true)?;
-        if (200..300).contains(&status) {
-            Ok(bytes)
-        } else {
-            Err(api_error(status, &bytes))
-        }
+        self.send("POST", path, None, true)
     }
 
     /// An authenticated `GET` whose answer is read as it arrives, up to
@@ -460,8 +551,14 @@ impl Client {
     /// Fails when the server refuses, or when a phase before the body or a
     /// refusal's body takes too long.
     pub fn get_reader(&self, path: &str, limit: u64) -> Result<impl Read + use<>> {
+        self.authenticated(|session| self.open_reader(path, limit, session))
+    }
+
+    /// Sends the request of [`Self::get_reader`] with `session` and returns
+    /// the unread body of a successful answer.
+    fn open_reader(&self, path: &str, limit: u64, session: &Session) -> Result<impl Read + use<>> {
         let mut request = self.agent.get(format!("{}{path}", self.base));
-        for (name, value) in self.headers("GET", path, &[], Some(&*self.device.signer))? {
+        for (name, value) in self.headers("GET", path, &[], Some(session))? {
             request = request.header(name, value);
         }
         let response = request
@@ -497,8 +594,8 @@ impl Client {
         path: &str,
         body: &B,
     ) -> Result<T> {
-        let (status, bytes) = self.send(method, path, Some(Self::encode(body)?), true)?;
-        Self::decode(status, &bytes)
+        let body = Self::encode(body)?;
+        Self::decode(&self.send(method, path, Some(&body), true)?)
     }
 
     /// An authenticated request whose answer carries no body.
@@ -513,12 +610,7 @@ impl Client {
         body: Option<&B>,
     ) -> Result<()> {
         let body = body.map(Self::encode).transpose()?;
-        let (status, bytes) = self.send(method, path, body, true)?;
-        if (200..300).contains(&status) {
-            Ok(())
-        } else {
-            Err(api_error(status, &bytes))
-        }
+        self.send(method, path, body.as_deref(), true).map(drop)
     }
 
     /// An unauthenticated request.
@@ -533,8 +625,7 @@ impl Client {
         body: Option<&B>,
     ) -> Result<T> {
         let body = body.map(Self::encode).transpose()?;
-        let (status, bytes) = self.send(method, path, body, false)?;
-        Self::decode(status, &bytes)
+        Self::decode(&self.send(method, path, body.as_deref(), false)?)
     }
 }
 
@@ -685,11 +776,11 @@ mod tests {
         let server = std::thread::spawn(move || serve(listener.accept().unwrap().0));
         let device = client(&base).device;
         let mut client = Client::new(&base, device, Arc::new(|| 0), LIMIT);
-        client.session = Some(Session {
+        client.set_session(Some(Session {
             token: "token".to_owned().into(),
             user: None,
             expires: 0,
-        });
+        }));
         (client, server)
     }
 
@@ -888,8 +979,255 @@ mod tests {
             let result = client.workload_login("a.b.c", asked);
             assert_eq!(result.is_ok(), kept);
             assert!(kept || matches!(result, Err(Error::Verification(_))));
-            assert_eq!(client.session.is_some(), kept);
+            assert_eq!(client.session().is_some(), kept);
         }
+    }
+
+    fn session(token: &str, user: Id) -> Session {
+        Session {
+            token: token.to_owned().into(),
+            expires: 0,
+            user: Some(user),
+        }
+    }
+
+    #[test]
+    fn a_refused_session_is_renewed_unless_another_one_took_its_place() {
+        let user = Id::random();
+        let (used, other) = (session("used", user), session("other", user));
+        for (held, renewable, next) in [
+            (Some(&used), true, Next::Renew),
+            (Some(&other), true, Next::Repeat),
+            (None, true, Next::Fail),
+            (Some(&used), false, Next::Fail),
+            (Some(&other), false, Next::Fail),
+            (None, false, Next::Fail),
+        ] {
+            assert_eq!(after_unauthorized(&used, held, renewable), next);
+        }
+    }
+
+    const OK: (u16, &str) = (200, "{}");
+    const UNAUTHORIZED: (u16, &str) = (401, r#"{"code":"unauthorized","message":"ended"}"#);
+
+    /// A request as the loopback server of [`scripted`] read it.
+    #[derive(Debug)]
+    struct Seen {
+        line: String,
+        token: String,
+        nonce: String,
+        body: Vec<u8>,
+    }
+
+    /// A loopback server that gives `answers` in order, one connection
+    /// each, and returns what it was asked. It ends when the client asks
+    /// for `/end`, so a request too many or too few shows.
+    fn scripted(answers: Vec<(u16, &'static str)>) -> (String, JoinHandle<Vec<Seen>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            let mut seen = Vec::new();
+            loop {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut lines = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    lines.push(line.trim().to_owned());
+                }
+                let header = |name: &str| {
+                    lines
+                        .iter()
+                        .filter_map(|line| line.split_once(": "))
+                        .find(|(found, _)| found.eq_ignore_ascii_case(name))
+                        .map(|(_, value)| value.to_owned())
+                        .unwrap_or_default()
+                };
+                let mut body = vec![0; header("content-length").parse().unwrap_or(0)];
+                reader.read_exact(&mut body).unwrap();
+                let end = lines[0].starts_with("GET /end ");
+                let (status, answer) = if end {
+                    OK
+                } else {
+                    answers.next().unwrap_or((500, "one request too many"))
+                };
+                write!(
+                    &stream,
+                    "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+                if end {
+                    return seen;
+                }
+                seen.push(Seen {
+                    line: lines[0].clone(),
+                    token: header("authorization"),
+                    nonce: header(NONCE_HEADER),
+                    body,
+                });
+            }
+        });
+        (base, server)
+    }
+
+    /// What `request` came to against a server giving `answers`, the
+    /// requests that server saw and how often `renewal` ran.
+    fn renewing<T>(
+        answers: Vec<(u16, &'static str)>,
+        renewal: Option<Result<Session, &'static str>>,
+        user: Id,
+        request: impl FnOnce(&Client) -> Result<T>,
+    ) -> (Result<T>, Vec<Seen>, usize) {
+        let (base, server) = scripted(answers);
+        let runs = Arc::new(Mutex::new(0));
+        let mut client = client(&base);
+        client.set_session(Some(session("first", user)));
+        if let Some(outcome) = renewal {
+            let runs = Arc::clone(&runs);
+            client = client.renew_with(Arc::new(move |_| {
+                *runs.lock().unwrap() += 1;
+                outcome.clone().map_err(RenewalError::from)
+            }));
+        }
+        let result = request(&client);
+        let _ = client.anonymous::<(), serde_json::Value>("GET", "/end", None);
+        let runs = *runs.lock().unwrap();
+        (result, server.join().unwrap(), runs)
+    }
+
+    #[test]
+    fn an_unauthorized_change_is_repeated_once_with_the_renewed_session() {
+        let user = Id::random();
+        let (result, seen, runs) = renewing(
+            vec![UNAUTHORIZED, OK],
+            Some(Ok(session("second", user))),
+            user,
+            |client| {
+                let answer = client.call::<_, serde_json::Value>("POST", "/change", &[1, 2]);
+                assert_eq!(client.session().unwrap().token.as_str(), "second");
+                answer
+            },
+        );
+        result.unwrap();
+        assert_eq!(runs, 1);
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen.iter()
+                .all(|seen| seen.line.starts_with("POST /change "))
+        );
+        assert!(seen[0].token.ends_with("first") && seen[1].token.ends_with("second"));
+        assert_ne!(seen[0].nonce, seen[1].nonce);
+        assert_eq!(seen[0].body, b"[1,2]");
+        assert_eq!(seen[0].body, seen[1].body);
+    }
+
+    #[test]
+    fn the_second_refusal_is_final() {
+        let user = Id::random();
+        let (result, seen, runs) = renewing(
+            vec![UNAUTHORIZED, UNAUTHORIZED],
+            Some(Ok(session("second", user))),
+            user,
+            |client| client.get::<serde_json::Value>("/read"),
+        );
+        assert!(result.unwrap_err().is(ErrorCode::Unauthorized));
+        assert_eq!((seen.len(), runs), (2, 1));
+    }
+
+    #[test]
+    fn other_refusals_and_clients_without_a_renewal_send_one_request() {
+        let user = Id::random();
+        let renewal = || Some(Ok(session("second", user)));
+        for (answer, renewal, code) in [
+            (
+                (401, r#"{"code":"invalid_proof","message":"stale"}"#),
+                renewal(),
+                ErrorCode::InvalidProof,
+            ),
+            (
+                (403, r#"{"code":"forbidden","message":"no"}"#),
+                renewal(),
+                ErrorCode::Forbidden,
+            ),
+            (UNAUTHORIZED, None, ErrorCode::Unauthorized),
+        ] {
+            let (result, seen, runs) = renewing(vec![answer], renewal, user, |client| {
+                client.get::<serde_json::Value>("/read")
+            });
+            assert!(result.unwrap_err().is(code));
+            assert_eq!((seen.len(), runs), (1, 0));
+        }
+    }
+
+    #[test]
+    fn a_failed_renewal_ends_the_request_with_its_own_error() {
+        let user = Id::random();
+        let (result, seen, runs) = renewing(
+            vec![UNAUTHORIZED],
+            Some(Err("no machine is bound")),
+            user,
+            |client| client.get::<serde_json::Value>("/read"),
+        );
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, Error::Renewal(source) if source.to_string() == "no machine is bound"),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), None);
+        assert_eq!((seen.len(), runs), (1, 1));
+    }
+
+    #[test]
+    fn a_renewed_session_of_another_user_is_refused() {
+        let user = Id::random();
+        let (result, seen, _) = renewing(
+            vec![UNAUTHORIZED],
+            Some(Ok(session("second", Id::random()))),
+            user,
+            |client| {
+                let answer = client.get::<serde_json::Value>("/read");
+                assert_eq!(client.session().unwrap().token.as_str(), "first");
+                answer
+            },
+        );
+        assert!(matches!(result, Err(Error::Verification(_))));
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[test]
+    fn a_streamed_request_renews_before_its_body_starts() {
+        let user = Id::random();
+        let (result, seen, runs) = renewing(
+            vec![UNAUTHORIZED, (200, "archive")],
+            Some(Ok(session("second", user))),
+            user,
+            |client| {
+                let mut body = String::new();
+                client
+                    .get_reader("/export", 1024)?
+                    .read_to_string(&mut body)
+                    .unwrap();
+                Ok(body)
+            },
+        );
+        assert_eq!(result.unwrap(), "archive");
+        assert_eq!((seen.len(), runs), (2, 1));
+    }
+
+    #[test]
+    fn a_clone_keeps_the_session_it_was_cloned_with() {
+        let user = Id::random();
+        let mut client = client("http://127.0.0.1:9");
+        client.set_session(Some(session("first", user)));
+        let clone = client.clone();
+        client.set_session(Some(session("second", user)));
+        assert_eq!(clone.session().unwrap().token.as_str(), "first");
     }
 
     #[test]
@@ -899,11 +1237,11 @@ mod tests {
         let bodies = bodies_of(2, |base| {
             let mut client = client(base);
             client.device.recipient = age::pq::Identity::generate().to_public().to_string();
-            client.session = Some(Session {
+            client.set_session(Some(Session {
                 token: "token".to_owned().into(),
                 user: Some(Id::random()),
                 expires: 0,
-            });
+            }));
             let genesis = client
                 .org_genesis(org, "Acme", pasejo_protocol::log::Settings::default())
                 .unwrap();

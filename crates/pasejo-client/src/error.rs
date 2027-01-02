@@ -7,6 +7,9 @@ use pasejo_protocol::api::ErrorCode;
 
 use crate::files::Refusal;
 
+/// What a caller's [`Renewal`](crate::transport::Renewal) failed with.
+pub type RenewalError = Box<dyn std::error::Error + Send + Sync>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The server refused the request.
@@ -35,6 +38,12 @@ pub enum Error {
     /// The call needs a session and the client has none.
     #[error("not signed in")]
     NoSession,
+    /// The server refused the session and signing in again failed. The
+    /// request was not carried out. What the sign-in failed with stays
+    /// apart from an answer to the request, so nobody takes its code for
+    /// one.
+    #[error("the session ended and could not be renewed: {0}")]
+    Renewal(RenewalError),
     /// The call needs something this device does not hold.
     #[error(transparent)]
     Unavailable(#[from] Unavailable),
@@ -232,6 +241,7 @@ mod tests {
             }),
             Error::Protocol(pasejo_protocol::Error::Encoding("hash")),
             Error::NoSession,
+            Error::Renewal("no token".into()),
             Error::Unavailable(Unavailable::NoWrapping),
             Error::Outdated("org.future".into()),
             Error::ServerOutdated,
