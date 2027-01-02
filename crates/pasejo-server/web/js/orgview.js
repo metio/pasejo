@@ -5,7 +5,7 @@
 // directory and the store indexes this browser could open. Pure functions:
 // they take data and return data.
 
-import { orgFingerprint, parseRecord, postQuantum, validRecord } from "./device.js";
+import { digestText, orgFingerprint, parseRecord, postQuantum, validRecord } from "./device.js";
 import { unb64 } from "./encoding.js";
 import { activeDevice, parsePrincipalKey, principalKey, storeRoleRank } from "./log.js";
 
@@ -101,8 +101,87 @@ export function memberRows(state, users) {
       email: emails.get(id) ?? "",
       role,
       devices: [...state.devices.values()].filter((device) => device.active && device.record.user === id).length,
+      recorded: state.workloads.has(id),
+      spiffeId: state.workloads.get(id)?.spiffeId ?? null,
     }))
     .sort(byText((row) => row.name));
+}
+
+/** The active devices of `user` in the verified log, each with the digest a machine's record lists. */
+function activeDevices(state, user) {
+  return [...state.devices.values()]
+    .filter((device) => device.active && device.record.user === user)
+    .map(({ record, digest }) => ({ id: record.id, label: record.label, digest }))
+    .sort(byText((device) => device.label));
+}
+
+/**
+ * The trusted SPIFFE domains and the recorded machines. Both, and the
+ * devices of a machine, come from the verified log; its `name` and whether
+ * it is a `machine` are the server's word. A listed device has the `label`
+ * of the user's active device with its digest, or null for none.
+ */
+export function workloadRows(state, users) {
+  const names = directory(users);
+  const machines = new Set(users.filter(({ machine }) => machine).map(({ id }) => id));
+  return {
+    domains: [...state.trustDomains].sort(),
+    machines: [...state.workloads]
+      .map(([user, { spiffeId, devices }]) => {
+        const labels = new Map(activeDevices(state, user).map(({ digest, label }) => [digest, label]));
+        return {
+          user,
+          name: nameOf(names, user),
+          machine: machines.has(user),
+          spiffeId,
+          devices: [...devices]
+            .map((digest) => ({ digest, text: digestText(digest), label: labels.get(digest) ?? null }))
+            .sort(byText(({ text }) => text)),
+        };
+      })
+      .sort(byText((row) => row.name)),
+  };
+}
+
+/**
+ * The members an admin may record as a machine: plain members in the log
+ * without a record, whom the server marks as machines.
+ */
+export function bindable(state, users) {
+  return users
+    .filter(({ id, machine }) => machine && state.members.get(id) === "member" && !state.workloads.has(id))
+    .map((user) => ({ user: user.id, name: userDisplay(user), role: state.members.get(user.id), devices: activeDevices(state, user.id) }))
+    .sort(byText((row) => row.name));
+}
+
+/**
+ * `operation` listing the active devices of its user as well, which the log
+ * demands of a first record. Any other operation stays as it is.
+ */
+export function listingActive(state, operation) {
+  if (operation.operation !== "bind_workload" || state.workloads.has(operation.user)) {
+    return operation;
+  }
+  const active = activeDevices(state, operation.user).map(({ digest }) => digest);
+  return { ...operation, add: [...new Set([...active, ...operation.add])] };
+}
+
+/**
+ * The `operation` that records what `form` holds for `user`, or the message
+ * key of the `problem` that keeps it from being drafted. `add` and `remove`
+ * are digests. core.wasm reads the SPIFFE ID.
+ */
+export function workloadChange(state, { user, spiffeId, add, remove }) {
+  const held = state.workloads.get(user);
+  const typed = spiffeId.trim();
+  if (typed === "" && held?.spiffeId) {
+    return { problem: "workload-unbind-instead" };
+  }
+  if (typed === "" && !held) {
+    return { problem: "workload-id-missing" };
+  }
+  const kept = typed === "" || typed === held?.spiffeId;
+  return { operation: listingActive(state, { operation: "bind_workload", user, spiffe_id: kept ? null : typed, add: [...new Set(add)], remove }) };
 }
 
 /** What removing `user` takes from them, besides the membership. */
@@ -224,8 +303,9 @@ export function grantable(state, users, store) {
 /** The consequences of a draft a person confirms before the change is made. */
 const WARNINGS = new Set(["store_without_admin", "store_admins_expire", "team_access"]);
 
-export function warningsOf(consequences) {
-  return consequences.filter(({ consequence }) => WARNINGS.has(consequence));
+/** What a person reads before confirming `draft`: the consequences for stores, then the core's own warnings. */
+export function warningsOf({ consequences, warnings }) {
+  return [...consequences.filter(({ consequence }) => WARNINGS.has(consequence)), ...warnings];
 }
 
 /** The protections that set a device apart from the ones people work on. */
@@ -574,9 +654,63 @@ export function recoveryEffect({ from, to }) {
   return from === null ? "recovery-effect-first" : "recovery-effect-replace";
 }
 
+/** The entries about SPIFFE, whose review says what follows from each change. */
+export const WORKLOAD_KINDS = new Set(["spiffe.trust", "member.workload"]);
+
+/** What trusting or distrusting `body.trust_domain` changes: the trust, and every binding that ends with it. */
+function trustChanges(body, state) {
+  const domain = body.trust_domain;
+  const ending = body.trusted ? [] : [...state.workloads].filter(([, { spiffeId }]) => spiffeId?.startsWith(`spiffe://${domain}/`));
+  return [
+    { part: "trust", domain, from: state.trustDomains.has(domain), to: body.trusted },
+    ...ending.map(([user, { spiffeId }]) => ({ part: "binding", user, from: spiffeId, to: null })).sort(byText(({ from }) => from)),
+  ];
+}
+
+/** What the record `body` of a machine changes: its SPIFFE ID and the digests of its listed devices. */
+function recordChanges(body, state) {
+  const held = state.workloads.get(body.user);
+  return [
+    { part: "spiffe_id", from: held?.spiffeId ?? null, to: body.spiffe_id ?? null },
+    { part: "devices", from: [...(held?.devices ?? [])].sort(), to: [...body.devices].sort() },
+  ];
+}
+
 /**
- * What a settings, policy or recovery entry changes in `state`, as
- * `{key, from, to}` with `null` for a policy or recipient that is not set.
+ * Whom a reviewed entry is about: for a machine's record its user, their
+ * role and active devices, and whether listing a device lets it in without
+ * a comparison. Null for every other entry.
+ */
+export function entrySubject(entry, state) {
+  if (entry.kind !== "member.workload") {
+    return null;
+  }
+  const { user } = entry.body;
+  return { user, role: state.members.get(user) ?? null, devices: activeDevices(state, user), automatic: state.settings.device_approval === "automatic" };
+}
+
+/** The message keys of what follows from the `changes` of an entry about SPIFFE. */
+export function workloadEffects(changes, subject) {
+  const [first, second] = changes;
+  if (first.part === "trust") {
+    return [first.to ? "trust-effect-on" : "trust-effect-off"];
+  }
+  const rebound = first.from !== first.to;
+  const active = new Set(subject.devices.map(({ digest }) => digest));
+  const listed = second.to.some((digest) => !second.from.includes(digest) && !active.has(digest));
+  return [
+    rebound && first.to !== null && "workload-effect-bind",
+    rebound && first.to !== null && first.from !== null && "workload-effect-rebind",
+    rebound && first.to === null && "workload-effect-unbind",
+    listed && (subject.automatic ? "workload-effect-listed-automatic" : "workload-effect-listed"),
+    second.from.some((digest) => !second.to.includes(digest)) && "workload-effect-unlisted",
+  ].filter(Boolean);
+}
+
+/**
+ * What an entry about settings, policies, recovery or SPIFFE changes in
+ * `state`, as `{key, from, to}` with `null` for a policy or recipient that
+ * is not set. Entries about SPIFFE name a `part` instead of a `key`.
  * Every policy key the entry names is listed, also one that keeps its value.
  * Entries of other kinds have no list.
  */
@@ -598,6 +732,10 @@ export function entryChanges(entry, state) {
     }
     case "recovery.set":
       return [{ key: RECOVERY, from: state.recovery ?? null, to: body.recipient ?? null }];
+    case "spiffe.trust":
+      return trustChanges(body, state);
+    case "member.workload":
+      return recordChanges(body, state);
     default:
       return [];
   }

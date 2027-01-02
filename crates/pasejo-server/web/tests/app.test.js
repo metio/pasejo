@@ -3,9 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { Api } from "../js/api.js";
-import { change, consoleFacts, cosignProposal, proposals } from "../js/session.js";
-import { Console } from "../js/app.js";
+import { change, cosignProposal, proposals } from "../js/session.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
 import { Context, envelopeJson, parsePublicKey, publicKeyJson, sign } from "../js/envelope.js";
@@ -14,47 +12,10 @@ import { translator } from "../js/i18n.js";
 import { Refused } from "../js/log.js";
 import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
+import { FACTS, ORIGIN, appends, changesShown, elsewhere, opened, openedAfter, setup, t } from "./console.js";
 import { RECIPIENTS, deviceKeys, errorResponse, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
 import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, OWN_SESSION, READER, STORE, WRITER, accountSession, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
 import { alerts, buttons, click, clickInRow, dialog, fill, rowOf, rows, saveDisabled, submit, text } from "./tree.js";
-
-const t = translator("en");
-
-const ORIGIN = "https://pasejo.example";
-
-async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW, fragment, clearFragment } = {}) {
-  const server = running ?? (await fakeServer(options));
-  const own = device ?? (await browserDevice());
-  const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
-  let tree = null;
-  const shown = [];
-  const app = new Console({
-    t,
-    api,
-    kv,
-    device: own,
-    now,
-    origin: ORIGIN,
-    fragment,
-    clearFragment,
-    ...(schedule ? { schedule, cancel: () => {} } : {}),
-    show: (next) => {
-      tree = next;
-      shown.push(next);
-    },
-  });
-  return { server, api, kv, device: own, app, view: () => tree, shown };
-}
-
-/** Starts the console and opens the organization, confirming its fingerprint. */
-async function opened(options, extra) {
-  const context = await setup(options, extra);
-  await context.app.start();
-  await click(context.view(), "Open");
-  await click(context.view(), "The fingerprints match");
-  assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
-  return context;
-}
 
 const LABEL = vectors.store.index_plain.label;
 
@@ -63,8 +24,6 @@ const connectToggle = (tree) => buttons(connectSection(tree))[0];
 /** The address, identifier and fingerprint the open section shows. */
 const connectValues = (tree) => findAll(connectSection(tree), (node) => node.tag === "dd").map((node) => text(node.children[0]));
 const connectCommands = (tree) => findAll(connectSection(tree), (node) => node.tag === "pre").map(text);
-
-const FACTS = consoleFacts("2026.12.20");
 
 /** The forms that found an organization or ask to, without the one for an invitation. */
 const foundingForms = (tree) =>
@@ -1061,26 +1020,6 @@ describe("pending actions", () => {
 });
 
 const setRole = (user, role) => ({ operation: "set_role", user, role });
-
-/** The entries this browser tried to append, with those answered by a conflict. */
-const appends = (server) => server.requests.filter((request) => request.method === "POST" && request.path === `/v1/orgs/${ORG}/log`);
-
-/**
- * Opens the organization with `operations` recorded beforehand, the ones
- * needing a second admin co-signed by the device of `WRITER`.
- */
-async function openedAfter(operations, options, extra) {
-  const context = await setup(options, extra);
-  const writer = await keyedDevice("02".repeat(16), 2);
-  for (const operation of operations) {
-    await context.server.record(operation, operation.operation === "change_settings" ? writer : null);
-  }
-  await context.app.start();
-  await click(context.view(), "Open");
-  await click(context.view(), "The fingerprints match");
-  assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
-  return { ...context, writer };
-}
 
 describe("organization roles", () => {
   test("an admin changes a member's role", async () => {
@@ -2433,13 +2372,7 @@ describe("rendering", () => {
 const LOG = `POST /v1/orgs/${ORG}/log`;
 const PROPOSALS = `${LOG}/proposals`;
 
-/** Makes `operation` as this browser's device behind the open console's back. */
-const elsewhere = ({ server, api, device }, operation) => change(api, server.state.log.clone(), device, FACTS, operation);
-
 const posted = ({ server }) => server.requests.filter((request) => [LOG, PROPOSALS].includes(`${request.method} ${request.path}`));
-
-/** The items of the lists of changes shown. */
-const changesShown = (tree) => findAll(tree, (node) => node.attributes.class === "changes").flatMap((list) => findAll(list, (node) => node.tag === "li").map(text));
 
 const NOTHING_CHANGES = t("refusal-unchanged");
 

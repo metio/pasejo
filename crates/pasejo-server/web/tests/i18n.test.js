@@ -69,7 +69,7 @@ describe("messages", () => {
       }
     }
     const t = translator("en");
-    for (const warning of ["automatic_approval", "offline_reads", "classic_devices", "short_devices", "no_second_admin"]) {
+    for (const warning of ["automatic_approval", "offline_reads", "classic_devices", "short_devices", "no_second_admin", "older_releases", "drops_workload"]) {
       const text = changeWarning(t, { warning, count: 2 });
       assert.ok(Object.values(english).some((message) => message.replace("{count}", "2") === text), warning);
     }

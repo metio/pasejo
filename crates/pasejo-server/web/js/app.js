@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName }
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, sessionRows, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, entrySubject, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, listingActive, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, sessionRows, settingsChange, storeName, typedPolicies, userDisplay, warningsOf, workloadChange } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -51,8 +51,9 @@ const unauthorized = (error) => error instanceof ApiError && error.status === 40
 /** Whether two JSON values are the same, their keys in the same order. */
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
-/** Whether two reviews show the same changes and warnings and take the same route. */
-const sameReview = (left, right) => same([left.changes, left.warnings, left.route], [right.changes, right.warnings, right.route]);
+/** Whether two reviews show a person the same. */
+const sameReview = (left, right) =>
+  same([left.changes, left.subject, left.warnings, left.route], [right.changes, right.subject, right.warnings, right.route]);
 
 /** Stops a reviewed change on a `log` for which it reads as `review` instead. */
 class Moved extends Error {
@@ -185,7 +186,14 @@ export class Console {
       saveTeamMember: (user) => this.saveTeamMember(user),
       removeTeamMember: (team, user) => this.removeTeamMember(team, user),
       deleteTeam: (team) => this.deleteTeam(team),
-      cancelEdit: () => this.set({ editing: null, notice: null }),
+      editTrust: () => this.editWorkloads({ kind: "trust" }),
+      reviewTrust: (domain) => this.reviewTrust(domain),
+      distrust: (domain) => this.reviewRow({ operation: "distrust_domain", trust_domain: domain }),
+      editWorkload: (user) => this.editWorkloads({ kind: "workload", user }),
+      reviewWorkload: (form) => this.reviewWorkload(form),
+      unbindWorkload: (user) => this.reviewRow({ operation: "unbind_workload", user }),
+      reviewProposal: (id) => this.reviewProposal(id),
+      cancelEdit: () => this.set({ editing: null, typed: null, notice: null }),
       confirmChange: () => this.confirmChange(),
       cancelChange: () => this.set({ confirming: null, notice: null }),
     };
@@ -1084,13 +1092,34 @@ export class Console {
   }
 
   /**
-   * What an admin confirms before `operation`, a settings, policy or
-   * recovery change drafted on `log`, is signed: the changes, the warnings and whether it
-   * takes a second admin.
+   * What an admin confirms before `operation`, drafted on `log`, is signed:
+   * the changes, whom they concern, the warnings and whether it takes a
+   * second admin.
    */
   reviewOf(tab, operation, log, draft) {
     const entry = parseEntry(unb64(draft.payload));
-    return { tab, operation, kind: entry.kind, changes: entryChanges(entry, log.state), warnings: draft.warnings, route: draft.route };
+    return {
+      tab,
+      operation,
+      kind: entry.kind,
+      changes: entryChanges(entry, log.state),
+      subject: entrySubject(entry, log.state),
+      warnings: draft.warnings,
+      route: draft.route,
+    };
+  }
+
+  /** What an admin confirms before co-signing `proposal`: the same as its author did, read from the entry. */
+  proposalReview({ id, entry, envelope }, log) {
+    return {
+      tab: "actions",
+      proposal: id,
+      kind: entry.kind,
+      changes: entryChanges(entry, log.state),
+      subject: entrySubject(entry, log.state),
+      warnings: log.entryWarnings(envelope.payload),
+      route: "cosign",
+    };
   }
 
   /** Shows the review of `operation`, which nothing sends before it is confirmed. */
@@ -1138,6 +1167,95 @@ export class Console {
       return Promise.resolve();
     }
     return this.reviewChange("policies", operation);
+  }
+
+  /** Opens the form `editing` of the workloads tab, empty. */
+  editWorkloads(editing) {
+    if (!this.model.busy) {
+      this.set({ editing, typed: null, notice: null });
+    }
+  }
+
+  /** Reviews `operation`, which a row of the workloads tab offers without a form. */
+  reviewRow(operation) {
+    if (this.model.busy) {
+      return Promise.resolve();
+    }
+    Object.assign(this.model, { editing: null, typed: null });
+    return this.reviewChange("workloads", operation);
+  }
+
+  /** Reviews the trust in `domain`; see `reviewSettings`. */
+  reviewTrust(domain) {
+    this.model.typed = new Map([["trust_domain", domain]]);
+    return this.reviewChange("workloads", { operation: "trust_domain", trust_domain: domain });
+  }
+
+  /**
+   * Reviews the machine record `form` describes: a map with the text of
+   * `spiffe_id` and `devices`, a device per line, and the digests to
+   * `remove`. Only a typed device needs the server's enrollments, which the
+   * fingerprints and approval codes are compared with.
+   */
+  async reviewWorkload(form) {
+    const { model } = this;
+    if (model.busy || model.editing?.kind !== "workload") {
+      return;
+    }
+    const { user } = model.editing;
+    const { log } = model;
+    const lines = form.get("devices").split("\n").map((line) => line.trim()).filter(Boolean);
+    let operation = { operation: "bind_workload", user };
+    this.set({ typed: form, notice: null, busy: true });
+    await this.attempt(
+      async () => {
+        let add = [];
+        try {
+          if (lines.length > 0) {
+            const { enrollments } = await this.api.get(`/v1/orgs/${model.org.id}/enrollments`);
+            add = lines.map((line) => log.resolveDevice(user, enrollments, line));
+          }
+        } finally {
+          model.busy = false;
+        }
+        if (this.model !== model) {
+          return;
+        }
+        if (model.typed !== form) {
+          this.set({});
+          return;
+        }
+        const recorded = workloadChange(log.state, { user, spiffeId: form.get("spiffe_id"), add, remove: form.get("remove") });
+        if (recorded.problem) {
+          throw localized(this.t, recorded.problem);
+        }
+        ({ operation } = recorded);
+        this.set({});
+        await this.reviewChange("workloads", operation);
+      },
+      (t, error) => views.changeErrorText(t, error, operation),
+    );
+  }
+
+  /** Shows what co-signing the proposal `id` puts in force, on the log as it is now. */
+  reviewProposal(id) {
+    const proposal = this.model.proposals.find((candidate) => candidate.id === id);
+    if (this.model.busy || !proposal) {
+      return Promise.resolve();
+    }
+    return this.attempt(async () => {
+      const log = await this.refreshLog();
+      this.requireNext(proposal, log);
+      this.set({ review: this.proposalReview(proposal, log), notice: null });
+      return null;
+    });
+  }
+
+  /** Refuses a `proposal` whose place in `log` another entry took. */
+  requireNext(proposal, log) {
+    if (proposal.entry.seq !== log.state.nextSeq) {
+      throw localized(this.t, "proposal-stale");
+    }
   }
 
   /**
@@ -1221,15 +1339,7 @@ export class Console {
         try {
           const current = await fetchLog(this.api, model.org.id, model.log);
           model.log = current;
-          const { log, proposal } = await change(this.api, current, this.device, this.facts, review.operation, this.operator, (on, draft) => {
-            const fresh = this.reviewOf(review.tab, review.operation, on, draft);
-            if (fresh.changes.every(({ from, to }) => same(from, to))) {
-              throw new Refused("unchanged", null, "the change changes nothing");
-            }
-            if (!sameReview(review, fresh)) {
-              throw new Moved(on, fresh);
-            }
-          });
+          const { log, proposal } = await (review.proposal ? this.cosignReviewed(model, review) : this.changeReviewed(model, review));
           await this.applied(model, log);
           if (this.model !== model) {
             return null;
@@ -1247,19 +1357,65 @@ export class Console {
           if (this.model !== model && !unauthorized(error)) {
             return null;
           }
-          if (!(error instanceof Moved)) {
+          const moved = error instanceof Moved ? error : await this.relisted(model, review, error);
+          if (!moved) {
             throw error;
           }
           const open = model.tab === review.tab;
           const text = open ? this.t("change-moved") : this.t("change-moved-away", { tab: this.t(`tab-${review.tab}`) });
-          this.set({ log: error.log, review: open ? error.review : null, notice: { text, error: true }, busy: false });
+          this.set({ log: moved.log, review: open ? moved.review : null, notice: { text, error: true }, busy: false });
           return null;
         } finally {
           model.busy = false;
         }
       },
-      refusalOf(review.operation),
+      review.operation && refusalOf(review.operation),
     );
+  }
+
+  /** Makes the reviewed change on the current log of `model`, unless a draft reads otherwise. */
+  changeReviewed(model, review) {
+    return change(this.api, model.log, this.device, this.facts, review.operation, this.operator, (on, draft) => {
+      const fresh = this.reviewOf(review.tab, review.operation, on, draft);
+      if (fresh.changes.every(({ from, to }) => same(from, to))) {
+        throw new Refused("unchanged", null, "the change changes nothing");
+      }
+      if (!sameReview(review, fresh)) {
+        throw new Moved(on, fresh);
+      }
+    });
+  }
+
+  /** Co-signs the reviewed proposal on the current log of `model`, unless it reads otherwise there. */
+  async cosignReviewed(model, review) {
+    const proposal = model.proposals.find(({ id }) => id === review.proposal);
+    if (!proposal) {
+      throw localized(this.t, "proposal-stale");
+    }
+    this.requireNext(proposal, model.log);
+    const fresh = this.proposalReview(proposal, model.log);
+    if (!sameReview(review, fresh)) {
+      throw new Moved(model.log, fresh);
+    }
+    return { log: await cosignProposal(this.api, model.log, this.device, proposal), proposal: null };
+  }
+
+  /**
+   * The review again when the log refused a first record because the user
+   * got another active device since, with that device listed too. Null for
+   * every other error.
+   */
+  async relisted(model, review, error) {
+    if (!(error instanceof Refused) || error.refusal !== "log" || error.data.code !== "UnlistedDevice" || !review.operation) {
+      return null;
+    }
+    const log = await fetchLog(this.api, model.org.id, model.log);
+    const operation = listingActive(log.state, review.operation);
+    if (same(operation, review.operation)) {
+      return null;
+    }
+    const draft = draftChange(this.api, log, this.device, this.facts, operation, this.operator);
+    return new Moved(log, this.reviewOf(review.tab, operation, log, draft));
   }
 
   /**
@@ -1513,7 +1669,7 @@ export class Console {
       throw new Refused("unchanged", null, "the change changes nothing");
     }
     const draft = draftChange(this.api, this.model.log, this.device, this.facts, operation, this.operator);
-    const warnings = warningsOf(draft.consequences);
+    const warnings = warningsOf(draft);
     const proposed = { operation, seen, warnings };
     if (confirm || warnings.length > 0) {
       this.set({ confirming: proposed, notice: null });
@@ -1541,7 +1697,7 @@ export class Console {
     this.set({ busy: true, notice: null });
     try {
       const result = await change(this.api, model.log, this.device, this.facts, operation, this.operator, (log, draft) => {
-        if (!same(heldBefore(log.state, operation), seen) || !same(warningsOf(draft.consequences), warnings)) {
+        if (!same(heldBefore(log.state, operation), seen) || !same(warningsOf(draft), warnings)) {
           throw new Refused("meanwhile", null, "somebody changed this meanwhile");
         }
         consequences = draft.consequences;

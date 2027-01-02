@@ -4,13 +4,14 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { orgFingerprint } from "../js/device.js";
-import { unb64, utf8 } from "../js/encoding.js";
+import { b64, unb64, utf8 } from "../js/encoding.js";
 import { parseEnvelope } from "../js/envelope.js";
 import { OrgLog, parseEntry } from "../js/log.js";
 import {
   approvalStanding,
   atDeviceLimit,
   auditRows,
+  bindable,
   bringsClassic,
   connection,
   describeAction,
@@ -20,6 +21,7 @@ import {
   directory,
   dueDay,
   entryChanges,
+  entrySubject,
   expiryOf,
   grantable,
   heldAfter,
@@ -53,6 +55,9 @@ import {
   teamRows,
   typedPolicies,
   userDisplay,
+  workloadChange,
+  workloadEffects,
+  workloadRows,
 } from "../js/orgview.js";
 import { translator } from "../js/i18n.js";
 import { RECIPIENTS, vectors } from "./helpers.js";
@@ -741,6 +746,91 @@ describe("what an entry changes", () => {
 
   test("an entry of another kind lists nothing", () => {
     assert.deepEqual(entryChanges({ kind: "member.role", body: { user: WRITER, role: "none" } }, state), []);
+  });
+});
+
+describe("machines", () => {
+  const MACHINE = "b1".repeat(16);
+  const NEW = "b2".repeat(16);
+  const ID = "spiffe://example.org/ci";
+  const digest = (byte) => b64(new Uint8Array(32).fill(byte));
+  const device = (id, user, byte, active = true) => [id, { record: { id, user, label: `laptop ${byte}` }, digest: digest(byte), active }];
+  const machine = (id, name) => ({ id, name, email: "", machine: true });
+  const users = [...USERS, machine(NEW, "new")];
+  const workload = (spiffeId, ...bytes) => ({ spiffeId, devices: new Set(bytes.map(digest)), boundSeq: spiffeId && 3 });
+  /** Two recorded machines, `MACHINE` bound and unknown to the server and `READER` without an ID. */
+  const recorded = () => ({
+    ...state,
+    members: new Map([...state.members, [MACHINE, "member"], [NEW, "member"]]),
+    devices: new Map([device("d1", MACHINE, 1), device("d2", MACHINE, 2, false), device("d3", WRITER, 3), device("d4", NEW, 4)]),
+    trustDomains: new Set(["other.example", "example.org"]),
+    workloads: new Map([[MACHINE, workload(ID, 3, 2, 1)], [READER, workload(null)]]),
+  });
+
+  test("rows label a digest only with an active device of the same user", () => {
+    const { domains, machines } = workloadRows(recorded(), users);
+    assert.deepEqual(domains, ["example.org", "other.example"]);
+    const [bound, unbound] = machines;
+    assert.deepEqual([bound.user, bound.name, bound.machine, bound.spiffeId], [MACHINE, MACHINE, false, ID]);
+    assert.deepEqual(bound.devices.map(({ text, label }) => [text, label]), [
+      ["01".repeat(32), "laptop 1"],
+      ["02".repeat(32), null],
+      ["03".repeat(32), null],
+    ]);
+    assert.deepEqual([unbound.user, unbound.spiffeId, unbound.devices], [READER, null, []]);
+  });
+
+  test("only plain members without a record, whom the server marks as machines, are bindable", () => {
+    const from = recorded();
+    const others = [machine(MACHINE, "recorded"), machine("b3".repeat(16), "no member"), machine("b4".repeat(16), "approver")];
+    from.members.set("b4".repeat(16), "approver");
+    const rows = bindable(from, [...users, ...others]);
+    assert.deepEqual(rows, [{ user: NEW, name: "machine:new", role: "member", devices: [{ id: "d4", label: "laptop 4", digest: digest(4) }] }]);
+  });
+
+  test("a trust lists the domain, and a distrust the bindings of exactly that domain", () => {
+    const from = recorded();
+    from.workloads.set(NEW, workload("spiffe://example.org.evil/x"));
+    const changes = (trust_domain, trusted) => entryChanges(entryOf("spiffe.trust", { trust_domain, trusted }), from);
+    assert.deepEqual(changes("new.example", true), [{ part: "trust", domain: "new.example", from: false, to: true }]);
+    assert.deepEqual(changes("example.org", false), [
+      { part: "trust", domain: "example.org", from: true, to: false },
+      { part: "binding", user: MACHINE, from: ID, to: null },
+    ]);
+    assert.deepEqual(workloadEffects(changes("new.example", true), null), ["trust-effect-on"]);
+    assert.deepEqual(workloadEffects(changes("example.org", false), null), ["trust-effect-off"]);
+  });
+
+  test("a record lists its ID and devices from and to, and whom it is about", () => {
+    const from = recorded();
+    const entry = (user, spiffe_id, ...bytes) => entryOf("member.workload", { user, spiffe_id, devices: bytes.map(digest) });
+    assert.deepEqual(entryChanges(entry(MACHINE, null, 1, 5), from), [
+      { part: "spiffe_id", from: ID, to: null },
+      { part: "devices", from: [1, 2, 3].map(digest), to: [1, 5].map(digest) },
+    ]);
+    const first = entry(NEW, ID, 4);
+    assert.deepEqual(entryChanges(first, from), [
+      { part: "spiffe_id", from: null, to: ID },
+      { part: "devices", from: [], to: [digest(4)] },
+    ]);
+    const subject = entrySubject(first, from);
+    assert.deepEqual(subject, { user: NEW, role: "member", devices: [{ id: "d4", label: "laptop 4", digest: digest(4) }], automatic: false });
+    assert.deepEqual(workloadEffects(entryChanges(first, from), subject), ["workload-effect-bind"]);
+    assert.equal(entrySubject(entryOf("spiffe.trust", { trust_domain: "a", trusted: true }), from), null);
+    const automatic = { ...subject, automatic: true };
+    assert.deepEqual(workloadEffects(entryChanges(entry(MACHINE, ID, 1, 5), from), automatic), ["workload-effect-listed-automatic", "workload-effect-unlisted"]);
+  });
+
+  test("a form keeps an unchanged ID and refuses to empty one", () => {
+    const from = recorded();
+    const change = (user, spiffeId, add = [], remove = []) => workloadChange(from, { user, spiffeId, add, remove });
+    assert.deepEqual(change(MACHINE, ` ${ID} `, [digest(5), digest(5)], [digest(2)]), {
+      operation: { operation: "bind_workload", user: MACHINE, spiffe_id: null, add: [digest(5)], remove: [digest(2)] },
+    });
+    assert.deepEqual(change(MACHINE, ""), { problem: "workload-unbind-instead" });
+    assert.deepEqual(change(READER, "").operation.spiffe_id, null);
+    assert.deepEqual(change(NEW, " "), { problem: "workload-id-missing" });
+    assert.deepEqual(change(NEW, ID).operation, { operation: "bind_workload", user: NEW, spiffe_id: ID, add: [digest(4)], remove: [] });
   });
 });
 

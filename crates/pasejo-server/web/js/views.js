@@ -6,9 +6,9 @@
 // another or into the transport.
 
 import { effective } from "./log.js";
-import { postQuantum, validName } from "./device.js";
+import { digestText, postQuantum, validName } from "./device.js";
 import { fieldChecked, fieldValue, h } from "./view.js";
-import { accountAuditRows, atDeviceLimit, auditRows, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, reviewableStores, reviewers, settingRows, storeName, storeRows, teamRows } from "./orgview.js";
+import { WORKLOAD_KINDS, accountAuditRows, atDeviceLimit, auditRows, bindable, bringsClassic, describeAction, describeEntry, deviceAdmission, deviceRows, directory, entryChanges, grantable, invitationRows, isAdmin, joinable, lastDay, memberRows, planRows, policyRows, principalName, recoveryEffect, removalOf, reviewableStores, reviewers, settingRows, storeName, storeRows, teamRows, workloadEffects, workloadRows } from "./orgview.js";
 
 function button(label, onClick, attributes = {}) {
   return h("button", { type: "button", ...attributes, on: { click: onClick } }, label);
@@ -380,7 +380,7 @@ export function revoked(t, org, { renew, back }) {
   );
 }
 
-export const TABS = ["members", "teams", "devices", "stores", "recovery", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
+export const TABS = ["members", "teams", "devices", "workloads", "stores", "recovery", "settings", "policies", "plan", "actions", "reviews", "integrations", "audit"];
 
 /** The tabs only admins get, because the server answers nobody else. */
 const ADMIN_TABS = new Set(["plan"]);
@@ -403,7 +403,22 @@ const PLAN_ERRORS = new Set(["plan_limit", "plan_lapsed", "plan_disabled", "plan
 const VERIFICATION_ERRORS = new Set(["ProtocolError", "Rejection", "EncodingError", "DecryptionError"]);
 
 /** The checks of a change whose refusals have their own wording. */
-const REFUSALS = new Set(["unchanged", "unknown_device", "not_member", "unknown_team", "unknown_store", "team_exists", "bad_signature"]);
+export const REFUSALS = new Set([
+  "unchanged",
+  "unknown_device",
+  "not_member",
+  "unknown_team",
+  "unknown_store",
+  "team_exists",
+  "bad_signature",
+  "invalid_trust_domain",
+  "invalid_spiffe_id",
+  "unlisted_device",
+  "listed_device",
+  "revoked_device",
+  "not_workload",
+  "unknown_fingerprint",
+]);
 
 /** The rules of the log whose refusals of a change have their own wording. */
 export const LOG_REFUSALS = new Map([
@@ -416,11 +431,16 @@ export const LOG_REFUSALS = new Map([
   ["UnknownStore", "change-refused-unknown-store"],
   ["UnknownGrant", "change-refused-unknown-grant"],
   ["InvalidName", "change-refused-invalid-name"],
+  ["UntrustedDomain", "change-refused-untrusted-domain"],
+  ["SpiffeIdInUse", "change-refused-spiffe-id-in-use"],
+  ["WorkloadRole", "change-refused-workload-role"],
+  ["UnlistedDevice", "refusal-unlisted-device"],
+  ["DuplicateDevice", "change-refused-duplicate-device"],
 ]);
 
 function refusalText(t, { refusal, data, message }) {
   if (refusal === "log") {
-    return t(LOG_REFUSALS.get(data.code) ?? "change-refused-other", { code: data.code });
+    return t(LOG_REFUSALS.get(data.code) ?? "change-refused-other", { code: data.code, tab: t("tab-workloads") });
   }
   if (refusal === "meanwhile" || refusal === "denied" || refusal === "invalid_day") {
     return t(`change-refused-${refusal.replaceAll("_", "-")}`);
@@ -432,7 +452,7 @@ function refusalText(t, { refusal, data, message }) {
     return t(`approve-attestation-${data}`);
   }
   if (REFUSALS.has(refusal)) {
-    return t(`refusal-${refusal.replaceAll("_", "-")}`, { name: data ?? "" });
+    return t(`refusal-${refusal.replaceAll("_", "-")}`, { name: data ?? "", tab: t("tab-workloads") });
   }
   return t("error", { message });
 }
@@ -524,6 +544,18 @@ function recoveryRefusal(error, { recipient }) {
 }
 
 /**
+ * Why a machine's record was refused, or `null` for any other error. Drafts
+ * list devices in order and without repeats, so the log finds such a record
+ * malformed for its number of devices alone.
+ */
+function recordRefusal(error) {
+  if (error.name === "ApiError") {
+    return error.code === "rejected" ? "workload-person" : null;
+  }
+  return error.name === "Refused" && error.refusal === "log" && error.data.code === "Malformed" ? "workload-too-many" : null;
+}
+
+/**
  * The message for an error that refused `operation`. The code and the
  * policy's key decide; the server's own sentence is English only.
  */
@@ -531,6 +563,10 @@ export function changeErrorText(t, error, operation) {
   if (operation.operation === "set_recovery") {
     const key = recoveryRefusal(error, operation);
     return key === null ? errorText(t, error) : t(key);
+  }
+  const refused = operation.operation === "bind_workload" ? recordRefusal(error) : null;
+  if (refused !== null) {
+    return t(refused);
   }
   // The log names a person outside the team as it names one outside the
   // organization.
@@ -578,7 +614,11 @@ function notice(model) {
 }
 
 /** A consequence of a change the person reads before confirming it. */
-function warningText(t, model, { consequence, store, user, role }) {
+function warningText(t, model, shown) {
+  if (shown.warning) {
+    return changeWarning(t, shown);
+  }
+  const { consequence, store, user, role } = shown;
   return t(`warn-${consequence.replaceAll("_", "-")}`, {
     store: storeName(store, model.labels),
     name: directory(model.users).get(user) ?? user,
@@ -697,7 +737,8 @@ function membersTab(t, model, handlers) {
     h(
       "td",
       {},
-      button(t("member-change-role"), () => handlers.editRole(row.id), { disabled: model.busy }),
+      // The log admits a recorded machine as a plain member only.
+      row.recorded ? null : button(t("member-change-role"), () => handlers.editRole(row.id), { disabled: model.busy }),
       " ",
       button(t("change-remove"), () => handlers.removeMember(row.id), { class: "danger", disabled: model.busy }),
     );
@@ -708,7 +749,7 @@ function membersTab(t, model, handlers) {
     table(
       [t("col-name"), t("col-email"), t("col-role"), t("col-devices"), ...(admin ? [""] : [])],
       rows.map((row) =>
-        h("tr", {}, h("td", {}, row.name), h("td", {}, row.email), h("td", {}, t(`role-${row.role}`)), h("td", {}, row.devices), admin ? actions(row) : null),
+        h("tr", {}, h("td", {}, row.name, row.spiffeId ? h("p", { class: "muted" }, code(row.spiffeId)) : null), h("td", {}, row.email), h("td", {}, t(`role-${row.role}`)), h("td", {}, row.devices), admin ? actions(row) : null),
       ),
     ),
   );
@@ -1061,10 +1102,47 @@ function recoveryChange(t, changes) {
   ];
 }
 
-/** The old and new value of everything a settings, policy or recovery entry changes. */
-function changeList(t, kind, changes) {
+const spiffeId = (t, id) => (id === null ? t("workload-no-id") : code(id));
+
+/** A domain's trust before and after, and every binding that ends with it. */
+function trustChange(t, changes, names) {
+  const trusted = (value) => t(value ? "trust-yes" : "trust-no");
+  return h(
+    "ul",
+    { class: "changes" },
+    changes.map((change) =>
+      change.part === "trust"
+        ? h("li", {}, code(change.domain), ": ", trusted(change.from), " → ", trusted(change.to))
+        : h("li", {}, `${names.get(change.user) ?? change.user} (`, code(change.user), "): ", code(change.from), " → ", t("workload-no-id")),
+    ),
+  );
+}
+
+/** A machine's SPIFFE ID before and after, and the devices put on, taken off and left on its list, each in full. */
+function recordChange(t, [id, devices], subject) {
+  const labels = new Map(subject?.devices.map(({ digest, label }) => [digest, label]));
+  const list = (key, digests) =>
+    digests.map((digest) => h("li", {}, t(key), " ", code(digestText(digest)), labels.has(digest) ? ` ${labels.get(digest)}` : null));
+  return h(
+    "ul",
+    { class: "changes" },
+    h("li", {}, t("col-spiffe-id"), ": ", id.from === id.to ? null : [spiffeId(t, id.from), " → "], spiffeId(t, id.to)),
+    list("change-device-listed", devices.to.filter((digest) => !devices.from.includes(digest))),
+    list("change-device-unlisted", devices.from.filter((digest) => !devices.to.includes(digest))),
+    list("change-device-kept", devices.to.filter((digest) => devices.from.includes(digest))),
+  );
+}
+
+/** The old and new value of everything an entry of `CHANGED_KINDS` changes. */
+function changeList(t, kind, changes, names, subject = null) {
   if (kind === "recovery.set") {
     return recoveryChange(t, changes);
+  }
+  if (kind === "spiffe.trust") {
+    return trustChange(t, changes, names);
+  }
+  if (kind === "member.workload") {
+    return recordChange(t, changes, subject);
   }
   const settings = kind === "org.settings";
   const show = settings ? settingValue : policyValue;
@@ -1084,14 +1162,31 @@ export function changeWarning(t, { warning, count }) {
   return t(NOTICE_WARNINGS[warning] ?? `warning-${dashed(warning)}`, { count });
 }
 
+/** The machine user a record is about; everything but the name comes from the verified log. */
+function reviewSubject(t, { user, role, devices }, names) {
+  return [
+    h("p", {}, t("review-subject", { name: names.get(user) ?? user, role: role === null ? t("workload-no-member") : t(`role-${role}`) }), " ", code(user)),
+    devices.length === 0 ? h("p", {}, t("workload-no-active")) : [h("p", {}, t("workload-active")), deviceDigests(t, devices)],
+  ];
+}
+
+/** Active devices with their digests in full. */
+function deviceDigests(t, devices) {
+  return h("ul", { class: "grants" }, devices.map(({ label, digest }) => h("li", {}, label, " ", code(digestText(digest)))));
+}
+
 /** A drafted change before it is signed: what it does, what to know about it, and who else has to sign. */
-function reviewPanel(t, review, handlers) {
+function reviewPanel(t, model, handlers) {
+  const { review } = model;
+  const names = directory(model.users);
   const unaccepted = bringsClassic(review.changes) && !review.classicAccepted;
   return h(
     "section",
     { class: "card" },
     h("h3", {}, t("change-title")),
-    changeList(t, review.kind, review.changes),
+    review.subject ? reviewSubject(t, review.subject, names) : null,
+    changeList(t, review.kind, review.changes, names, review.subject),
+    WORKLOAD_KINDS.has(review.kind) ? workloadEffects(review.changes, review.subject).map((key) => h("p", {}, t(key))) : null,
     review.warnings.length > 0 ? h("p", {}, t("change-warnings")) : null,
     review.warnings.map((warning) => h("p", { class: "notice error" }, changeWarning(t, warning))),
     review.kind === "recovery.set" ? h("p", {}, t(recoveryEffect(review.changes[0]))) : null,
@@ -1101,7 +1196,7 @@ function reviewPanel(t, review, handlers) {
       { class: "actions" },
       unaccepted
         ? button(t("recovery-classic-accept"), handlers.acceptClassic, { class: "danger" })
-        : button(t("change-confirm"), handlers.confirmReview, { class: "primary" }),
+        : button(t(review.proposal ? "proposal-cosign" : "change-confirm"), handlers.confirmReview, { class: "primary" }),
       " ",
       button(t("cancel"), handlers.cancelReview),
     ),
@@ -1175,7 +1270,7 @@ function archiveSection(t, model, handlers) {
 
 function recoveryTab(t, model, handlers) {
   if (model.review?.tab === "recovery") {
-    return reviewPanel(t, model.review, handlers);
+    return reviewPanel(t, model, handlers);
   }
   const { state } = model.log;
   const { recovery } = state;
@@ -1191,6 +1286,181 @@ function recoveryTab(t, model, handlers) {
   );
 }
 
+/** The list of a machine's devices, each digest in full with the label of the active device that has it. */
+function listedDevices(t, row) {
+  return row.devices.length === 0
+    ? t("workload-none-listed")
+    : h("ul", { class: "grants" }, row.devices.map(({ text, label }) => h("li", {}, code(text), " ", h("span", { class: "muted" }, label ?? t("workload-no-device")))));
+}
+
+/** The form that trusts a domain. core.wasm reads what the admin types. */
+function trustForm(t, model, handlers) {
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("trust-add")),
+    reviewForm(
+      t,
+      model,
+      ["trust_domain"],
+      (form) => handlers.reviewTrust(form.get("trust_domain")),
+      h("p", {}, h("label", {}, t("trust-domain"), " ", h("input", { name: "trust_domain", type: "text", required: true, autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: "example.org", value: model.typed?.get("trust_domain") ?? "" }))),
+    ),
+    h("p", {}, button(t("cancel"), handlers.cancelEdit)),
+  );
+}
+
+/** What a record lists without being asked to: the active devices, which the log demands. */
+function recordDevices(t, row, devices, taken) {
+  const control = ({ digest }) => `remove:${digest}`;
+  if (!row) {
+    return devices.length === 0 ? null : [h("p", {}, t("workload-listed-along")), deviceDigests(t, devices)];
+  }
+  return [
+    row.devices.map((device) =>
+      h(
+        "p",
+        {},
+        code(device.text),
+        " ",
+        device.label === null
+          ? h("label", {}, h("input", { type: "checkbox", name: control(device), checked: taken.includes(device.digest) }), " ", t("workload-take-off"))
+          : h("span", { class: "muted" }, device.label),
+      ),
+    ),
+    row.devices.some(({ label }) => label !== null) ? h("p", { class: "muted" }, t("workload-active-stays")) : null,
+  ];
+}
+
+/** The form for the record of a machine: a first one, or a change to the one in place. */
+function workloadForm(t, model, handlers, { machines }, candidates) {
+  const { state } = model.log;
+  const { user } = model.editing;
+  const row = machines.find((machine) => machine.user === user);
+  const candidate = candidates.find((machine) => machine.user === user);
+  const { typed } = model;
+  const field = { autocomplete: "off", autocapitalize: "off", spellcheck: "false" };
+  return h(
+    "section",
+    { class: "card" },
+    h("h3", {}, t("workload-form-title", { name: row?.name ?? candidate?.name ?? user })),
+    h("p", {}, code(user)),
+    h(
+      "form",
+      {
+        on: {
+          submit: (event) => {
+            event.preventDefault();
+            const remove = (row?.devices ?? []).filter(({ digest }) => fieldChecked(event, `remove:${digest}`)).map(({ digest }) => digest);
+            return handlers.reviewWorkload(new Map([["spiffe_id", fieldValue(event, "spiffe_id")], ["devices", fieldValue(event, "devices")], ["remove", remove]]));
+          },
+        },
+      },
+      h("p", {}, h("label", {}, t("col-spiffe-id"), " ", h("input", { name: "spiffe_id", type: "text", ...field, placeholder: "spiffe://example.org/machine", value: typed?.get("spiffe_id") ?? row?.spiffeId ?? "" }))),
+      recordDevices(t, row, candidate?.devices ?? [], typed?.get("remove") ?? []),
+      h("label", { for: "workload-devices" }, t("workload-add")),
+      h("p", {}, h("textarea", { id: "workload-devices", name: "devices", rows: 4, ...field, value: typed?.get("devices") ?? "" })),
+      h("p", { class: "muted" }, t("workload-add-help")),
+      state.settings.device_approval === "automatic" ? h("p", { class: "notice" }, t("workload-automatic")) : null,
+      h(
+        "p",
+        { class: "actions" },
+        h("button", { type: "submit", class: "primary", disabled: model.busy }, t("change-review")),
+        " ",
+        button(t("cancel"), handlers.cancelEdit, { disabled: model.busy }),
+      ),
+    ),
+  );
+}
+
+/** The members an admin may record as a machine, or why there is none to choose. */
+function candidateSection(t, model, handlers, candidates) {
+  const body = () => {
+    if (model.usersError) {
+      return h("p", { class: "notice" }, t("workload-candidates-unknown"));
+    }
+    if (candidates.length === 0) {
+      return h("p", {}, t("workload-candidates-none"));
+    }
+    return [
+      h("p", { class: "muted" }, t("workload-candidates-source")),
+      table(
+        [t("col-name"), t("col-user"), t("col-role"), t("col-devices"), ""],
+        candidates.map((row) =>
+          h(
+            "tr",
+            {},
+            h("td", {}, row.name, h("p", { class: "muted" }, t("workload-machine"))),
+            h("td", {}, code(row.user)),
+            h("td", {}, t(`role-${row.role}`)),
+            h("td", {}, row.devices.length === 0 ? t("workload-no-active") : deviceDigests(t, row.devices)),
+            h("td", {}, button(t("workload-bind"), () => handlers.editWorkload(row.user), { disabled: model.busy })),
+          ),
+        ),
+      ),
+    ];
+  };
+  return h("section", {}, h("h3", {}, t("workload-candidates")), body());
+}
+
+function workloadsTab(t, model, handlers) {
+  if (model.review?.tab === "workloads") {
+    return reviewPanel(t, model, handlers);
+  }
+  const { state } = model.log;
+  const admin = isAdmin(state, model.user);
+  const rows = workloadRows(state, model.users);
+  const candidates = admin && !model.usersError ? bindable(state, model.users) : [];
+  if (admin && model.editing?.kind === "trust") {
+    return trustForm(t, model, handlers);
+  }
+  if (admin && model.editing?.kind === "workload") {
+    return workloadForm(t, model, handlers, rows, candidates);
+  }
+  const head = admin ? [""] : [];
+  return h(
+    "div",
+    {},
+    h("p", { class: "muted" }, t("workloads-intro")),
+    admin && state.settings.two_admin ? h("p", { class: "notice" }, t("settings-two-admin-on")) : null,
+    h("h3", {}, t("trust-title")),
+    rows.domains.length === 0
+      ? h("p", {}, t("trust-none"))
+      : table(
+          [t("trust-domain"), ...head],
+          rows.domains.map((domain) =>
+            h("tr", {}, h("td", {}, code(domain)), admin ? h("td", {}, button(t("trust-remove"), () => handlers.distrust(domain), { class: "danger", disabled: model.busy })) : null),
+          ),
+        ),
+    admin ? h("p", {}, button(t("trust-add"), handlers.editTrust, { disabled: model.busy })) : null,
+    h("h3", {}, t("workload-title")),
+    rows.machines.length === 0
+      ? h("p", {}, t("workload-none"))
+      : table(
+          [t("col-user"), t("col-spiffe-id"), t("workload-listed"), ...head],
+          rows.machines.map((row) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, row.name, h("p", {}, code(row.user)), row.machine ? h("p", { class: "muted" }, t("workload-machine")) : null),
+              h("td", {}, spiffeId(t, row.spiffeId)),
+              h("td", {}, listedDevices(t, row)),
+              admin
+                ? h(
+                    "td",
+                    {},
+                    button(t("workload-change"), () => handlers.editWorkload(row.user), { disabled: model.busy }),
+                    " ",
+                    row.spiffeId ? button(t("workload-unbind"), () => handlers.unbindWorkload(row.user), { class: "danger", disabled: model.busy }) : null,
+                  )
+                : null,
+            ),
+          ),
+        ),
+    admin ? candidateSection(t, model, handlers, candidates) : null,
+  );
+}
+
 function choice(name, label, options, current) {
   return h(
     "select",
@@ -1203,7 +1473,7 @@ const CHOICES = { yes: "policy-yes", no: "policy-no", manual: "approval-manual",
 
 function settingsTab(t, model, handlers) {
   if (model.review?.tab === "settings") {
-    return reviewPanel(t, model.review, handlers);
+    return reviewPanel(t, model, handlers);
   }
   const { state } = model.log;
   const admin = isAdmin(state, model.user);
@@ -1343,7 +1613,7 @@ function ownPolicies(t, model, unsupported, handlers) {
 
 function policiesTab(t, model, handlers) {
   if (model.review?.tab === "policies") {
-    return reviewPanel(t, model.review, handlers);
+    return reviewPanel(t, model, handlers);
   }
   const policy = effective(model.log, model.operator);
   const names = directory(model.users);
@@ -1443,9 +1713,27 @@ function entryText(t, description) {
 }
 
 /** The entries whose proposal lists each old and new value. */
-const CHANGED_KINDS = new Set(["org.settings", "org.policy", "recovery.set"]);
+const CHANGED_KINDS = new Set(["org.settings", "org.policy", "recovery.set", ...WORKLOAD_KINDS]);
+
+/** A change that waits for a second admin. One about SPIFFE is reviewed before it is co-signed. */
+function proposalItem(t, model, handlers, { id, entry, envelope }) {
+  const { log } = model;
+  const names = directory(model.users);
+  const reviewed = WORKLOAD_KINDS.has(entry.kind);
+  return h(
+    "li",
+    {},
+    h("p", {}, entryText(t, describeEntry(entry, log.state, names, model.labels))),
+    CHANGED_KINDS.has(entry.kind) ? changeList(t, entry.kind, entryChanges(entry, log.state), names) : null,
+    log.entryWarnings(envelope.payload).map((warning) => h("p", { class: "notice error" }, changeWarning(t, warning))),
+    button(t(reviewed ? "proposal-review" : "proposal-cosign"), () => (reviewed ? handlers.reviewProposal(id) : handlers.cosign(id))),
+  );
+}
 
 function actionsTab(t, model, handlers) {
+  if (model.review?.tab === "actions") {
+    return reviewPanel(t, model, handlers);
+  }
   const names = directory(model.users);
   const state = model.log.state;
   const items = model.actions ?? [];
@@ -1494,15 +1782,7 @@ function actionsTab(t, model, handlers) {
           h(
             "ul",
             { class: "list" },
-            model.proposals.map((proposal) =>
-              h(
-                "li",
-                {},
-                h("p", {}, entryText(t, describeEntry(proposal.entry, state, names, model.labels))),
-                CHANGED_KINDS.has(proposal.entry.kind) ? changeList(t, proposal.entry.kind, entryChanges(proposal.entry, state)) : null,
-                button(t("proposal-cosign"), () => handlers.cosign(proposal.id)),
-              ),
-            ),
+            model.proposals.map((proposal) => proposalItem(t, model, handlers, proposal)),
           ),
         )
       : null,
@@ -1853,6 +2133,7 @@ const TAB_VIEWS = {
   members: membersTab,
   teams: teamsTab,
   devices: devicesTab,
+  workloads: workloadsTab,
   stores: storesTab,
   recovery: recoveryTab,
   settings: settingsTab,
