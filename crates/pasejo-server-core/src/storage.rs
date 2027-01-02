@@ -34,7 +34,7 @@ pub use self::archive::{
     UserRecord,
 };
 pub use self::audit::{AuditHead, AuditStorage, NewCheckpoint, SealedEvent};
-pub use self::log::{LogStorage, NewOrg};
+pub use self::log::{LogStorage, NewEpoch, NewOrg};
 pub use self::members::{MemberStorage, StoredEnrollment};
 pub use self::reviews::ReviewStorage;
 pub use self::scim::{ScimGroup, ScimGroupWrite, ScimStorage, ScimUser, ScimUserWrite};
@@ -185,12 +185,6 @@ pub trait OrgStorage {
 
     /// The epoch chain links of `store`, oldest first.
     async fn chain(&self, store: Id) -> StorageResult<Vec<ChainLink>>;
-
-    /// The chain link of `store` into `epoch`.
-    async fn chain_link(&self, store: Id, epoch: u64) -> StorageResult<Option<ChainLink>>;
-
-    /// Stores the chain link of `store` into `link.epoch`.
-    async fn put_chain_link(&self, store: Id, link: &ChainLink) -> StorageResult<()>;
 
     /// The objects of `store` that `user` fetched, by the organization's
     /// audit events.

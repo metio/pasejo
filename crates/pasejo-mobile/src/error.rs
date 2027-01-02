@@ -35,6 +35,10 @@ pub enum MobileError {
     /// not know; the app asks the person to upgrade.
     #[error("the organization uses a newer pasejo")]
     Outdated,
+    /// The server cannot store an epoch of a store's keys together with its
+    /// wrappings; its operator has to upgrade it. Nothing was changed.
+    #[error("the server is too old to change a store's keys")]
+    ServerOutdated,
     /// An organization, device or operator policy refused the request; the
     /// app words the denial.
     #[error("the policy {key} forbids this", key = denial.key)]
@@ -577,6 +581,7 @@ impl From<pasejo_client::Error> for MobileError {
             },
             Error::Unavailable(missing) => missing.into(),
             Error::Outdated(_) => Self::Outdated,
+            Error::ServerOutdated => Self::ServerOutdated,
         }
     }
 }
@@ -590,6 +595,10 @@ impl From<pasejo_client::Unavailable> for MobileError {
             Unavailable::EpochKeys(_) => Self::invalid(InvalidReason::EpochKeys),
             Unavailable::DeviceNotActive(_) => Self::invalid(InvalidReason::NotApproved),
             Unavailable::NoSuchEntry(_) => Self::NotFound,
+            Unavailable::RotatingDevice(_) => crate::admin::AdminRefusal::RotatingDevice.into(),
+            Unavailable::RecoveryRecipient(_) => {
+                crate::admin::AdminRefusal::RecoveryRecipient.into()
+            }
             Unavailable::AgePlugin(_)
             | Unavailable::UnsupportedRecipient(_)
             | Unavailable::OnlyAgeDevices
@@ -674,6 +683,27 @@ mod tests {
         )
         .into();
         assert_eq!(error, MobileError::Outdated);
+    }
+
+    #[test]
+    fn an_epoch_that_cannot_start_reaches_the_app_as_its_reason() {
+        use crate::AdminRefusal;
+        for (error, expected) in [
+            (
+                pasejo_client::Error::ServerOutdated,
+                MobileError::ServerOutdated,
+            ),
+            (
+                Unavailable::RotatingDevice("x".into()).into(),
+                AdminRefusal::RotatingDevice.into(),
+            ),
+            (
+                Unavailable::RecoveryRecipient("x".into()).into(),
+                AdminRefusal::RecoveryRecipient.into(),
+            ),
+        ] {
+            assert_eq!(MobileError::from(error), expected);
+        }
     }
 
     #[test]

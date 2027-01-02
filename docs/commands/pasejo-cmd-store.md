@@ -50,7 +50,7 @@ A remote store lives on a pasejo server instead of in a local file. Secret names
 
 `store delete-remote` deletes the selected remote store on its server for every device and removes its registration and cache on this one. Only an admin of the store deletes it, and under `--two-admin true` the deletion waits for a second admin and the registration stays until then. It asks for confirmation, or takes `--force` when no terminal is attached.
 
-`store grant PRINCIPAL ROLE` gives a member (by email address) or a team (by name) the role `reader`, `writer` or `admin` on the selected remote store, optionally until the end of the UTC day `--expires YYYY-MM-DD`. `none` takes a grant away. The command then wraps the store's keys for newly entitled devices, or rotates them when someone lost access.
+`store grant PRINCIPAL ROLE` gives a member (by email address) or a team (by name) the role `reader`, `writer` or `admin` on the selected remote store, optionally until the end of the UTC day `--expires YYYY-MM-DD`. `none` takes a grant away. The command then wraps the store's keys for newly entitled devices, or rotates them when someone lost access. It names devices that could not receive the keys, as `org actions --run` does.
 
 `store rotation EMAIL` lists the entries a person who lost access read while they had it and that were not written since. Change those secrets at their source and write them again; `store rekey` rewrites every entry under the current keys.
 

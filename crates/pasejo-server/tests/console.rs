@@ -154,7 +154,8 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
         return;
     };
     let harness = Harness::start().await;
-    let alice = harness.member("alice").await;
+    let mut alice = harness.member("alice").await;
+    alice.record.recipient = age::pq::Identity::generate().to_public().to_string();
     let org = harness.org(&alice, Settings::default()).await;
 
     // The browser's split X-Wing key, as the console holds it: an X25519
@@ -200,11 +201,10 @@ async fn a_post_quantum_browser_device_reads_store_names_in_an_organization_requ
         .await
         .ok::<Value>();
 
-    // Alice's CLI device is classic, so only the browser is entitled.
     let store = named_store(
         &alice,
         org,
-        &[Target::Hpke(browser.id, &public)],
+        &[Target::Age(&alice), Target::Hpke(browser.id, &public)],
         "Quantum — prod",
     )
     .await;
@@ -728,15 +728,10 @@ async fn the_console_creates_a_team_manages_its_members_and_deletes_it() {
 async fn named_store(member: &Member, org: Id, targets: &[Target<'_>], label: &str) -> Id {
     let store = member.create_store(org).await;
     let keys = EpochKeys::generate();
-    let uploaded = member
+    let started = member
         .start_epoch(org, store, 0, &keys, None, targets)
         .await;
-    assert_eq!(
-        uploaded.status,
-        StatusCode::NO_CONTENT,
-        "{}",
-        uploaded.text()
-    );
+    assert_eq!(started.status, StatusCode::OK, "{}", started.text());
     let base = IndexPlain {
         label: label.into(),
         ..IndexPlain::default()

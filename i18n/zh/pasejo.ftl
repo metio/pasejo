@@ -364,6 +364,9 @@ error-remote-no-server = 尚未注册任何服务器。请运行 'pasejo server 
 error-remote-no-session = 此设备未登录。
 error-remote-not-found = 服务器不认识所请求的内容。
 error-remote-outdated = 该组织使用的 pasejo 比此版本更新。请升级 pasejo 以使用该组织。
+error-remote-server-outdated = 此服务器版本过旧，无法安全保存存储的新密钥，因此未作任何更改。服务器的运营者需要先升级 pasejo-server。
+error-remote-rotating-device = 此设备无法打开它将创建的密钥，因此未作任何更改。请使用 'pasejo server keys' 为其设置另一个密钥，或使用该存储另一位管理员的设备。
+error-remote-recovery-recipient = 无法为组织的恢复接收者加密存储的密钥，因此未作任何更改。请在安装了其 age 插件的环境中运行，或使用 'pasejo org recovery set' 替换它。
 error-remote-policy = 组织的策略 { $policy } 禁止此操作。
 error-remote-plan-limit = 组织的套餐不允许再增加。管理员可以更改套餐。
 error-remote-plan-lapsed = 组织的订阅已失效。在重新付款之前为只读，只能撤销和移除访问权限，以及逐个更新现有条目。
@@ -552,6 +555,11 @@ remote-paper-device-created = 已将指纹为 { $fingerprint } 的纸质设备 {
 remote-paper-device-approved = 已用纸质设备批准 { $device }，并为其封装了 { $count } 个存储的密钥。
 remote-paper-device-revoked = 已用纸质设备吊销 { $device }。
 remote-device-keys-waiting = { $count } 个存储尚未将其密钥交给 { $device }；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
+remote-device-left-out = { $device } 未收到存储的密钥： { $reason ->
+        [plugin] 此处未安装其接收者的 age 插件。请在装有该插件的设备上运行 'pasejo org actions --run'。
+        [classic] 其接收者是经典接收者，而要求使用后量子接收者。其所有者可使用 'pasejo server keys' 设置另一个接收者。
+       *[unusable] pasejo 无法为其接收者加密。其所有者可使用 'pasejo server keys' 设置另一个接收者。
+    }
 remote-paper-keys-not-wrapped = 存储 { $store } 的密钥未为 { $device } 封装；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
 remote-paper-keys-excluded = 纸质设备没有存储 { $store } 的当前密钥，因为策略 key_protection 排除纸质设备。当持有这些密钥的设备运行 'pasejo org actions --run' 时，{ $device } 会收到它们。如果没有这样的设备，管理员可用恢复身份解密该存储：'pasejo org recover'。
 error-remote-paper-key-exists = { $path } 已存在；纸质密钥从不覆盖其他文件。

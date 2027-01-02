@@ -158,6 +158,14 @@ pub struct ServerInfo {
     /// `POST /v1/orgs/{org}/billing/portal`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub billing_portal: bool,
+    /// Whether the server takes an epoch with its wrappings in one request
+    /// ([`EpochStart`]). Clients start no epoch on a server without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub epoch_start: bool,
+    /// Whether the server takes post-quantum wrappings only, whatever an
+    /// organization's `pq_wrappings` setting says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_pq_wrappings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,9 +449,15 @@ pub struct WrappingUpload {
     pub ciphertext: Bytes,
 }
 
+/// `POST /v1/orgs/{org}/stores/{store}/epochs`: the `store.epoch` entry that
+/// starts an epoch together with what opens it. A server stores all of it
+/// or nothing, so no epoch is current that nobody can open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpochUpload {
+pub struct EpochStart {
+    pub entry: Envelope,
+    /// The link into this epoch; `None` for a store's first epoch.
     pub chain: Option<ChainLink>,
+    /// One wrapping for every device the entry names.
     pub wrappings: Vec<WrappingUpload>,
 }
 

@@ -135,6 +135,10 @@ Device management can tighten the policy of one computer with a TOML file of the
 
 `org actions` lists the work the log asks devices to do: approving devices automatically, adding people who signed in with `auto_join`, wrapping store keys for newly entitled devices, rotating store keys after someone lost access or after a device fell short of `key_protection`, replacing such devices, and co-signing audit checkpoints. A device to replace stays listed until an admin removes it with `org revoke DEVICE`; its owner then joins again from a device that meets the policy. `org actions --run` performs every action this device may perform. `store grant` runs the key wrapping and rotation of its store itself.
 
+Rotating a store's keys records the new epoch and hands its keys out in one request, so a rotation that fails or is interrupted leaves the store as it was. A device pasejo cannot encrypt to does not stop a rotation: its recipient belongs to an age plugin that is not installed here, is classic while post-quantum keys are required, or is no usable key. pasejo names such a device and the reason, and its wrapping stays under `org actions`. Until a device that can encrypt to it runs `org actions --run`, or its owner sets another recipient with `server keys`, it cannot open what is written under the new keys. Nothing is rotated while the device running the rotation or the organization's recovery recipient would be left out.
+
+Creating a store and rotating its keys need a server and a pasejo that both know this request. Upgrade the server first: an older pasejo is refused these two changes by an upgraded server, and a newer pasejo refuses them on an older server before it changes anything. Everything else keeps working in between.
+
 ## Access reviews
 
 `org review open --reviewer EMAIL --due YYYY-MM-DD` asks the named reviewers to decide on every grant of the selected remote store (`--store`) by the end of that UTC day. Organization admins and admins of the store may open reviews. Repeat `--reviewer` for several reviewers.

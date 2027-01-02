@@ -11,9 +11,9 @@ use pasejo_protocol::Millis;
 use pasejo_protocol::log::OrgLog;
 pub use pasejo_protocol::rules::stores::{
     HISTORY, IndexVersion, MAX_OBJECT, MAX_WRAPPING, PurgePlan, StoreHead, access_ended,
-    any_classic, check_commit, check_post_quantum, check_stored_chain, check_targets,
-    current_epoch, entitled, epoch_chain, existing_at, post_quantum_required, purge_plan,
-    require_held, require_keys, store_admin,
+    any_classic, check_commit, check_epoch_start, check_post_quantum, check_targets, current_epoch,
+    entitled, epoch_chain, existing_at, post_quantum_required, purge_plan, require_held,
+    require_keys, store_admin,
 };
 
 use crate::error::{ApiError, ApiResult};

@@ -99,7 +99,7 @@ async fn store_with_secret(
     let reply = admin
         .start_epoch(org, store, 0, &keys, None, &[Target::Age(admin)])
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.text());
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     let first = draft(
         admin,
         org,
@@ -817,7 +817,7 @@ async fn a_lapsed_organization_still_reads_and_completes_revocations() {
     let reply = alice
         .start_epoch(org, store, 1, &next, Some(&keys), &[Target::Age(&alice)])
         .await;
-    assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.text());
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     let reseal = draft(
         &alice,
         org,

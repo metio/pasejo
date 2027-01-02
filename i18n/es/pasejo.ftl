@@ -364,6 +364,9 @@ error-remote-no-server = No hay ningún servidor registrado. Ejecute 'pasejo ser
 error-remote-no-session = Este dispositivo no ha iniciado sesión.
 error-remote-not-found = El servidor no conoce lo que se solicitó.
 error-remote-outdated = Esta organización usa una versión de pasejo más reciente que esta. Actualice pasejo para trabajar con ella.
+error-remote-server-outdated = Este servidor es demasiado antiguo para guardar con seguridad las claves nuevas de un almacén, así que no se ha cambiado nada. Su operador debe actualizar antes pasejo-server.
+error-remote-rotating-device = Este dispositivo no podría abrir las claves que crearía, así que no se ha cambiado nada. Asígnele otra clave con 'pasejo server keys' o use el dispositivo de otro administrador del almacén.
+error-remote-recovery-recipient = Las claves del almacén no se pueden cifrar para el destinatario de recuperación de la organización, así que no se ha cambiado nada. Ejecute esto donde esté instalado su complemento de age o sustitúyalo con 'pasejo org recovery set'.
 error-remote-policy = La política { $policy } de la organización lo prohíbe.
 error-remote-plan-limit = El plan de la organización no permite más. Un administrador puede cambiar el plan.
 error-remote-plan-lapsed = La suscripción de la organización ha caducado. Es de solo lectura, salvo para revocar y retirar accesos y modificar entradas existentes de una en una, hasta que se vuelva a pagar.
@@ -552,6 +555,11 @@ remote-paper-device-created = Se escribió el dispositivo de papel { $device } c
 remote-paper-device-approved = Se aprobó { $device } con el dispositivo de papel y se envolvieron para él las claves de { $count } almacenes.
 remote-paper-device-revoked = Se revocó { $device } con el dispositivo de papel.
 remote-device-keys-waiting = { $count } almacenes aún no han entregado sus claves a { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
+remote-device-left-out = { $device } no recibió las claves del almacén: { $reason ->
+        [plugin] el complemento de age de su destinatario no está instalado aquí. Ejecute 'pasejo org actions --run' en un dispositivo que lo tenga.
+        [classic] su destinatario es clásico y se exigen destinatarios poscuánticos. Su propietario establece otro con 'pasejo server keys'.
+       *[unusable] pasejo no puede cifrar para su destinatario. Su propietario establece otro con 'pasejo server keys'.
+    }
 remote-paper-keys-not-wrapped = Las claves del almacén { $store } no se envolvieron para { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
 remote-paper-keys-excluded = El dispositivo de papel no tiene claves actuales del almacén { $store }, porque la política key_protection excluye los dispositivos de papel. { $device } las recibe cuando un dispositivo que las tenga ejecute 'pasejo org actions --run'. Si no queda ninguno, un administrador descifra el almacén con la identidad de recuperación: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } ya existe; una clave de papel nunca se escribe sobre otro archivo.

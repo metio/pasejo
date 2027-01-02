@@ -14,8 +14,8 @@ use common::stores::{Target, Write, commit, draft, wrappings};
 use common::{Harness, Member};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Committed, IndexResponse, Keys, LookupResponse, ObjectRef, ObjectsRequest, ObjectsResponse,
-    Rotation, Stores, WrappingsUpload,
+    Committed, EpochStart, IndexResponse, Keys, LookupResponse, ObjectRef, ObjectsRequest,
+    ObjectsResponse, Rotation, Stores, WrappingsUpload,
 };
 use pasejo_protocol::crypto::{EpochKeys, check_commitments, open_chain};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
@@ -24,6 +24,7 @@ use pasejo_protocol::envelope::Signer as _;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRole, StoreRoleChange};
 use pasejo_protocol::store::{IndexPlain, ObjectPlain, open_index, open_object};
 use pasejo_protocol::wrapping::{hpke_keypair, unwrap_age, unwrap_hpke};
+use pasejo_server_core::storage::{AuditStorage, LogStorage, OrgStorage};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
@@ -47,7 +48,7 @@ async fn setup() -> Setup {
             .start_epoch(org, store, 0, &keys, None, &[Target::Age(&alice)])
             .await
             .status,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     Setup {
         harness,
@@ -85,16 +86,7 @@ async fn wrap_for(
     keys: &EpochKeys,
     targets: &[Target<'_>],
 ) {
-    let reply = admin
-        .client
-        .post(
-            &path(org, store, "wrappings"),
-            &WrappingsUpload {
-                epoch,
-                wrappings: wrappings(store, epoch, keys, targets),
-            },
-        )
-        .await;
+    let reply = admin.wrap(org, store, epoch, keys, targets).await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.text());
 }
 
@@ -964,7 +956,7 @@ async fn deleted_stores_are_gone() {
 }
 
 #[tokio::test]
-async fn epoch_uploads_are_checked() {
+async fn an_epoch_start_is_stored_whole_or_refused() {
     let Setup {
         harness,
         alice,
@@ -977,63 +969,129 @@ async fn epoch_uploads_are_checked() {
     harness.join(&alice, &bob, org, RoleChange::Member).await;
     harness.join(&alice, &carol, org, RoleChange::Member).await;
     grant(&alice, org, store, bob.user(), StoreRoleChange::Writer).await;
-    // Only store admins upload epochs.
-    bob.upload_epoch(org, store, 0, &keys, None, &[Target::Age(&bob)])
-        .await
-        .expect(StatusCode::FORBIDDEN, "forbidden");
-    // The epoch must be in the log.
+    let other = alice.create_store(org).await;
+    let stored = async || {
+        let db = &harness.state.db;
+        let mut kept = Vec::new();
+        for store in [store, other] {
+            kept.push((
+                db.chain(store).await.unwrap(),
+                db.all_wrappings(store).await.unwrap(),
+            ));
+        }
+        (db.log_last_seq(org).await.unwrap(), kept)
+    };
+    let before = stored().await;
+
+    let next = EpochKeys::generate();
+    let both = [Target::Age(&alice), Target::Age(&bob)];
+    let whole = alice
+        .epoch_start(org, store, 1, &next, Some(&keys), &both)
+        .await;
+    let altered = |alter: &dyn Fn(&mut EpochStart)| {
+        let mut start = whole.clone();
+        alter(&mut start);
+        start
+    };
+    let for_carol = wrappings(store, 1, &next, &[Target::Age(&carol)]);
+    for (case, start) in [
+        (
+            "missing",
+            altered(&|start| {
+                start.wrappings.pop();
+            }),
+        ),
+        (
+            "extra",
+            altered(&|start| {
+                start.wrappings.extend(for_carol.clone());
+            }),
+        ),
+        (
+            "duplicate",
+            altered(&|start| {
+                start.wrappings.push(start.wrappings[0].clone());
+            }),
+        ),
+        (
+            "names only for a full device",
+            altered(&|start| {
+                start.wrappings[1].full = false;
+            }),
+        ),
+        ("no chain link", altered(&|start| start.chain = None)),
+        ("author without keys", {
+            alice
+                .epoch_start(org, store, 1, &next, Some(&keys), &both[1..])
+                .await
+        }),
+    ] {
+        let reply = alice.send_epoch(org, store, &start).await;
+        assert_eq!(reply.code(), "bad_request", "{case}: {}", reply.text());
+        assert_eq!(stored().await, before, "{case}");
+    }
+    // The entry of one store does not start an epoch of another, and a
+    // first epoch has no link.
     alice
-        .upload_epoch(org, store, 1, &keys, Some(&keys), &[Target::Age(&alice)])
-        .await
-        .expect(StatusCode::NOT_FOUND, "not_found");
-    // Wrappings go only to entitled devices, once each.
-    alice
-        .upload_epoch(org, store, 0, &keys, None, &[Target::Age(&carol)])
-        .await
-        .expect(StatusCode::FORBIDDEN, "forbidden");
-    alice
-        .upload_epoch(
-            org,
-            store,
-            0,
-            &keys,
-            None,
-            &[Target::Age(&alice), Target::Age(&alice)],
-        )
+        .send_epoch(org, other, &whole)
         .await
         .expect(StatusCode::BAD_REQUEST, "bad_request");
-
-    // Epoch 1 needs its chain link, and the link is stored once.
-    let next = EpochKeys::generate();
     alice
-        .append(
-            org,
-            Body::StoreGrant {
-                store,
-                principal: Principal::User(bob.user()),
-                role: StoreRoleChange::None,
-                expires: None,
+        .start_epoch(org, other, 0, &next, Some(&keys), &both[..1])
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
+    // Only store admins rotate, only for entitled devices, and only with an
+    // entry of their own.
+    let by_bob = bob
+        .start_epoch(org, store, 1, &next, Some(&keys), &both)
+        .await;
+    assert_eq!(by_bob.code(), "rejected", "{}", by_bob.text());
+    let with_carol = [Target::Age(&alice), Target::Age(&carol)];
+    let for_outsider = alice
+        .start_epoch(org, store, 1, &next, Some(&keys), &with_carol)
+        .await;
+    assert_eq!(for_outsider.code(), "rejected", "{}", for_outsider.text());
+    bob.send_epoch(org, store, &whole)
+        .await
+        .expect(StatusCode::FORBIDDEN, "forbidden");
+    // The log alone takes no epoch.
+    let bare = alice
+        .client
+        .post(
+            &format!("/v1/orgs/{org}/log"),
+            &pasejo_protocol::api::Append {
+                entry: whole.entry.clone(),
             },
         )
+        .await;
+    assert_eq!(bare.code(), "rejected", "{}", bare.text());
+    assert!(bare.text().contains("upgrade pasejo"), "{}", bare.text());
+    assert_eq!(stored().await, before);
+
+    alice
+        .send_epoch(org, store, &whole)
         .await
-        .ok::<Value>();
-    let reply = alice
-        .start_epoch(org, store, 1, &next, None, &[Target::Age(&alice)])
-        .await;
-    reply.expect(StatusCode::BAD_REQUEST, "bad_request");
+        .ok::<pasejo_protocol::api::Appended>();
+    let started = stored().await;
+    assert_eq!(started.1[0].1.len(), 3);
+    // The same request again finds its sequence number taken.
     alice
-        .upload_epoch(org, store, 1, &next, Some(&keys), &[Target::Age(&alice)])
-        .await;
-    let other = EpochKeys::generate();
-    alice
-        .upload_epoch(org, store, 1, &next, Some(&other), &[Target::Age(&alice)])
+        .send_epoch(org, store, &whole)
         .await
         .expect(StatusCode::CONFLICT, "conflict");
-    // A chain on epoch 0 is refused.
-    alice
-        .upload_epoch(org, store, 0, &keys, Some(&keys), &[Target::Age(&alice)])
+    assert_eq!(stored().await, started);
+    let events = harness
+        .state
+        .db
+        .audit_events(&org.to_string(), 0, 1_000)
         .await
-        .expect(StatusCode::BAD_REQUEST, "bad_request");
+        .unwrap();
+    assert!(
+        events.iter().any(|event| event.action == "log.append"
+            && event.store == Some(store)
+            && event.detail.as_deref() == Some("store.epoch: epoch 1, 2 wrappings")),
+        "{events:?}"
+    );
 
     // Alice reaches epoch 0 through the chain.
     let fetched: Keys = alice.client.get(&path(org, store, "keys")).await.ok();

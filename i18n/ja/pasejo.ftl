@@ -364,6 +364,9 @@ error-remote-no-server = サーバーが登録されていません。'pasejo se
 error-remote-no-session = このデバイスはサインインしていません。
 error-remote-not-found = サーバーは要求されたものを認識していません。
 error-remote-outdated = この組織はこれより新しい pasejo を使用しています。この組織で作業するには pasejo を更新してください。
+error-remote-server-outdated = このサーバーは古すぎてストアの新しい鍵を安全に保存できないため、何も変更されていません。先にサーバーの運用者が pasejo-server を更新する必要があります。
+error-remote-rotating-device = このデバイスは自分が作成する鍵を開けないため、何も変更されていません。'pasejo server keys' で別の鍵を設定するか、ストアの別の管理者のデバイスを使用してください。
+error-remote-recovery-recipient = 組織の復旧用受信者に対してストアの鍵を暗号化できないため、何も変更されていません。その age プラグインがインストールされている環境で実行するか、'pasejo org recovery set' で置き換えてください。
 error-remote-policy = 組織のポリシー { $policy } により禁止されています。
 error-remote-plan-limit = 組織のプランではこれ以上追加できません。管理者がプランを変更できます。
 error-remote-plan-lapsed = 組織のサブスクリプションが失効しました。再度支払われるまで、アクセスの取り消しと削除、および既存エントリの1件ずつの更新を除いて読み取り専用です。
@@ -552,6 +555,11 @@ remote-paper-device-created = 指紋 { $fingerprint } の紙デバイス { $devi
 remote-paper-device-approved = 紙デバイスで { $device } を承認し、{ $count } 個のストアの鍵をラップしました。
 remote-paper-device-revoked = 紙デバイスで { $device } を失効させました。
 remote-device-keys-waiting = { $count } 個のストアがまだ { $device } に鍵を渡していません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
+remote-device-left-out = { $device } はストアの鍵を受け取っていません: { $reason ->
+        [plugin] 受信者の age プラグインがここにインストールされていません。プラグインのあるデバイスで 'pasejo org actions --run' を実行してください。
+        [classic] 受信者がクラシックですが、ポスト量子の受信者が必須です。所有者が 'pasejo server keys' で別の受信者を設定します。
+       *[unusable] pasejo はこの受信者に対して暗号化できません。所有者が 'pasejo server keys' で別の受信者を設定します。
+    }
 remote-paper-keys-not-wrapped = ストア { $store } の鍵は { $device } 向けにラップされていません。鍵を持つデバイスで 'pasejo org actions --run' を実行してください。
 remote-paper-keys-excluded = ポリシー key_protection が紙デバイスを除外しているため、紙デバイスはストア { $store } の現在の鍵を持っていません。鍵を持つデバイスで 'pasejo org actions --run' を実行すると、{ $device } が鍵を受け取ります。そのようなデバイスが残っていない場合は、管理者が復旧用のアイデンティティでストアを復号します: 'pasejo org recover'。
 error-remote-paper-key-exists = { $path } は既に存在します。紙の鍵が他のファイルを上書きすることはありません。

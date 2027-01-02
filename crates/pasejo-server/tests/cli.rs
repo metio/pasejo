@@ -1708,9 +1708,57 @@ async fn a_server_requiring_post_quantum_wrappings_refuses_classic_ones() {
         refused.contains("post-quantum wrappings are required"),
         "{refused}"
     );
-    // The epoch upload failed after the log took the store and its epoch.
+    assert!(
+        refused.contains("This device could not open the keys it would create"),
+        "{refused}"
+    );
     assert!(refused.contains("nothing of it is left"), "{refused}");
-    assert_eq!(live_stores(&harness, &org).await, [] as [Id; 0]);
+    let entries = harness
+        .state
+        .db
+        .log_after(org.parse().unwrap(), None)
+        .await
+        .unwrap();
+    let log = OrgLog::replay(entries).unwrap();
+    assert!(log.state().stores.is_empty(), "the log names a store");
+    let run = german(&alice, &["store", "create-remote", "team"]);
+    assert!(!run.success);
+    assert!(
+        run.stderr
+            .contains("Dieses Gerät könnte die Schlüssel, die es erzeugt, nicht öffnen"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_receives_no_keys_is_named_with_the_reason() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    let (org, fingerprint) = alice.create_org("acme");
+    alice.ok(&["store", "create-remote", "team", "--default"]);
+    member(&harness, &alice, &org, &fingerprint).await;
+    let granted = alice
+        .ok(&["store", "grant", "bob@example.com", "reader"])
+        .all();
+    assert!(
+        granted.contains("did not receive the store's keys: its recipient is classic"),
+        "{granted}"
+    );
+    let run = german(&alice, &["org", "actions", "--run"]);
+    assert!(run.success, "{}", run.all());
+    assert!(
+        run.stderr.contains(
+            "hat die Schlüssel des Speichers nicht erhalten: Sein Empfänger ist klassisch"
+        ),
+        "{}",
+        run.stderr
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4311,8 +4359,10 @@ async fn an_excluded_paper_device_names_the_recovery_identity_as_the_last_way() 
     let key_arg = key.to_str().unwrap();
     alice.ok(&create_paper(key_arg));
     let org: Id = org.parse().unwrap();
-    // Bob and Carol read the store on devices the coming policy admits.
-    for name in ["bob", "carol"] {
+    // Bob and Carol hold the store's keys on devices the coming policy
+    // admits.
+    let mut members = Vec::new();
+    for (name, role) in [("bob", "admin"), ("carol", "reader")] {
         let mut reader = harness.member(name).await;
         reader.record.protection = Some(Protection::Hardware);
         reader.enroll(org).await.ok::<Value>();
@@ -4325,18 +4375,41 @@ async fn an_excluded_paper_device_names_the_recovery_identity_as_the_last_way() 
             "--fingerprint",
             &reader.record.fingerprint(),
         ]);
-        alice.ok(&["store", "grant", &address, "reader"]);
+        alice.ok(&["store", "grant", &address, role]);
+        members.push(reader);
     }
     alice.ok(&["org", "policy", "set", "key_protection=verified"]);
     let rotated = alice
         .ok(&["store", "grant", "carol@example.com", "none"])
         .all();
+    // The policy excludes Alice's device as well, so Bob's rotates.
     assert!(
-        rotated.contains("done: rotate the keys of store"),
+        rotated.contains("failed: rotate the keys of store")
+            && rotated.contains("This device could not open the keys it would create"),
         "{rotated}"
     );
-
     let store = alice.store_id("team");
+    let id: Id = store.parse().unwrap();
+    let bob = &members[0];
+    let held: pasejo_protocol::api::Keys = bob
+        .client
+        .get(&format!("/v1/orgs/{org}/stores/{id}/keys"))
+        .await
+        .ok();
+    let wrapped = &held.wrappings[0].ciphertext.0;
+    let current = pasejo_protocol::wrapping::unwrap_age(id, 0, wrapped, &bob.identities()).unwrap();
+    let next = pasejo_protocol::crypto::EpochKeys::generate();
+    bob.start_epoch(
+        org,
+        id,
+        1,
+        &next,
+        Some(&current),
+        &[common::stores::Target::Age(bob)],
+    )
+    .await
+    .ok::<Value>();
+
     for language in ["en", "de"] {
         let mut phone = harness.member("alice").await;
         phone.record.protection = Some(Protection::Hardware);
@@ -4468,9 +4541,9 @@ fn faulty(fault: impl Fn(&str, &str) -> Option<Fault> + Send + Sync + 'static) -
     }
 }
 
-/// Whether a request uploads the keys of a store's epoch.
-fn uploads_epoch(method: &str, path: &str) -> bool {
-    method == "PUT" && path.contains("/epochs/")
+/// Whether a request starts an epoch of a store.
+fn starts_epoch(method: &str, path: &str) -> bool {
+    method == "POST" && path.ends_with("/epochs")
 }
 
 /// Whether a request appends to an organization's log.
@@ -4660,7 +4733,7 @@ async fn a_failed_first_store_is_deleted_and_the_printed_command_creates_it() {
     let harness = Harness::start_with(Options {
         extra: "[plans]\ndefault = \"solo\"\n[plans.catalog.solo]\nstores = 1\n".into(),
         ..faulty(move |method, path| {
-            (uploads_epoch(method, path)
+            (starts_epoch(method, path)
                 && left
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
@@ -4770,7 +4843,7 @@ async fn an_unfinished_store_that_cannot_be_deleted_is_named() {
 
     let broken = AtomicBool::new(false);
     let harness = Harness::start_with(faulty(move |method, path| {
-        if uploads_epoch(method, path) {
+        if starts_epoch(method, path) {
             broken.store(true, Ordering::SeqCst);
             return Some(Fault::Refuse);
         }
@@ -4798,7 +4871,7 @@ async fn deleting_an_unfinished_store_waits_for_a_second_admin_under_two_admin()
     let failing = Arc::new(AtomicBool::new(false));
     let once = Arc::clone(&failing);
     let harness = Harness::start_with(faulty(move |method, path| {
-        (uploads_epoch(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::Refuse)
+        (starts_epoch(method, path) && once.swap(false, Ordering::SeqCst)).then_some(Fault::Refuse)
     }))
     .await;
     let (alice, org, fingerprint) = founder(&harness).await;

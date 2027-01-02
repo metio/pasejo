@@ -3,6 +3,8 @@
 
 //! Turning a device's recipient string into an age recipient.
 
+use pasejo_store::recipient::{ParsedRecipient, UnsupportedReason, parse_recipient};
+
 use crate::error::{Error, Result, Unavailable};
 
 /// Answers no plugin prompt: wrapping keys never needs one, and a client
@@ -26,33 +28,21 @@ impl age::Callbacks for Silent {
     }
 }
 
-/// Parses a post-quantum, tagged, X25519, SSH or plugin recipient.
-///
-/// Tagged recipients (`age1tagpq1…`, `age1tag1…`) belong to hardware
-/// plugins such as age-plugin-yubikey 0.6, which name no `age-plugin-tag`
-/// binary to encrypt with, so they are encrypted to natively.
+/// Parses a recipient: every kind `pasejo-store` encrypts to by itself, and
+/// those of other age plugins, whose plugin does the encrypting.
 ///
 /// # Errors
 ///
 /// Fails for anything else, or when a plugin recipient's plugin is missing.
-#[allow(deprecated)] // Classic device recipients stay supported.
 pub fn parse(text: &str) -> Result<Box<dyn age::Recipient>> {
-    if let Ok(recipient) = text.parse::<age::pq::Recipient>() {
-        return Ok(Box::new(recipient));
-    }
-    if let Ok(recipient) = text.parse::<age::tagpq::Recipient>() {
-        return Ok(Box::new(recipient));
-    }
-    if let Ok(recipient) = text.parse::<age::tag::Recipient>() {
-        return Ok(Box::new(recipient));
-    }
-    if let Ok(recipient) = text.parse::<age::x25519::Recipient>() {
-        return Ok(Box::new(recipient));
-    }
-    if let Ok(recipient) = text.parse::<age::ssh::Recipient>() {
-        return Ok(Box::new(recipient));
-    }
-    if let Ok(recipient) = text.parse::<age::plugin::Recipient>() {
+    let plugin = match parse_recipient(text) {
+        Ok(ParsedRecipient::Supported(recipient)) => return Ok(recipient),
+        Ok(ParsedRecipient::Unsupported(unsupported)) => {
+            matches!(unsupported.reason, UnsupportedReason::Plugin { .. })
+        }
+        Err(_) => false,
+    };
+    if plugin && let Ok(recipient) = text.parse::<age::plugin::Recipient>() {
         let plugin = age::plugin::RecipientPluginV1::new(
             recipient.plugin(),
             std::slice::from_ref(&recipient),
@@ -78,12 +68,39 @@ mod tests {
         assert!(parse(&identity.to_public().to_string()).is_ok());
     }
 
+    fn stanzas(recipient: &str) -> Vec<String> {
+        let keys = pasejo_protocol::crypto::EpochKeys::generate();
+        let wrapped = pasejo_protocol::wrapping::wrap_age(
+            pasejo_protocol::Id([1; 16]),
+            0,
+            &keys,
+            parse(recipient).unwrap().as_ref(),
+        )
+        .unwrap();
+        pasejo_protocol::wrapping::age_stanza_types(&wrapped).unwrap()
+    }
+
     #[test]
-    fn tagged_recipients_parse_without_a_plugin() {
-        // The C2SP age specification's example recipient.
-        assert!(
-            parse("age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e").is_ok()
-        );
+    fn hardware_recipients_wrap_without_a_plugin() {
+        // The C2SP age specification's example recipient. Plugins that read
+        // the second version of its stanza read the first as well.
+        let tagged = "age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e";
+        assert!(stanzas(tagged).contains(&"p256tag".to_owned()));
+        let yubikey = "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu";
+        assert!(stanzas(yubikey).contains(&"piv-p256".to_owned()));
+    }
+
+    #[test]
+    fn what_no_plugin_reads_is_unsupported() {
+        for text in ["nonsense", "age1qqqq", "ssh-ed25519 AAAA"] {
+            assert!(
+                matches!(
+                    parse(text),
+                    Err(Error::Unavailable(Unavailable::UnsupportedRecipient(_)))
+                ),
+                "{text}"
+            );
+        }
     }
 
     #[test]

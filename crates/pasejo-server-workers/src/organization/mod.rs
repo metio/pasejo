@@ -75,6 +75,28 @@ fn chain_link(row: &Row, epoch: u64) -> anyhow::Result<ChainLink> {
 }
 
 impl<C: Connection> OrganizationDatabase<C> {
+    /// Stores one wrapping of `store`'s keys of `epoch` that `uploader`
+    /// made, for a device that holds none of it.
+    fn insert_wrapping(
+        &self,
+        store: Id,
+        epoch: u64,
+        uploader: Id,
+        wrapping: &WrappingUpload,
+    ) -> StorageResult<()> {
+        Ok(self.db.run(
+            "INSERT INTO wrappings (store, epoch, device, full_keys, ciphertext, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6)",
+            params![
+                store,
+                epoch,
+                wrapping.device,
+                wrapping.full,
+                wrapping.ciphertext.0.clone(),
+                uploader
+            ],
+        )?)
+    }
+
     /// The body of [`OrgStorage::commit`], run inside one transaction.
     fn write_commit(&self, plan: CommitPlan<'_>) -> anyhow::Result<CommitOutcome> {
         let CommitPlan {
@@ -369,17 +391,7 @@ impl<C: Connection> OrgStorage for OrganizationDatabase<C> {
                         params![store, epoch, wrapping.device],
                     )?;
                 }
-                self.db.run(
-                    "INSERT INTO wrappings (store, epoch, device, full_keys, ciphertext, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6)",
-                    params![
-                        store,
-                        epoch,
-                        wrapping.device,
-                        wrapping.full,
-                        wrapping.ciphertext.0.clone(),
-                        uploader
-                    ],
-                )?;
+                self.insert_wrapping(store, epoch, uploader, wrapping)?;
                 stored += 1;
             }
             Ok(stored)
@@ -439,29 +451,6 @@ impl<C: Connection> OrgStorage for OrganizationDatabase<C> {
             .iter()
             .map(|row| chain_link(row, row.uint("epoch")?))
             .collect::<anyhow::Result<_>>()?)
-    }
-
-    async fn chain_link(&self, store: Id, epoch: u64) -> StorageResult<Option<ChainLink>> {
-        Ok(self
-            .db
-            .optional(
-                "SELECT prev_names, prev_data FROM chain_links WHERE store = $1 AND epoch = $2",
-                params![store, epoch],
-            )?
-            .map(|row| chain_link(&row, epoch))
-            .transpose()?)
-    }
-
-    async fn put_chain_link(&self, store: Id, link: &ChainLink) -> StorageResult<()> {
-        Ok(self.db.run(
-            "INSERT INTO chain_links (store, epoch, prev_names, prev_data) VALUES ($1, $2, $3, $4)",
-            params![
-                store,
-                link.epoch,
-                link.prev_names.0.clone(),
-                link.prev_data.0.clone()
-            ],
-        )?)
     }
 
     async fn objects_read_by(&self, org: Id, user: Id, store: Id) -> StorageResult<BTreeSet<Id>> {

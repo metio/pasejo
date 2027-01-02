@@ -4,7 +4,7 @@
 //! Rules for stores: who reads and writes them, which wrappings and chain
 //! links they accept, and which commits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ use crate::api::{ChainLink, Commit, ErrorCode, Wrapping, WrappingUpload};
 use crate::device::DeviceRecord;
 use crate::envelope::Envelope;
 use crate::filestore::index::{Blocker, Index};
-use crate::log::{OrgLog, Recipients, StoreRole, StoreState};
+use crate::log::{Body, Entry, OrgLog, Recipients, StoreRole, StoreState};
 use crate::store::IndexPayload;
 use crate::{Hash, Id, Millis};
 
@@ -100,9 +100,14 @@ pub fn check_targets(recipients: &Recipients, wrappings: &[WrappingUpload]) -> R
                 "a wrapping goes to a device not entitled to it",
             ));
         }
-        if wrapping.ciphertext.0.is_empty() || wrapping.ciphertext.0.len() > MAX_WRAPPING {
-            return Err(Refusal::bad_request("a wrapping has an invalid size"));
-        }
+        check_wrapping_size(wrapping)?;
+    }
+    Ok(())
+}
+
+fn check_wrapping_size(wrapping: &WrappingUpload) -> RuleResult<()> {
+    if wrapping.ciphertext.0.is_empty() || wrapping.ciphertext.0.len() > MAX_WRAPPING {
+        return Err(Refusal::bad_request("a wrapping has an invalid size"));
     }
     Ok(())
 }
@@ -183,7 +188,7 @@ pub fn purge_plan(
     Ok(plan)
 }
 
-/// The chain link an epoch upload must store: none for epoch 0, and the
+/// The chain link the start of an epoch must store: none for epoch 0, and the
 /// link into `epoch` for every later epoch.
 pub fn epoch_chain(epoch: u64, chain: Option<&ChainLink>) -> RuleResult<Option<&ChainLink>> {
     match (chain, epoch) {
@@ -195,16 +200,60 @@ pub fn epoch_chain(epoch: u64, chain: Option<&ChainLink>) -> RuleResult<Option<&
     }
 }
 
-/// Refuses an uploaded chain link that differs from the one stored for its
-/// epoch.
-pub fn check_stored_chain(stored: &ChainLink, uploaded: &ChainLink) -> RuleResult<()> {
-    if stored.prev_names != uploaded.prev_names || stored.prev_data != uploaded.prev_data {
-        return Err(Refusal::new(
-            ErrorCode::Conflict,
-            "the epoch's chain is already stored",
+/// Checks that what arrives with `entry` opens the epoch it starts for
+/// `store`, and answers the epoch's number.
+///
+/// The chain link fits, every device the entry names gets exactly one
+/// wrapping of the keys it is named for, nobody else gets one, and the author
+/// is among the full holders, so at least one device can rotate the store
+/// again.
+///
+/// Whether the entry may be appended, and whether its devices are entitled,
+/// is for the log's replay to decide.
+pub fn check_epoch_start(
+    entry: &Entry,
+    store: Id,
+    chain: Option<&ChainLink>,
+    wrappings: &[WrappingUpload],
+) -> RuleResult<u64> {
+    let Body::StoreEpoch {
+        store: named,
+        epoch,
+        full,
+        names_only,
+        ..
+    } = &entry.body
+    else {
+        return Err(Refusal::bad_request("the entry starts no epoch"));
+    };
+    if *named != store {
+        return Err(Refusal::bad_request("the entry names another store"));
+    }
+    epoch_chain(*epoch, chain)?;
+    if !full.contains(&entry.author) {
+        return Err(Refusal::bad_request(
+            "the device starting an epoch must hold its keys",
         ));
     }
-    Ok(())
+    let mut missing: BTreeMap<Id, bool> = names_only
+        .iter()
+        .map(|device| (*device, false))
+        .chain(full.iter().map(|device| (*device, true)))
+        .collect();
+    for wrapping in wrappings {
+        check_wrapping_size(wrapping)?;
+        if missing.remove(&wrapping.device) != Some(wrapping.full) {
+            return Err(Refusal::bad_request(
+                "a wrapping does not match the devices the epoch names",
+            ));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Refusal::bad_request(
+            "a device the epoch names has no wrapping",
+        ));
+    }
+    Ok(*epoch)
 }
 
 /// Requires the uploader to hold a wrapping of the epoch's keys that
@@ -742,10 +791,82 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_chain_link_cannot_be_replaced() {
-        assert!(check_stored_chain(&link(1, 1), &link(1, 1)).is_ok());
-        let error = check_stored_chain(&link(1, 1), &link(1, 2)).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Conflict);
+    fn an_epoch_starts_with_exactly_the_wrappings_it_names() {
+        let org = Org::new(Settings::default());
+        let (author, reader, browser) = (org.device, Id([8; 16]), Id([9; 16]));
+        let entry = |epoch, full: &[Id], names_only: &[Id]| {
+            let body = Body::StoreEpoch {
+                store: org.store,
+                epoch,
+                names_commit: Hash([1; 32]),
+                data_commit: Hash([2; 32]),
+                full: full.to_vec(),
+                names_only: names_only.to_vec(),
+            };
+            next_entry(&org.log, author, TIME, body)
+        };
+        let first = entry(0, &[author, reader], &[browser]);
+        let uploads = [
+            upload(author, true, 10),
+            upload(reader, true, 10),
+            upload(browser, false, MAX_WRAPPING),
+        ];
+        let check = |entry: &Entry, chain: Option<&ChainLink>, uploads: &[WrappingUpload]| {
+            check_epoch_start(entry, org.store, chain, uploads).map_err(|error| error.code)
+        };
+        let refused = Err(ErrorCode::BadRequest);
+        assert_eq!(check(&first, None, &uploads), Ok(0));
+        let next = entry(1, &[author], &[]);
+        assert_eq!(check(&next, Some(&link(1, 1)), &uploads[..1]), Ok(1));
+        // The chain link fits the epoch.
+        assert_eq!(check(&first, Some(&link(0, 1)), &uploads), refused);
+        assert_eq!(check(&next, None, &uploads[..1]), refused);
+        assert_eq!(check(&next, Some(&link(2, 1)), &uploads[..1]), refused);
+        // Every named device gets one wrapping, of the keys it is named for.
+        assert_eq!(check(&first, None, &uploads[..2]), refused);
+        for (index, wrong) in [
+            (1, upload(Id([7; 16]), true, 10)),
+            (1, upload(author, true, 10)),
+            (1, upload(reader, false, 10)),
+            (2, upload(browser, true, 10)),
+            (1, upload(reader, true, 0)),
+            (1, upload(reader, true, MAX_WRAPPING + 1)),
+        ] {
+            let mut changed = uploads.to_vec();
+            changed[index] = wrong;
+            assert_eq!(check(&first, None, &changed), refused, "{index}");
+        }
+        let mut extra = uploads.to_vec();
+        extra.push(upload(Id([7; 16]), false, 10));
+        assert_eq!(check(&first, None, &extra), refused);
+        // The author holds the keys.
+        assert_eq!(
+            check(&entry(0, &[reader], &[]), None, &uploads[1..2]),
+            refused
+        );
+        assert_eq!(
+            check(
+                &entry(0, &[reader], &[author]),
+                None,
+                &[upload(reader, true, 10), upload(author, false, 10)]
+            ),
+            refused
+        );
+        assert_eq!(check(&entry(0, &[], &[]), None, &[]), refused);
+        // The entry starts an epoch of the store it is sent for.
+        assert_eq!(
+            check_epoch_start(&first, Id([6; 16]), None, &uploads)
+                .unwrap_err()
+                .code,
+            ErrorCode::BadRequest
+        );
+        let other = next_entry(
+            &org.log,
+            author,
+            TIME,
+            Body::StoreCreate { store: org.store },
+        );
+        assert_eq!(check(&other, None, &[]), refused);
     }
 
     #[test]

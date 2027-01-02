@@ -357,7 +357,7 @@ async fn devices_short_of_the_key_protection_policy_are_refused_and_replaced() {
             &[common::stores::Target::Age(&alice)],
         )
         .await
-        .expect(StatusCode::NO_CONTENT, "");
+        .ok::<Appended>();
     alice
         .append(
             org,
@@ -428,19 +428,26 @@ async fn devices_short_of_the_key_protection_policy_are_refused_and_replaced() {
             .contains(&Action::RotateEpoch { store, epoch: 1 })
     );
     let next = pasejo_protocol::crypto::EpochKeys::generate();
-    let epoch = |full: Vec<Id>| Body::StoreEpoch {
-        store,
-        epoch: 1,
-        names_commit: pasejo_protocol::crypto::names_commitment(store, 1, &next.names),
-        data_commit: pasejo_protocol::crypto::data_commitment(store, 1, next.data().unwrap()),
-        full,
-        names_only: Vec::new(),
-    };
-    refused_by(
-        &alice.append(org, epoch(vec![alice.record.id])).await,
-        "key_protection",
+    let rotated = alice
+        .start_epoch(
+            org,
+            store,
+            1,
+            &next,
+            Some(&keys),
+            &[common::stores::Target::Age(&alice)],
+        )
+        .await;
+    refused_by(&rotated, "key_protection");
+    // Without her device nobody could open the epoch.
+    alice
+        .start_epoch(org, store, 1, &next, Some(&keys), &[])
+        .await
+        .expect(StatusCode::BAD_REQUEST, "bad_request");
+    assert_eq!(
+        alice.log(org).await.state().stores[&store].current_epoch(),
+        Some(0)
     );
-    alice.append(org, epoch(Vec::new())).await.ok::<Appended>();
 }
 
 #[tokio::test]

@@ -283,8 +283,7 @@ pub fn route_gate(method: &str, rest: &[&str]) -> Gate {
         | ["log", "proposals"]
         | ["log", "proposals", _, "cosign"]
         | ["stores", _, "commits"] => Gate::Inspect,
-        ["stores", _, "epochs", _]
-        | ["stores", _, "wrappings"]
+        ["stores", _, "epochs" | "wrappings"]
         | ["audit", "checkpoints", _, "cosign"]
         | ["reviews", _, "decisions"]
         | ["enrollments" | "invitations" | "scim-tokens", _] => Gate::Protect,
@@ -961,7 +960,7 @@ mod tests {
             assert_eq!(route_gate("POST", rest), Gate::Inspect);
         }
         assert_eq!(
-            route_gate("PUT", &["stores", "s", "epochs", "1"]),
+            route_gate("POST", &["stores", "s", "epochs"]),
             Gate::Protect
         );
         assert_eq!(

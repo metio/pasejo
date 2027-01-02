@@ -364,6 +364,9 @@ error-remote-no-server = Es ist kein Server registriert. Führen Sie 'pasejo ser
 error-remote-no-session = Dieses Gerät ist nicht angemeldet.
 error-remote-not-found = Der Server kennt das Angefragte nicht.
 error-remote-outdated = Diese Organisation verwendet eine neuere Version von pasejo als diese. Aktualisieren Sie pasejo, um mit ihr zu arbeiten.
+error-remote-server-outdated = Dieser Server ist zu alt, um neue Schlüssel eines Speichers sicher abzulegen; es wurde nichts geändert. Der Betreiber muss zuerst pasejo-server aktualisieren.
+error-remote-rotating-device = Dieses Gerät könnte die Schlüssel, die es erzeugt, nicht öffnen; es wurde nichts geändert. Geben Sie ihm mit 'pasejo server keys' einen anderen Schlüssel, oder verwenden Sie das Gerät eines anderen Administrators des Speichers.
+error-remote-recovery-recipient = Die Schlüssel des Speichers lassen sich nicht für den Wiederherstellungsempfänger der Organisation verschlüsseln; es wurde nichts geändert. Führen Sie dies dort aus, wo sein age-Plugin installiert ist, oder ersetzen Sie ihn mit 'pasejo org recovery set'.
 error-remote-policy = Die Richtlinie { $policy } der Organisation verbietet dies.
 error-remote-plan-limit = Der Tarif der Organisation lässt nicht mehr davon zu. Ein Admin kann den Tarif ändern.
 error-remote-plan-lapsed = Das Abonnement der Organisation ist abgelaufen. Bis es wieder bezahlt ist, ist sie schreibgeschützt; nur Zugriffe entziehen und entfernen sowie bestehende Einträge einzeln ändern geht noch.
@@ -552,6 +555,11 @@ remote-paper-device-created = Das Papiergerät { $device } mit dem Fingerabdruck
 remote-paper-device-approved = { $device } wurde mit dem Papiergerät freigegeben, und die Schlüssel von { $count } Speichern wurden dafür verpackt.
 remote-paper-device-revoked = { $device } wurde mit dem Papiergerät widerrufen.
 remote-device-keys-waiting = { $count } Speicher haben { $device } ihre Schlüssel noch nicht übergeben; führen Sie 'pasejo org actions --run' auf einem Gerät aus, das sie hält.
+remote-device-left-out = { $device } hat die Schlüssel des Speichers nicht erhalten: { $reason ->
+        [plugin] Das age-Plugin seines Empfängers ist hier nicht installiert. Führen Sie 'pasejo org actions --run' auf einem Gerät mit dem Plugin aus.
+        [classic] Sein Empfänger ist klassisch, verlangt werden Post-Quanten-Empfänger. Sein Besitzer setzt mit 'pasejo server keys' einen anderen.
+       *[unusable] pasejo kann nicht für seinen Empfänger verschlüsseln. Sein Besitzer setzt mit 'pasejo server keys' einen anderen.
+    }
 remote-paper-keys-not-wrapped = Die Schlüssel des Speichers { $store } wurden nicht für { $device } verpackt; führen Sie 'pasejo org actions --run' auf einem Gerät aus, das sie hält.
 remote-paper-keys-excluded = Das Papiergerät hält keine aktuellen Schlüssel des Speichers { $store }, weil die Richtlinie key_protection Papiergeräte ausschließt. { $device } erhält sie, sobald ein Gerät, das sie hält, 'pasejo org actions --run' ausführt. Gibt es kein solches Gerät mehr, entschlüsselt ein Admin den Speicher mit der Wiederherstellungsidentität: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } existiert bereits; ein Papierschlüssel überschreibt nie eine andere Datei.

@@ -1747,6 +1747,12 @@ fl_string!(
 fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
 fl_string!(error_remote_outdated, "error-remote-outdated");
+fl_string!(error_remote_server_outdated, "error-remote-server-outdated");
+fl_string!(error_remote_rotating_device, "error-remote-rotating-device");
+fl_string!(
+    error_remote_recovery_recipient,
+    "error-remote-recovery-recipient"
+);
 fl_string!(error_remote_policy, "error-remote-policy", policy);
 fl_string!(error_remote_plan_limit, "error-remote-plan-limit");
 fl_string!(error_remote_plan_lapsed, "error-remote-plan-lapsed");
@@ -2471,6 +2477,13 @@ fl_log!(
     "remote-device-keys-waiting",
     device,
     count
+);
+fl_log!(
+    warn,
+    remote_device_left_out,
+    "remote-device-left-out",
+    device,
+    reason
 );
 fl_log!(
     warn,

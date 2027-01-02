@@ -149,15 +149,9 @@ async fn new_readers_need_wrappings_and_former_readers_need_a_rotation() {
     assert_eq!(count(&actions(&carol, org).await, wrap), 0);
 
     alice
-        .upload_epoch(
-            org,
-            store,
-            0,
-            &keys,
-            None,
-            &[Target::Age(&alice), Target::Age(&bob)],
-        )
-        .await;
+        .wrap(org, store, 0, &keys, &[Target::Age(&bob)])
+        .await
+        .expect(StatusCode::NO_CONTENT, "");
     assert_eq!(count(&actions(&alice, org).await, wrap), 0);
     // Taking bob's access away calls for epoch 1.
     alice
@@ -216,15 +210,9 @@ async fn expired_grants_are_listed_for_revocation() {
         .await
         .ok::<Value>();
     alice
-        .upload_epoch(
-            org,
-            store,
-            0,
-            &keys,
-            None,
-            &[Target::Age(&alice), Target::Age(&bob)],
-        )
-        .await;
+        .wrap(org, store, 0, &keys, &[Target::Age(&bob)])
+        .await
+        .expect(StatusCode::NO_CONTENT, "");
     let revoke = |action: &Action| matches!(action, Action::RevokeExpired { store: s, principal: Principal::User(u) } if *s == store && *u == bob.user());
     assert_eq!(count(&actions(&alice, org).await, revoke), 0);
     harness.advance(120_000);

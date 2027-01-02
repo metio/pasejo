@@ -7,11 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::api::{
-    ChainLink, Commit, Committed, EpochUpload, ErrorCode, IndexResponse, LookupResponse, ObjectRef,
-    ObjectsRequest, ObjectsResponse, OfflineRead, OfflineReadsRequest, Rotation, StoreSummary,
-    Stores, WrappingUpload, WrappingsUpload,
+    Commit, Committed, ErrorCode, IndexResponse, LookupResponse, ObjectRef, ObjectsRequest,
+    ObjectsResponse, OfflineRead, OfflineReadsRequest, Rotation, StoreSummary, Stores,
+    WrappingUpload,
 };
-use pasejo_protocol::crypto::{EpochKeys, data_commitment, names_commitment, seal_chain};
+use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, unb64};
 use pasejo_protocol::log::{Body, OrgLog, OrgState, Principal, StoreRoleChange};
@@ -24,6 +24,7 @@ use pasejo_protocol::store::{
 use pasejo_protocol::wrapping::{wrap_age, wrap_hpke};
 use pasejo_protocol::{Id, Millis};
 
+use crate::epochs::{LeftOut, Started};
 use crate::error::{Error, Result, Unavailable};
 use crate::keys::KeyRing;
 use crate::transport::Client;
@@ -31,6 +32,15 @@ use crate::transport::Client;
 /// The browser policy fields the lookup object carries beside the lookup
 /// keys.
 pub const POLICY_KEYS: [&str; 3] = ["pasejo-fill", "pasejo-confirm", "android-cert"];
+
+/// A store this client created.
+#[derive(Debug)]
+pub struct Created {
+    pub ring: KeyRing,
+    pub snapshot: Snapshot,
+    /// The entitled devices its first epoch leaves out.
+    pub left_out: Vec<LeftOut>,
+}
 
 /// A verified, decrypted index version; version 0 is the empty store
 /// before its first commit.
@@ -526,7 +536,7 @@ pub fn wrapping_for(
 }
 
 impl Client {
-    fn store_path(log: &OrgLog, store: Id, rest: &str) -> String {
+    pub(crate) fn store_path(log: &OrgLog, store: Id, rest: &str) -> String {
         format!("/v1/orgs/{}/stores/{store}/{rest}", log.state().org)
     }
 
@@ -800,21 +810,22 @@ impl Client {
     }
 
     /// Creates a store under a fresh identifier, its first epoch and its
-    /// first index version. Creating a store changes the organization, so
+    /// first index version. Whether the epoch can start is checked before
+    /// the store exists. Creating a store changes the organization, so
     /// it goes through [`Client::change`] and the effective `policy`
     /// decides.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Declined`] when the policy refuses, and when the
-    /// log or the server refuses a step.
+    /// Fails with [`Error::Declined`] when the policy refuses, when the log
+    /// or the server refuses a step, and like [`Client::start_epoch`].
     pub fn create_store(
         &self,
         log: &mut OrgLog,
         policy: &pasejo_protocol::policy::Policy,
         facts: pasejo_protocol::policy::ClientFacts,
         label: &str,
-    ) -> Result<(KeyRing, Snapshot)> {
+    ) -> Result<Created> {
         self.create_store_as(log, policy, facts, Id::random(), label)
     }
 
@@ -833,118 +844,25 @@ impl Client {
         facts: pasejo_protocol::policy::ClientFacts,
         store: Id,
         label: &str,
-    ) -> Result<(KeyRing, Snapshot)> {
+    ) -> Result<Created> {
+        self.check_first_epoch(log, store)?;
         self.change(
             log,
             policy,
             facts,
             &pasejo_admin::Operation::CreateStore { store },
         )?;
-        let ring = self.start_epoch(log, store, None)?;
+        let Started { ring, left_out } = self.start_epoch(log, store, None)?;
         let changes = Changes {
             label: Some(label.to_owned()),
             ..Changes::default()
         };
         let snapshot = self.commit(log, &ring, &Snapshot::empty(store, ring.current), &changes)?;
-        Ok((ring, snapshot))
-    }
-
-    /// Generates the store's next epoch, records it in the log for the
-    /// devices entitled now and uploads its chain link and wrappings.
-    ///
-    /// # Errors
-    ///
-    /// Fails without the previous epoch's full keys, or when the log or the
-    /// server refuses.
-    pub fn start_epoch(
-        &self,
-        log: &mut OrgLog,
-        store: Id,
-        previous: Option<&KeyRing>,
-    ) -> Result<KeyRing> {
-        let state = log.state();
-        let current = state
-            .stores
-            .get(&store)
-            .and_then(pasejo_protocol::log::StoreState::current_epoch);
-        let epoch = current.map_or(0, |epoch| epoch + 1);
-        if current.is_some() && previous.is_none_or(|ring| ring.current != current.unwrap_or(0)) {
-            return Err(Unavailable::CurrentEpochKeys.into());
-        }
-        let keys = EpochKeys::generate();
-        let entitled = self.policy(log)?.eligible(state, store, self.now());
-        let body = Body::StoreEpoch {
-            store,
-            epoch,
-            names_commit: names_commitment(store, epoch, &keys.names),
-            data_commit: data_commitment(store, epoch, keys.data()?),
-            full: entitled.full.iter().copied().collect(),
-            names_only: entitled.names_only.iter().copied().collect(),
-        };
-        self.append_fresh(log, body)?;
-        let chain = match previous {
-            Some(ring) => {
-                let chain = seal_chain(store, epoch, &keys, ring.current())?;
-                Some(ChainLink {
-                    epoch,
-                    prev_names: Bytes(chain.prev_names),
-                    prev_data: Bytes(chain.prev_data),
-                })
-            }
-            None => None,
-        };
-        let state = log.state();
-        let mut wrappings = Vec::new();
-        for device in &entitled.full {
-            wrappings.push(wrapping_for(state, store, epoch, &keys, *device, true)?);
-        }
-        for device in &entitled.names_only {
-            wrappings.push(wrapping_for(state, store, epoch, &keys, *device, false)?);
-        }
-        self.call_empty(
-            "PUT",
-            &Self::store_path(log, store, &format!("epochs/{epoch}")),
-            Some(&EpochUpload { chain, wrappings }),
-        )?;
-        Ok(KeyRing::generated(store, epoch, keys, previous))
-    }
-
-    /// Uploads wrappings of the current epoch for `devices`.
-    ///
-    /// # Errors
-    ///
-    /// Fails for devices the log does not entitle, or when the server
-    /// refuses.
-    pub fn wrap(&self, log: &OrgLog, ring: &KeyRing, devices: &[Id]) -> Result<()> {
-        let entitled = self
-            .policy(log)?
-            .eligible(log.state(), ring.store, self.now());
-        let mut wrappings = Vec::new();
-        for device in devices {
-            let full = entitled.full.contains(device);
-            if !full && !entitled.names_only.contains(device) {
-                return Err(Unavailable::DeviceNotEntitled(*device).into());
-            }
-            if full && !ring.full() {
-                return Err(Unavailable::NamesOnlyKeys.into());
-            }
-            wrappings.push(wrapping_for(
-                log.state(),
-                ring.store,
-                ring.current,
-                ring.current(),
-                *device,
-                full,
-            )?);
-        }
-        self.call_empty(
-            "POST",
-            &Self::store_path(log, ring.store, "wrappings"),
-            Some(&WrappingsUpload {
-                epoch: ring.current,
-                wrappings,
-            }),
-        )
+        Ok(Created {
+            ring,
+            snapshot,
+            left_out,
+        })
     }
 
     /// Grants `principal` a role on `store`, or takes it away with `None`.

@@ -796,6 +796,7 @@ fn organizations_answer_whether_they_admit_a_sign_in() {
 fn bodies_are_limited_like_the_self_hosted_server() {
     assert_eq!(body_limit("/v1/orgs/x/log"), BODY_LIMIT);
     assert_eq!(body_limit("/v1/orgs/x/stores/y/commits"), COMMIT_BODY_LIMIT);
+    assert_eq!(body_limit("/v1/orgs/x/stores/y/epochs"), COMMIT_BODY_LIMIT);
     assert!(require_body_size("/v1/auth/device", BODY_LIMIT).is_ok());
     let error = require_body_size("/v1/auth/device", BODY_LIMIT + 1).unwrap_err();
     assert_eq!(error.code, ErrorCode::TooLarge);

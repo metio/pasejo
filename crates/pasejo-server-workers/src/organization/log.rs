@@ -6,7 +6,7 @@
 use pasejo_protocol::api::Proposal;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::storage::{LogStorage, NewOrg, StorageResult};
+use pasejo_server_core::storage::{LogStorage, NewEpoch, NewOrg, StorageResult};
 
 use super::OrganizationDatabase;
 use crate::params;
@@ -95,6 +95,36 @@ impl<C: Connection> LogStorage for OrganizationDatabase<C> {
         time: Millis,
     ) -> StorageResult<bool> {
         self.insert_entry(org, seq, envelope, time)
+    }
+
+    async fn append_epoch(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        epoch: NewEpoch<'_>,
+    ) -> StorageResult<bool> {
+        self.db.transaction(|| {
+            if !self.insert_entry(org, seq, envelope, time)? {
+                return Ok(false);
+            }
+            if let Some(link) = epoch.chain {
+                self.db.run(
+                    "INSERT INTO chain_links (store, epoch, prev_names, prev_data) VALUES ($1, $2, $3, $4)",
+                    params![
+                        epoch.store,
+                        link.epoch,
+                        link.prev_names.0.clone(),
+                        link.prev_data.0.clone()
+                    ],
+                )?;
+            }
+            for wrapping in epoch.wrappings {
+                self.insert_wrapping(epoch.store, epoch.epoch, epoch.uploader, wrapping)?;
+            }
+            Ok(true)
+        })
     }
 
     async fn create_org(&self, org: NewOrg<'_>) -> StorageResult<bool> {

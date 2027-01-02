@@ -329,6 +329,10 @@ impl pasejo_server_core::api::Backend for AppState {
         self.clock.now()
     }
 
+    fn require_pq_wrappings(&self) -> bool {
+        self.config.orgs.require_pq_wrappings
+    }
+
     fn anchors(&self) -> &pasejo_protocol::attestation::Anchors {
         &self.attestation
     }
