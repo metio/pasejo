@@ -4,6 +4,6 @@
 # The MSRV in Cargo.toml. A runner image whose preinstalled stable is older
 # would otherwise refuse to build the crate.
 [toolchain]
-channel = "1.100.0"
+channel = "1.101.0"
 # The browser console's WebAssembly modules and the Worker.
 targets = ["wasm32-unknown-unknown"]

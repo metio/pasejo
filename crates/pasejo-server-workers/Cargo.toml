@@ -35,7 +35,7 @@ zeroize = { version = "1.8.2" }
 js-sys = { version = "0.3.107" }
 wasm-bindgen = { version = "0.2.130" }
 wasm-bindgen-futures = { version = "0.4.80" }
-worker = { version = "0.9.0", features = ["d1"] }
+worker = { version = "0.10.0", features = ["d1"] }
 
 [dev-dependencies]
 futures = { version = "0.3.31", default-features = false, features = ["executor"] }
@@ -44,4 +44,4 @@ pasejo-server-core = { path = "../pasejo-server-core", features = ["testing"] }
 # Key generation for rsa 0.10, which takes a rand_core 0.10 generator.
 rand = { version = "0.10.1" }
 # The same libsqlite3-sys as sqlx, which links SQLite once per build.
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
