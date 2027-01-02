@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   PRODUCTION,
@@ -85,4 +86,29 @@ test("the chosen store is used for every call", async (t) => {
   });
   await refuses(world, "staging", /password store could not be read/);
   assert.equal((await world.deploy("staging", { store: "ops" })).code, 0);
+});
+
+test("the calls that change Cloudflare carry every flag", async (t) => {
+  const world = await createWorld(t);
+  assert.equal((await world.deploy("staging")).code, 0);
+  const target = ["--env", "staging", "--config", join(world.crate, "wrangler.staging.generated.toml")];
+  const calls = world
+    .calls()
+    .filter(({ program, env }) => program === "wrangler.mjs" && "CLOUDFLARE_API_TOKEN" in env)
+    .map(({ args }) => args);
+  assert.deepEqual(calls, [
+    ["d1", "migrations", "apply", "pasejo-staging-directory", "--remote", ...target],
+    [
+      "deploy",
+      ...target,
+      // Stops instead of overwriting settings changed elsewhere.
+      "--strict",
+      // Without it wrangler may create a database or bucket it does not find.
+      "--no-experimental-auto-create",
+      "--message",
+      world.git("rev-parse", "HEAD"),
+      "--secrets-file",
+      "/dev/stdin",
+    ],
+  ]);
 });

@@ -63,6 +63,12 @@ if (args[0] === "--version") {
   if (state.deploy === "overtaken") {
     held.deployments.unshift([{ version_id: "someone-else", percentage: 100 }]);
   }
+  if (state.deploy === "gradual") {
+    held.deployments[0] = [{ version_id: version, percentage: 50 }];
+  }
+  if (state.deploy === "shared") {
+    held.deployments[0].push({ version_id: "someone-else", percentage: 0 });
+  }
   save();
   if (state.deploy === "fails after the upload") {
     failed("A request to the Cloudflare API (/zones/z/workers/routes) failed.", 10000);
@@ -71,6 +77,10 @@ if (args[0] === "--version") {
   // wrangler prints none of this; the line shows that the command filters.
   console.log(`Uploaded ${worker} ${state.leaks ? secrets : ""}`);
 } else if (args.slice(0, 3).join(" ") === "d1 migrations apply") {
+  if (!args.includes("--remote")) {
+    // Applied to the database of `wrangler dev`, not to Cloudflare's.
+    process.exit(0);
+  }
   const config = readFileSync(option("--config"), "utf8");
   const database = Object.entries(cloudflare.databases).find(
     ([id, { name }]) => name === args[3] && config.includes(`database_id = "${id}"`),

@@ -115,15 +115,25 @@ class Run {
     this.store = new Store(this.personal, options.store);
   }
 
-  /** Names the commit, and why production must not be deployed from this tree. */
-  async sourceProblems() {
+  /** What the checkout holds as `{ head, dirty, commit }`, or null when git fails. */
+  async source() {
     const head = await this.git("rev-parse", "HEAD");
     const status = await this.git("status", "--porcelain");
     if (head.code !== 0 || status.code !== 0) {
-      return ["git could not name the commit and the state of this checkout"];
+      return null;
     }
     const dirty = status.text !== "";
-    this.commit = `${head.text}${dirty ? " with uncommitted changes" : ""}`;
+    return { head: head.text, dirty, commit: `${head.text}${dirty ? " with uncommitted changes" : ""}` };
+  }
+
+  /** Names the commit, and why production must not be deployed from this tree. */
+  async sourceProblems() {
+    const source = await this.source();
+    if (source === null) {
+      return ["git could not name the commit and the state of this checkout"];
+    }
+    const { head, dirty } = source;
+    this.commit = source.commit;
     this.print(`commit ${this.commit}`);
     if (this.environment !== "production") {
       return [];
@@ -133,7 +143,7 @@ class Run {
     if (fetched.code !== 0) {
       problems.push("origin/main could not be fetched to compare the commit with it");
     } else if ((await this.git("merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/main")).code !== 0) {
-      problems.push(`production is deployed from main only, and ${head.text} is not on origin/main`);
+      problems.push(`production is deployed from main only, and ${head} is not on origin/main`);
     }
     return problems;
   }
@@ -262,7 +272,9 @@ class Run {
         continue;
       }
       this.print(why);
-      if (action === "set") {
+      // A key the Worker keeps is read too: the store holds its only readable
+      // copy, so a damaged one has to be noticed while the Worker still works.
+      if (action !== "generate") {
         const problem = (await this.readKey(key, entry)).failure;
         if (problem !== undefined) {
           problems.push(problem);
@@ -368,6 +380,13 @@ class Run {
     const dry = await build("wrangler", ["deploy", "--dry-run", "--strict", ...this.target()]);
     if (dry.code !== 0) {
       throw new Refusal(`wrangler deploy --dry-run exited with ${dry.code}`);
+    }
+    // The build takes minutes, in which somebody may have moved the checkout.
+    const commit = (await this.source())?.commit;
+    if (commit !== this.commit) {
+      throw new Refusal(
+        `the checkout changed during the build: it was at ${this.commit} and is at ${commit ?? "a commit git could not name"}`,
+      );
     }
   }
 

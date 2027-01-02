@@ -94,3 +94,17 @@ test("a hostname that belongs to somebody else", async (t) => {
   });
   assert.equal((await world.deploy("staging")).code, 0);
 });
+
+test("a damaged copy of a key the Worker keeps is reported", async (t) => {
+  for (const check of [true, false]) {
+    const world = await createWorld(t);
+    deployed(world, "production");
+    world.change((state) => {
+      state.store.entries[entry("production", "master-key")] = "garbage";
+      state.store.entries[entry("production", "snapshot-key")] = "";
+    });
+    const output = await refuses(world, "production", /production\/master-key is not base64url of 32 bytes/, { check });
+    assert.match(output, /production\/snapshot-key is not base64url of 32 bytes/);
+    assert.ok(!output.includes("garbage"));
+  }
+});

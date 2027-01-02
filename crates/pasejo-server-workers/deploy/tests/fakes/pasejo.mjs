@@ -27,7 +27,7 @@ if (action === "list") {
   }
   console.log(entries[entry].split("\n")[0]);
 } else if (action === "add") {
-  if (entry in entries) {
+  if (entry in entries && !rest.includes("--force")) {
     fail("the secret exists already");
   }
   if (state.store.refuseAdd === entry) {
@@ -35,6 +35,9 @@ if (action === "list") {
   }
   entries[entry] = state.store.corrupts ? `${input.slice(1)}A` : input;
   save();
+  if (state.store.failsAfterAdd) {
+    fail("the push hook failed");
+  }
 } else {
   fail(`unexpected ${action}`);
 }

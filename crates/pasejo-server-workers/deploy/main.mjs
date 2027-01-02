@@ -4,8 +4,9 @@
 /** The command line of the deployment; deploy.mjs holds its steps. */
 
 import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { resolve as resolveDns } from "node:dns/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -23,8 +24,8 @@ again later. Missing keys are generated into the password store first.
                     Cloudflare or in the password store
   --team-domain     the Zero Trust team domain; by default ACCESS_TEAM_DOMAIN
                     of the environment in wrangler.toml
-  --infrastructure  a checkout of metio/infrastructure; by default the
-                    directory infrastructure beside the main checkout
+  --infrastructure  the absolute path of a checkout of metio/infrastructure;
+                    by default infrastructure beside the main checkout
   --store           the pasejo store of the keys; by default pasejo's own
 
 CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID come from the environment.`;
@@ -48,11 +49,16 @@ export function parse(args) {
   if (positionals.length !== 1 || !["staging", "production"].includes(positionals[0])) {
     throw new Error("name one environment, staging or production");
   }
+  // breto starts this program in the crate's directory, so a relative path
+  // would not mean what the caller typed.
+  if (values.infrastructure !== undefined && !isAbsolute(values.infrastructure)) {
+    throw new Error("--infrastructure takes an absolute path");
+  }
   return {
     environment: positionals[0],
     check: values.check,
     teamDomain: values["team-domain"],
-    infrastructure: values.infrastructure && resolve(values.infrastructure),
+    infrastructure: values.infrastructure,
     store: values.store,
   };
 }
@@ -83,6 +89,7 @@ async function main(args) {
   });
 }
 
-if (import.meta.main) {
+// The tests import this file for its command line.
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv.slice(2));
 }

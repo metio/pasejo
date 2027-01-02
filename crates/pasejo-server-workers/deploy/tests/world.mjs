@@ -288,6 +288,7 @@ export async function createWorld(t) {
 
   return {
     root,
+    esbuild,
     crate,
     checkout,
     bin,

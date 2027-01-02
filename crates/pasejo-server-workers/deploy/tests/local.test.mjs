@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createWorld, deployed, refuses, worker } from "./world.mjs";
+import { createWorld, deployed, refuses } from "./world.mjs";
 
 for (const program of ["git", "node", "cargo", "wrangler", "worker-build", "pasejo", "breto", "tar", "sh", "cat"]) {
   test(`without ${program}`, async (t) => {
@@ -102,3 +102,38 @@ test("the build tools are fetched once and named to worker-build", async (t) => 
   }
   assert.equal(build.cwd, world.crate);
 });
+
+test("an esbuild of another version than worker-build asks for", async (t) => {
+  const world = await createWorld(t);
+  writeFileSync(join(world.esbuild, "package.json"), JSON.stringify({ version: "0.29.0" }));
+  await refuses(world, "staging", /the esbuild of wrangler is 0\.29\.0, worker-build needs 0\.28\.2/);
+});
+
+/** Lets `edit` change the checkout while the Worker is built. */
+function duringBuild(world, edit) {
+  const { run } = world.world;
+  world.world.run = async (program, args, options) => {
+    const result = await run(program, args, options);
+    if (program === "sh" && args.at(-1).includes("worker-build")) {
+      edit();
+    }
+    return result;
+  };
+}
+
+for (const environment of ["staging", "production"]) {
+  test(`a checkout of ${environment} that moves during the build`, async (t) => {
+    const world = await createWorld(t);
+    duringBuild(world, () => {
+      world.git("switch", "--quiet", "--create", "other");
+      world.git("commit", "--quiet", "--allow-empty", "--message", "unmerged");
+    });
+    await refuses(world, environment, /the checkout changed during the build/);
+  });
+
+  test(`a tree of ${environment} that gets dirty during the build`, async (t) => {
+    const world = await createWorld(t);
+    duringBuild(world, () => writeFileSync(join(world.crate, "new.rs"), ""));
+    await refuses(world, environment, /and is at [0-9a-f]{40} with uncommitted changes/);
+  });
+}

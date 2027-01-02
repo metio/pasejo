@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { parse } from "../main.mjs";
 import { PINS } from "../tools.mjs";
 
@@ -26,9 +28,20 @@ test("the command line", () => {
     store: "b",
   });
   assert.deepEqual(parse(["--help"]), { help: true });
-  for (const args of [[], ["testing"], ["staging", "production"], ["staging", "--force"]]) {
+  for (const args of [[], ["testing"], ["staging", "production"], ["staging", "--force"], ["staging", "--infrastructure", "../x"]]) {
     assert.throws(() => parse(args));
   }
+});
+
+test("the program runs its command line", () => {
+  const main = fileURLToPath(new URL("../main.mjs", import.meta.url));
+  const start = (...args) => spawnSync(process.execPath, [main, ...args], { encoding: "utf8" });
+  const wrong = start("testing");
+  assert.equal(wrong.status, 2);
+  assert.match(wrong.stderr, /name one environment[^]*Usage:/);
+  const help = start("--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^Usage:/);
 });
 
 test("breto installs the pinned tools, and worker-build fits the worker crate", () => {

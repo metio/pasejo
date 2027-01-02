@@ -156,3 +156,48 @@ test("a deployment that shows up late is waited for", async (t) => {
   assert.equal((await world.deploy("staging")).code, 0);
   assert.equal(waits, 1);
 });
+
+test("a key another run stored meanwhile is not replaced", async (t) => {
+  const world = await createWorld(t);
+  const name = entry("staging", "master-key");
+  const { randomBytes } = world.world;
+  world.world.randomBytes = (size) => {
+    world.change((state) => {
+      state.store.entries[name] ??= OTHER_KEY;
+    });
+    return randomBytes(size);
+  };
+  const { code, output } = await world.deploy("staging");
+  assert.equal(code, 1);
+  assert.match(output, /staging\/master-key could not be stored/);
+  assert.equal(stored(world, "staging", "master-key"), OTHER_KEY);
+  assert.equal(worker(world, "staging"), undefined);
+});
+
+test("a store that fails after it wrote the key may have changed", async (t) => {
+  const world = await createWorld(t);
+  // No migration is left, so the key is the only change.
+  world.change((state) => {
+    state.cloudflare.databases[STAGING_ID].migrations = state.migrations;
+    state.store.failsAfterAdd = true;
+  });
+  const { code, output } = await world.deploy("staging");
+  assert.equal(code, 1);
+  assert.match(output, /staging\/master-key may have been added to the password store/);
+  assert.ok(!output.includes(NOTHING));
+});
+
+for (const [how, active] of [
+  ["gradual", "version-1 at 50 %"],
+  ["shared", "version-1 at 100 %, someone-else at 0 %"],
+]) {
+  test(`the version of this run is not the only active one: ${how}`, async (t) => {
+    const world = await createWorld(t);
+    world.change((state) => {
+      state.deploy = how;
+    });
+    const { code, output } = await world.deploy("staging");
+    assert.equal(code, 1);
+    assert.ok(output.includes(`but active is ${active}`), output);
+  });
+}
