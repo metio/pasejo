@@ -34,6 +34,7 @@ Commands:
   stores        List the organization's stores
   team          Manage teams
   webhook       Manage the webhook the organization's audit events are posted to
+  workload      Manage the machines that sign in by their SPIFFE ID
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -84,19 +85,42 @@ The links sign in without a password until they expire, so open one right away a
 
 `org devices` lists active devices and pending enrollments with their fingerprints. Admins and approvers see every pending enrollment, other people their own.
 
-Every command names a person by email address and a machine as `machine:NAME`. An account without an email address, such as one that signs in with a passkey, shows as its name followed by the start of its identifier: `Alice (account 3f9c02d1)`. People choose that name themselves, so compare the fingerprint before you approve a device.
+Every command names a person by email address and a machine as `machine:NAME`. When several machines have the same name, the command lists their identifiers and takes one of them instead. An account without an email address, such as one that signs in with a passkey, shows as its name followed by the start of its identifier: `Alice (account 3f9c02d1)`. People choose that name themselves, so compare the fingerprint before you approve a device.
 
 `org role EMAIL ROLE` gives a person a role (`admin`, `approver`, `auditor` or `member`), or removes them with `none`. A person waiting for approval can be found by email address already, so the usual order is `org role bob@example.com member` followed by `org approve`.
 
 `org approve --fingerprint F` admits a pending device. `F` is the approval code or the fingerprint that the new device shows, read from its screen or told over a channel other than the server; pasejo approves the pending device whose keys it stands for and refuses a part of either. `org approve DEVICE` names the device instead and asks on a terminal whether fingerprint and code match, and with both, the code or fingerprint must be that device's. The device's owner must already be a member, and every member may approve further devices of their own. `org revoke DEVICE` removes a device. A revoked device never returns; enrolling again creates a new one.
 
-`org members` lists every member with their role and teams, admins first.
+`org members` lists every member with their role and teams, admins first, and a machine bound to a SPIFFE ID with that ID.
 
 `org team create NAME`, `org team add TEAM EMAIL` and `org team remove TEAM EMAIL` manage teams. Grants to a team (see `store grant`) apply to all its members. `org team list` lists the teams with their members, and `org team delete NAME` deletes a team together with every store role granted to it; only admins delete teams.
 
 When another device of yours waits for approval, the next command that contacts the organization says so on standard error, with the device's label, its approval code and the commands to approve or refuse it, which name the organization by its identifier so that they work as printed when several are registered. pasejo looks at most once every 15 minutes for each organization, names at most three devices and counts the rest. Machine users see no such notice, nor do commands that another program drives: `browser host`, `browser query`, `git-credential`, `provider`, `secret-service`, `systemd-credential` and `secret resolve`. If the device is not yours, somebody else signed in as you: refuse it, and change the password of the account you sign in with. In an organization that approves devices automatically, the notice offers the refusal only.
 
 `org refuse DEVICE` takes a pending device's request back, so nobody approves it. You refuse your own devices from an active device of yours, admins and approvers refuse anyone's, and a waiting device withdraws its own request. The server records each refusal as `device.enrollment.refuse` in the organization's audit log, which counts as an alert, and each withdrawal as `device.enrollment.withdraw`. A refused device may ask again with `org join`.
+
+## Machines bound to a SPIFFE ID
+
+An organization can bind a machine user to a SPIFFE ID in its membership log. A workload holding a JWT-SVID with that ID then signs in as the machine, in this organization only (see [server](pasejo-cmd-server.md)). The server's operator configures where the signing keys of each trust domain come from; the admins of the organization decide which domains it trusts and which ID belongs to which machine.
+
+```shell
+pasejo org workload trust example.org
+pasejo org workload create ci
+pasejo org workload bind spiffe://example.org/ci machine:ci --device DIGEST
+pasejo store grant machine:ci reader
+```
+
+`org workload trust DOMAIN` trusts a SPIFFE trust domain. The organization's first entry about SPIFFE locks out every pasejo up to release 2026.12.31, on any device: those releases refuse the whole organization, and no later entry undoes that. Update the devices first. pasejo asks before it records that entry and needs `--yes` without a terminal.
+
+`org workload create NAME` creates the machine user `machine:NAME` and makes it a member, and completes either step when repeated. A name has 1 to 64 lowercase letters, digits, dots, dashes and underscores.
+
+`org workload bind SPIFFE_ID MACHINE` binds the ID and records the machine. From then on only devices on its list can be approved, whatever `--device-approval` says, and the machine can be a plain member only. `--device` lists a device: by the digest `server login` prints on the machine, or, once the device is active or waits for approval, by its fingerprint or approval code. `--remove-device` takes one off the list. Both repeat. Running `bind` again with the same ID changes the list and keeps the binding and its sessions. An ID belongs to one machine at a time.
+
+`org workload unbind SPIFFE_ID` ends the binding and every session it started. The machine stays recorded with its devices and grants. `org workload distrust DOMAIN` withdraws the trust in a domain and ends all bindings to its IDs, which trusting it again does not bring back. `org role MACHINE none` removes the machine together with its record; a machine that returns is an ordinary user until an admin binds it again.
+
+`org workload list` prints the trusted domains, then each recorded machine with its identifier, its SPIFFE ID and the digests of its devices.
+
+With `--two-admin true`, trusting a domain and binding need a second admin. Repeating a command whose proposal still waits names that proposal instead of making another.
 
 ## Settings and second admins
 
@@ -128,7 +152,7 @@ The server also enforces `attestation_required`, set with `--server` to `none`, 
 
 `attestation_max_age_seconds`, set with `--server` to 3600 (an hour) to 31536000 (a year), lists every person's device added longer ago under `org actions` for replacement. An attestation describes the keys and the boot at the moment the keys were made, so a device renews its attestation by being replaced: its owner enrolls a new device and an admin revokes the old one. When the operator sets the key too, the shorter age applies.
 
-`machine_sign_in`, set with `--server` to `spiffe`, admits machine users only through a SPIFFE ID that the organization's membership log binds to them: `org policy set --server machine_sign_in=spiffe`. The server then refuses every request to the organization from a machine that signed in through a `[[workload]]` rule or an open emergency window; people are not affected, and neither are other organizations of the same machine. The server refuses the change when it comes from a machine's session that it would lock out. An operator who sets the key closes the `[[workload]]` sign-in for the whole server. This CLI and `pasejo-bridge` sign in through `[[workload]]` rules, so the policy locks them out as machines. While the issuer of the SPIFFE IDs is down, no machine gets a new session; an admin can unset the policy meanwhile with `org policy unset machine_sign_in`.
+`machine_sign_in`, set with `--server` to `spiffe`, admits machine users only through a SPIFFE ID that the organization's membership log binds to them: `org policy set --server machine_sign_in=spiffe`. The server then refuses every request to the organization from a machine that signed in through a `[[workload]]` rule or an open emergency window; people are not affected, and neither are other organizations of the same machine. The server refuses the change when it comes from a machine's session that it would lock out. An operator who sets the key closes the `[[workload]]` sign-in for the whole server. Bind every machine before you set the policy. `pasejo-bridge` signs in through `[[workload]]` rules, so the policy locks it out. While the issuer of the SPIFFE IDs is down, no machine gets a new session; an admin can unset the policy meanwhile with `org policy unset machine_sign_in`.
 
 A device declares how its identity is protected when `org create` or `org join` enrolls it: `hardware` when every global identity is an age plugin identity, `passphrase` when one is passphrase-protected, `file` otherwise. A device enrolled by an older release counts as `file`. The declaration is a claim the server cannot check.
 

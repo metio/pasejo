@@ -30,6 +30,7 @@ Commands:
   stores        List the organization's stores
   team          Manage teams
   webhook       Manage the webhook the organization's audit events are posted to
+  workload      Manage the machines that sign in by their SPIFFE ID
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -71,6 +72,7 @@ Commands:
   stores        List the organization's stores
   team          Manage teams
   webhook       Manage the webhook the organization's audit events are posted to
+  workload      Manage the machines that sign in by their SPIFFE ID
   help          Print this message or the help of the given subcommand(s)
 
 Options:
@@ -112,6 +114,7 @@ Commands:
   stores        List the organization's stores
   team          Manage teams
   webhook       Manage the webhook the organization's audit events are posted to
+  workload      Manage the machines that sign in by their SPIFFE ID
   help          Print this message or the help of the given subcommand(s)
 
 Options:
