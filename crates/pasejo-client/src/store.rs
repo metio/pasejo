@@ -1030,7 +1030,8 @@ impl Client {
 
     /// [`Client::export_org`] read as it arrives, so the archive can go
     /// straight to a file. The reader fails once more than `limit` bytes
-    /// arrive.
+    /// arrive, or when the connection stays silent for the client's time
+    /// limit; the download as a whole has none ([`Client::get_reader`]).
     ///
     /// # Errors
     ///
