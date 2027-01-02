@@ -56,6 +56,8 @@ pub fn message(error: &Error) -> String {
             i18n::error_remote_verification_failed()
         }
         Error::NoSession => i18n::error_remote_no_session(),
+        // The CLI's own renewal fails with a localized error.
+        Error::Renewal(reason) => reason.to_string(),
         Error::Unavailable(pasejo_client::Unavailable::PasskeysRefused(name)) => {
             i18n::error_passkeys_refused(name)
         }
@@ -81,6 +83,26 @@ pub fn message(error: &Error) -> String {
             i18n::error_remote_device_not_listed(&digest_text(digest))
         }
         Error::Refused(Rejection::WorkloadRole) => i18n::error_remote_workload_role(),
+        Error::Refused(Rejection::UntrustedDomain(domain)) => {
+            i18n::error_remote_untrusted_domain(domain.as_str())
+        }
+        Error::Refused(Rejection::SpiffeIdInUse) => i18n::error_remote_spiffe_id_in_use(),
+        Error::Declined(Refusal::InvalidTrustDomain(typed)) => {
+            i18n::error_remote_invalid_trust_domain(typed)
+        }
+        Error::Declined(Refusal::InvalidSpiffeId(typed)) => {
+            i18n::error_remote_invalid_spiffe_id(typed)
+        }
+        Error::Declined(Refusal::ListedDevice(digest)) => {
+            i18n::error_remote_device_listed(&digest_text(digest))
+        }
+        Error::Declined(Refusal::RevokedDevice(digest)) => {
+            i18n::error_remote_device_digest_revoked(&digest_text(digest))
+        }
+        Error::Declined(Refusal::NotWorkload(_)) => i18n::error_remote_not_workload(),
+        Error::Declined(Refusal::UnknownFingerprint(typed)) => {
+            i18n::error_remote_unknown_fingerprint(typed)
+        }
         Error::Refused(_) | Error::Declined(_) => i18n::error_remote_rejected(),
     }
 }
@@ -106,10 +128,19 @@ pub trait Localize<T> {
 
 impl<T> Localize<T> for pasejo_client::Result<T> {
     fn localized(self) -> anyhow::Result<T> {
-        self.map_err(|error| {
+        self.map_err(localize)
+    }
+}
+
+/// `error` below its localized message.
+pub fn localize(error: Error) -> anyhow::Error {
+    match error {
+        // A failed renewal is an error of the CLI, which worded it.
+        Error::Renewal(reason) => anyhow::Error::from_boxed(reason),
+        error => {
             let message = message(&error);
             anyhow::Error::new(error).context(message)
-        })
+        }
     }
 }
 
@@ -138,6 +169,7 @@ mod tests {
                 message: "audit chain is broken".into(),
             }),
             Error::NoSession,
+            Error::Renewal("no token".into()),
             Error::Unavailable(pasejo_client::Unavailable::StoreWithoutKeys),
             Error::NeedsSecondAdmin,
             Error::Outdated("org.future".into()),
@@ -220,6 +252,44 @@ mod tests {
             let text = message(&error);
             assert!(text.contains(&digest_text(&digest)), "{text}");
         }
+        for (error, english) in [
+            (
+                Error::Refused(Rejection::UntrustedDomain("example.org".parse().unwrap())),
+                "org workload trust example.org",
+            ),
+            (Error::Refused(Rejection::SpiffeIdInUse), "another machine"),
+            (
+                Error::Declined(Refusal::InvalidTrustDomain("Example".into())),
+                "'Example'",
+            ),
+            (
+                Error::Declined(Refusal::InvalidSpiffeId("example".into())),
+                "'example'",
+            ),
+            (
+                Error::Declined(Refusal::ListedDevice(digest)),
+                digest_text(&digest).as_str(),
+            ),
+            (
+                Error::Declined(Refusal::RevokedDevice(digest)),
+                "was revoked",
+            ),
+            (
+                Error::Declined(Refusal::NotWorkload(pasejo_protocol::Id([1; 16]))),
+                "not recorded as a machine",
+            ),
+            (
+                Error::Declined(Refusal::UnknownFingerprint("abcd".into())),
+                "'abcd'",
+            ),
+        ] {
+            assert!(message(&error).contains(english), "{}", message(&error));
+        }
+        let worded = anyhow::anyhow!("cause").context("worded");
+        let renewal = Err::<(), _>(Error::Renewal(worded.into()))
+            .localized()
+            .unwrap_err();
+        assert_eq!(format!("{renewal:#}"), "worded: cause");
         let chained = Err::<(), _>(Error::Verification("index hash".into()))
             .localized()
             .unwrap_err();

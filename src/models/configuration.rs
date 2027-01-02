@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
+use pasejo_protocol::Id;
 use serde::{Deserialize, Serialize};
 use toml::Table;
 
@@ -245,6 +246,19 @@ pub struct ServerRegistration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload_token_command: Option<Vec<String>>,
 
+    /// Organizations this machine signs in to by the SPIFFE ID their log
+    /// binds to it, one session each. When there are any, the device signs
+    /// in no other way. They are listed apart from `orgs`, because a machine
+    /// needs its session before it can join.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workload_orgs: Vec<String>,
+
+    /// The server's public origin, where the machine reaches the server
+    /// under another address. It names the server in the audience of a
+    /// JWT-SVID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<String>,
+
     /// Organizations whose genesis this device pinned
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orgs: Vec<OrgRegistration>,
@@ -272,12 +286,28 @@ pub enum CheckpointPin {
 impl Eq for CheckpointPin {}
 
 /// Where a machine's workload token comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkloadTokenSource<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkloadTokenSource {
     /// A file, read again on every sign-in
-    File(&'a Path),
+    File(PathBuf),
     /// A command, run again on every sign-in
-    Command(&'a [String]),
+    Command(Vec<String>),
+}
+
+/// How a device signs in to its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignIn {
+    /// A person approves each sign-in.
+    Person,
+    /// A rule of the server's configuration names the machine. One session
+    /// reaches every organization of it.
+    Machine(WorkloadTokenSource),
+    /// The logs of these organizations bind the machine to the SPIFFE ID of
+    /// its token. Each of them needs a session of its own.
+    Workload {
+        source: WorkloadTokenSource,
+        orgs: Vec<Id>,
+    },
 }
 
 impl ServerRegistration {
@@ -303,22 +333,42 @@ impl ServerRegistration {
         self.workload_token.is_some() || self.workload_token_command.is_some()
     }
 
-    /// The source of this device's workload token, if it signs in as a
-    /// machine.
+    /// Whether this is a machine that signs in to organizations and has not
+    /// done so yet. Such a registration is stored before its first sign-in,
+    /// so that every attempt has the same key, and pins the server's
+    /// checkpoint key once one succeeded.
+    pub fn never_signed_in(&self) -> bool {
+        self.checkpoint_key.is_none() && !self.workload_orgs.is_empty()
+    }
+
+    /// How this device signs in.
     ///
     /// # Errors
     ///
-    /// Fails when the registration names both a file and a command.
-    pub fn workload_token_source(&self) -> Result<Option<WorkloadTokenSource<'_>>> {
-        match (&self.workload_token, &self.workload_token_command) {
+    /// Fails when the registration names both a token file and a token
+    /// command, when it lists organizations to sign in to without either,
+    /// and when one of them is no identifier.
+    pub fn sign_in(&self) -> Result<SignIn> {
+        let source = match (&self.workload_token, &self.workload_token_command) {
             (Some(_), Some(_)) => {
                 anyhow::bail!(i18n::error_remote_workload_token_sources_conflict(
                     &self.url
                 ))
             }
-            (Some(path), None) => Ok(Some(WorkloadTokenSource::File(path))),
-            (None, Some(command)) => Ok(Some(WorkloadTokenSource::Command(command))),
-            (None, None) => Ok(None),
+            (Some(path), None) => Some(WorkloadTokenSource::File(path.clone())),
+            (None, Some(command)) => Some(WorkloadTokenSource::Command(command.clone())),
+            (None, None) => None,
+        };
+        let orgs = self
+            .workload_orgs
+            .iter()
+            .map(|org| crate::remote::connect::parse_id(org))
+            .collect::<Result<Vec<Id>>>()?;
+        match source {
+            None if orgs.is_empty() => Ok(SignIn::Person),
+            None => anyhow::bail!(i18n::error_remote_workload_source_required()),
+            Some(source) if orgs.is_empty() => Ok(SignIn::Machine(source)),
+            Some(source) => Ok(SignIn::Workload { source, orgs }),
         }
     }
 }
@@ -867,6 +917,75 @@ mod tests {
     use assert_fs::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn the_sign_in_follows_from_the_token_source_and_the_listed_organizations() {
+        i18n::init_for_tests();
+        let org = Id([7; 16]);
+        let registration = |file: bool, command: bool, orgs: &[&str]| ServerRegistration {
+            url: "https://pasejo.example".into(),
+            workload_token: file.then(|| "token".into()),
+            workload_token_command: command.then(|| vec!["issue".into()]),
+            workload_orgs: orgs.iter().map(|org| (*org).to_owned()).collect(),
+            ..ServerRegistration::default()
+        };
+        let id = org.to_string();
+        let file = WorkloadTokenSource::File("token".into());
+        let command = WorkloadTokenSource::Command(vec!["issue".into()]);
+        for (server, expected) in [
+            (registration(false, false, &[]), SignIn::Person),
+            (
+                registration(true, false, &[]),
+                SignIn::Machine(file.clone()),
+            ),
+            (
+                registration(false, true, &[]),
+                SignIn::Machine(command.clone()),
+            ),
+            (
+                registration(true, false, &[&id]),
+                SignIn::Workload {
+                    source: file,
+                    orgs: vec![org],
+                },
+            ),
+            (
+                registration(false, true, &[&id]),
+                SignIn::Workload {
+                    source: command,
+                    orgs: vec![org],
+                },
+            ),
+        ] {
+            assert_eq!(server.is_machine(), expected != SignIn::Person);
+            assert_eq!(server.sign_in().unwrap(), expected);
+        }
+        for (server, expected) in [
+            (registration(true, true, &[]), "names both"),
+            (registration(true, true, &[&id]), "names both"),
+            (registration(false, false, &[&id]), "--workload-token"),
+            (registration(true, false, &["acme"]), "'acme'"),
+        ] {
+            let refused = server.sign_in().unwrap_err().to_string();
+            assert!(refused.contains(expected), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_registration_without_the_workload_keys_is_written_without_them() {
+        let mut server = ServerRegistration {
+            workload_token: Some("token".into()),
+            orgs: vec![OrgRegistration::default()],
+            ..ServerRegistration::default()
+        };
+        let text = toml::to_string(&server).unwrap();
+        assert!(!text.contains("workload_orgs") && !text.contains("public_origin"));
+        assert_eq!(toml::from_str::<ServerRegistration>(&text).unwrap(), server);
+        server.workload_orgs = vec!["07".into()];
+        server.public_origin = Some("https://pasejo.example".into());
+        let text = toml::to_string(&server).unwrap();
+        assert_eq!(toml::from_str::<ServerRegistration>(&text).unwrap(), server);
+    }
 
     #[test]
     fn move_file_relocates_content_within_same_directory() {

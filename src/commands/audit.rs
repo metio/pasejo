@@ -20,7 +20,7 @@ use crate::commands::org::{OrgContext, server_key};
 use crate::commands::store_op::require_store;
 use crate::models::cli::{AuditAccountArgs, AuditCommands, AuditLogArgs};
 use crate::models::configuration::{Configuration, ServerRegistration};
-use crate::remote::connect::{self, Remote, parse_id};
+use crate::remote::connect::{self, Remote, Scope, parse_id};
 use crate::remote::errors::Localize;
 
 pub fn dispatch(command: &AuditCommands, configuration: &Configuration) -> Result<()> {
@@ -188,7 +188,7 @@ fn verify(configuration: &Configuration, org: Option<&str>) -> Result<()> {
 
 fn account(configuration: &Configuration, args: &AuditAccountArgs) -> Result<()> {
     let server = connect::server(configuration, args.server.as_deref())?;
-    let remote = Remote::connect(server)?;
+    let remote = Remote::connect(server, Scope::Account)?;
     let key = server_key(&remote)?;
     let me = remote.client.me().localized()?;
     let events = remote.client.account_audit_events(args.since).localized()?;

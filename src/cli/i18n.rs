@@ -2219,6 +2219,207 @@ fl_println!(
     local
 );
 fl_println!(remote_rotation_item, "remote-rotation-item", name);
+fl_string!(
+    error_remote_workload_source_required,
+    "error-remote-workload-source-required"
+);
+fl_string!(
+    error_remote_workload_refused,
+    "error-remote-workload-refused",
+    audience
+);
+fl_string!(
+    error_remote_workload_unbound,
+    "error-remote-workload-unbound"
+);
+fl_string!(
+    error_remote_workload_origin,
+    "error-remote-workload-origin",
+    url
+);
+fl_string!(
+    error_remote_workload_account,
+    "error-remote-workload-account",
+    url
+);
+fl_string!(
+    error_remote_workload_invitation,
+    "error-remote-workload-invitation"
+);
+fl_string!(
+    error_remote_workload_org_unlisted,
+    "error-remote-workload-org-unlisted",
+    url,
+    org
+);
+fl_string!(
+    error_remote_workload_not_signed_in,
+    "error-remote-workload-not-signed-in",
+    url,
+    org
+);
+fl_string!(
+    error_remote_workload_org_required,
+    "error-remote-workload-org-required",
+    url
+);
+fl_string!(
+    error_remote_public_origin_needs_org,
+    "error-remote-public-origin-needs-org"
+);
+fl_string!(
+    error_remote_untrusted_domain,
+    "error-remote-untrusted-domain",
+    domain
+);
+fl_string!(
+    error_remote_spiffe_id_in_use,
+    "error-remote-spiffe-id-in-use"
+);
+fl_string!(
+    error_remote_invalid_trust_domain,
+    "error-remote-invalid-trust-domain",
+    domain
+);
+fl_string!(
+    error_remote_invalid_spiffe_id,
+    "error-remote-invalid-spiffe-id",
+    id
+);
+fl_string!(
+    error_remote_device_listed,
+    "error-remote-device-listed",
+    digest
+);
+fl_string!(
+    error_remote_device_digest_revoked,
+    "error-remote-device-digest-revoked",
+    digest
+);
+fl_string!(error_remote_not_workload, "error-remote-not-workload");
+fl_string!(
+    error_remote_unknown_fingerprint,
+    "error-remote-unknown-fingerprint",
+    fingerprint
+);
+fl_string!(
+    error_remote_user_ambiguous,
+    "error-remote-user-ambiguous",
+    name,
+    ids
+);
+fl_string!(
+    error_remote_unknown_machine,
+    "error-remote-unknown-machine",
+    name
+);
+fl_string!(
+    error_remote_machine_not_member,
+    "error-remote-machine-not-member",
+    machine
+);
+fl_string!(
+    error_remote_machine_name_empty,
+    "error-remote-machine-name-empty"
+);
+fl_string!(
+    error_remote_machines_not_offered,
+    "error-remote-machines-not-offered",
+    url
+);
+fl_string!(
+    error_remote_spiffe_id_unbound,
+    "error-remote-spiffe-id-unbound",
+    id
+);
+fl_string!(
+    error_remote_trust_not_confirmed,
+    "error-remote-trust-not-confirmed"
+);
+fl_string!(error_remote_trust_needs_yes, "error-remote-trust-needs-yes");
+fl_string!(
+    prompt_remote_trust_older_releases,
+    "prompt-remote-trust-older-releases"
+);
+fl_println!(
+    remote_workload_audience,
+    "remote-workload-audience",
+    audience
+);
+fl_println!(remote_device_digest, "remote-device-digest", digest);
+fl_println!(
+    remote_device_fingerprint,
+    "remote-device-fingerprint",
+    fingerprint
+);
+fl_println!(
+    remote_status_workload,
+    "remote-status-workload",
+    org,
+    session
+);
+fl_log!(warn, remote_no_second_admin, "remote-no-second-admin");
+fl_log!(
+    warn,
+    remote_drops_workload,
+    "remote-drops-workload",
+    machine
+);
+fl_log!(
+    warn,
+    remote_distrust_unbinds,
+    "remote-distrust-unbinds",
+    machine,
+    id
+);
+fl_log!(
+    info,
+    remote_machine_created,
+    "remote-machine-created",
+    machine,
+    id
+);
+fl_log!(
+    info,
+    remote_machine_is_member,
+    "remote-machine-is-member",
+    machine
+);
+fl_log!(info, remote_workload_unchanged, "remote-workload-unchanged");
+fl_log!(
+    info,
+    remote_change_waiting,
+    "remote-change-waiting",
+    kind,
+    proposal
+);
+fl_log!(info, remote_no_workloads, "remote-no-workloads");
+fl_println!(
+    remote_trusted_domain_line,
+    "remote-trusted-domain-line",
+    domain
+);
+fl_println!(
+    remote_workload_line,
+    "remote-workload-line",
+    machine,
+    id,
+    binding
+);
+fl_string!(remote_workload_not_bound, "remote-workload-not-bound");
+fl_println!(
+    remote_workload_device_line,
+    "remote-workload-device-line",
+    digest
+);
+fl_println!(
+    remote_workload_member_line,
+    "remote-workload-member-line",
+    user,
+    role,
+    teams,
+    id
+);
 fl_println!(remote_member_line, "remote-member-line", user, role, teams);
 fl_println!(remote_team_line, "remote-team-line", team, members);
 fl_println!(

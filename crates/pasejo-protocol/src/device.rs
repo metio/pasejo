@@ -128,7 +128,7 @@ impl DeviceRecord {
     /// protection nor attestation.
     #[must_use]
     pub fn digest(&self) -> Hash {
-        Hash(record_digest(self.kind, &self.recipient, &self.signing_key))
+        digest(self.kind, &self.recipient, &self.signing_key)
     }
 
     /// The approval code people type instead of the fingerprint: its first
@@ -371,6 +371,12 @@ fn record_digest(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> 
     digest.update([0]);
     digest.update(signing_key.bytes());
     digest.finalize().into()
+}
+
+/// See [`DeviceRecord::digest`].
+#[must_use]
+pub fn digest(kind: DeviceKind, recipient: &str, signing_key: &PublicKey) -> Hash {
+    Hash(record_digest(kind, recipient, signing_key))
 }
 
 /// See [`DeviceRecord::fingerprint`].

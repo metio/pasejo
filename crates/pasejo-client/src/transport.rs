@@ -75,6 +75,12 @@ impl DeviceIdentity {
         pasejo_protocol::device::fingerprint(self.kind, &self.recipient, &self.signer.public_key())
     }
 
+    /// The digest an admin lists a machine's device by.
+    #[must_use]
+    pub fn digest(&self) -> pasejo_protocol::Hash {
+        pasejo_protocol::device::digest(self.kind, &self.recipient, &self.signer.public_key())
+    }
+
     /// The fingerprint a device grant's approval page shows for this
     /// device's signing key.
     #[must_use]

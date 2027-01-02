@@ -4,10 +4,13 @@
 //! `pasejo org`: organizations, their devices, members, teams, settings,
 //! recovery and pending actions.
 
+use std::collections::BTreeSet;
 use std::io::IsTerminal;
 
 use anyhow::{Context as _, Result};
-use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
+use pasejo_admin::{
+    ChangeWarning, Operation, Refusal, SettingsPatch, SettingsWarning, change_warnings,
+};
 use pasejo_client::Error;
 use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
@@ -27,7 +30,7 @@ use crate::models::cli::{
     OrgScimTokenCommands, OrgSettingsArgs, OrgTeamCommands, OrgWebhookCommands, ReviewDecisionArg,
 };
 use crate::models::configuration::{Configuration, OrgRegistration};
-use crate::remote::connect::{self, Remote, parse_id};
+use crate::remote::connect::{self, Remote, Scope, parse_id};
 use crate::remote::errors::Localize;
 use crate::remote::policy;
 
@@ -94,6 +97,9 @@ pub fn dispatch(command: &OrgCommands, configuration: &Configuration) -> Result<
             crate::commands::remote_stores::list(configuration, args.org.as_deref())
         }
         OrgCommands::Team { command } => team(configuration, command),
+        OrgCommands::Workload { command } => {
+            crate::commands::workloads::dispatch(command, configuration)
+        }
     }
 }
 
@@ -112,7 +118,7 @@ impl OrgContext {
     /// signed in, or the log does not verify.
     pub fn open(configuration: &Configuration, org: Option<&str>) -> Result<Self> {
         let (server, org) = connect::org(configuration, org)?;
-        let remote = Remote::connect(server)?;
+        let remote = Remote::connect(server, Scope::Org(parse_id(&org.id)?))?;
         let log = remote.log(org)?;
         Ok(Self {
             remote,
@@ -224,30 +230,28 @@ impl OrgContext {
         }
     }
 
-    /// The member or enrolling user named `name`: an email address, or
-    /// `machine:NAME` for a machine user, which has no email address.
+    /// The member or enrolling user named `name`: an email address, a
+    /// user's identifier, or `machine:NAME` for a machine user, which has no
+    /// email address.
     ///
     /// # Errors
     ///
-    /// Fails when nobody in the organization goes by that name.
+    /// Fails when nobody in the organization goes by that name, and when
+    /// several machines do.
     pub fn user(&self, name: &str) -> Result<Id> {
-        let users = self.remote.client.users(self.id()).localized()?;
-        if let Some(user) = users
-            .iter()
-            .find(|user| user_matches(name, &user.email, &user.name, user.machine))
-        {
-            return Ok(user.id);
+        let mut users = self.remote.client.users(self.id()).localized()?;
+        // An email address is unique, and a machine's name is not: one of
+        // the machines may be enrolling still.
+        let settled = !name.starts_with(MACHINE_PREFIX) && named(name, &users)?.is_some();
+        if !settled {
+            let enrolling = self
+                .remote
+                .client
+                .enrollments(self.id())
+                .unwrap_or_default();
+            users.extend(enrolling.iter().map(enrolling_user));
         }
-        let enrolling = self
-            .remote
-            .client
-            .enrollments(self.id())
-            .unwrap_or_default();
-        enrolling
-            .iter()
-            .find(|enrollment| enrollment_matches(name, enrollment))
-            .map(|enrollment| enrollment.device.user)
-            .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_user(name)))
+        named(name, &users)?.ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_user(name)))
     }
 
     /// The team named `name`.
@@ -265,13 +269,17 @@ impl OrgContext {
             .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_unknown_team(name)))
     }
 
-    /// The member named by email address, or else the team named `name`.
+    /// The member named as [`Self::user`] takes it, or else the team named
+    /// `name`.
     ///
     /// # Errors
     ///
     /// Fails when neither exists.
     pub fn principal(&self, name: &str) -> Result<Principal> {
-        if name.contains('@') || name.starts_with(MACHINE_PREFIX) {
+        let identifies_user = name
+            .parse()
+            .is_ok_and(|id| self.log.state().members.contains_key(&id));
+        if name.contains('@') || name.starts_with(MACHINE_PREFIX) || identifies_user {
             Ok(Principal::User(self.user(name)?))
         } else {
             Ok(Principal::Team(self.team(name)?))
@@ -343,14 +351,40 @@ fn user_matches(name: &str, email: &str, display: &str, machine: bool) -> bool {
     !email.is_empty() && email.eq_ignore_ascii_case(name)
 }
 
-/// Whether `name` names the owner of an enrolling device.
-fn enrollment_matches(name: &str, enrollment: &Enrollment) -> bool {
-    user_matches(
-        name,
-        &enrollment.user_email,
-        &enrollment.user_name,
-        enrollment.user_machine,
-    )
+/// The user among `users` that `name` names: by identifier, or as
+/// [`user_matches`] compares. One user may be listed several times.
+///
+/// # Errors
+///
+/// Fails when `name` names several machines, listing their identifiers.
+pub fn named(name: &str, users: &[UserSummary]) -> Result<Option<Id>> {
+    let id = name.parse::<Id>().ok();
+    let mut found = users
+        .iter()
+        .filter(|user| {
+            id == Some(user.id) || user_matches(name, &user.email, &user.name, user.machine)
+        })
+        .map(|user| user.id);
+    if !name.starts_with(MACHINE_PREFIX) {
+        return Ok(found.next());
+    }
+    let machines: BTreeSet<Id> = found.collect();
+    if machines.len() > 1 {
+        let ids = machines.iter().map(Id::to_string).collect::<Vec<_>>();
+        anyhow::bail!(i18n::error_remote_user_ambiguous(name, &ids.join(", ")));
+    }
+    Ok(machines.first().copied())
+}
+
+/// The owner of an enrolling device, as the server lists users.
+pub fn enrolling_user(enrollment: &Enrollment) -> UserSummary {
+    UserSummary {
+        id: enrollment.device.user,
+        name: enrollment.user_name.clone(),
+        email: enrollment.user_email.clone(),
+        machine: enrollment.user_machine,
+        active: true,
+    }
 }
 
 /// How many hexadecimal digits of a user's identifier tell people without
@@ -454,7 +488,7 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
     {
         anyhow::bail!(i18n::error_remote_store_name_taken(label));
     }
-    let mut remote = Remote::connect(server)?;
+    let mut remote = Remote::connect(server, Scope::Account)?;
     remote.client.device.protection = Some(policy::device_protection(configuration));
     let id = Id::random();
     let log = remote
@@ -509,7 +543,11 @@ fn create(configuration: &Configuration, args: &OrgCreateArgs) -> Result<()> {
 fn join(configuration: &Configuration, args: &OrgJoinArgs) -> Result<()> {
     let server = connect::server(configuration, Some(&args.url))?;
     let org = parse_id(&args.org)?;
-    let mut remote = Remote::connect(server)?;
+    // The route that redeems invitations belongs to the account.
+    if args.invitation.is_some() && !server.workload_orgs.is_empty() {
+        anyhow::bail!(i18n::error_remote_workload_invitation());
+    }
+    let mut remote = Remote::connect(server, Scope::Org(org))?;
     remote.client.device.protection = Some(policy::device_protection(configuration));
     let mut configuration = configuration.clone();
     let registered = server
@@ -665,11 +703,12 @@ fn members(configuration: &Configuration, org: Option<&str>) -> Result<()> {
             .map(|team| team.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        i18n::remote_member_line(
-            &context.describe(&Principal::User(member.user), &users),
-            role_name(member.role),
-            &teams,
-        );
+        let user = context.describe(&Principal::User(member.user), &users);
+        let role = role_name(member.role);
+        match member.workload.and_then(|workload| workload.spiffe_id) {
+            Some(id) => i18n::remote_workload_member_line(&user, role, &teams, id.as_str()),
+            None => i18n::remote_member_line(&user, role, &teams),
+        }
     }
     Ok(())
 }
@@ -878,7 +917,14 @@ fn role(configuration: &Configuration, args: &OrgRoleArgs) -> Result<()> {
         OrgRoleArg::Member => RoleChange::Member,
         OrgRoleArg::None => RoleChange::None,
     };
-    context.change(&Operation::SetRole { user, role })
+    let operation = Operation::SetRole { user, role };
+    let (policy, _) = context.administration()?;
+    if change_warnings(context.log.state(), &policy, &operation)
+        .contains(&ChangeWarning::DropsWorkload)
+    {
+        i18n::remote_drops_workload(&args.user);
+    }
+    context.change(&operation)
 }
 
 fn settings(configuration: &Configuration, args: &OrgSettingsArgs) -> Result<()> {
@@ -1577,10 +1623,45 @@ mod tests {
             user_machine: false,
         };
         assert_eq!(enrollment_display(&enrollment), "ci (account abababab)");
-        assert!(!enrollment_matches("machine:ci", &enrollment));
+        let owner = |enrollment: &Enrollment| [enrolling_user(enrollment)];
+        assert_eq!(named("machine:ci", &owner(&enrollment)).unwrap(), None);
         enrollment.user_machine = true;
         assert_eq!(enrollment_display(&enrollment), "machine:ci");
-        assert!(enrollment_matches("machine:ci", &enrollment));
+        assert_eq!(
+            named("machine:ci", &owner(&enrollment)).unwrap(),
+            Some(enrollment.device.user)
+        );
+    }
+
+    #[test]
+    fn machines_of_one_name_are_told_apart_by_identifier() {
+        crate::cli::i18n::init_for_tests();
+        let machine = |id: u8, name: &str| UserSummary {
+            id: Id([id; 16]),
+            name: name.into(),
+            email: String::new(),
+            machine: true,
+            active: true,
+        };
+        let users = [
+            machine(1, "ci"),
+            machine(2, "ci"),
+            machine(3, "deploy"),
+            machine(3, "deploy"),
+        ];
+        let refused = named("machine:ci", &users).unwrap_err().to_string();
+        for id in [1, 2] {
+            let text = Id([id; 16]).to_string();
+            assert!(refused.contains(&text), "{refused}");
+            assert_eq!(named(&text, &users).unwrap(), Some(Id([id; 16])));
+        }
+        assert_eq!(
+            named("machine:deploy", &users).unwrap(),
+            Some(Id([3; 16])),
+            "listed twice, one machine"
+        );
+        assert_eq!(named("machine:other", &users).unwrap(), None);
+        assert_eq!(named(&Id([9; 16]).to_string(), &users).unwrap(), None);
     }
 
     #[test]

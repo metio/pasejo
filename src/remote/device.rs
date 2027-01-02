@@ -29,6 +29,16 @@ pub struct DeviceFiles {
     dir: PathBuf,
 }
 
+/// Which stored session of a device is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFile {
+    /// The session that reaches every organization of the user. A machine
+    /// that signs in by a binding has one only from an emergency window.
+    Account,
+    /// The session confined to this organization.
+    Org(Id),
+}
+
 #[derive(Serialize, Deserialize)]
 struct StoredSession {
     token: String,
@@ -57,8 +67,41 @@ impl DeviceFiles {
         self.dir.join("signing.key")
     }
 
-    fn session_path(&self) -> PathBuf {
-        self.dir.join("session.json")
+    fn session_path(&self, file: SessionFile) -> PathBuf {
+        match file {
+            SessionFile::Account => self.dir.join("session.json"),
+            SessionFile::Org(org) => self.org_sessions().join(format!("{org}.json")),
+        }
+    }
+
+    fn org_sessions(&self) -> PathBuf {
+        self.dir.join("sessions")
+    }
+
+    /// The sessions this device holds, expired ones included.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory of the sessions exists but cannot be read.
+    pub fn sessions(&self) -> Result<Vec<SessionFile>> {
+        let mut found = Vec::new();
+        if self.session_path(SessionFile::Account).exists() {
+            found.push(SessionFile::Account);
+        }
+        match fs::read_dir(self.org_sessions()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            entries => {
+                for entry in entries? {
+                    let path = entry?.path();
+                    let org = path
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| name.parse().ok());
+                    found.extend(org.map(SessionFile::Org));
+                }
+            }
+        }
+        Ok(found)
     }
 
     fn log_path(&self, org: Id) -> PathBuf {
@@ -106,8 +149,8 @@ impl DeviceFiles {
     /// # Errors
     ///
     /// Fails when the session file exists but cannot be read.
-    pub fn session(&self) -> Result<Option<Session>> {
-        let path = self.session_path();
+    pub fn session(&self, file: SessionFile) -> Result<Option<Session>> {
+        let path = self.session_path(file);
         if !path.exists() {
             return Ok(None);
         }
@@ -123,21 +166,21 @@ impl DeviceFiles {
     /// # Errors
     ///
     /// Fails when the session cannot be written.
-    pub fn save_session(&self, session: &Session) -> Result<()> {
+    pub fn save_session(&self, file: SessionFile, session: &Session) -> Result<()> {
         let stored = StoredSession {
             token: session.token.to_string(),
             expires: session.expires,
             user: session.user,
         };
         let text = Zeroizing::new(serde_json::to_string(&stored)?);
-        atomic_write::write(&self.session_path(), text.as_bytes())
+        atomic_write::write(&self.session_path(file), text.as_bytes())
     }
 
     /// # Errors
     ///
     /// Fails when an existing session file cannot be removed.
-    pub fn clear_session(&self) -> Result<()> {
-        match fs::remove_file(self.session_path()) {
+    pub fn clear_session(&self, file: SessionFile) -> Result<()> {
+        match fs::remove_file(self.session_path(file)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
@@ -274,23 +317,50 @@ mod tests {
     #[test]
     fn sessions_round_trip_and_clear() {
         let (_temp, files) = files();
-        assert!(files.session().unwrap().is_none());
-        files.clear_session().unwrap();
+        assert!(files.sessions().unwrap().is_empty());
         let user = Some(Id([4; 16]));
-        files
-            .save_session(&Session {
-                token: Zeroizing::new("token".into()),
-                expires: 99,
-                user,
-            })
-            .unwrap();
-        let session = files.session().unwrap().unwrap();
-        assert_eq!(
-            (session.token.as_str(), session.expires, session.user),
-            ("token", 99, user)
-        );
-        files.clear_session().unwrap();
-        assert!(files.session().unwrap().is_none());
+        let all = [
+            (SessionFile::Account, "account"),
+            (SessionFile::Org(Id([1; 16])), "first"),
+            (SessionFile::Org(Id([2; 16])), "second"),
+        ];
+        for (file, token) in all {
+            assert!(files.session(file).unwrap().is_none());
+            files.clear_session(file).unwrap();
+            files
+                .save_session(
+                    file,
+                    &Session {
+                        token: Zeroizing::new(token.into()),
+                        expires: 99,
+                        user,
+                    },
+                )
+                .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let path = files.session_path(file);
+                let mode = fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+        for (file, token) in all {
+            let session = files.session(file).unwrap().unwrap();
+            assert_eq!(
+                (session.token.as_str(), session.expires, session.user),
+                (token, 99, user)
+            );
+        }
+        let stored = files.sessions().unwrap();
+        assert_eq!(stored.len(), all.len());
+        files.clear_session(all[1].0).unwrap();
+        assert!(files.session(all[1].0).unwrap().is_none());
+        assert!(files.session(all[2].0).unwrap().is_some());
+        for file in stored {
+            files.clear_session(file).unwrap();
+        }
+        assert!(files.sessions().unwrap().is_empty());
     }
 
     #[test]

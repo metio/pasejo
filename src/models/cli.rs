@@ -232,6 +232,19 @@ pub struct ServerLoginArgs {
     #[arg(long, value_name = "COMMAND", conflicts_with = "workload_token")]
     pub workload_token_command: Option<String>,
 
+    /// Sign in to the organization with this identifier by the SPIFFE ID
+    /// of the workload token, which the organization's log binds to this
+    /// machine. Each organization gets a session of its own, and a token
+    /// command reads the audience the token must carry from
+    /// PASEJO_WORKLOAD_AUDIENCE
+    #[arg(long)]
+    pub org: Option<String>,
+
+    /// The server's public origin, when this machine reaches the server
+    /// under another address. The audience of the workload token names it
+    #[arg(long, value_name = "URL")]
+    pub public_origin: Option<String>,
+
     /// A PEM file attesting an age-plugin-yubikey recipient: the slot's
     /// attestation certificate, then the YubiKey's f9 certificate.
     /// Organizations that require hardware attestation need it
@@ -246,7 +259,7 @@ pub struct ServerLoginArgs {
 
     /// Sign in with this device's key while the server's emergency window
     /// is open, without the identity provider
-    #[arg(long, conflicts_with_all = ["label", "recipient", "allow_classic", "workload_token", "workload_token_command", "attestation"])]
+    #[arg(long, conflicts_with_all = ["label", "recipient", "allow_classic", "workload_token", "workload_token_command", "org", "public_origin", "attestation"])]
     pub emergency: bool,
 }
 
@@ -370,6 +383,100 @@ pub enum OrgCommands {
         #[command(subcommand)]
         command: OrgWebhookCommands,
     },
+
+    /// Manage the machines that sign in by their SPIFFE ID
+    Workload {
+        #[command(subcommand)]
+        command: OrgWorkloadCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum OrgWorkloadCommands {
+    /// Bind a machine to a SPIFFE ID and list its devices. Repeated with
+    /// the same ID, it changes the list and keeps the binding
+    Bind(OrgWorkloadBindArgs),
+
+    /// Create a machine user and make it a member
+    Create(OrgWorkloadCreateArgs),
+
+    /// Withdraw the trust in a SPIFFE domain, which unbinds every machine
+    /// bound to an ID of it
+    Distrust(OrgWorkloadDistrustArgs),
+
+    /// List the trusted domains and the recorded machines with their
+    /// SPIFFE IDs and devices
+    List(OrgSelectionArgs),
+
+    /// Trust a SPIFFE domain, so machines can be bound to its IDs
+    Trust(OrgWorkloadTrustArgs),
+
+    /// Unbind a SPIFFE ID, which ends the sessions it started
+    Unbind(OrgWorkloadUnbindArgs),
+}
+
+#[derive(Args)]
+pub struct OrgWorkloadBindArgs {
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+
+    /// The SPIFFE ID of the workload, such as spiffe://example.org/ci
+    pub spiffe_id: String,
+
+    /// The machine user, as machine:NAME or by its identifier
+    pub machine: String,
+
+    /// List a device of the machine: its digest, or the fingerprint or
+    /// approval code of an active or waiting device. Only listed devices
+    /// can be approved. Repeat it for several devices
+    #[arg(long = "device", value_name = "DEVICE")]
+    pub devices: Vec<String>,
+
+    /// Take a device off the machine's list, named like --device
+    #[arg(long = "remove-device", value_name = "DEVICE")]
+    pub remove_devices: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct OrgWorkloadCreateArgs {
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+
+    /// The machine's name, without the prefix machine:
+    pub name: String,
+}
+
+#[derive(Args)]
+pub struct OrgWorkloadTrustArgs {
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+
+    /// The trust domain, such as example.org
+    pub domain: String,
+
+    /// Record the organization's first entry about SPIFFE without asking.
+    /// Every pasejo up to release 2026.12.31 refuses the whole
+    /// organization from then on
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Args)]
+pub struct OrgWorkloadDistrustArgs {
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+
+    /// The trust domain, such as example.org
+    pub domain: String,
+}
+
+#[derive(Args)]
+pub struct OrgWorkloadUnbindArgs {
+    #[command(flatten)]
+    pub org_selection: OrgSelectionArgs,
+
+    /// The SPIFFE ID to unbind
+    pub spiffe_id: String,
 }
 
 #[derive(Subcommand)]
