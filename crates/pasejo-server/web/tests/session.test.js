@@ -27,6 +27,7 @@ import {
   consoleFacts,
   cosignCheckpoint,
   cosignProposal,
+  emergencySignIn,
   enroll,
   endOtherSessions,
   endSession,
@@ -51,6 +52,18 @@ async function signedApi(server, device) {
   api.session = { token: "token", expires: NOW + 1000, user: ADMIN };
   return api;
 }
+
+test("the emergency sign-in needs no session and marks the one it gets", async () => {
+  const device = await browserDevice();
+  const server = await fakeServer({ emergencyUntil: NOW + 1000 });
+  const api = new Api({ signingKey: signerOf(device), fetch: server.fetch, now: () => NOW });
+  const session = await emergencySignIn(api, device);
+  assert.deepEqual(session, { token: "emergency-token", expires: NOW + 1000, user: ADMIN, emergency: true });
+  assert.equal(api.session, session);
+  const [request] = server.requests;
+  assert.equal(request.path, "/v1/auth/emergency");
+  assert.equal(request.headers.authorization, undefined);
+});
 
 describe("the API", () => {
   test("signs the exact method, path, query and body bytes", async () => {

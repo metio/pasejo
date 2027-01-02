@@ -36,7 +36,8 @@ const fetchWithCookie = (url, init) =>
 
 const api = new Api({ base: config.url, signingKey: signerOf(device), fetch: fetchWithCookie });
 let tree = null;
-const app = new Console({ t: translator("en"), api, kv: memoryStore(), device, show: (next) => (tree = next) });
+const kv = memoryStore();
+const app = new Console({ t: translator("en"), api, kv, device, show: (next) => (tree = next) });
 const step = (name) => process.stdout.write(`${name}\n`);
 const expectScreen = (screen) => assert.equal(app.model.screen, screen, `${app.model.message ?? ""} ${alerts(tree).join(" ")}`);
 
@@ -147,3 +148,36 @@ assert.ok(text(breakGlassTree).includes("pinned in this browser"));
 assert.ok(await pins.get("server-key"));
 assert.match(text(breakGlassTree), /audit tree head/);
 step("verified the server audit chain");
+
+await submit(breakGlassTree, { hours: "1" });
+assert.ok(page.model.emergencyUntil > Date.now(), alerts(breakGlassTree).join(" "));
+
+// The console cookie is spent, so only the device key signs this browser in.
+let emergencyTree = null;
+const emergency = new Console({
+  t: translator("en"),
+  api: new Api({ base: config.url, signingKey: signerOf(device), fetch: fetchWithCookie }),
+  kv,
+  device,
+  show: (next) => (emergencyTree = next),
+});
+const expectEmergency = (screen) =>
+  assert.equal(emergency.model.screen, screen, `${emergency.model.message ?? ""} ${alerts(emergencyTree).join(" ")}`);
+await emergency.start();
+expectEmergency("sign-in");
+assert.ok(text(emergencyTree).includes("Emergency sign-in"));
+await click(emergencyTree, "Sign in with this browser's device key");
+expectEmergency("orgs");
+assert.ok(text(emergencyTree).includes("Emergency session"));
+await click(emergencyTree, "Open");
+expectEmergency("org");
+assert.equal(emergency.model.labels.get(config.store), config.label);
+step("signed in through the emergency window");
+
+await click(breakGlassTree, "Close the window");
+assert.equal(page.model.emergencyUntil, null, alerts(breakGlassTree).join(" "));
+await click(emergencyTree, "Audit log");
+await click(emergencyTree, "Load and verify");
+expectEmergency("sign-in");
+assert.ok(!text(emergencyTree).includes("Sign in with this browser's device key"));
+step("closing the window ended the emergency session");
