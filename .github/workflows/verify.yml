@@ -169,6 +169,9 @@ jobs:
       - name: Test the console
         working-directory: crates/pasejo-server/web
         run: node --test tests/
+      - name: Test the deployment command
+        working-directory: crates/pasejo-server-workers/deploy
+        run: node --test "tests/*.test.mjs"
       - name: Test the server
         run: cargo test --package pasejo-server
         env:

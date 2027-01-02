@@ -73,6 +73,13 @@
    :dir "crates/pasejo-server/web"
    :description "Test the browser console under Node"}
 
+  ;; The command itself is defined in crates/pasejo-server-workers/.breto.edn,
+  ;; whose tools its tests do not need.
+  "ci-deploy"
+  {:run ["node" "--test" "tests/*.test.mjs"]
+   :dir "crates/pasejo-server-workers/deploy"
+   :description "Test the Worker's deployment command against fakes"}
+
   "ci-wasm"
   {:run "set -e\ncargo build --locked --package pasejo-server-core --package pasejo-protocol --package pasejo-server-workers --target wasm32-unknown-unknown\ncargo build --locked --package pasejo-console-core --target wasm32-unknown-unknown\ndev/build-console-wasm-test.sh\ndev/build-console-wasm.sh --check"
    :description "Build the wasm32 crates and compare the console's committed modules with a rebuild"}
@@ -92,5 +99,5 @@
 
   "ci-full"
   {:depends ["ci-local" "ci-changes" "ci-deny" "ci-git-format" "ci-git-clippy" "ci-git-test"
-             "ci-console" "ci-wasm" "ci-workspace" "ci-yubikey" "ci-models"]
+             "ci-console" "ci-deploy" "ci-wasm" "ci-workspace" "ci-yubikey" "ci-models"]
    :description "ci-local and every other check of Verify that one host can run"}}}
