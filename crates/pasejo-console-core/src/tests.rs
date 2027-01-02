@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use pasejo_protocol::checkpoint::{Checkpoint, CheckpointPayload};
 use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::device::{DeviceRecord, digest_text};
 use pasejo_protocol::encoding::{Bytes, Hash, Id};
 use pasejo_protocol::envelope::{Context, Envelope, Signer as _, sign};
 use pasejo_protocol::policy::{Action, CalVer, ClientFacts, Policy, Scope, Source};
@@ -889,4 +890,58 @@ fn a_draft_carries_what_it_brings_about() {
     let member = json!({"operation": "set_role", "user": user, "role": "member"});
     let draft = org.draft(&json!({}), &member).unwrap();
     assert_eq!(draft["consequences"], json!([]));
+}
+
+#[test]
+fn the_warnings_of_a_proposed_entry_are_those_of_its_draft() {
+    let mut org = Org::new("manual");
+    let trust = json!({"operation": "trust_domain", "trust_domain": "example.org"});
+    let draft = org.draft(&json!({}), &trust).unwrap();
+    let warnings = |org: &mut Org, draft: &Value| {
+        call(
+            &mut org.core,
+            "entry.warnings",
+            json!({"log": org.log, "payload": draft["payload"]}),
+        )
+        .unwrap()
+    };
+    assert_eq!(draft["warnings"], json!([{"warning": "older_releases"}]));
+    assert_eq!(warnings(&mut org, &draft), draft["warnings"]);
+    org.change(&trust);
+    let other = json!({"operation": "trust_domain", "trust_domain": "other.org"});
+    let draft = org.draft(&json!({}), &other).unwrap();
+    assert_eq!(warnings(&mut org, &draft), json!([]));
+}
+
+#[test]
+fn a_typed_device_is_resolved_to_the_digest_the_state_shows() {
+    let mut org = Org::new("manual");
+    let founder: Id = serde_json::from_value(org.device["user"].clone()).unwrap();
+    let parsed = |value: &Value| -> DeviceRecord { serde_json::from_value(value.clone()).unwrap() };
+    let waiting = record(founder, &CompositeKey::generate());
+    let foreign = record(Id::random(), &CompositeKey::generate());
+    let enrollments: Vec<Value> = [&waiting, &foreign]
+        .map(|device| {
+            json!({
+                "device": device, "fingerprint": "", "requested": TIME, "user_name": "", "user_email": "",
+            })
+        })
+        .into();
+    let mut resolve = |typed: &str| {
+        call(
+            &mut org.core,
+            "workload.resolve",
+            json!({"log": org.log, "user": founder, "enrollments": enrollments, "typed": typed}),
+        )
+    };
+    let active = resolve(&parsed(&org.device).fingerprint()).unwrap();
+    let digest = parsed(&waiting).digest();
+    for typed in [parsed(&waiting).approval_code(), digest_text(&digest)] {
+        assert_eq!(resolve(&typed), Ok(json!(digest)));
+    }
+    let refused = resolve(&parsed(&foreign).approval_code()).unwrap_err();
+    assert_eq!(refused["refusal"], "unknown_fingerprint");
+    let view = call(&mut org.core, "log.view", json!({"log": org.log})).unwrap();
+    let id = org.device["id"].as_str().unwrap();
+    assert_eq!(view["state"]["devices"][id]["digest"], active);
 }

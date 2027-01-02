@@ -45,6 +45,8 @@ pub struct StateView<'a> {
 #[derive(Serialize)]
 struct DeviceView<'a> {
     record: &'a DeviceRecord,
+    /// What a machine's record lists the device by.
+    digest: Hash,
     active: bool,
     added: Millis,
     keys_seq: Option<u64>,
@@ -164,6 +166,7 @@ impl<'a> From<&'a OrgState> for StateView<'a> {
                         *id,
                         DeviceView {
                             record: &device.record,
+                            digest: device.record.digest(),
                             active: device.active,
                             added: device.added,
                             keys_seq: device.keys_seq,

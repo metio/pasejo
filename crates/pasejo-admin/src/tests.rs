@@ -21,8 +21,8 @@ use crate::view::WorkloadView;
 use crate::workload::resolve;
 use crate::{
     Actor, ChangeWarning, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch,
-    SettingsWarning, Signed, change_warnings, classic_exposure, draft, finish, settings_warnings,
-    sign, signature,
+    SettingsWarning, Signed, change_warnings, classic_exposure, draft, entry_warnings, finish,
+    settings_warnings, sign, signature,
 };
 
 const TIME: Millis = 1_800_000_000_000;
@@ -2411,6 +2411,37 @@ fn machine_changes_warn_about_older_releases_and_missing_second_admins() {
             [ChangeWarning::NoSecondAdmin]
         );
     }
+}
+
+#[test]
+fn a_co_signer_reads_the_warnings_the_author_read() {
+    let policy = Policy::default();
+    let removal = |org: &Org| Operation::SetRole {
+        user: Org::user(&org.c),
+        role: RoleChange::None,
+    };
+    let agree = |org: &Org, operation: &Operation, expected: &[ChangeWarning]| {
+        let entry = try_draft(org, &org.a, operation).unwrap().entry;
+        let warned = entry_warnings(org.log.state(), &entry.body);
+        assert_eq!(warned, expected, "{operation:?}");
+        assert_eq!(warned, warnings(org, &policy, operation), "{operation:?}");
+    };
+    let org = Org::new();
+    let record = bind(Org::user(&org.c), None, &[org.c.record.digest()], &[]);
+    agree(&org, &trust("example.org"), &[ChangeWarning::OlderReleases]);
+    agree(&org, &record, &[ChangeWarning::OlderReleases]);
+    agree(&org, &removal(&org), &[]);
+    let org = with_machine();
+    let user = Org::user(&org.c);
+    for operation in [
+        trust("other.org"),
+        distrust("example.org"),
+        bind(user, None, &[Hash::of(b"second")], &[]),
+        Operation::UnbindWorkload { user },
+    ] {
+        agree(&org, &operation, &[]);
+    }
+    agree(&org, &removal(&org), &[ChangeWarning::DropsWorkload]);
 }
 
 /// The log of `org` after `c` became a recorded machine.

@@ -60,6 +60,8 @@ enum Request {
     PolicyHistory { log: u32 },
     #[serde(rename = "entry.parse")]
     ParseEntry { payload: Bytes },
+    #[serde(rename = "entry.warnings")]
+    EntryWarnings { log: u32, payload: Bytes },
     #[serde(rename = "entry.genesis")]
     GenesisEntry {
         org: Id,
@@ -97,6 +99,13 @@ enum Request {
         log: u32,
         draft: Drafted,
         signature: Bytes,
+    },
+    #[serde(rename = "workload.resolve")]
+    ResolveDevice {
+        log: u32,
+        user: Id,
+        enrollments: Vec<api::Enrollment>,
+        typed: String,
     },
     #[serde(rename = "actions.plan")]
     Plan { log: u32, action: Value },
@@ -388,6 +397,16 @@ impl Core {
                 payload,
                 signatures: Vec::new(),
             })?),
+            Request::EntryWarnings { log, payload } => {
+                let entry = open_entry(&Envelope {
+                    payload,
+                    signatures: Vec::new(),
+                })?;
+                json(pasejo_admin::entry_warnings(
+                    self.log(log)?.state(),
+                    &entry.body,
+                ))
+            }
             Request::GenesisEntry {
                 org,
                 name,
@@ -433,6 +452,17 @@ impl Core {
                 draft,
                 signature,
             } => self.finish(log, draft, signature),
+            Request::ResolveDevice {
+                log,
+                user,
+                enrollments,
+                typed,
+            } => json(pasejo_admin::workload::resolve(
+                self.log(log)?.state(),
+                &enrollments,
+                user,
+                &typed,
+            )?),
             Request::Plan { log, action } => self.plan(log, action),
             Request::AuditStart {
                 chain,

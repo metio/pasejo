@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pasejo_protocol::Millis;
 use pasejo_protocol::attestation::Anchors;
 use pasejo_protocol::attestation::requirement::{self, Requirement};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, check_age_recipient, post_quantum};
@@ -14,6 +13,7 @@ use pasejo_protocol::log::{
     Approval, Body, OrgState, PolicySetting, Rejection, Role, RoleChange, Settings,
 };
 use pasejo_protocol::policy::{self, KEYS, Known, Policy, Scope, valid_key};
+use pasejo_protocol::{Id, Millis};
 use serde::{Deserialize, Serialize};
 
 use crate::change::Refusal;
@@ -165,21 +165,47 @@ pub fn change_warnings(
         Operation::TrustDomain { .. }
         | Operation::DistrustDomain { .. }
         | Operation::BindWorkload { .. }
-        | Operation::UnbindWorkload { .. } => {
-            if state.spiffe_since.is_none() {
-                warnings.push(ChangeWarning::OlderReleases);
-            }
+        | Operation::UnbindWorkload { .. } => warnings.extend(older_releases(state)),
+        Operation::SetRole { user, role } => {
+            return drops_workload(state, *user, *role).into_iter().collect();
         }
-        Operation::SetRole {
-            user,
-            role: RoleChange::None,
-        } if state.workloads.contains_key(user) => return vec![ChangeWarning::DropsWorkload],
         _ => return warnings,
     }
     if two_admin && signing_admins(state) < 2 {
         warnings.push(ChangeWarning::NoSecondAdmin);
     }
     warnings
+}
+
+/// The warnings that follow from a log entry alone, for an admin who
+/// co-signs what somebody else drafted.
+///
+/// They are the ones `change_warnings` gives the author for the same
+/// change, without those that depend on what the author asked for.
+#[must_use]
+pub fn entry_warnings(state: &OrgState, body: &Body) -> Vec<ChangeWarning> {
+    match body {
+        Body::SpiffeTrust(_) | Body::MemberWorkload(_) => older_releases(state),
+        Body::MemberRole { user, role } => drops_workload(state, *user, *role),
+        _ => None,
+    }
+    .into_iter()
+    .collect()
+}
+
+/// The warning of an entry about SPIFFE while the log holds none.
+fn older_releases(state: &OrgState) -> Option<ChangeWarning> {
+    state
+        .spiffe_since
+        .is_none()
+        .then_some(ChangeWarning::OlderReleases)
+}
+
+/// The warning of giving `user` the role `role` when that removes a
+/// recorded machine.
+fn drops_workload(state: &OrgState, user: Id, role: RoleChange) -> Option<ChangeWarning> {
+    (role == RoleChange::None && state.workloads.contains_key(&user))
+        .then_some(ChangeWarning::DropsWorkload)
 }
 
 /// How many active devices meet the `key_protection` of `policy` and fall
@@ -263,7 +289,7 @@ pub fn classic_exposure(state: &OrgState) -> Option<ClassicExposure> {
 /// nothing.
 pub fn body(
     state: &OrgState,
-    author: pasejo_protocol::Id,
+    author: Id,
     now: Millis,
     operation: &Operation,
 ) -> Result<Body, Refusal> {
@@ -379,11 +405,7 @@ fn approval(state: &OrgState, now: Millis, device: &DeviceRecord) -> Result<Body
 }
 
 /// The entry adding the paper device `device` of `author`, an admin.
-fn paper(
-    state: &OrgState,
-    author: pasejo_protocol::Id,
-    device: &DeviceRecord,
-) -> Result<Body, Refusal> {
+fn paper(state: &OrgState, author: Id, device: &DeviceRecord) -> Result<Body, Refusal> {
     if state.device_role(author) != Some(Role::Admin) {
         return Err(Refusal::NotAdmin);
     }

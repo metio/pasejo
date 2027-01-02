@@ -12,7 +12,7 @@ import { call, hold, load } from "../js/core.js";
 import { OrgLog, defaultSettings, effective, foundingSettings, genesisPayload } from "../js/log.js";
 import { deviceRecord } from "../js/devicekeys.js";
 import { dataCommitment, derive, namesCommitment, padme } from "../js/crypto.js";
-import { approvalCode, confirmedBy, fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
+import { approvalCode, confirmedBy, digestText, fingerprint, orgFingerprint, recoveryId, parseRecord } from "../js/device.js";
 import { importPrivate, publicOf } from "../js/hpke.js";
 import { DecryptionError } from "../js/crypto.js";
 import { XWingError, decapsulate, publicKey as xwingPublicKey } from "../js/xwing.js";
@@ -408,6 +408,8 @@ test("fingerprints and the recovery identifier match", async () => {
   const vector = vectors.fingerprints;
   const record = parseRecord(vector.device);
   assert.equal(await fingerprint(record.kind, record.recipient, record.signingKey), vector.fingerprint);
+  assert.equal(digestText(vector.digest), vector.digest_text);
+  assert.ok(vector.digest_text.startsWith(vector.fingerprint.replaceAll(" ", "")));
   assert.equal(await approvalCode(record), vector.approval_code);
   assert.equal(await confirmedBy(vector.approval_code, record), true);
   assert.equal(await confirmedBy(vector.approval_link.split(":").at(-1), record), true);

@@ -222,6 +222,11 @@ export async function confirmedBy(typed, record) {
   return code === codeCharacters(hash);
 }
 
+/** A device digest, base64url on the wire, as the 64 hexadecimal digits people read and type. */
+export function digestText(digest) {
+  return hex(unb64(digest));
+}
+
 /** The fingerprint of an organization: its genesis hash, grouped. */
 export function orgFingerprint(genesisHash) {
   return groups(genesisHash);

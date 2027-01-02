@@ -78,6 +78,7 @@ function stateOf(state) {
     members: mapOf(state.members, (role) => role),
     devices: mapOf(state.devices, (device) => ({
       record: parseRecord(device.record),
+      digest: device.digest,
       active: device.active,
       added: device.added,
       keysSeq: device.keys_seq,
@@ -249,6 +250,25 @@ export class OrgLog {
     const signed = this.ask("admin.finish", { draft: { payload: draft.payload, route: draft.route }, signature: b64(signature) });
     const envelope = parseEnvelope(signed.envelope);
     return { envelope, log: signed.log === null ? null : new OrgLog(hold(signed.log), [...this.#entries, envelope]) };
+  }
+
+  /**
+   * The warnings, as `draft` answers them, that the entry of `payload`
+   * carries for an admin who co-signs it. What only the author's operation
+   * tells, such as a loosened setting, is not among them.
+   */
+  entryWarnings(payload) {
+    return this.ask("entry.warnings", { payload: b64(payload) });
+  }
+
+  /**
+   * The digest of the device of `user` a person typed as 64 hexadecimal
+   * digits, a fingerprint or an approval code. The short forms are compared
+   * with the user's active devices and the ones waiting in the server's
+   * `enrollments`. Throws a `Refused` when none of them matches.
+   */
+  resolveDevice(user, enrollments, typed) {
+    return this.ask("workload.resolve", { user, enrollments, typed });
   }
 
   /**

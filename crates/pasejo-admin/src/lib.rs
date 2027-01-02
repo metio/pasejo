@@ -51,5 +51,5 @@ pub use consequences::{Consequence, consequences};
 pub use operation::{Operation, SettingsPatch};
 pub use rules::{
     ChangeWarning, ClassicExposure, SettingsWarning, change_warnings, check_policy_setting,
-    check_unset_key, classic_exposure, settings_warnings,
+    check_unset_key, classic_exposure, entry_warnings, settings_warnings,
 };

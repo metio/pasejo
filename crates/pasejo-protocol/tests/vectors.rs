@@ -26,7 +26,7 @@ use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
 };
 use pasejo_protocol::device::{
-    ApprovalLink, DeviceKind, DeviceRecord, org_fingerprint, recovery_id,
+    ApprovalLink, DeviceKind, DeviceRecord, digest_text, org_fingerprint, recovery_id,
 };
 use pasejo_protocol::encoding::{Hash, Id, b64, unb64};
 use pasejo_protocol::envelope::{
@@ -3021,6 +3021,8 @@ fn fingerprints() -> Value {
     json!({
         "device": device,
         "fingerprint": device.fingerprint(),
+        "digest": device.digest(),
+        "digest_text": digest_text(&device.digest()),
         "approval_code": device.approval_code(),
         "approval_org": APPROVAL_ORG,
         "approval_link": ApprovalLink::for_record(APPROVAL_ORG, &device).to_string(),
@@ -3751,6 +3753,12 @@ fn verify_fingerprints(vectors: &Value) {
     assert_eq!(
         device.fingerprint(),
         vectors["fingerprint"].as_str().unwrap()
+    );
+    let digest: Hash = serde_json::from_value(vectors["digest"].clone()).unwrap();
+    assert_eq!(device.digest(), digest);
+    assert_eq!(
+        digest_text(&digest),
+        vectors["digest_text"].as_str().unwrap()
     );
     let code = vectors["approval_code"].as_str().unwrap();
     assert_eq!(device.approval_code(), code);
