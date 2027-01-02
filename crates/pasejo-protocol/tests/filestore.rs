@@ -231,6 +231,27 @@ fn a_keyholder_opens_the_log_with_its_wrapped_keys() {
 }
 
 #[test]
+fn everybody_who_reads_a_store_counts_as_a_reader() {
+    let (founder, mut store) = founded();
+    let id = store.ids.store;
+    let readers = |store: &Store| store.log.state().store_readers(id, store.time);
+    assert_eq!(readers(&store), 1);
+    store.member(&founder, StoreRoleChange::Reader);
+    store.member(&founder, StoreRoleChange::None);
+    assert_eq!(readers(&store), 2);
+    store.append(
+        &founder,
+        Body::KeyholderAdd {
+            store: id,
+            recipient: PQ.into(),
+            label: "safe".into(),
+        },
+    );
+    assert_eq!(readers(&store), 3);
+    assert_eq!(store.log.state().store_readers(Id::random(), TIME), 0);
+}
+
+#[test]
 fn keyholders_never_sign() {
     let (founder, mut store) = founded();
     store.append(

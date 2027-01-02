@@ -157,14 +157,13 @@ pub fn readers(open: &OpenStore<'_>) -> usize {
         .map_or(open.store.recipients.len(), |opened| remote_readers(opened))
 }
 
-/// How many people hold a grant on an opened remote store now.
+/// How many people read an opened remote store now.
 pub fn remote_readers(opened: &Opened) -> usize {
     opened
         .backend
         .log()
         .state()
-        .store_users(opened.store, opened.remote.client.now())
-        .len()
+        .store_readers(opened.store, opened.remote.client.now())
 }
 
 /// Whether the opened store accepts new passkeys.

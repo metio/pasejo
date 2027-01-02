@@ -714,6 +714,17 @@ impl OrgState {
             .collect()
     }
 
+    /// How many people read `store`: members with an effective grant and
+    /// keyholders, each of which counts as somebody of their own.
+    #[must_use]
+    pub fn store_readers(&self, store: Id, now: Millis) -> usize {
+        let keyholders = self
+            .stores
+            .get(&store)
+            .map_or(0, |store| store.keyholders.len());
+        self.store_users(store, now).len() + keyholders
+    }
+
     /// The devices entitled to `store`'s keys at `now`: age devices of users
     /// with a grant, the store's keyholders and the recovery recipient
     /// receive full keys; browser devices of those users and every device of
