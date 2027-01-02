@@ -560,6 +560,11 @@ remote-device-left-out = { $device } did not receive the store's keys: { $reason
         [classic] its recipient is classic, and post-quantum ones are required. Its owner sets another one with 'pasejo server keys'.
        *[unusable] pasejo cannot encrypt to its recipient. Its owner sets another one with 'pasejo server keys'.
     }
+remote-recovery-left-out = The organization's recovery recipient did not receive the store's keys, so 'pasejo org recover' cannot open this store: { $reason ->
+        [plugin] its age plugin is not installed here. Run 'pasejo org actions --run' on a device that has the plugin.
+        [classic] it is classic, and post-quantum ones are required. Replace it with 'pasejo org recovery set'.
+       *[unusable] pasejo cannot encrypt to it. Replace it with 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = The keys of store { $store } were not wrapped for { $device }; run 'pasejo org actions --run' on a device that holds them.
 remote-paper-keys-excluded = The paper device holds no current keys of store { $store }, because the policy key_protection excludes paper devices. { $device } receives them when a device that holds them runs 'pasejo org actions --run'. If no such device is left, an admin decrypts the store with the recovery identity: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } already exists; a paper key is never written over another file.

@@ -1762,6 +1762,55 @@ async fn a_device_that_receives_no_keys_is_named_with_the_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovery_recipient_without_the_keys_is_named_as_such() {
+    let harness = Harness::start_with(Options {
+        extra: "[orgs]\nrequire_pq_wrappings = true\n".into(),
+        ..Options::default()
+    })
+    .await;
+    let alice = Installation::post_quantum(&harness);
+    alice.login(&harness, "alice").await;
+    alice.create_org("acme");
+    alice.ok(&["store", "create-remote", "team", "--default"]);
+    let recovery = age::x25519::Identity::generate().to_public().to_string();
+    alice.ok(&["org", "recovery", "set", "--allow-classic", &recovery]);
+    let id = pasejo_protocol::device::recovery_id(&recovery).to_string();
+    for (language, named) in [
+        (
+            "en",
+            "The organization's recovery recipient did not receive",
+        ),
+        ("de", "Der Wiederherstellungsempfänger der Organisation hat"),
+        (
+            "es",
+            "El destinatario de recuperación de la organización no",
+        ),
+        (
+            "fr",
+            "Le destinataire de récupération de l'organisation n'a",
+        ),
+        ("it", "Il destinatario di recupero dell'organizzazione non"),
+        ("ja", "組織の復旧用受信者が"),
+        ("ko", "조직의 복구 수신자가"),
+        ("zh", "组织的恢复接收者未收到"),
+    ] {
+        let run = localized(&alice, language, &["org", "actions", "--run"]);
+        assert!(run.success, "{}", run.all());
+        let warning = run
+            .stderr
+            .lines()
+            .find(|line| line.contains(named))
+            .unwrap_or_else(|| panic!("{language}: {}", run.stderr));
+        assert!(
+            warning.contains("'pasejo org recovery set'")
+                && !warning.contains("pasejo server keys")
+                && !warning.contains(&id),
+            "{warning}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_store_migrates_to_the_server() {
     let harness = Harness::start().await;
     let alice = Installation::new(&harness);
@@ -4088,12 +4137,16 @@ async fn a_classic_device_registers_only_when_it_accepts_classic_keys() {
 
 /// Runs a command with the German locale.
 fn german(installation: &Installation, args: &[&str]) -> Run {
+    localized(installation, "de", args)
+}
+
+fn localized(installation: &Installation, language: &str, args: &[&str]) -> Run {
     sync(|| {
         Run::from(
             &installation
                 .command(args)
-                .env("LANG", "de")
-                .env("LC_ALL", "de")
+                .env("LANG", language)
+                .env("LC_ALL", language)
                 .output()
                 .unwrap(),
         )

@@ -333,6 +333,10 @@ impl pasejo_server_core::api::Backend for AppState {
         self.config.orgs.require_pq_wrappings
     }
 
+    fn entry_limit(&self) -> usize {
+        self.config.limits.body_bytes
+    }
+
     fn anchors(&self) -> &pasejo_protocol::attestation::Anchors {
         &self.attestation
     }

@@ -484,6 +484,33 @@ fn an_epoch_is_taken_with_post_quantum_wrappings_only() {
     assert!(error(&bare).message.contains("upgrade pasejo"));
     assert_eq!(stored(), (None, 0));
 
+    // The room for wrappings is none for the entry.
+    let naming = |full: Vec<Id>| {
+        let body = Body::StoreEpoch {
+            store,
+            epoch: 0,
+            names_commit: pasejo_protocol::Hash([1; 32]),
+            data_commit: pasejo_protocol::Hash([2; 32]),
+            full,
+            names_only: Vec::new(),
+        };
+        founded.post(
+            &founder,
+            &format!("stores/{store}/epochs"),
+            &EpochStart {
+                entry: founded.entry(&founder, founded.device, body),
+                chain: None,
+                wrappings: Vec::new(),
+            },
+        )
+    };
+    let large = naming(vec![founded.device; 30_000]);
+    assert_eq!(large.code, Some(ErrorCode::TooLarge));
+    let twice = naming(vec![founded.device; 2]);
+    assert_eq!(twice.code, Some(ErrorCode::BadRequest));
+    assert!(error(&twice).message.contains("twice"));
+    assert_eq!(stored(), (None, 0));
+
     let start = |public: &[u8]| {
         let keys = pasejo_protocol::crypto::EpochKeys::generate().names_only();
         let ciphertext = wrap_hpke(store, 0, founded.device, public, &keys).unwrap();

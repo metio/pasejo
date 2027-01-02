@@ -1029,14 +1029,25 @@ fn describe_action(context: &OrgContext, action: &Action, users: &[UserSummary])
     }
 }
 
-/// Warns about every device that did not receive a store's keys.
+/// Warns about every device, and the recovery recipient, that did not receive
+/// a store's keys.
 pub fn report_left_out(context: &OrgContext, left_out: &[LeftOut]) {
-    for LeftOut { device, error } in left_out {
-        let name = context.log.state().devices.get(device).map_or_else(
-            || device.to_string(),
-            |state| format!("{} ({device})", state.record.label),
-        );
-        i18n::remote_device_left_out(&name, crate::remote::errors::left_out_reason(error));
+    for LeftOut {
+        device,
+        recovery,
+        error,
+    } in left_out
+    {
+        let reason = crate::remote::errors::left_out_reason(error);
+        if *recovery {
+            i18n::remote_recovery_left_out(reason);
+        } else {
+            let name = context.log.state().devices.get(device).map_or_else(
+                || device.to_string(),
+                |state| format!("{} ({device})", state.record.label),
+            );
+            i18n::remote_device_left_out(&name, reason);
+        }
         log::debug!("{error}");
     }
 }

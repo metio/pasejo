@@ -560,6 +560,11 @@ remote-device-left-out = { $device } hat die Schlüssel des Speichers nicht erha
         [classic] Sein Empfänger ist klassisch, verlangt werden Post-Quanten-Empfänger. Sein Besitzer setzt mit 'pasejo server keys' einen anderen.
        *[unusable] pasejo kann nicht für seinen Empfänger verschlüsseln. Sein Besitzer setzt mit 'pasejo server keys' einen anderen.
     }
+remote-recovery-left-out = Der Wiederherstellungsempfänger der Organisation hat die Schlüssel des Speichers nicht erhalten, 'pasejo org recover' kann diesen Speicher daher nicht öffnen: { $reason ->
+        [plugin] Sein age-Plugin ist hier nicht installiert. Führen Sie 'pasejo org actions --run' auf einem Gerät mit dem Plugin aus.
+        [classic] Er ist klassisch, verlangt werden Post-Quanten-Empfänger. Ersetzen Sie ihn mit 'pasejo org recovery set'.
+       *[unusable] pasejo kann nicht für ihn verschlüsseln. Ersetzen Sie ihn mit 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Die Schlüssel des Speichers { $store } wurden nicht für { $device } verpackt; führen Sie 'pasejo org actions --run' auf einem Gerät aus, das sie hält.
 remote-paper-keys-excluded = Das Papiergerät hält keine aktuellen Schlüssel des Speichers { $store }, weil die Richtlinie key_protection Papiergeräte ausschließt. { $device } erhält sie, sobald ein Gerät, das sie hält, 'pasejo org actions --run' ausführt. Gibt es kein solches Gerät mehr, entschlüsselt ein Admin den Speicher mit der Wiederherstellungsidentität: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } existiert bereits; ein Papierschlüssel überschreibt nie eine andere Datei.

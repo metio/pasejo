@@ -560,6 +560,11 @@ remote-device-left-out = { $device } non ha ricevuto le chiavi dell'archivio: { 
         [classic] il suo destinatario è classico, mentre sono richiesti destinatari post-quantistici. Il proprietario ne imposta un altro con 'pasejo server keys'.
        *[unusable] pasejo non può cifrare per il suo destinatario. Il proprietario ne imposta un altro con 'pasejo server keys'.
     }
+remote-recovery-left-out = Il destinatario di recupero dell'organizzazione non ha ricevuto le chiavi dell'archivio, quindi 'pasejo org recover' non può aprire questo archivio: { $reason ->
+        [plugin] il suo plugin age non è installato qui. Esegui 'pasejo org actions --run' su un dispositivo che lo possiede.
+        [classic] è classico, mentre sono richiesti destinatari post-quantistici. Sostituiscilo con 'pasejo org recovery set'.
+       *[unusable] pasejo non può cifrare per questo destinatario. Sostituiscilo con 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Le chiavi dell'archivio { $store } non sono state incapsulate per { $device }; esegui 'pasejo org actions --run' su un dispositivo che le possiede.
 remote-paper-keys-excluded = Il dispositivo cartaceo non possiede chiavi attuali dell'archivio { $store }, perché la policy key_protection esclude i dispositivi cartacei. { $device } le riceve quando un dispositivo che le possiede esegue 'pasejo org actions --run'. Se non ne resta nessuno, un amministratore decifra l'archivio con l'identità di recupero: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } esiste già; una chiave cartacea non sovrascrive mai un altro file.

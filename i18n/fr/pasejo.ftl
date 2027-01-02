@@ -560,6 +560,11 @@ remote-device-left-out = { $device } n'a pas reçu les clés du coffre : { $reas
         [classic] son destinataire est classique, alors que des destinataires post-quantiques sont exigés. Son propriétaire en définit un autre avec 'pasejo server keys'.
        *[unusable] pasejo ne peut pas chiffrer pour son destinataire. Son propriétaire en définit un autre avec 'pasejo server keys'.
     }
+remote-recovery-left-out = Le destinataire de récupération de l'organisation n'a pas reçu les clés du coffre, 'pasejo org recover' ne peut donc pas ouvrir ce coffre : { $reason ->
+        [plugin] son plugin age n'est pas installé ici. Exécutez 'pasejo org actions --run' sur un appareil qui le possède.
+        [classic] il est classique, alors que des destinataires post-quantiques sont exigés. Remplacez-le avec 'pasejo org recovery set'.
+       *[unusable] pasejo ne peut pas chiffrer pour lui. Remplacez-le avec 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Les clés du coffre { $store } n'ont pas été enveloppées pour { $device } ; exécutez 'pasejo org actions --run' sur un appareil qui les détient.
 remote-paper-keys-excluded = L'appareil papier ne détient aucune clé actuelle du coffre { $store }, car la politique key_protection exclut les appareils papier. { $device } les reçoit lorsqu'un appareil qui les détient exécute 'pasejo org actions --run'. S'il n'en reste aucun, un administrateur déchiffre le coffre avec l'identité de récupération : 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } existe déjà ; une clé papier n'écrase jamais un autre fichier.

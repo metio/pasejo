@@ -557,8 +557,13 @@ remote-paper-device-revoked = 종이 장치로 { $device }를 폐기했습니다
 remote-device-keys-waiting = { $count }개 저장소가 아직 { $device }에 키를 넘기지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
 remote-device-left-out = { $device }이(가) 저장소의 키를 받지 못했습니다: { $reason ->
         [plugin] 수신자의 age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
-        [classic] 수신자가 클래식이지만 포스트 양자 수신자가 필요합니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+        [classic] 수신자가 기존 방식이지만 포스트 양자 수신자가 필요합니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
        *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+    }
+remote-recovery-left-out = 조직의 복구 수신자가 저장소의 키를 받지 못해 'pasejo org recover'로 이 저장소를 열 수 없습니다: { $reason ->
+        [plugin] age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
+        [classic] 기존 방식이지만 포스트 양자 수신자가 필요합니다. 'pasejo org recovery set'으로 교체하세요.
+       *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 'pasejo org recovery set'으로 교체하세요.
     }
 remote-paper-keys-not-wrapped = 저장소 { $store }의 키가 { $device }용으로 감싸지지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
 remote-paper-keys-excluded = 정책 key_protection이 종이 장치를 제외하므로 종이 장치에는 저장소 { $store }의 현재 키가 없습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하면 { $device }이(가) 키를 받습니다. 그런 장치가 남아 있지 않으면 관리자가 복구 신원으로 저장소를 복호화합니다: 'pasejo org recover'.

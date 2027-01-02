@@ -23,6 +23,9 @@ pub const HISTORY: u64 = 10;
 pub const MAX_OBJECT: usize = 1 << 20;
 /// Largest accepted wrapping ciphertext.
 pub const MAX_WRAPPING: usize = 64 * 1024;
+/// Largest accepted ciphertext of a previous epoch's key in a chain link. One
+/// 256-bit key seals to 60 bytes.
+pub const MAX_CHAIN_KEY: usize = 128;
 
 /// A store's current version and the hash of its current index, which a
 /// commit must name as its predecessor.
@@ -189,11 +192,20 @@ pub fn purge_plan(
 }
 
 /// The chain link the start of an epoch must store: none for epoch 0, and the
-/// link into `epoch` for every later epoch.
+/// link into `epoch`, of at most [`MAX_CHAIN_KEY`] bytes per key, for every
+/// later epoch.
 pub fn epoch_chain(epoch: u64, chain: Option<&ChainLink>) -> RuleResult<Option<&ChainLink>> {
     match (chain, epoch) {
         (None, 0) => Ok(None),
-        (Some(chain), _) if epoch > 0 && chain.epoch == epoch => Ok(Some(chain)),
+        (Some(chain), _) if epoch > 0 && chain.epoch == epoch => {
+            if [&chain.prev_names, &chain.prev_data]
+                .iter()
+                .any(|key| key.0.is_empty() || key.0.len() > MAX_CHAIN_KEY)
+            {
+                return Err(Refusal::bad_request("a chain link has an invalid size"));
+            }
+            Ok(Some(chain))
+        }
         _ => Err(Refusal::bad_request(
             "epochs after the first need exactly their chain link",
         )),
@@ -203,10 +215,10 @@ pub fn epoch_chain(epoch: u64, chain: Option<&ChainLink>) -> RuleResult<Option<&
 /// Checks that what arrives with `entry` opens the epoch it starts for
 /// `store`, and answers the epoch's number.
 ///
-/// The chain link fits, every device the entry names gets exactly one
-/// wrapping of the keys it is named for, nobody else gets one, and the author
-/// is among the full holders, so at least one device can rotate the store
-/// again.
+/// The chain link fits, the entry names no device twice, every device it names
+/// gets exactly one wrapping of the keys it is named for, nobody else gets one,
+/// and the author is among the full holders, so at least one device can rotate
+/// the store again.
 ///
 /// Whether the entry may be appended, and whether its devices are entitled,
 /// is for the log's replay to decide.
@@ -240,6 +252,9 @@ pub fn check_epoch_start(
         .map(|device| (*device, false))
         .chain(full.iter().map(|device| (*device, true)))
         .collect();
+    if missing.len() != full.len() + names_only.len() {
+        return Err(Refusal::bad_request("the epoch names a device twice"));
+    }
     for wrapping in wrappings {
         check_wrapping_size(wrapping)?;
         if missing.remove(&wrapping.device) != Some(wrapping.full) {
@@ -788,6 +803,20 @@ mod tests {
             let error = epoch_chain(epoch, chain.as_ref()).unwrap_err();
             assert_eq!(error.code, ErrorCode::BadRequest);
         }
+        for (names, data, fits) in [
+            (MAX_CHAIN_KEY, MAX_CHAIN_KEY, true),
+            (MAX_CHAIN_KEY + 1, 60, false),
+            (60, MAX_CHAIN_KEY + 1, false),
+            (0, 60, false),
+            (60, 0, false),
+        ] {
+            let chain = ChainLink {
+                epoch: 1,
+                prev_names: Bytes(vec![1; names]),
+                prev_data: Bytes(vec![1; data]),
+            };
+            assert_eq!(epoch_chain(1, Some(&chain)).is_ok(), fits, "{names} {data}");
+        }
     }
 
     #[test]
@@ -839,6 +868,15 @@ mod tests {
         let mut extra = uploads.to_vec();
         extra.push(upload(Id([7; 16]), false, 10));
         assert_eq!(check(&first, None, &extra), refused);
+        // No device is named twice, whatever its wrappings.
+        for (full, names_only) in [
+            (vec![author, author, reader], vec![browser]),
+            (vec![author, reader], vec![browser, browser]),
+            (vec![author, reader, browser], vec![browser]),
+        ] {
+            let twice = entry(0, &full, &names_only);
+            assert_eq!(check(&twice, None, &uploads), refused);
+        }
         // The author holds the keys.
         assert_eq!(
             check(&entry(0, &[reader], &[]), None, &uploads[1..2]),

@@ -560,6 +560,11 @@ remote-device-left-out = { $device } no recibió las claves del almacén: { $rea
         [classic] su destinatario es clásico y se exigen destinatarios poscuánticos. Su propietario establece otro con 'pasejo server keys'.
        *[unusable] pasejo no puede cifrar para su destinatario. Su propietario establece otro con 'pasejo server keys'.
     }
+remote-recovery-left-out = El destinatario de recuperación de la organización no recibió las claves del almacén, por lo que 'pasejo org recover' no puede abrir este almacén: { $reason ->
+        [plugin] su complemento de age no está instalado aquí. Ejecute 'pasejo org actions --run' en un dispositivo que lo tenga.
+        [classic] es clásico y se exigen destinatarios poscuánticos. Sustitúyalo con 'pasejo org recovery set'.
+       *[unusable] pasejo no puede cifrar para él. Sustitúyalo con 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Las claves del almacén { $store } no se envolvieron para { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
 remote-paper-keys-excluded = El dispositivo de papel no tiene claves actuales del almacén { $store }, porque la política key_protection excluye los dispositivos de papel. { $device } las recibe cuando un dispositivo que las tenga ejecute 'pasejo org actions --run'. Si no queda ninguno, un administrador descifra el almacén con la identidad de recuperación: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } ya existe; una clave de papel nunca se escribe sobre otro archivo.

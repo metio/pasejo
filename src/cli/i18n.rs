@@ -2487,6 +2487,12 @@ fl_log!(
 );
 fl_log!(
     warn,
+    remote_recovery_left_out,
+    "remote-recovery-left-out",
+    reason
+);
+fl_log!(
+    warn,
     remote_paper_keys_not_wrapped,
     "remote-paper-keys-not-wrapped",
     store,

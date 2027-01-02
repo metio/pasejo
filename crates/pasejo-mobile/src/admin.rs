@@ -958,10 +958,14 @@ pub enum UnwrappedReason {
     Unusable,
 }
 
-/// A device that is entitled to a store's keys and did not receive them.
+/// A device, or the recovery recipient, that is entitled to a store's keys and
+/// did not receive them.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LeftOutDevice {
     pub device: String,
+    /// Whether this is the organization's recovery recipient, which an admin
+    /// replaces, and no device of a person.
+    pub recovery: bool,
     pub reason: UnwrappedReason,
 }
 
@@ -970,6 +974,7 @@ impl From<&LeftOut> for LeftOutDevice {
         use pasejo_client::{Error, Unavailable};
         Self {
             device: left_out.device.to_string(),
+            recovery: left_out.recovery,
             reason: match left_out.error {
                 Error::Unavailable(Unavailable::AgePlugin(_)) => UnwrappedReason::Plugin,
                 Error::Unavailable(Unavailable::ClassicWrapping) => UnwrappedReason::Classic,
@@ -1925,17 +1930,23 @@ mod tests {
         use pasejo_client::Unavailable;
         let store = Id::random();
         let reasons = [
-            (Unavailable::AgePlugin("x".into()), UnwrappedReason::Plugin),
-            (Unavailable::ClassicWrapping, UnwrappedReason::Classic),
+            (
+                Unavailable::AgePlugin("x".into()),
+                false,
+                UnwrappedReason::Plugin,
+            ),
+            (Unavailable::ClassicWrapping, true, UnwrappedReason::Classic),
             (
                 Unavailable::UnsupportedRecipient("x".into()),
+                false,
                 UnwrappedReason::Unusable,
             ),
         ];
-        for (missing, reason) in reasons {
+        for (missing, recovery, reason) in reasons {
             let device = Id::random();
             let left_out = vec![LeftOut {
                 device,
+                recovery,
                 error: missing.into(),
             }];
             let action = Action::RotateEpoch { store, epoch: 1 };
@@ -1944,6 +1955,7 @@ mod tests {
                 ActionResult::Incomplete {
                     left_out: vec![LeftOutDevice {
                         device: device.to_string(),
+                        recovery,
                         reason,
                     }]
                 }

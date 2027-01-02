@@ -127,6 +127,11 @@ pub trait Backend {
         self.post_quantum_only()
     }
 
+    /// The largest body of a request that carries a log entry alone. An
+    /// entry that arrives with its epoch's wrappings, in a body that may be
+    /// larger, keeps to it as well.
+    fn entry_limit(&self) -> usize;
+
     /// The roots and revocations device attestations are checked against.
     fn anchors(&self) -> &Anchors;
 

@@ -417,6 +417,10 @@ impl<C: Connection> Backend for ObjectBackend<'_, C> {
     // The hosted service takes post-quantum recipients only, so no
     // organization on it can let a classic key open a store key, whatever
     // its settings say.
+    fn entry_limit(&self) -> usize {
+        BODY_LIMIT
+    }
+
     fn post_quantum_only(&self) -> bool {
         true
     }

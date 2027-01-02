@@ -22,6 +22,8 @@ use crate::transport::Client;
 #[derive(Debug)]
 pub struct LeftOut {
     pub device: Id,
+    /// Whether `device` names the organization's recovery recipient.
+    pub recovery: bool,
     pub error: Error,
 }
 
@@ -271,7 +273,11 @@ impl Client {
                 Err(error) if state.is_recovery(device) => {
                     return Err(Unavailable::RecoveryRecipient(error.to_string()).into());
                 }
-                Err(error) => wrapped.left_out.push(LeftOut { device, error }),
+                Err(error) => wrapped.left_out.push(LeftOut {
+                    device,
+                    recovery: false,
+                    error,
+                }),
             }
         }
         Ok(wrapped)
@@ -309,6 +315,7 @@ impl Client {
                 Ok(wrapping) => wrappings.push(wrapping),
                 Err(error) => left_out.push(LeftOut {
                     device: *device,
+                    recovery: log.state().is_recovery(*device),
                     error,
                 }),
             }
@@ -324,6 +331,7 @@ impl Client {
             wrappings = taken;
             left_out.extend(Vec::into_iter(refused).map(|wrapping| LeftOut {
                 device: wrapping.device,
+                recovery: log.state().is_recovery(wrapping.device),
                 error: Unavailable::ClassicWrapping.into(),
             }));
         }

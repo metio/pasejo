@@ -560,6 +560,11 @@ remote-device-left-out = { $device } 未收到存储的密钥： { $reason ->
         [classic] 其接收者是经典接收者，而要求使用后量子接收者。其所有者可使用 'pasejo server keys' 设置另一个接收者。
        *[unusable] pasejo 无法为其接收者加密。其所有者可使用 'pasejo server keys' 设置另一个接收者。
     }
+remote-recovery-left-out = 组织的恢复接收者未收到存储的密钥，因此 'pasejo org recover' 无法打开此存储： { $reason ->
+        [plugin] 此处未安装其 age 插件。请在装有该插件的设备上运行 'pasejo org actions --run'。
+        [classic] 它是经典接收者，而要求使用后量子接收者。请使用 'pasejo org recovery set' 替换它。
+       *[unusable] pasejo 无法为其加密。请使用 'pasejo org recovery set' 替换它。
+    }
 remote-paper-keys-not-wrapped = 存储 { $store } 的密钥未为 { $device } 封装；请在持有这些密钥的设备上运行 'pasejo org actions --run'。
 remote-paper-keys-excluded = 纸质设备没有存储 { $store } 的当前密钥，因为策略 key_protection 排除纸质设备。当持有这些密钥的设备运行 'pasejo org actions --run' 时，{ $device } 会收到它们。如果没有这样的设备，管理员可用恢复身份解密该存储：'pasejo org recover'。
 error-remote-paper-key-exists = { $path } 已存在；纸质密钥从不覆盖其他文件。
