@@ -418,6 +418,17 @@ impl Client {
         }
     }
 
+    /// An authenticated `POST` without a body whose answer is returned as it
+    /// came, for answers whose content must stay out of errors.
+    pub(crate) fn post_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let (status, bytes) = self.send("POST", path, None, true)?;
+        if (200..300).contains(&status) {
+            Ok(bytes)
+        } else {
+            Err(api_error(status, &bytes))
+        }
+    }
+
     /// An authenticated `GET` whose answer is read as it arrives, up to
     /// `limit` bytes. Reading past `limit`, or a connection that breaks,
     /// fails the reader with an I/O error.
