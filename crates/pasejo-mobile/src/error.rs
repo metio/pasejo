@@ -582,6 +582,7 @@ impl From<pasejo_client::Error> for MobileError {
             Error::Unavailable(missing) => missing.into(),
             Error::Outdated(_) => Self::Outdated,
             Error::ServerOutdated => Self::ServerOutdated,
+            Error::ConcurrentChange(name) => WriteRefusal::ConcurrentChange { name }.into(),
         }
     }
 }
@@ -611,7 +612,8 @@ impl From<pasejo_client::Unavailable> for MobileError {
             | Unavailable::NoRecoveryRecipient
             | Unavailable::PasskeysRefused(_)
             | Unavailable::InvalidPasskey(..)
-            | Unavailable::ClassicWrapping => Self::invalid(InvalidReason::Unsupported),
+            | Unavailable::ClassicWrapping
+            | Unavailable::NothingWaiting(_) => Self::invalid(InvalidReason::Unsupported),
         }
     }
 }

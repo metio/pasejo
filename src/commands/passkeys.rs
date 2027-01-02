@@ -160,7 +160,8 @@ pub fn readers(open: &OpenStore<'_>) -> usize {
 /// How many people hold a grant on an opened remote store now.
 pub fn remote_readers(opened: &Opened) -> usize {
     opened
-        .log
+        .backend
+        .log()
         .state()
         .store_users(opened.store, opened.remote.client.now())
         .len()

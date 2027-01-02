@@ -57,6 +57,10 @@ pub enum Error {
     /// classic wrappings, or entries remain under an older one.
     #[error("the store cannot be purged yet: {0}")]
     PurgePending(String),
+    /// Another writer changed the named entry after this device read it, and
+    /// writing now would undo that change.
+    #[error("{0} changed in the store since it was read")]
+    ConcurrentChange(String),
 }
 
 impl Error {
@@ -186,6 +190,9 @@ pub enum Unavailable {
     /// recipient is classic.
     #[error("the recipient is classic and post-quantum wrappings are required")]
     ClassicWrapping,
+    /// The store keeps its versions in order, so none waits to be adopted.
+    #[error("the store has no version {0} that waits")]
+    NothingWaiting(pasejo_protocol::Hash),
 }
 
 #[cfg(test)]
@@ -227,6 +234,7 @@ mod tests {
             Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
             Error::Declined(pasejo_admin::Refusal::Unchanged),
             Error::PurgePending("older entries".into()),
+            Error::ConcurrentChange("db".into()),
         ] {
             assert!(!error.outcome_unknown(), "{error}");
         }

@@ -9,14 +9,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use pasejo_client::keys::KeyRing;
+use pasejo_client::opened::OpenedStore;
+use pasejo_client::server_store::ServerStore;
 use pasejo_client::store::{Changes, Kind, Snapshot};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::{ClientKind, ErrorCode};
-use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::api::ClientKind;
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, Policy};
-use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
+use pasejo_protocol::store::{IndexPlain, ObjectPlain, Pin, StoreSettings};
 use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, i18n};
@@ -86,10 +86,8 @@ pub struct Opened {
     pub remote: Remote,
     pub org: OrgRegistration,
     pub store: Id,
-    pub identities: Vec<Box<dyn age::Identity>>,
-    pub log: OrgLog,
-    pub ring: KeyRing,
-    pub snapshot: Snapshot,
+    /// The open store: its log, keys and index.
+    pub backend: ServerStore,
     /// The organization's policy merged with the device and operator
     /// layers.
     pub policy: Policy,
@@ -173,20 +171,21 @@ pub fn connect_with(
         i18n::error_failed_to_create_directory(&registration.path().display().to_string())
     })?;
     let pin_path = registration.path().join("pin.json");
-    let snapshot = remote
-        .client
-        .index(&log, &ring, read_pin(&pin_path)?)
-        .localized()?;
-    write_pin(&pin_path, snapshot.pin())?;
-    let base = build(&snapshot, &BTreeMap::new())?;
+    let backend = ServerStore::open(
+        remote.client.clone(),
+        log,
+        ring,
+        identities,
+        read_pin(&pin_path)?,
+    )
+    .localized()?;
+    write_pin(&pin_path, backend.snapshot().pin())?;
+    let base = build(&backend.view().plain, &BTreeMap::new())?;
     Ok(Opened {
         remote,
         org: org.clone(),
         store,
-        identities,
-        log,
-        ring,
-        snapshot,
+        backend,
         policy,
         base,
         known: BTreeSet::new(),
@@ -219,12 +218,7 @@ pub fn open_with(
         action,
     )?;
     if matches!(fetch, Fetch::Lookup | Fetch::LookupWithPasskey(_)) {
-        let lookup = opened
-            .remote
-            .client
-            .lookup(&opened.log, &opened.ring, &opened.snapshot)
-            .localized()?;
-        opened.base = build(&opened.snapshot, &BTreeMap::new())?;
+        let lookup = opened.backend.lookup().localized()?.plain;
         for (name, text) in &lookup.secrets {
             if let Some(value) = opened.base.secrets.get_mut(name) {
                 *value = format!("{LOOKUP_PASSWORD}\n{text}");
@@ -238,15 +232,11 @@ pub fn open_with(
             }
         }
         if let Fetch::LookupWithPasskey(name) = fetch
-            && exists(&opened.snapshot, Kind::Passkey, name)
+            && exists(&opened.backend.view().plain, Kind::Passkey, name)
         {
             let wanted = [(Kind::Passkey, name.clone())];
-            let values = opened
-                .remote
-                .client
-                .objects(&opened.log, &opened.ring, &opened.snapshot, &wanted)
-                .localized()?;
-            let fetched = build(&opened.snapshot, &values)?;
+            let values = opened.backend.objects(&wanted).localized()?;
+            let fetched = build(&opened.backend.view().plain, &values)?;
             if let Some(passkey) = fetched.passkeys.get(name) {
                 opened.base.passkeys.insert(name.clone(), passkey.clone());
             }
@@ -255,65 +245,61 @@ pub fn open_with(
         let store = opened.base.clone();
         return Ok((opened, store));
     }
-    let snapshot = &opened.snapshot;
+    let plain = &opened.backend.view().plain;
     let wanted: Vec<(Kind, String)> = match fetch {
         Fetch::Names | Fetch::Lookup | Fetch::LookupWithPasskey(_) => Vec::new(),
         Fetch::Named { secrets, otp } => secrets
             .iter()
             .map(|name| (Kind::Secret, name.clone()))
             .chain(otp.iter().map(|name| (Kind::Otp, name.clone())))
-            .filter(|(kind, name)| exists(snapshot, *kind, name))
+            .filter(|(kind, name)| exists(plain, *kind, name))
             .collect(),
-        Fetch::Everything => every(snapshot, &[Kind::Secret, Kind::Otp]),
-        Fetch::WithPasskeys => every(snapshot, &[Kind::Secret, Kind::Otp, Kind::Passkey]),
-        Fetch::Passkeys => every(snapshot, &[Kind::Passkey]),
+        Fetch::Everything => every(plain, &[Kind::Secret, Kind::Otp]),
+        Fetch::WithPasskeys => every(plain, &[Kind::Secret, Kind::Otp, Kind::Passkey]),
+        Fetch::Passkeys => every(plain, &[Kind::Passkey]),
     };
-    let values = opened
-        .remote
-        .client
-        .objects(&opened.log, &opened.ring, snapshot, &wanted)
-        .localized()?;
-    opened.base = build(snapshot, &values)?;
+    let values = opened.backend.objects(&wanted).localized()?;
+    opened.base = build(plain, &values)?;
     opened.known = values.into_keys().collect();
     let store = opened.base.clone();
     Ok((opened, store))
 }
 
-fn exists(snapshot: &Snapshot, kind: Kind, name: &str) -> bool {
-    names(snapshot, kind).contains_key(name)
+fn exists(plain: &IndexPlain, kind: Kind, name: &str) -> bool {
+    names(plain, kind).contains_key(name)
 }
 
 const fn names(
-    snapshot: &Snapshot,
+    plain: &IndexPlain,
     kind: Kind,
 ) -> &BTreeMap<String, pasejo_protocol::store::IndexEntry> {
     match kind {
-        Kind::Secret => &snapshot.plain.secrets,
-        Kind::Otp => &snapshot.plain.otp,
-        Kind::Passkey => &snapshot.plain.passkeys,
+        Kind::Secret => &plain.secrets,
+        Kind::Otp => &plain.otp,
+        Kind::Passkey => &plain.passkeys,
     }
 }
 
-/// Every entry of `kinds` in `snapshot`.
-fn every(snapshot: &Snapshot, kinds: &[Kind]) -> Vec<(Kind, String)> {
+/// Every entry of `kinds` in `plain`.
+fn every(plain: &IndexPlain, kinds: &[Kind]) -> Vec<(Kind, String)> {
     kinds
         .iter()
         .flat_map(|kind| {
-            names(snapshot, *kind)
+            names(plain, *kind)
                 .keys()
                 .map(move |name| (*kind, name.clone()))
         })
         .collect()
 }
 
-/// A `PasswordStore` holding every name of `snapshot`, with the fetched
+/// A `PasswordStore` holding every name of `plain`, with the fetched
 /// values and placeholders for the rest.
 fn build(
-    snapshot: &Snapshot,
+    plain: &IndexPlain,
     values: &BTreeMap<(Kind, String), ObjectPlain>,
 ) -> Result<PasswordStore> {
     let mut store = PasswordStore::default();
-    for name in snapshot.plain.secrets.keys() {
+    for name in plain.secrets.keys() {
         let value = match values.get(&(Kind::Secret, name.clone())) {
             Some(ObjectPlain::Secret { secret }) => secret.clone(),
             Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
@@ -321,7 +307,7 @@ fn build(
         };
         store.secrets.insert(name.clone(), value);
     }
-    for name in snapshot.plain.otp.keys() {
+    for name in plain.otp.keys() {
         let value = match values.get(&(Kind::Otp, name.clone())) {
             Some(ObjectPlain::Otp { otp }) => OneTimePassword::from_params(otp)
                 .map_err(|_| anyhow::anyhow!(i18n::error_remote_wrong_object_kind(name)))?,
@@ -330,7 +316,7 @@ fn build(
         };
         store.otp.insert(name.clone(), value);
     }
-    for name in snapshot.plain.passkeys.keys() {
+    for name in plain.passkeys.keys() {
         let value = match values.get(&(Kind::Passkey, name.clone())) {
             Some(ObjectPlain::Passkey { passkey }) => passkey.clone(),
             Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
@@ -339,7 +325,7 @@ fn build(
         store.passkeys.insert(name.clone(), value);
     }
     store.settings = FileSettings {
-        passkeys: snapshot.plain.settings.passkeys,
+        passkeys: plain.settings.passkeys,
     };
     Ok(store)
 }
@@ -452,19 +438,6 @@ fn diff_map<V: Clone + PartialEq>(
     MapDiff { renames, writes }
 }
 
-/// Refuses to reapply `changes` on `fresh` when another writer changed an
-/// entry they touch since `old`.
-///
-/// # Errors
-///
-/// Fails naming the first such entry.
-pub fn check_conflicts(old: &Snapshot, fresh: &Snapshot, changes: &Changes) -> Result<()> {
-    if let Some((_, name)) = pasejo_client::store::concurrent_change(old, fresh, changes) {
-        anyhow::bail!(i18n::error_remote_concurrent_change(&name));
-    }
-    Ok(())
-}
-
 impl Opened {
     /// Records a newer snapshot this command committed by other means.
     ///
@@ -473,7 +446,7 @@ impl Opened {
     /// Fails when the pin cannot be written.
     pub fn advance(&mut self, snapshot: Snapshot) -> Result<()> {
         write_pin(&self.pin_path, snapshot.pin())?;
-        self.snapshot = snapshot;
+        self.backend.advance(snapshot);
         Ok(())
     }
 
@@ -486,16 +459,12 @@ impl Opened {
     ///
     /// Fails when the server refuses or the object does not verify.
     pub fn fetch_secret(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
-        if !exists(&self.snapshot, Kind::Secret, name) {
+        if !exists(&self.backend.view().plain, Kind::Secret, name) {
             return Ok(None);
         }
         let wanted = [(Kind::Secret, name.to_owned())];
-        let values = self
-            .remote
-            .client
-            .objects(&self.log, &self.ring, &self.snapshot, &wanted)
-            .localized()?;
-        let mut store = build(&self.snapshot, &values)?;
+        let values = self.backend.objects(&wanted).localized()?;
+        let mut store = build(&self.backend.view().plain, &values)?;
         Ok(store.secrets.remove(name).map(Zeroizing::new))
     }
 
@@ -512,7 +481,7 @@ impl Opened {
             &self.base,
             current,
             &self.known,
-            &self.snapshot.plain.settings,
+            &self.backend.view().plain.settings,
         );
         if changes.is_empty() {
             return Ok(false);
@@ -522,36 +491,20 @@ impl Opened {
         if self.read_only {
             anyhow::bail!(i18n::error_remote_unavailable());
         }
-        for _ in 0..3 {
-            match self
-                .remote
-                .client
-                .commit(&self.log, &self.ring, &self.snapshot, &changes)
-            {
-                Ok(next) => {
-                    self.advance(next)?;
-                    self.base = current.clone();
-                    return Ok(true);
-                }
-                Err(error) if error.is(ErrorCode::Conflict) => {
-                    self.log = self.remote.log(&self.org)?;
-                    self.ring = self
-                        .remote
-                        .client
-                        .keys(&self.log, self.store, &self.identities)
-                        .localized()?;
-                    let fresh = self
-                        .remote
-                        .client
-                        .index(&self.log, &self.ring, self.snapshot.pin())
-                        .localized()?;
-                    check_conflicts(&self.snapshot, &fresh, &changes)?;
-                    self.snapshot = fresh;
-                }
-                Err(error) => return Err(error).localized(),
-            }
-        }
-        anyhow::bail!(i18n::error_remote_conflict())
+        let entries = self.backend.log().entries().len();
+        let committed = self.backend.commit(&changes, &[]).localized();
+        // A conflict extends the log, whatever the commit ends with.
+        let log = self.backend.log();
+        let cached = if log.entries().len() > entries {
+            self.remote.files.save_log(log.state().org, log)
+        } else {
+            Ok(())
+        };
+        committed?;
+        write_pin(&self.pin_path, self.backend.snapshot().pin())?;
+        self.base = current.clone();
+        cached?;
+        Ok(true)
     }
 }
 
@@ -669,50 +622,5 @@ mod tests {
         let changed = changes.settings.unwrap();
         assert_eq!(changed.passkeys, Some(false));
         assert_eq!(changed.uri_keys, ["web"]);
-    }
-
-    fn snapshot(entries: &[(&str, u64)]) -> Snapshot {
-        let mut plain = pasejo_protocol::store::IndexPlain::default();
-        for (name, version) in entries {
-            plain.secrets.insert(
-                (*name).to_owned(),
-                pasejo_protocol::store::IndexEntry {
-                    id: Id([1; 16]),
-                    version: *version,
-                    hash: pasejo_protocol::Hash([0; 32]),
-                },
-            );
-        }
-        Snapshot {
-            store: Id([0; 16]),
-            version: 1,
-            head: None,
-            epoch: 0,
-            lookup_hash: None,
-            plain,
-        }
-    }
-
-    #[test]
-    fn concurrent_changes_to_touched_entries_conflict() {
-        i18n::init_for_tests();
-        let old = snapshot(&[("a", 1), ("b", 1)]);
-        let mut changes = Changes::default();
-        changes.secrets.insert("a".into(), Some("x".into()));
-        assert!(
-            check_conflicts(&old, &snapshot(&[("a", 1), ("b", 2), ("c", 1)]), &changes).is_ok()
-        );
-        let error = check_conflicts(&old, &snapshot(&[("a", 2), ("b", 1)]), &changes).unwrap_err();
-        assert!(error.to_string().contains('a'));
-        let mut adding = Changes::default();
-        adding.secrets.insert("c".into(), Some("x".into()));
-        assert!(
-            check_conflicts(&old, &snapshot(&[("a", 1), ("b", 1), ("c", 1)]), &adding).is_err()
-        );
-        let renaming = Changes {
-            renames: vec![(Kind::Secret, "b".into(), "d".into())],
-            ..Changes::default()
-        };
-        assert!(check_conflicts(&old, &snapshot(&[("a", 1)]), &renaming).is_err());
     }
 }

@@ -343,7 +343,7 @@ fn readers(opened: &OpenStore<'_>) -> Readers {
         },
         |remote| Readers::Remote {
             server: remote.remote.server.url.clone(),
-            org: remote.log.state().org,
+            org: remote.backend.log().state().org,
             users: remote_users(remote),
         },
     )
@@ -351,7 +351,8 @@ fn readers(opened: &OpenStore<'_>) -> Readers {
 
 fn remote_users(opened: &Opened) -> BTreeSet<Id> {
     opened
-        .log
+        .backend
+        .log()
         .state()
         .store_users(opened.store, opened.remote.client.now())
 }
@@ -376,7 +377,7 @@ fn reader_labels(opened: &OpenStore<'_>) -> Result<Vec<String>> {
     let summaries = remote
         .remote
         .client
-        .users(remote.log.state().org)
+        .users(remote.backend.log().state().org)
         .localized()?;
     Ok(remote_users(remote)
         .into_iter()

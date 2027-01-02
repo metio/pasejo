@@ -14,6 +14,8 @@ use pasejo_protocol::api::{
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, unb64};
+/// Which map of the index an entry lives in.
+pub use pasejo_protocol::filestore::merge::Kind;
 use pasejo_protocol::log::{Body, OrgLog, OrgState, Principal, StoreRoleChange};
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{
@@ -80,14 +82,6 @@ impl Snapshot {
             plain: IndexPlain::default(),
         }
     }
-}
-
-/// Which map an entry lives in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Secret,
-    Otp,
-    Passkey,
 }
 
 /// Changes to apply in one commit.
@@ -1548,5 +1542,42 @@ mod tests {
         let mut changes = Changes::default();
         changes.secrets.insert("a".into(), None);
         assert!(!changes.is_empty());
+    }
+
+    fn listing(entries: &[(&str, u64)]) -> Snapshot {
+        let mut snapshot = Snapshot::empty(Id([0; 16]), 0);
+        for (name, version) in entries {
+            snapshot.plain.secrets.insert(
+                (*name).to_owned(),
+                IndexEntry {
+                    id: Id([1; 16]),
+                    version: *version,
+                    hash: Hash([0; 32]),
+                },
+            );
+        }
+        snapshot
+    }
+
+    #[test]
+    fn concurrent_changes_to_touched_entries_conflict() {
+        let old = listing(&[("a", 1), ("b", 1)]);
+        let mut changes = Changes::default();
+        write(&mut changes, "a", "x");
+        let fresh = listing(&[("a", 1), ("b", 2), ("c", 1)]);
+        assert_eq!(concurrent_change(&old, &fresh, &changes), None);
+        assert_eq!(
+            concurrent_change(&old, &listing(&[("a", 2), ("b", 1)]), &changes),
+            Some((Kind::Secret, "a".into()))
+        );
+        let mut adding = Changes::default();
+        write(&mut adding, "c", "x");
+        let fresh = listing(&[("a", 1), ("b", 1), ("c", 1)]);
+        assert!(concurrent_change(&old, &fresh, &adding).is_some());
+        let renaming = Changes {
+            renames: vec![(Kind::Secret, "b".into(), "d".into())],
+            ..Changes::default()
+        };
+        assert!(concurrent_change(&old, &listing(&[("a", 1)]), &renaming).is_some());
     }
 }
