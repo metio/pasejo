@@ -4553,6 +4553,127 @@ async fn an_admins_phone_exports_an_archive_the_import_opens() {
     assert!(nothing.bytes().is_empty());
 }
 
+/// Holds every archive export before the server sees it until the test
+/// releases it.
+#[derive(Clone)]
+struct HeldExports {
+    arrived: Arc<tokio::sync::Semaphore>,
+    released: Arc<tokio::sync::Semaphore>,
+}
+
+impl HeldExports {
+    fn new() -> Self {
+        Self {
+            arrived: Arc::new(tokio::sync::Semaphore::new(0)),
+            released: Arc::new(tokio::sync::Semaphore::new(0)),
+        }
+    }
+
+    fn wrap(&self) -> common::Wrap {
+        let held = self.clone();
+        Arc::new(move |router| {
+            let held = held.clone();
+            router.layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let held = held.clone();
+                    async move {
+                        if request.uri().path().ends_with("/export") {
+                            held.arrived.add_permits(1);
+                            held.released.acquire().await.unwrap().forget();
+                        }
+                        next.run(request).await
+                    }
+                },
+            ))
+        })
+    }
+
+    async fn arrival(&self) {
+        within(async { self.arrived.acquire().await.unwrap().forget() }).await;
+    }
+
+    fn release(&self) {
+        self.released.add_permits(1);
+    }
+}
+
+/// Fails instead of hanging. Shorter than the 30 seconds after which the
+/// phone gives a request up, so a call that waits for a held one fails.
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(20), work)
+        .await
+        .unwrap()
+}
+
+/// Runs `work` on a thread of its own, which a failing test leaves behind.
+fn on_a_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || drop(sender.send(work())));
+    async { receiver.await.unwrap() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_stays_usable_while_the_server_builds_its_archive() {
+    let held = HeldExports::new();
+    let w = world_with(common::Options {
+        wrap: Some(held.wrap()),
+        ..common::Options::default()
+    })
+    .await;
+    let phone = &w.phone.device;
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let export = |document: &Arc<Document>| {
+        let (phone, document) = (Arc::clone(phone), Arc::clone(document));
+        on_a_thread(move || phone.export_org(document))
+    };
+
+    let document = Document::with_room(usize::MAX);
+    let exported = export(&document);
+    held.arrival().await;
+    let (reader, store) = (Arc::clone(phone), w.store.to_string());
+    let revealed = within(on_a_thread(move || reader.reveal(store, "login".into()))).await;
+    assert!(revealed.unwrap().starts_with(b"pw2\n"));
+    assert!(document.bytes().is_empty());
+    held.release();
+    let exported = within(exported).await.unwrap();
+    assert_eq!(exported.bytes, document.bytes().len() as u64);
+
+    // An export of an ended session leaves the session that followed it.
+    let document = Document::with_room(usize::MAX);
+    let exported = export(&document);
+    held.arrival().await;
+    sync(|| phone.sign_out()).unwrap();
+    sign_in(&w.harness, &w.phone, "alice").await;
+    held.release();
+    assert_eq!(within(exported).await, Err(MobileError::NotSignedIn));
+    assert!(phone.signed_in());
+    assert!(document.bytes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_of_a_revoked_phone_ends_its_session() {
+    let mut w = world().await;
+    let phone = &w.phone.device;
+    sync(|| phone.unlock(Arc::clone(&w.phone.identity))).unwrap();
+    let id: Id = phone.device_id().parse().unwrap();
+    sync(|| {
+        w.alice
+            .client
+            .append_fresh(&mut w.log, Body::DeviceRevoke { device: id })
+    })
+    .unwrap();
+    let document = Document::with_room(usize::MAX);
+    assert_eq!(
+        sync(|| phone.export_org(Arc::clone(&document) as _)),
+        Err(MobileError::NotSignedIn)
+    );
+    assert!(!phone.signed_in());
+    assert!(!phone.unlocked());
+    assert!(document.bytes().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admins_phone_sets_and_clears_the_recovery_recipient() {
     let w = world().await;

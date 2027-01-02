@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! The HTTP transport: one agent with a timeout, request proofs bound to
-//! the device key, and JSON in both directions.
+//! The HTTP transport: one agent that limits the time of a whole request,
+//! or of each phase and each read of a streamed one, request proofs bound
+//! to the device key, and JSON in both directions.
 
+use std::io::Read;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pasejo_protocol::api::{ClientKind, ErrorBody, user_agent};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
@@ -125,7 +127,9 @@ pub struct Client {
     roots: Vec<Vec<u8>>,
 }
 
-/// The default time limit of one request.
+/// The default time limit: of a whole request, its answer's body included,
+/// and of each phase and each read of a streamed one
+/// ([`Client::get_reader`]).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn agent(
@@ -334,22 +338,7 @@ impl Client {
         signer: Option<&dyn Signer>,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let url = format!("{}{path}", self.base);
-        let mut headers: Vec<(&str, String)> = vec![("user-agent", self.user_agent.clone())];
-        if let Some(signer) = signer {
-            let session = self.session.as_ref().ok_or(Error::NoSession)?;
-            let proof = prove(
-                method,
-                path,
-                self.now(),
-                body.as_deref().unwrap_or_default(),
-                &session.token,
-                signer,
-            )?;
-            headers.push(("authorization", proof.authorization));
-            headers.push((TIMESTAMP_HEADER, proof.timestamp));
-            headers.push((NONCE_HEADER, proof.nonce));
-            headers.push((PROOF_HEADER, proof.proof));
-        }
+        let headers = self.headers(method, path, body.as_deref().unwrap_or_default(), signer)?;
         let response = match (method, body) {
             ("GET", _) => {
                 let mut request = self.agent.get(&url);
@@ -378,6 +367,27 @@ impl Client {
             }
         };
         response.map_err(|error| Error::Transport(error.to_string()))
+    }
+
+    /// The headers of a request: the program's name and, with a `signer`,
+    /// the session and the proof over method, path and `body`.
+    fn headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        signer: Option<&dyn Signer>,
+    ) -> Result<Vec<(&'static str, String)>> {
+        let mut headers = vec![("user-agent", self.user_agent.clone())];
+        if let Some(signer) = signer {
+            let session = self.session.as_ref().ok_or(Error::NoSession)?;
+            let proof = prove(method, path, self.now(), body, &session.token, signer)?;
+            headers.push(("authorization", proof.authorization));
+            headers.push((TIMESTAMP_HEADER, proof.timestamp));
+            headers.push((NONCE_HEADER, proof.nonce));
+            headers.push((PROOF_HEADER, proof.proof));
+        }
+        Ok(headers)
     }
 
     fn decode<T: DeserializeOwned>(status: u16, bytes: &[u8]) -> Result<T> {
@@ -422,21 +432,45 @@ impl Client {
     /// `limit` bytes. Reading past `limit`, or a connection that breaks,
     /// fails the reader with an I/O error.
     ///
+    /// The client's time limit applies to each phase on its own: resolving
+    /// the name, connecting, sending the request and waiting for the whole
+    /// response head. The body has no total, so a long download completes;
+    /// the limit bounds each of its reads, and a connection that stays
+    /// silent for longer fails the reader. That is an idle limit: a server
+    /// that keeps sending single bytes in time keeps the download open until
+    /// `limit` bytes arrived.
+    ///
+    /// Of a refusal's body at most [`REFUSAL_LIMIT`] bytes are read, and no
+    /// further read starts once the time limit has passed since the response
+    /// head arrived.
+    ///
     /// # Errors
     ///
-    /// Fails when the server refuses.
-    pub fn get_reader(&self, path: &str, limit: u64) -> Result<impl std::io::Read + use<>> {
-        let response = self.request("GET", path, None, Some(&*self.device.signer))?;
+    /// Fails when the server refuses, or when a phase before the body or a
+    /// refusal's body takes too long.
+    pub fn get_reader(&self, path: &str, limit: u64) -> Result<impl Read + use<>> {
+        let mut request = self.agent.get(format!("{}{path}", self.base));
+        for (name, value) in self.headers("GET", path, &[], Some(&*self.device.signer))? {
+            request = request.header(name, value);
+        }
+        let response = request
+            .config()
+            .timeout_global(None)
+            .timeout_resolve(Some(self.timeout))
+            .timeout_connect(Some(self.timeout))
+            .timeout_send_request(Some(self.timeout))
+            .timeout_recv_response(Some(self.timeout))
+            .timeout_per_read(Some(self.timeout))
+            .build()
+            .call()
+            .map_err(|error| Error::Transport(error.to_string()))?;
         let status = response.status().as_u16();
-        let mut body = response.into_body();
+        let body = response.into_body();
         if (200..300).contains(&status) {
             Ok(body.into_with_config().limit(limit).reader())
         } else {
-            let bytes = body
-                .with_config()
-                .limit(ANSWER_LIMIT)
-                .read_to_vec()
-                .map_err(|error| Error::Transport(error.to_string()))?;
+            let refusal = body.into_reader().take(REFUSAL_LIMIT);
+            let bytes = read_until(refusal, Instant::now() + self.timeout)?;
             Err(api_error(status, &bytes))
         }
     }
@@ -497,6 +531,28 @@ impl Client {
 /// limit.
 const ANSWER_LIMIT: u64 = 64 * 1024 * 1024;
 
+/// How much of a refusal's body a streamed request reads; the rest is
+/// dropped.
+const REFUSAL_LIMIT: u64 = 64 * 1024;
+
+/// Reads `source` to its end and starts no read after `deadline`. A read
+/// that started before it may return later.
+fn read_until(mut source: impl Read, deadline: Instant) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut part = [0; 8 * 1024];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(Error::Transport("timeout: refusal".into()));
+        }
+        match source.read(&mut part) {
+            Ok(0) => return Ok(bytes),
+            Ok(read) => bytes.extend_from_slice(&part[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(Error::Transport(error.to_string())),
+        }
+    }
+}
+
 fn api_error(status: u16, bytes: &[u8]) -> Error {
     match serde_json::from_slice::<ErrorBody>(bytes) {
         Ok(body) => Error::Api {
@@ -518,8 +574,9 @@ fn api_error(status: u16, bytes: &[u8]) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread::JoinHandle;
 
     use super::*;
 
@@ -599,6 +656,176 @@ mod tests {
         });
         call(&base);
         server.join().unwrap()
+    }
+
+    /// The time limit of the clients the streaming tests use.
+    const LIMIT: Duration = Duration::from_secs(1);
+
+    const CHUNKED: &str = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+
+    /// A signed-in client with the time limit [`LIMIT`], and the loopback
+    /// server it talks to, which runs `serve` on the one connection it
+    /// accepts.
+    fn streaming<T: Send + 'static>(
+        serve: impl FnOnce(TcpStream) -> T + Send + 'static,
+    ) -> (Client, JoinHandle<T>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || serve(listener.accept().unwrap().0));
+        let device = client(&base).device;
+        let mut client = Client::new(&base, device, Arc::new(|| 0), LIMIT);
+        client.session = Some(Session {
+            token: "token".to_owned().into(),
+            user: None,
+            expires: 0,
+        });
+        (client, server)
+    }
+
+    /// Reads one request without a body; `false` when the client closed
+    /// the connection instead.
+    fn read_request(stream: &TcpStream) -> bool {
+        let mut reader = BufReader::new(stream);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return false,
+                Ok(_) if line.trim().is_empty() => return true,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Sends `part` again and again with short pauses until one and a half
+    /// times [`LIMIT`] passed or the client is gone, and answers how often.
+    /// The clock decides, because a loaded machine stretches the pauses.
+    fn drip(mut stream: &TcpStream, part: &str) -> usize {
+        let start = Instant::now();
+        let mut sent = 0;
+        while start.elapsed() < LIMIT * 3 / 2 {
+            if stream.write_all(part.as_bytes()).is_err() {
+                break;
+            }
+            sent += 1;
+            std::thread::sleep(LIMIT / 20);
+        }
+        sent
+    }
+
+    /// The message of the transport error a streamed request fails with.
+    fn refused_by_transport(client: &Client) -> String {
+        match client.get_reader("/slow", 1024).err() {
+            Some(Error::Transport(message)) => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_streamed_body_may_outlast_the_limit_of_ordinary_requests() {
+        let (client, server) = streaming(|stream| {
+            assert!(read_request(&stream));
+            (&stream).write_all(CHUNKED.as_bytes()).unwrap();
+            let sent = drip(&stream, "4\r\npart\r\n");
+            (&stream).write_all(b"0\r\n\r\n").unwrap();
+            // The ordinary request arrives on the same connection.
+            assert!(read_request(&stream));
+            // The client may be gone before the answer ends.
+            let _ = (&stream).write_all(CHUNKED.as_bytes());
+            drip(&stream, "4\r\npart\r\n");
+            sent
+        });
+        let mut body = String::new();
+        client
+            .get_reader("/slow", 1024)
+            .unwrap()
+            .read_to_string(&mut body)
+            .unwrap();
+        let error = client.get_bytes("/slow", 1024).unwrap_err();
+        assert!(
+            matches!(&error, Error::Transport(message) if message == "timeout: global"),
+            "{error:?}"
+        );
+        assert_eq!(body, "part".repeat(server.join().unwrap()));
+    }
+
+    #[test]
+    fn a_streamed_body_that_stalls_fails_after_what_arrived() {
+        let (client, server) = streaming(|stream| {
+            assert!(read_request(&stream));
+            (&stream).write_all(CHUNKED.as_bytes()).unwrap();
+            (&stream).write_all(b"4\r\npart\r\n").unwrap();
+            // Silent until the client closes the connection.
+            read_request(&stream)
+        });
+        let mut body = Vec::new();
+        let error = client
+            .get_reader("/slow", 1024)
+            .unwrap()
+            .read_to_end(&mut body)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "timeout: per read");
+        assert_eq!(body, b"part");
+        drop(client);
+        assert!(!server.join().unwrap());
+    }
+
+    #[test]
+    fn a_streamed_request_limits_the_wait_for_the_whole_response_head() {
+        let (client, server) = streaming(|stream| {
+            assert!(read_request(&stream));
+            (&stream).write_all(b"HTTP/1.1 200 OK\r\n").unwrap();
+            drip(&stream, "x-part: 1\r\n");
+        });
+        assert_eq!(refused_by_transport(&client), "timeout: receive response");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_streamed_request_limits_the_time_of_a_refusal() {
+        let (client, server) = streaming(|stream| {
+            assert!(read_request(&stream));
+            (&stream)
+                .write_all(b"HTTP/1.1 403 Forbidden\r\ntransfer-encoding: chunked\r\n\r\n")
+                .unwrap();
+            drip(&stream, "4\r\npart\r\n");
+        });
+        assert_eq!(refused_by_transport(&client), "timeout: refusal");
+        server.join().unwrap();
+    }
+
+    /// What a streamed request fails with when the server refuses it with
+    /// `body`.
+    fn refusal(body: String) -> Error {
+        let (client, server) = streaming(move |stream| {
+            assert!(read_request(&stream));
+            // The client closes the connection before it read a large body.
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 403 Forbidden\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let error = client.get_reader("/refused", 1024).err().unwrap();
+        server.join().unwrap();
+        error
+    }
+
+    #[test]
+    fn a_streamed_request_reports_a_refusal_of_any_size() {
+        let coded = refusal(r#"{"code":"forbidden","message":"admins only"}"#.into());
+        assert!(
+            coded.is(pasejo_protocol::api::ErrorCode::Forbidden),
+            "{coded:?}"
+        );
+
+        let large = refusal("x".repeat(4 * usize::try_from(REFUSAL_LIMIT).unwrap()));
+        assert!(
+            matches!(
+                &large,
+                Error::Api { status: 403, code: None, message, .. } if message.len() == 200
+            ),
+            "{large:?}"
+        );
     }
 
     #[test]

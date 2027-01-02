@@ -2351,15 +2351,22 @@ impl Device {
     }
 
     /// The joined organization's archive as it arrives, at most `limit`
-    /// bytes of it. The reader holds no lock on this device.
+    /// bytes of it. Neither the request nor the reader holds a lock on this
+    /// device. A session the server no longer accepts ends here, unless the
+    /// device signed in again meanwhile.
     pub(crate) fn archive_reader(
         &self,
         limit: u64,
     ) -> Result<impl std::io::Read + use<>, MobileError> {
-        let mut inner = self.lock_inner();
-        let (org, _) = inner.org()?;
-        let reader = inner.client.export_org_reader(org, limit);
-        inner.checked(reader)
+        let (org, client) = {
+            let inner = self.lock_inner();
+            (inner.org()?.0, inner.client.clone())
+        };
+        client.export_org_reader(org, limit).map_err(|error| {
+            let error = MobileError::from(error);
+            self.end_refused_session(&client, &error);
+            error
+        })
     }
 
     /// Runs `work` with the client, the freshly verified log, the policy in
@@ -2405,15 +2412,22 @@ impl Device {
     ) -> Result<T, MobileError> {
         result.map_err(|error| {
             let error = audit_error(error);
-            if error == MobileError::NotSignedIn {
-                let mut inner = self.lock_inner();
-                let token = |client: &Client| client.session().map(|session| session.token.clone());
-                if token(&inner.client) == token(client) {
-                    inner.end_session();
-                }
-            }
+            self.end_refused_session(client, &error);
             error
         })
+    }
+
+    /// Ends the session when `error`, the outcome of a request `client`
+    /// made, says that the server no longer accepts it and the device still
+    /// holds the session `client` used.
+    fn end_refused_session(&self, client: &Client, error: &MobileError) {
+        if *error == MobileError::NotSignedIn {
+            let mut inner = self.lock_inner();
+            let token = |client: &Client| client.session().map(|session| session.token.clone());
+            if token(&inner.client) == token(client) {
+                inner.end_session();
+            }
+        }
     }
 
     /// What the last verification of `chain` accepted.
