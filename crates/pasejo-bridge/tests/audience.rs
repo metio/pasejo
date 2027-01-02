@@ -14,7 +14,10 @@ use pasejo_protocol::Id;
 use pasejo_protocol::spiffe::audience::{Origin, audience};
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pasejo-bridge"))
+    // Read at run time, because a `rustc` behind a dash script never sees a
+    // variable with a hyphen in its name, and `env!` would not compile there.
+    let bridge = std::env::var_os("CARGO_BIN_EXE_pasejo-bridge").unwrap();
+    Command::new(bridge)
         .current_dir(dir)
         .args(args)
         .output()
