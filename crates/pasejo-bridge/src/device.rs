@@ -24,8 +24,9 @@ use anyhow::{Context, Result};
 use pasejo_client::transport::DeviceIdentity;
 use pasejo_protocol::Id;
 use pasejo_protocol::composite::CompositeKey;
-use pasejo_protocol::device::DeviceKind;
+use pasejo_protocol::device::{DeviceKind, digest_text};
 use pasejo_protocol::envelope::Signer;
+use pasejo_protocol::spiffe::audience::{Origin, audience};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -128,6 +129,26 @@ impl Device {
             protection: None,
             attestation: None,
         }
+    }
+
+    /// The digest a `member.workload` entry lists the device by, as 64
+    /// hexadecimal digits. An admin can list it before the device enrolls.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        // The digest covers keys only, so the record's user does not count.
+        digest_text(&self.identity("").record(self.id).digest())
+    }
+
+    /// The audience a JWT-SVID needs to sign this device in at the server
+    /// with the public URL `server`.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a URL whose origin is not plain.
+    pub fn audience(&self, server: &str) -> Result<String> {
+        let origin = Origin::of_url(server)
+            .with_context(|| format!("'{server}' is not a plain http or https URL"))?;
+        Ok(audience(&origin, &self.signing_key.public_key()))
     }
 
     /// The identities that open this device's wrappings.

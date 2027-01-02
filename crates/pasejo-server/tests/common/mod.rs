@@ -910,6 +910,7 @@ pub mod hosted;
 pub mod paddle;
 pub mod passkeys;
 pub mod phones;
+pub mod svids;
 
 pub mod stores {
     //! Store fixtures: epochs, wrappings and commits built with the protocol

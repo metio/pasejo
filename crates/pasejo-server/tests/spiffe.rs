@@ -11,9 +11,8 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::stores::{Target, Write, commit, draft};
+use common::svids::{DOMAIN, Issuer};
 use common::{Harness, Member, Options, Reply};
-use p256::ecdsa::SigningKey;
-use p256::ecdsa::signature::Signer as _;
 use pasejo_protocol::api::{
     Append, AuditPage, Cosign, CreateMachine, Enrollments, Me, OrgCreation, Proposal,
     TokenResponse, UserSummary, Users,
@@ -42,7 +41,6 @@ use pasejo_server_core::workloads::MAX_MACHINES;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-const DOMAIN: &str = "example.org";
 const HOUR: Millis = 3_600_000;
 
 fn spiffe_id(path: &str) -> SpiffeId {
@@ -826,36 +824,6 @@ async fn cosign(admin: &Member, org: Id, proposal: &Proposal) -> Reply {
             &Cosign { signature },
         )
         .await
-}
-
-/// A scratch SPIFFE issuer with one P-256 key.
-struct Issuer {
-    key: SigningKey,
-    kid: &'static str,
-}
-
-impl Issuer {
-    fn new(kid: &'static str) -> Self {
-        let key = SigningKey::random(&mut rand_core::OsRng);
-        Self { key, kid }
-    }
-
-    fn jwk(&self, usage: &str) -> Value {
-        let point = self.key.verifying_key().to_encoded_point(false);
-        json!({
-            "kty": "EC", "crv": "P-256", "kid": self.kid, "use": usage,
-            "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
-        })
-    }
-
-    /// A JWT-SVID for `subject`; `exp` counts seconds.
-    fn token(&self, subject: &str, audience: &str, exp: u64) -> String {
-        let header = json!({"alg": "ES256", "kid": self.kid, "typ": "JWT"}).to_string();
-        let claims = json!({"sub": subject, "aud": [audience], "exp": exp}).to_string();
-        let signed = format!("{}.{}", b64(header.as_bytes()), b64(claims.as_bytes()));
-        let signature: p256::ecdsa::Signature = self.key.sign(signed.as_bytes());
-        format!("{signed}.{}", b64(&signature.to_bytes()))
-    }
 }
 
 /// A server that reads the bundles of two trust domains, and an

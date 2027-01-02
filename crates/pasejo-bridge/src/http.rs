@@ -146,7 +146,7 @@ async fn ready(State(state): State<AppState>) -> Response {
         let mut bridge = bridge
             .lock()
             .map_err(|_| Failure::Unavailable("the bridge failed earlier".to_owned()))?;
-        bridge.ready().map(|_| ())
+        bridge.ready()
     })
     .await;
     match outcome {
