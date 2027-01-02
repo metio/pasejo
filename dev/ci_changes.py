@@ -130,6 +130,12 @@ PACKAGE_FILE_JOBS = (
     # rebuild of crates/pasejo-console-wasm and crates/pasejo-console-core.
     ("crates/pasejo-server/web/js/xwing.wasm", {"wasm"}),
     ("crates/pasejo-server/web/js/core.wasm", {"wasm"}),
+    # The Worker's deployment command and the files its tests read, which the
+    # server job runs beside the console's since it has Node.
+    ("crates/pasejo-server-workers/deploy/*", {"server"}),
+    ("crates/pasejo-server-workers/.breto.edn", {"server"}),
+    ("crates/pasejo-server-workers/wrangler.toml", {"server"}),
+    ("crates/pasejo-server-workers/migrations/*", {"server"}),
 )
 
 # Source of the CLI outside src/.

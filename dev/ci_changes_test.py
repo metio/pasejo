@@ -125,6 +125,20 @@ class Paths(unittest.TestCase):
             running("crates/pasejo-server-workers/src/lib.rs"), {"check", "ci-local", "wasm"}
         )
 
+    def test_the_deployment_command_also_runs_the_server_job(self):
+        for path in (
+            "deploy/keys.mjs",
+            "deploy/tests/fakes/wrangler.mjs",
+            ".breto.edn",
+            "wrangler.toml",
+            "migrations/0001_directory.sql",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    running(f"crates/pasejo-server-workers/{path}"),
+                    {"check", "ci-local", "server", "wasm"},
+                )
+
     def test_the_admin_operations_run_the_wasm_job(self):
         self.assertTrue(
             {"check", "ci-local", "server", "wasm"} <= running("crates/pasejo-admin/src/lib.rs")
