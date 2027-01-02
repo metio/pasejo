@@ -23,6 +23,10 @@ pub const DEFAULT_TOKEN_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most output a token command may print; anything beyond is ignored.
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
+/// The environment variable that tells a token command which audience the
+/// token must carry.
+pub const AUDIENCE_VARIABLE: &str = "PASEJO_WORKLOAD_AUDIENCE";
+
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Why a token command gave no token.
@@ -69,16 +73,26 @@ impl TokenCommandError {
 /// Runs `command` (the program, then its arguments) and returns the token
 /// it prints, killing it after `timeout`.
 ///
+/// The command reads `audience` from [`AUDIENCE_VARIABLE`]. Without one the
+/// variable is unset, so a value this process inherited never names the
+/// audience of another sign-in.
+///
 /// # Errors
 ///
 /// Fails when the command names no program, the program cannot be started,
 /// exits unsuccessfully, outlives `timeout`, or prints no text.
 pub fn run_token_command(
     command: &[String],
+    audience: Option<&str>,
     timeout: Duration,
 ) -> Result<Zeroizing<String>, TokenCommandError> {
     let (program, arguments) = command.split_first().ok_or(TokenCommandError::NoProgram)?;
-    let mut child = Command::new(program)
+    let mut process = Command::new(program);
+    match audience {
+        Some(audience) => process.env(AUDIENCE_VARIABLE, audience),
+        None => process.env_remove(AUDIENCE_VARIABLE),
+    };
+    let mut child = process
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -157,22 +171,41 @@ mod tests {
 
     #[test]
     fn the_token_is_the_trimmed_output() {
-        let token = run_token_command(&sh("printf '  abc.def \\n'"), DEFAULT_TOKEN_COMMAND_TIMEOUT)
-            .unwrap();
+        let token = run_token_command(
+            &sh("printf '  abc.def \\n'"),
+            None,
+            DEFAULT_TOKEN_COMMAND_TIMEOUT,
+        )
+        .unwrap();
         assert_eq!(token.as_str(), "abc.def");
     }
 
     #[test]
     fn arguments_reach_the_program_without_a_shell() {
         let command = ["printf", "%s", "a b;c"].map(str::to_owned);
-        let token = run_token_command(&command, DEFAULT_TOKEN_COMMAND_TIMEOUT).unwrap();
+        let token = run_token_command(&command, None, DEFAULT_TOKEN_COMMAND_TIMEOUT).unwrap();
         assert_eq!(token.as_str(), "a b;c");
+    }
+
+    #[test]
+    fn the_command_sees_the_audience_of_its_sign_in() {
+        let print = sh(&format!("printf %s \"${{{AUDIENCE_VARIABLE}-unset}}\""));
+        for (audience, seen) in [
+            (
+                Some("https://pasejo.example#key"),
+                "https://pasejo.example#key",
+            ),
+            (None, "unset"),
+        ] {
+            let token = run_token_command(&print, audience, DEFAULT_TOKEN_COMMAND_TIMEOUT).unwrap();
+            assert_eq!(token.as_str(), seen);
+        }
     }
 
     #[test]
     fn an_empty_command_names_no_program() {
         assert!(matches!(
-            run_token_command(&[], DEFAULT_TOKEN_COMMAND_TIMEOUT),
+            run_token_command(&[], None, DEFAULT_TOKEN_COMMAND_TIMEOUT),
             Err(TokenCommandError::NoProgram)
         ));
     }
@@ -181,7 +214,7 @@ mod tests {
     fn a_missing_program_cannot_start() {
         let command = ["/nonexistent/pasejo-token".to_owned()];
         assert!(matches!(
-            run_token_command(&command, DEFAULT_TOKEN_COMMAND_TIMEOUT),
+            run_token_command(&command, None, DEFAULT_TOKEN_COMMAND_TIMEOUT),
             Err(TokenCommandError::Spawn { .. })
         ));
     }
@@ -189,7 +222,7 @@ mod tests {
     #[test]
     fn a_failing_program_gives_no_token() {
         assert!(matches!(
-            run_token_command(&sh("echo token; exit 3"), DEFAULT_TOKEN_COMMAND_TIMEOUT),
+            run_token_command(&sh("echo token; exit 3"), None, DEFAULT_TOKEN_COMMAND_TIMEOUT),
             Err(TokenCommandError::Failed { status, .. }) if status.code() == Some(3)
         ));
     }
@@ -197,7 +230,7 @@ mod tests {
     #[test]
     fn whitespace_is_no_token() {
         assert!(matches!(
-            run_token_command(&sh("printf ' \\n'"), DEFAULT_TOKEN_COMMAND_TIMEOUT),
+            run_token_command(&sh("printf ' \\n'"), None, DEFAULT_TOKEN_COMMAND_TIMEOUT),
             Err(TokenCommandError::Empty { .. })
         ));
     }
@@ -205,7 +238,11 @@ mod tests {
     #[test]
     fn binary_output_is_no_token() {
         assert!(matches!(
-            run_token_command(&sh("printf '\\377\\376'"), DEFAULT_TOKEN_COMMAND_TIMEOUT),
+            run_token_command(
+                &sh("printf '\\377\\376'"),
+                None,
+                DEFAULT_TOKEN_COMMAND_TIMEOUT
+            ),
             Err(TokenCommandError::NotText { .. })
         ));
     }
@@ -214,7 +251,7 @@ mod tests {
     fn a_slow_program_is_killed() {
         let started = Instant::now();
         assert!(matches!(
-            run_token_command(&sh("sleep 30"), Duration::from_millis(200)),
+            run_token_command(&sh("sleep 30"), None, Duration::from_millis(200)),
             Err(TokenCommandError::TimedOut { .. })
         ));
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -224,7 +261,11 @@ mod tests {
     fn a_process_left_holding_the_output_runs_into_the_deadline() {
         let started = Instant::now();
         assert!(matches!(
-            run_token_command(&sh("sleep 30 & echo token"), Duration::from_millis(300)),
+            run_token_command(
+                &sh("sleep 30 & echo token"),
+                None,
+                Duration::from_millis(300)
+            ),
             Err(TokenCommandError::TimedOut { .. })
         ));
         assert!(started.elapsed() < Duration::from_secs(10));

@@ -59,16 +59,39 @@ The first sign-in pins the server's checkpoint key. A later sign-in that sees a 
 
 After a sign-in, a person who belongs to no organization on the server reads what to do next, one line per way on standard error: the commands that create an organization or join one, or, where the account may not create one, whom to ask or where in the console to request early access or buy an organization. The commands name the server and need only their upper-case placeholders filled in. The hosted service accepts only devices with post-quantum keys, so a classic device first reads the `server keys` command that replaces its key. Machines read nothing further, and neither do people who belong to an organization, wait for its approval or asked to join it. `--quiet` hides the lines.
 
-`server logout` ends the session on the server and removes it locally. `--forget` also removes the device's keys, cached logs and the server's registration; signing in again creates a new device, which needs approval again.
+`server logout` ends the device's sessions on the server and removes them locally. `--forget` also removes the device's keys, cached logs and the server's registration; signing in again creates a new device, which needs approval again.
 
-`server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it.
+`server status` lists each registered server with its device, fingerprint and whether a session exists, then the URL of its `/auth/account` page, where passkeys and recovery codes are managed, followed by the organizations registered for it. For a machine bound to a SPIFFE ID it also says for each organization whether a session exists, and prints the audience of its token and the digest of the device.
 
-`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A classic recipient needs `--allow-classic`, as at `server login`. A recorded hardware attestation covers the old recipient only and is dropped with it, so an organization that sets `attestation_required` refuses the change unless the new recipient brings its own: `--attestation FILE` or `--attestation-from-yubikey`, which work as at `server login`. pasejo checks the attestation before it contacts the server.
+`server keys --recipient RECIPIENT` changes the age recipient this device's store keys are wrapped to, in every organization of the server, without a new approval: the device signs the change itself. Without `--recipient` it takes the recipient of the first global identity. Stores whose keys the device held get new keys, wrapped to the new recipient, once an admin runs `org actions --run`; until then the old identity still opens them, so keep it configured until then. This is how a device moves to a post-quantum recipient (`age1pq1...`, `age1tagpq1...`). A classic recipient needs `--allow-classic`, as at `server login`. A recorded hardware attestation covers the old recipient only and is dropped with it, so an organization that sets `attestation_required` refuses the change unless the new recipient brings its own: `--attestation FILE` or `--attestation-from-yubikey`, which work as at `server login`. pasejo checks the attestation before it contacts the server. On a machine, the command first prints the digest the device has with the new recipient: an organization that records the machine accepts the change only once an admin listed that digest.
 
 ```shell
 pasejo server keys --recipient age1tagpq1... --attestation attestation.pem
 ```
 
+## Machines bound to a SPIFFE ID
+
+`--org ORG` signs a machine in to one organization by the SPIFFE ID of its token, a JWT-SVID. The organization's membership log binds the ID to a machine user, which an admin arranges with `org workload` (see [org](pasejo-cmd-org.md)). `ORG` is the organization's identifier, and the token comes from `--workload-token` or `--workload-token-command`.
+
+The token must carry an audience made of the server's origin and this device's signing key, so a token meant for another server or another device signs nobody in. `server login` prints the audience, and `server status` prints it again. A token command reads it from the environment variable `PASEJO_WORKLOAD_AUDIENCE`. For SPIRE, this command prints such a token; it has not been tried against a running agent yet:
+
+```shell
+pasejo server login https://pasejo.example --org ORG --workload-token-command \
+  'sh -c '\''spire-agent api fetch jwt -audience "$PASEJO_WORKLOAD_AUDIENCE" -output json | jq -r ".[0].svids[0].svid"'\'''
+```
+
+With a token file, run `server login` once to learn the audience and configure it where the file is written. The sign-in fails while the file is missing, but the device and its audience stay registered for the next attempt, which is `server login URL` alone. Until one succeeded, no other command connects to the server with this registration.
+
+`server login` also prints the device's digest, 64 hexadecimal digits that an admin passes to `org workload bind --device` before the device can be approved. Then join with `org join`.
+
+Each organization gets a session of its own, which ends with its token and after 12 hours at the latest, or as soon as the binding ends. Repeat `server login URL --org ORG` for every further organization. Once a registration names an organization, the machine signs in this way only: the sessions reach no account, so `org create`, `audit account` and `org join --invitation` refuse to run. To move a machine from a `[[workload]]` rule of the server, bind its existing machine user and run `server login URL --org ORG`; device and grants stay. To go back, remove `workload_orgs` from the server's entry in the configuration file.
+
+`--public-origin URL` names the server's public origin when the machine reaches the server under another address. The audience is made from it, and never from what the server says about itself.
+
+## Sessions of machines
+
+A machine whose session has less than 30 seconds left signs in again before a command starts. When the server refuses a session in the middle of a command, pasejo reads the token again, signs in once and repeats the refused request. A person's session is never renewed this way.
+
 ## Files
 
-The device's files live in the data directory under `servers/<device>/`: `signing.key`, `session.json`, `orgs/<org>.json` (the verified membership log) and `stores/<store>/` (the pinned index of each remote store). Set `PASEJO_DATA_DIR` to move them.
+The device's files live in the data directory under `servers/<device>/`: `signing.key`, `session.json`, `sessions/<org>.json` (the sessions of a machine bound to a SPIFFE ID), `orgs/<org>.json` (the verified membership log) and `stores/<store>/` (the pinned index of each remote store). Set `PASEJO_DATA_DIR` to move them.

@@ -5,27 +5,29 @@
 //! this device's key, and keeping its organization logs verified.
 
 use std::fs;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use pasejo_client::session::session_valid;
-use pasejo_client::transport::{DEFAULT_TIMEOUT, system_clock};
+use pasejo_client::transport::{DEFAULT_TIMEOUT, Renewal, system_clock};
 use pasejo_client::workload::{
     DEFAULT_TOKEN_COMMAND_TIMEOUT, TokenCommandError, run_token_command,
 };
-use pasejo_client::{Client, DeviceIdentity};
-use pasejo_protocol::Id;
-use pasejo_protocol::api::ClientKind;
+use pasejo_client::{Client, DeviceIdentity, Session};
+use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::{Hash, unb64};
+use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::log::OrgLog;
+use pasejo_protocol::spiffe::audience::{Origin, audience};
+use pasejo_protocol::{Id, Millis};
 use zeroize::Zeroizing;
 
 use crate::cli::i18n;
 use crate::models::configuration::{
-    Configuration, OrgRegistration, ServerRegistration, WorkloadTokenSource,
+    Configuration, OrgRegistration, ServerRegistration, SignIn, WorkloadTokenSource,
 };
-use crate::remote::device::DeviceFiles;
-use crate::remote::errors::Localize;
+use crate::remote::device::{DeviceFiles, SessionFile};
+use crate::remote::errors::{Localize, localize};
 use crate::remote::notice;
 
 /// A server URL as registrations store it.
@@ -120,6 +122,118 @@ pub fn parse_hash(text: &str) -> Result<Hash> {
         .ok_or_else(|| anyhow::anyhow!(i18n::error_remote_invalid_id(text)))
 }
 
+/// What a command does on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// It works in this organization.
+    Org(Id),
+    /// It concerns the account, whatever its organizations.
+    Account,
+}
+
+/// A stored session with less time left is replaced before a command
+/// starts.
+const RENEWAL_MARGIN: Millis = 30_000;
+
+/// What a stored session is worth to a command that starts.
+#[derive(Debug)]
+enum Stored {
+    /// There is none, or it has ended.
+    Missing,
+    /// It ends soon and can be replaced.
+    Ending,
+    Valid(Session),
+}
+
+/// Judges the stored `session` at `now`, for a device that can sign in
+/// without a person when `renewable`.
+fn stored(session: Option<Session>, now: Millis, renewable: bool) -> Stored {
+    match session {
+        Some(session) if session.expires > now => {
+            if renewable && session.expires - now < RENEWAL_MARGIN {
+                Stored::Ending
+            } else {
+                Stored::Valid(session)
+            }
+        }
+        _ => Stored::Missing,
+    }
+}
+
+/// The organization a machine signs in to by its SPIFFE ID.
+#[derive(Debug, Clone)]
+struct Binding {
+    org: Id,
+    /// The audience the token must carry.
+    audience: String,
+}
+
+/// A sign-in without a person.
+#[derive(Debug, Clone)]
+pub struct MachineSignIn {
+    source: WorkloadTokenSource,
+    binding: Option<Binding>,
+}
+
+impl MachineSignIn {
+    /// Where the session is kept.
+    fn file(&self) -> SessionFile {
+        self.binding
+            .as_ref()
+            .map_or(SessionFile::Account, |binding| {
+                SessionFile::Org(binding.org)
+            })
+    }
+
+    /// Reads a token, signs `client`'s device in with it and keeps the
+    /// session in `files`. The client itself keeps the session it has.
+    fn session(&self, client: &Client, files: &DeviceFiles) -> Result<Session> {
+        let binding = self.binding.as_ref();
+        let token = read_workload_token(
+            &self.source,
+            binding.map(|binding| binding.audience.as_str()),
+        )?;
+        let session = client
+            .workload_session(token.trim(), binding.map(|binding| binding.org))
+            .map_err(|error| match binding {
+                Some(binding) => refused_workload(error, &binding.audience),
+                None => localize(error),
+            })?;
+        files.save_session(self.file(), &session)?;
+        Ok(session)
+    }
+
+    /// This sign-in as what replaces a session the server refuses.
+    fn renewal(self, files: DeviceFiles) -> Renewal {
+        Arc::new(move |client| Ok(self.session(client, &files)?))
+    }
+}
+
+/// Words the refusal of a token meant for one organization. The server does
+/// not say which check of the token failed.
+fn refused_workload(error: pasejo_client::Error, audience: &str) -> anyhow::Error {
+    let message = match error.code() {
+        Some(ErrorCode::Unauthorized) => i18n::error_remote_workload_refused(audience),
+        Some(ErrorCode::Forbidden) => i18n::error_remote_workload_unbound(),
+        _ => return localize(error),
+    };
+    anyhow::Error::new(error).context(message)
+}
+
+/// The audience of a JWT-SVID that signs the device holding `key` in to
+/// `server`. It follows from the registration alone: a server that named its
+/// own origin could ask for a token meant for another one.
+///
+/// # Errors
+///
+/// Fails when the registered address has no origin in the canonical form.
+pub fn workload_audience(server: &ServerRegistration, key: &PublicKey) -> Result<String> {
+    let url = server.public_origin.as_deref().unwrap_or(&server.url);
+    let origin = Origin::of_url(url)
+        .map_err(|_| anyhow::anyhow!(i18n::error_remote_workload_origin(url)))?;
+    Ok(audience(&origin, key))
+}
+
 /// A client for one registered server, signed in.
 pub struct Remote {
     pub server: ServerRegistration,
@@ -169,14 +283,16 @@ impl Remote {
         })
     }
 
-    /// A client for `server` with a valid session, renewed through the
-    /// registered workload token when the stored one has expired.
+    /// A client for `server` with a valid session for `scope`. A machine
+    /// signs in with its token when the stored session has ended or is about
+    /// to, and again when the server refuses the session meanwhile.
     ///
     /// # Errors
     ///
-    /// Fails when no valid session exists and none can be renewed.
-    pub fn connect(server: &ServerRegistration) -> Result<Self> {
-        Self::connect_as(server, ClientKind::Cli)
+    /// Fails when no valid session exists and none can be renewed, and when
+    /// the device's sign-in does not reach `scope`.
+    pub fn connect(server: &ServerRegistration, scope: Scope) -> Result<Self> {
+        Self::connect_as(server, ClientKind::Cli, scope)
     }
 
     /// [`Self::connect`] for a program of `kind`.
@@ -184,33 +300,95 @@ impl Remote {
     /// # Errors
     ///
     /// Fails like [`Self::connect`].
-    pub fn connect_as(server: &ServerRegistration, kind: ClientKind) -> Result<Self> {
+    pub fn connect_as(server: &ServerRegistration, kind: ClientKind, scope: Scope) -> Result<Self> {
+        require_signed_in_before(server)?;
         let mut remote = Self::offline_as(server, kind)?;
-        let now = remote.client.now();
-        match remote.files.session()? {
-            Some(session) if session_valid(&session, now) => {
-                remote.client.set_session(Some(session));
-            }
-            _ => {
-                let Some(source) = server.workload_token_source()? else {
-                    anyhow::bail!(i18n::error_remote_not_logged_in(&server.url));
-                };
-                remote.workload_login(source)?;
-            }
-        }
+        let Some(machine) = remote.machine_sign_in(scope)? else {
+            let session = remote.files.session(SessionFile::Account)?;
+            let Stored::Valid(session) = stored(session, remote.client.now(), false) else {
+                anyhow::bail!(i18n::error_remote_not_logged_in(&server.url));
+            };
+            remote.client.set_session(Some(session));
+            return Ok(remote);
+        };
+        let session = match remote.stored_session(&machine)? {
+            Some(session) => session,
+            None => machine.session(&remote.client, &remote.files)?,
+        };
+        remote.client.set_session(Some(session));
+        remote.client = remote
+            .client
+            .renew_with(machine.renewal(remote.files.clone()));
         Ok(remote)
     }
 
-    /// Signs in with a workload token read from `source` and stores the
-    /// session.
+    /// The stored session `machine` can go on with: its own, or the one of
+    /// an emergency window.
+    fn stored_session(&self, machine: &MachineSignIn) -> Result<Option<Session>> {
+        for file in [machine.file(), SessionFile::Account] {
+            let session = self.files.session(file)?;
+            if let Stored::Valid(session) = stored(session, self.client.now(), true) {
+                return Ok(Some(session));
+            }
+        }
+        Ok(None)
+    }
+
+    /// How this device signs in for `scope` without a person, or `None`
+    /// when it takes one.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`ServerRegistration::sign_in`], when a machine that signs
+    /// in to organizations has no session for `scope`, and when the audience
+    /// of its token cannot be named.
+    pub fn machine_sign_in(&self, scope: Scope) -> Result<Option<MachineSignIn>> {
+        let url = &self.server.url;
+        let (source, orgs) = match self.server.sign_in()? {
+            SignIn::Person => return Ok(None),
+            SignIn::Machine(source) => {
+                return Ok(Some(MachineSignIn {
+                    source,
+                    binding: None,
+                }));
+            }
+            SignIn::Workload { source, orgs } => (source, orgs),
+        };
+        let Scope::Org(org) = scope else {
+            anyhow::bail!(i18n::error_remote_workload_account(url));
+        };
+        if !orgs.contains(&org) {
+            anyhow::bail!(i18n::error_remote_workload_org_unlisted(
+                url,
+                &org.to_string()
+            ));
+        }
+        let audience = self.workload_audience()?;
+        Ok(Some(MachineSignIn {
+            source,
+            binding: Some(Binding { org, audience }),
+        }))
+    }
+
+    /// The audience a JWT-SVID must carry to sign this device in, as
+    /// [`workload_audience`] names it.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`workload_audience`].
+    pub fn workload_audience(&self) -> Result<String> {
+        workload_audience(&self.server, &self.client.device.signer.public_key())
+    }
+
+    /// Signs in through `machine` and keeps the session.
     ///
     /// # Errors
     ///
     /// Fails when no token can be read or the server refuses it.
-    pub fn workload_login(&mut self, source: WorkloadTokenSource<'_>) -> Result<()> {
-        let token = read_workload_token(source)?;
-        let session = self.client.workload_login(token.trim(), None).localized()?;
-        self.files.save_session(&session)
+    pub fn sign_in(&mut self, machine: &MachineSignIn) -> Result<()> {
+        let session = machine.session(&self.client, &self.files)?;
+        self.client.set_session(Some(session));
+        Ok(())
     }
 
     /// The verified membership log of `org`, extended from the local cache
@@ -240,13 +418,30 @@ impl Remote {
     }
 }
 
-/// The workload token `source` gives: the file's content or the command's
-/// output.
+/// Refuses a machine that signs in to organizations and never did.
+///
+/// # Errors
+///
+/// Fails for such a registration, naming the command to run.
+pub fn require_signed_in_before(server: &ServerRegistration) -> Result<()> {
+    match server.workload_orgs.first() {
+        Some(org) if server.never_signed_in() => {
+            anyhow::bail!(i18n::error_remote_workload_not_signed_in(&server.url, org))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The workload token `source` gives: the file's content, or the output of
+/// the command, which is told the `audience` the token must carry.
 ///
 /// # Errors
 ///
 /// Fails when the file cannot be read or the command gives no token.
-pub fn read_workload_token(source: WorkloadTokenSource<'_>) -> Result<Zeroizing<String>> {
+pub fn read_workload_token(
+    source: &WorkloadTokenSource,
+    audience: Option<&str>,
+) -> Result<Zeroizing<String>> {
     match source {
         WorkloadTokenSource::File(path) => {
             let display = path.display().to_string();
@@ -255,7 +450,7 @@ pub fn read_workload_token(source: WorkloadTokenSource<'_>) -> Result<Zeroizing<
             )?))
         }
         WorkloadTokenSource::Command(command) => {
-            run_token_command(command, DEFAULT_TOKEN_COMMAND_TIMEOUT)
+            run_token_command(command, audience, DEFAULT_TOKEN_COMMAND_TIMEOUT)
                 .map_err(localize_token_command)
         }
     }
@@ -475,21 +670,55 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_names_at_most_one_token_source() {
+    fn a_stored_session_is_replaced_shortly_before_it_ends_if_it_can_be() {
+        let now = 1_000_000;
+        for (left, renewable, expected) in [
+            (0, true, "missing"),
+            (0, false, "missing"),
+            (1, true, "ending"),
+            (1, false, "valid"),
+            (RENEWAL_MARGIN - 1, true, "ending"),
+            (RENEWAL_MARGIN - 1, false, "valid"),
+            (RENEWAL_MARGIN, true, "valid"),
+            (RENEWAL_MARGIN + 1, true, "valid"),
+        ] {
+            let session = Session {
+                token: Zeroizing::new("token".into()),
+                expires: now + left,
+                user: None,
+            };
+            let phase = match stored(Some(session), now, renewable) {
+                Stored::Missing => "missing",
+                Stored::Ending => "ending",
+                Stored::Valid(_) => "valid",
+            };
+            assert_eq!(phase, expected, "{left} ms left, renewable: {renewable}");
+        }
+        assert!(matches!(stored(None, now, true), Stored::Missing));
+    }
+
+    #[test]
+    fn the_audience_names_the_public_origin_and_the_key_of_the_device() {
+        use pasejo_protocol::envelope::Signer as _;
+
         i18n::init_for_tests();
-        let mut server = registration("https://pasejo.example", &[]);
-        assert!(!server.is_machine());
-        assert_eq!(server.workload_token_source().unwrap(), None);
-        server.workload_token_command = Some(vec!["ortie".into()]);
-        assert!(server.is_machine());
-        assert_eq!(
-            server.workload_token_source().unwrap(),
-            Some(WorkloadTokenSource::Command(&["ortie".to_owned()]))
+        let key = pasejo_protocol::composite::CompositeKey::generate().public_key();
+        let mut server = registration("https://PASEJO.example:443/sub", &[]);
+        let registered = workload_audience(&server, &key).unwrap();
+        assert!(
+            registered.starts_with("https://pasejo.example#pasejo-key-"),
+            "{registered}"
         );
-        server.workload_token = Some("token".into());
-        let refused = server.workload_token_source().unwrap_err().to_string();
-        assert!(refused.contains("https://pasejo.example"), "{refused}");
-        assert!(refused.contains("both"), "{refused}");
+        server.public_origin = Some("https://public.example".into());
+        let public = workload_audience(&server, &key).unwrap();
+        assert!(public.starts_with("https://public.example#"), "{public}");
+        assert_eq!(
+            registered.split_once('#'),
+            Some(("https://pasejo.example", public.split_once('#').unwrap().1))
+        );
+        server.public_origin = Some("https://user@public.example".into());
+        let refused = workload_audience(&server, &key).unwrap_err().to_string();
+        assert!(refused.contains("https://user@public.example"), "{refused}");
     }
 
     #[cfg(unix)]
@@ -498,7 +727,7 @@ mod tests {
         i18n::init_for_tests();
         let command = ["sh", "-c", "printf ' header.payload.signature\\n'"].map(str::to_owned);
         assert_eq!(
-            read_workload_token(WorkloadTokenSource::Command(&command))
+            read_workload_token(&WorkloadTokenSource::Command(command.to_vec()), None)
                 .unwrap()
                 .as_str(),
             "header.payload.signature"
@@ -510,7 +739,7 @@ mod tests {
             ("printf '\\377'", "not text"),
         ] {
             let command = ["sh", "-c", script].map(str::to_owned);
-            let error = read_workload_token(WorkloadTokenSource::Command(&command))
+            let error = read_workload_token(&WorkloadTokenSource::Command(command.to_vec()), None)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(expected), "{script}: {error}");
@@ -519,7 +748,7 @@ mod tests {
         let missing = ["/nonexistent/pasejo-token".to_owned()];
         let error = format!(
             "{:#}",
-            read_workload_token(WorkloadTokenSource::Command(&missing)).unwrap_err()
+            read_workload_token(&WorkloadTokenSource::Command(missing.to_vec()), None).unwrap_err()
         );
         assert!(error.contains("cannot be started"), "{error}");
         assert!(error.contains("/nonexistent/pasejo-token"), "{error}");

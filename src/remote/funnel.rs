@@ -26,7 +26,7 @@ use crate::models::configuration::{
 use crate::models::password_store::{
     OneTimePassword, PasswordStore, StoreSettings as FileSettings,
 };
-use crate::remote::connect::{self, Remote, parse_id};
+use crate::remote::connect::{self, Remote, Scope, parse_id};
 use crate::remote::errors::Localize;
 use crate::remote::policy;
 
@@ -158,7 +158,7 @@ pub fn connect_with(
     action: Option<Action>,
 ) -> Result<Opened> {
     let (server, org, store) = locate(configuration, location)?;
-    let remote = Remote::connect_as(server, kind)?;
+    let remote = Remote::connect_as(server, kind, Scope::Org(parse_id(&org.id)?))?;
     let log = remote.log(org)?;
     let policy = policy::effective(&log, remote.client.operator_policy().localized()?)?;
     let facts = policy::facts(configuration, registration, server, kind);

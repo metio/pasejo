@@ -11,9 +11,8 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::stores::{Target, Write, commit, draft};
+use common::svids::{Issuer, bundle_config};
 use common::{Harness, Member, Options, Reply};
-use p256::ecdsa::SigningKey;
-use p256::ecdsa::signature::Signer as _;
 use pasejo_protocol::api::{
     Append, AuditPage, Cosign, CreateMachine, Enrollments, Me, OrgCreation, Proposal,
     TokenResponse, UserSummary, Users,
@@ -828,36 +827,6 @@ async fn cosign(admin: &Member, org: Id, proposal: &Proposal) -> Reply {
         .await
 }
 
-/// A scratch SPIFFE issuer with one P-256 key.
-struct Issuer {
-    key: SigningKey,
-    kid: &'static str,
-}
-
-impl Issuer {
-    fn new(kid: &'static str) -> Self {
-        let key = SigningKey::random(&mut rand_core::OsRng);
-        Self { key, kid }
-    }
-
-    fn jwk(&self, usage: &str) -> Value {
-        let point = self.key.verifying_key().to_encoded_point(false);
-        json!({
-            "kty": "EC", "crv": "P-256", "kid": self.kid, "use": usage,
-            "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
-        })
-    }
-
-    /// A JWT-SVID for `subject`; `exp` counts seconds.
-    fn token(&self, subject: &str, audience: &str, exp: u64) -> String {
-        let header = json!({"alg": "ES256", "kid": self.kid, "typ": "JWT"}).to_string();
-        let claims = json!({"sub": subject, "aud": [audience], "exp": exp}).to_string();
-        let signed = format!("{}.{}", b64(header.as_bytes()), b64(claims.as_bytes()));
-        let signature: p256::ecdsa::Signature = self.key.sign(signed.as_bytes());
-        format!("{signed}.{}", b64(&signature.to_bytes()))
-    }
-}
-
 /// A server that reads the bundles of two trust domains, and an
 /// organization trusting both with a machine bound to `ci`.
 struct Setup {
@@ -877,12 +846,9 @@ async fn setup() -> Setup {
 
 async fn setup_with(mut options: Options) -> Setup {
     let files = tempfile::tempdir().unwrap();
-    for domain in [DOMAIN, SECOND_DOMAIN] {
-        options.extra.push_str(&format!(
-            "\n[[spiffe]]\ntrust_domain = \"{domain}\"\nbundle_file = \"{}\"\n",
-            files.path().join(domain).display()
-        ));
-    }
+    options
+        .extra
+        .push_str(&bundle_config(files.path(), &[DOMAIN, SECOND_DOMAIN]));
     let harness = Harness::start_with(options).await;
     let admin = harness.member("ada").await;
     let org = harness.org(&admin, Settings::default()).await;

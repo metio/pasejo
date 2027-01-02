@@ -20,10 +20,13 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret;
+use common::faults::{self, Faults};
 use common::paddle::{self, PaddleApi};
 use common::passkeys::{Algorithm, Authenticator};
+use common::svids::{Agent, Issuer, bundle_config};
 use common::{Harness, Options, between, capitalize};
 use pasejo_client::{Client, DeviceIdentity};
+use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord, digest_text, org_fingerprint};
 use pasejo_protocol::encoding::{b64, unb64};
@@ -5233,4 +5236,705 @@ async fn deleting_an_unfinished_store_waits_for_a_second_admin_under_two_admin()
     assert!(!live_stores(&harness, &org).await.contains(&store));
     let create = next_command(&failed, "What is left of it");
     alice.ok(&words(&create));
+}
+
+const CI: &str = "spiffe://example.org/ci";
+
+/// A server that reads the bundle of `example.org`, behind a front that
+/// records every request.
+struct Spiffe {
+    harness: Harness,
+    front: Faults,
+    issuer: Issuer,
+    _bundles: TempDir,
+}
+
+impl Spiffe {
+    async fn start() -> Self {
+        let bundles = tempfile::tempdir().unwrap();
+        let issuer = Issuer::new("one");
+        std::fs::write(
+            bundles.path().join("example.org"),
+            json!({"keys": [issuer.jwk("jwt-svid")]}).to_string(),
+        )
+        .unwrap();
+        let front = Faults::default();
+        let harness = Harness::start_with(Options {
+            extra: bundle_config(bundles.path(), &["example.org"]),
+            wrap: Some(front.wrap()),
+            ..Options::default()
+        })
+        .await;
+        Self {
+            harness,
+            front,
+            issuer,
+            _bundles: bundles,
+        }
+    }
+
+    /// The statuses the server answered sign-ins with since the last call.
+    fn sign_ins(&self) -> Vec<String> {
+        self.front
+            .take()
+            .iter()
+            .filter_map(|line| line.strip_prefix("POST /v1/auth/workload "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Signs a new installation in to `org` with the tokens of `agent`, and
+    /// returns it with its digest.
+    fn machine(&self, agent: &Agent, org: &str) -> (Installation, String) {
+        let machine = Installation::new(&self.harness);
+        let login = machine.ok(&sign_in(&self.harness.url, org, &agent.command()));
+        let digest = between(&login.stdout, "Digest of this device: ", "\n").unwrap();
+        (machine, digest)
+    }
+}
+
+fn sign_in<'a>(url: &'a str, org: &'a str, command: &'a str) -> [&'a str; 8] {
+    [
+        "server",
+        "login",
+        url,
+        "--allow-classic",
+        "--org",
+        org,
+        "--workload-token-command",
+        command,
+    ]
+}
+
+/// Trusts `example.org` in the admin's organization and binds the new
+/// machine `ci` to its ID.
+fn bind_ci(admin: &Installation, org: &str) {
+    for args in [
+        &["trust", "example.org", "--yes"][..],
+        &["create", "ci"],
+        &["bind", CI, "machine:ci"],
+    ] {
+        admin.ok(&[&["org", "workload"], args, &["--org", org]].concat());
+    }
+}
+
+/// Lists the device with `digest` for `ci`, lets it join `org` and approves
+/// it.
+fn admit_ci(
+    admin: &Installation,
+    machine: &Installation,
+    org: &str,
+    fingerprint: &str,
+    digest: &str,
+) {
+    admin.ok(&[
+        "org",
+        "workload",
+        "bind",
+        CI,
+        "machine:ci",
+        "--device",
+        digest,
+        "--org",
+        org,
+    ]);
+    let (device, fingerprint) = machine.join(org, fingerprint);
+    admin.ok(&[
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &fingerprint,
+        "--org",
+        org,
+    ]);
+}
+
+/// Every file of an installation that holds one of `tokens`.
+fn files_holding(machine: &Installation, tokens: &[String]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![machine.path().to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let content = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&content);
+            if tokens.iter().any(|token| text.contains(token)) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The directory of the only device of an installation.
+fn device_dir(installation: &Installation) -> PathBuf {
+    let servers = installation.path().join("data/pasejo/servers");
+    let mut devices: Vec<PathBuf> = std::fs::read_dir(servers)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    devices.remove(0)
+}
+
+/// Sets when the session stored in `file` ends, as its own file says.
+fn set_session_end(file: &Path, expires: u64) {
+    let mut session: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    session["expires"] = expires.into();
+    std::fs::write(file, session.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_machine_signs_in_with_a_command_and_reads_a_secret() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    alice.add_secret("db", "s3cret");
+
+    // The first entry about SPIFFE locks older releases out, so it takes a
+    // confirmation, which nobody can give without a terminal.
+    let unconfirmed = alice.fails(&["org", "workload", "trust", "example.org"]);
+    assert!(unconfirmed.contains("2026.12.31"), "{unconfirmed}");
+    let empty = alice.ok(&["org", "workload", "list"]).all();
+    assert!(empty.contains("trusts no SPIFFE domain"), "{empty}");
+    let untrusted = {
+        alice.ok(&["org", "workload", "create", "ci"]);
+        alice.fails(&["org", "workload", "bind", CI, "machine:ci"])
+    };
+    assert!(
+        untrusted.contains("pasejo org workload trust example.org"),
+        "{untrusted}"
+    );
+
+    bind_ci(&alice, &org);
+    let again = alice.ok(&["org", "workload", "create", "ci"]).all();
+    assert!(again.contains("machine:ci is a member already"), "{again}");
+    let again = alice.ok(&["org", "workload", "trust", "example.org"]).all();
+    assert!(again.contains("nothing was changed"), "{again}");
+    let again = alice
+        .ok(&["org", "workload", "bind", CI, "machine:ci"])
+        .all();
+    assert!(again.contains("nothing was changed"), "{again}");
+
+    let agent = Agent::start(&spiffe.issuer, CI);
+    let (machine, digest) = spiffe.machine(&agent, &org);
+    admit_ci(&alice, &machine, &org, &fingerprint, &digest);
+    let store = alice.store_id("team");
+    alice.ok(&["store", "grant", "machine:ci", "reader"]);
+    machine.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(machine.ok(&["secret", "show", "db"]).stdout, "s3cret\n");
+    let tokens = agent.take();
+    assert_eq!(tokens.len(), 1, "one session serves every command");
+    assert_eq!(files_holding(&machine, &tokens), Vec::<PathBuf>::new());
+
+    let listed = alice.ok(&["org", "workload", "list"]).stdout;
+    for part in ["trusted domain example.org", "machine:ci (", CI, &digest] {
+        assert!(listed.contains(part), "{part}: {listed}");
+    }
+    let members = alice.ok(&["org", "members"]).stdout;
+    assert!(
+        members
+            .lines()
+            .any(|line| line.starts_with("machine:ci  member") && line.ends_with(CI)),
+        "{members}"
+    );
+    assert!(
+        members
+            .lines()
+            .any(|line| line.starts_with("alice@") && !line.contains("spiffe")),
+        "{members}"
+    );
+    let log = alice.ok(&["audit", "log"]).stdout;
+    assert!(
+        log.lines()
+            .any(|line| line.contains("auth.session") && line.contains(CI)),
+        "{log}"
+    );
+    let status = machine.ok(&["server", "status"]).stdout;
+    for part in [&format!("{org}: signed in"), "#pasejo-key-", &digest] {
+        assert!(status.contains(part), "{part}: {status}");
+    }
+
+    // A change of the list keeps the binding, and with it the session.
+    let other = "ab".repeat(32);
+    alice.ok(&[
+        "org",
+        "workload",
+        "bind",
+        CI,
+        "machine:ci",
+        "--device",
+        &other,
+    ]);
+    let twice = alice.fails(&[
+        "org",
+        "workload",
+        "bind",
+        CI,
+        "machine:ci",
+        "--device",
+        &other,
+    ]);
+    assert!(twice.contains("on the machine's list already"), "{twice}");
+    machine.ok(&["secret", "show", "db"]);
+    assert!(agent.take().is_empty());
+
+    // A code names only a device the server knows. Distrust ends the
+    // binding, and removing the member drops its record.
+    let unknown = alice.fails(&[
+        "org",
+        "workload",
+        "bind",
+        CI,
+        "machine:ci",
+        "--device",
+        "0000-0000-0000-0000",
+    ]);
+    assert!(unknown.contains("0000-0000-0000-0000"), "{unknown}");
+    let distrusted = alice
+        .ok(&["org", "workload", "distrust", "example.org"])
+        .all();
+    assert!(
+        distrusted.contains(&format!("machine:ci loses its binding to {CI}")),
+        "{distrusted}"
+    );
+    let unbound = alice.fails(&["org", "workload", "unbind", CI]);
+    assert!(unbound.contains("binds no machine to"), "{unbound}");
+    let listed = alice.ok(&["org", "workload", "list"]).stdout;
+    assert!(listed.contains("not bound"), "{listed}");
+    let removed = alice.ok(&["org", "role", "machine:ci", "none"]).all();
+    assert!(removed.contains("also removes its record"), "{removed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_first_login_keeps_the_device_and_the_audience_of_its_token() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    bind_ci(&alice, &org);
+    let url = &spiffe.harness.url;
+    let machine = Installation::new(&spiffe.harness);
+    let token = machine.path().join("token");
+    let login = [
+        "server",
+        "login",
+        url,
+        "--allow-classic",
+        "--org",
+        &org,
+        "--workload-token",
+        token.to_str().unwrap(),
+    ];
+    let identity = |text: &str| {
+        (
+            between(text, "Audience of the token: ", "\n").unwrap(),
+            between(text, "Digest of this device: ", "\n").unwrap(),
+            between(text, "Fingerprint of this device: ", "\n").unwrap(),
+        )
+    };
+    let failed = machine.fails(&login);
+    assert!(failed.contains("cannot be read"), "{failed}");
+    let first = identity(&failed);
+    let config = || std::fs::read_to_string(machine.path().join("config.toml")).unwrap();
+    assert!(!config().contains("checkpoint_key"), "{}", config());
+    let dir = device_dir(&machine);
+
+    // Nothing connects before the first sign-in succeeded.
+    spiffe.front.take();
+    let hint = format!("pasejo server login {url} --org {org}");
+    for args in [
+        &["org", "join", url, &org][..],
+        &["server", "login", url, "--emergency"],
+    ] {
+        let refused = machine.fails(args);
+        assert!(refused.contains(&hint), "{refused}");
+    }
+    assert_eq!(spiffe.front.take(), Vec::<String>::new());
+    let status = machine.ok(&["server", "status"]).stdout;
+    assert!(
+        status.contains(&first.0) && status.contains(&first.1),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!("{org}: not signed in")),
+        "{status}"
+    );
+
+    let exp = spiffe.harness.now() / 1000 + 300;
+    std::fs::write(&token, spiffe.issuer.token(CI, &first.0, exp)).unwrap();
+    let signed_in = machine.ok(&["server", "login", url]).all();
+    assert_eq!(identity(&signed_in), first);
+    assert_eq!(device_dir(&machine), dir);
+    assert!(config().contains("checkpoint_key"), "{}", config());
+    admit_ci(&alice, &machine, &org, &fingerprint, &first.1);
+    machine.ok(&["org", "members"]);
+
+    // A person's or a rule's failed first login leaves nothing behind.
+    let other = Installation::new(&spiffe.harness);
+    other.fails(&[
+        "server",
+        "login",
+        url,
+        "--allow-classic",
+        "--workload-token",
+        "/nonexistent/token",
+    ]);
+    let servers = other.path().join("data/pasejo/servers");
+    assert!(!servers.exists() || std::fs::read_dir(servers).unwrap().next().is_none());
+    let unregistered = other.ok(&["server", "status"]).all();
+    assert!(
+        unregistered.contains("No server is registered"),
+        "{unregistered}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_for_another_key_origin_or_workload_is_refused_without_being_shown() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, _) = founder(&spiffe.harness).await;
+    bind_ci(&alice, &org);
+    let agent = Agent::start(&spiffe.issuer, CI);
+    let url = &spiffe.harness.url;
+    let machine = Installation::new(&spiffe.harness);
+    let command = agent.command();
+    let login = sign_in(url, &org, &command);
+
+    let other_key = format!("{url}#pasejo-key-{}", "0".repeat(64));
+    agent.change(|issue| issue.audience = Some(other_key));
+    let refused = machine.fails(&login);
+    let audience = between(&refused, "Audience of the token: ", "\n").unwrap();
+    assert!(
+        refused.contains(&format!("must carry the audience {audience}")),
+        "{refused}"
+    );
+    let other_origin = audience.replace("127.0.0.1", "127.0.0.2");
+    agent.change(|issue| issue.audience = Some(other_origin));
+    let refused_origin = machine.fails(&login);
+    assert!(
+        refused_origin.contains("must carry the audience"),
+        "{refused_origin}"
+    );
+    agent.change(|issue| {
+        issue.audience = None;
+        issue.subject = "spiffe://example.org/other".into();
+    });
+    let unbound = machine.fails(&login);
+    assert!(
+        unbound.contains("binds no machine to this workload"),
+        "{unbound}"
+    );
+    let tokens = agent.take();
+    assert_eq!(tokens.len(), 3);
+    for output in [&refused, &refused_origin, &unbound] {
+        assert!(
+            !tokens.iter().any(|token| output.contains(token)),
+            "{output}"
+        );
+    }
+    assert_eq!(files_holding(&machine, &tokens), Vec::<PathBuf>::new());
+
+    // Under another address, the machine names the server's public origin.
+    agent.change(|issue| issue.subject = CI.into());
+    let address = url.replace("127.0.0.1", "localhost");
+    let elsewhere = Installation::new(&spiffe.harness);
+    let login = sign_in(&address, &org, &command);
+    elsewhere.fails(&login);
+    let signed_in = elsewhere
+        .ok(&["server", "login", &address, "--public-origin", url])
+        .stdout;
+    assert!(
+        signed_in.contains(&format!("Audience of the token: {url}#")),
+        "{signed_in}"
+    );
+    let needless = alice.fails(&["server", "login", url, "--public-origin", url]);
+    assert!(needless.contains("Pass --org as well"), "{needless}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_holds_one_session_per_organization() {
+    let spiffe = Spiffe::start().await;
+    let (alice, first, first_fingerprint) = founder(&spiffe.harness).await;
+    let (second, second_fingerprint) = alice.create_org("second");
+    for org in [&first, &second] {
+        bind_ci(&alice, org);
+    }
+    let agent = Agent::start(&spiffe.issuer, CI);
+    let (machine, digest) = spiffe.machine(&agent, &first);
+    admit_ci(&alice, &machine, &first, &first_fingerprint, &digest);
+    let url = &spiffe.harness.url;
+    let unlisted = machine.fails(&["org", "join", url, &second]);
+    assert!(
+        unlisted.contains(&format!("pasejo server login {url} --org {second}")),
+        "{unlisted}"
+    );
+    machine.ok(&["server", "login", url, "--org", &second]);
+    admit_ci(&alice, &machine, &second, &second_fingerprint, &digest);
+    let unnamed = machine.fails(&["server", "login", url]);
+    assert!(unnamed.contains("Name one with --org"), "{unnamed}");
+
+    // What belongs to the account is refused before anything is sent.
+    spiffe.front.take();
+    for args in [
+        &["org", "create", "third", "--pq-wrappings", "false"][..],
+        &["audit", "account"],
+        &[
+            "org",
+            "join",
+            url,
+            &second,
+            "--invitation",
+            "pasejo-invite-x",
+        ],
+    ] {
+        let refused = machine.fails(args);
+        assert!(
+            refused.contains("does not reach the account")
+                || refused.contains("Leave out --invitation"),
+            "{refused}"
+        );
+    }
+    assert_eq!(spiffe.front.take(), Vec::<String>::new());
+
+    alice.ok(&["org", "workload", "unbind", CI, "--org", &first]);
+    agent.take();
+    spiffe.front.take();
+    let ended = machine.fails(&["org", "members", "--org", &first]);
+    assert!(
+        ended.contains("binds no machine to this workload"),
+        "{ended}"
+    );
+    assert_eq!(spiffe.sign_ins(), ["403"]);
+    machine.ok(&["org", "members", "--org", &second]);
+    assert_eq!(spiffe.sign_ins(), Vec::<String>::new());
+    let log = alice.ok(&["audit", "log", "--org", &first]).stdout;
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("auth.workload"))
+            .count(),
+        1,
+        "{log}"
+    );
+
+    let sessions = device_dir(&machine).join("sessions");
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 2);
+    spiffe.front.take();
+    machine.ok(&["server", "logout"]);
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
+    let logouts = spiffe.front.take();
+    assert_eq!(logouts.len(), 2, "{logouts:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_session_that_ends_is_renewed_within_the_command() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    bind_ci(&alice, &org);
+    let agent = Agent::start(&spiffe.issuer, CI);
+    let (machine, digest) = spiffe.machine(&agent, &org);
+    admit_ci(&alice, &machine, &org, &fingerprint, &digest);
+    let store = alice.store_id("team");
+    alice.ok(&["store", "grant", "machine:ci", "writer"]);
+    machine.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+
+    // Binding again does not revive the session of the binding before.
+    alice.ok(&["org", "workload", "unbind", CI]);
+    alice.ok(&["org", "workload", "bind", CI, "machine:ci"]);
+    spiffe.front.take();
+    machine.ok(&["org", "members"]);
+    assert_eq!(spiffe.sign_ins(), ["200"]);
+    machine.ok(&["org", "members"]);
+    assert_eq!(
+        spiffe.sign_ins(),
+        Vec::<String>::new(),
+        "the renewed one is kept"
+    );
+
+    // A session refused in the middle of a command, on a read and on the
+    // write itself.
+    for (method, suffix) in [("GET", "/index"), ("POST", "/commits")] {
+        spiffe.front.add(
+            method,
+            suffix,
+            faults::Fault::Coded(ErrorCode::Unauthorized),
+        );
+        machine.add_secret(&format!("from-{method}"), "value");
+        assert_eq!(spiffe.sign_ins(), ["200"], "{method} {suffix}");
+    }
+    let names = alice.ok(&["secret", "list"]).stdout;
+    assert!(
+        names.contains("from-GET") && names.contains("from-POST"),
+        "{names}"
+    );
+
+    // A stored session about to end is replaced before the first request.
+    let file = device_dir(&machine)
+        .join("sessions")
+        .join(format!("{org}.json"));
+    set_session_end(&file, spiffe.harness.now() + 20_000);
+    machine.ok(&["org", "members"]);
+    assert_eq!(spiffe.sign_ins(), ["200"]);
+
+    // A token shorter than that margin still serves the command it was
+    // fetched for.
+    agent.change(|issue| issue.lifetime = 15);
+    agent.take();
+    for _ in 0..2 {
+        set_session_end(&file, spiffe.harness.now() + 1_000);
+        machine.ok(&["secret", "show", "from-GET"]);
+        assert_eq!(agent.take().len(), 1);
+        assert_eq!(spiffe.sign_ins(), ["200"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ruled_machine_renews_within_a_command_and_a_person_does_not() {
+    let spiffe = Spiffe::start().await;
+    let refuse = || {
+        spiffe
+            .front
+            .add("GET", "/log", faults::Fault::Coded(ErrorCode::Unauthorized));
+        spiffe.front.take_passed();
+    };
+    let machine = machine_installation(&spiffe.harness);
+    machine.create_org("machines");
+    refuse();
+    machine.ok(&["org", "members"]);
+    assert_eq!(spiffe.sign_ins(), ["200"]);
+
+    let (alice, _, _) = founder(&spiffe.harness).await;
+    refuse();
+    let refused = alice.fails(&["org", "members"]);
+    assert!(refused.contains("no longer accepts"), "{refused}");
+    assert_eq!(spiffe.front.take().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ruled_machine_moves_to_a_binding_and_keeps_its_grants() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    alice.add_secret("db", "s3cret");
+    let machine = machine_installation(&spiffe.harness);
+    let (device, device_fingerprint) = machine.join(&org, &fingerprint);
+    alice.ok(&["org", "role", "machine:ci", "member"]);
+    alice.ok(&[
+        "org",
+        "approve",
+        &device,
+        "--fingerprint",
+        &device_fingerprint,
+    ]);
+    let store = alice.store_id("team");
+    alice.ok(&["store", "grant", "machine:ci", "reader"]);
+    machine.ok(&["store", "add-remote", &store, "--name", "team", "--default"]);
+    assert_eq!(machine.ok(&["secret", "show", "db"]).stdout, "s3cret\n");
+
+    alice.ok(&["org", "workload", "trust", "example.org", "--yes"]);
+    alice.ok(&[
+        "org",
+        "workload",
+        "bind",
+        CI,
+        "machine:ci",
+        "--device",
+        &device_fingerprint,
+    ]);
+    let agent = Agent::start(&spiffe.issuer, CI);
+    let old = device_dir(&machine).join("session.json");
+    assert!(old.exists());
+    spiffe.front.take();
+    let url = &spiffe.harness.url;
+    machine.ok(&sign_in(url, &org, &agent.command()));
+    assert!(!old.exists());
+    let passed = spiffe.front.take();
+    assert!(
+        passed.iter().any(|line| line.contains("/auth/logout 2")),
+        "{passed:?}"
+    );
+    assert_eq!(machine.ok(&["secret", "show", "db"]).stdout, "s3cret\n");
+
+    // An emergency session stands beside the one of the organization.
+    let until = spiffe.harness.now() + 600_000;
+    sqlx::query(
+        &spiffe
+            .harness
+            .state
+            .db
+            .sql("INSERT INTO settings (name, value) VALUES ($1, $2)"),
+    )
+    .bind("emergency_until")
+    .bind(until.to_string())
+    .execute(spiffe.harness.state.db.pool())
+    .await
+    .unwrap();
+    machine.ok(&["server", "login", url, "--emergency"]);
+    assert!(old.exists());
+    let confined = device_dir(&machine)
+        .join("sessions")
+        .join(format!("{org}.json"));
+    std::fs::remove_file(&confined).unwrap();
+    agent.take();
+    machine.ok(&["secret", "show", "db"]);
+    assert!(agent.take().is_empty(), "the emergency session serves it");
+    machine.ok(&["server", "login", url]);
+    assert!(confined.exists() && old.exists());
+    machine.ok(&["server", "logout"]);
+    assert!(!confined.exists() && !old.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machines_of_one_name_are_told_apart() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    alice.ok(&["org", "workload", "trust", "example.org", "--yes"]);
+    let created = alice.ok(&["org", "workload", "create", "ci"]).all();
+    let id = between(&created, "has the identifier ", ".").unwrap();
+    // The machine of a rule of the server's configuration has the name too.
+    let ruled = machine_installation(&spiffe.harness);
+    ruled.join(&org, &fingerprint);
+    for args in [
+        &["org", "workload", "bind", CI, "machine:ci"][..],
+        &["org", "role", "machine:ci", "member"],
+        &["store", "grant", "machine:ci", "reader"],
+    ] {
+        let ambiguous = alice.fails(args);
+        assert!(
+            ambiguous.contains("Several users go by 'machine:ci'") && ambiguous.contains(&id),
+            "{ambiguous}"
+        );
+    }
+    alice.ok(&["org", "workload", "bind", CI, &id]);
+    alice.ok(&["store", "grant", &id, "reader"]);
+    let listed = alice.ok(&["org", "workload", "list"]).stdout;
+    assert!(listed.contains(&format!("({id})  {CI}")), "{listed}");
+    let unknown = alice.fails(&["org", "workload", "bind", CI, "machine:other"]);
+    assert!(unknown.contains("no machine 'machine:other'"), "{unknown}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_binding_names_the_proposal_that_waits() {
+    let spiffe = Spiffe::start().await;
+    let (alice, org, fingerprint) = founder(&spiffe.harness).await;
+    let bob = member(&spiffe.harness, &alice, &org, &fingerprint).await;
+    alice.ok(&["org", "role", "bob@example.com", "admin"]);
+    alice.ok(&["org", "workload", "trust", "example.org", "--yes"]);
+    let proposed = alice.ok(&["org", "settings", "--two-admin", "true"]).all();
+    let proposal = |text: &str| between(text, "Proposal ", " waits").unwrap();
+    bob.ok(&["org", "cosign", &proposal(&proposed)]);
+
+    let created = alice.ok(&["org", "workload", "create", "ci"]).all();
+    assert!(created.contains("Recorded member.role"), "{created}");
+    let bind = ["org", "workload", "bind", CI, "machine:ci"];
+    let first = alice.ok(&bind).all();
+    assert!(first.contains("needs a second admin"), "{first}");
+    let repeated = alice.ok(&bind).all();
+    assert!(repeated.contains("is proposed already"), "{repeated}");
+    assert_eq!(proposal(&first), proposal(&repeated));
+    let open = bob.ok(&["org", "proposals"]).stdout;
+    assert_eq!(open.lines().count(), 1, "{open}");
+    bob.ok(&["org", "cosign", &proposal(&first)]);
+    let listed = alice.ok(&["org", "workload", "list"]).stdout;
+    assert!(listed.contains(CI), "{listed}");
 }

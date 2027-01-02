@@ -6,10 +6,11 @@
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Action, Append, Appended, Cosign, CreateOrg, Enrollment, EnrollmentRequest, EnrollmentStatus,
-    Enrollments, ErrorCode, InvitationCreated, InvitationInfo, Invitations, LogPage, OrgSummary,
-    PlanView, Proposal, Proposals, RedeemInvitation, Redeemed, ScimTokenCreated, ScimTokenInfo,
-    ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret, WebhookTarget,
+    Action, Append, Appended, Cosign, CreateMachine, CreateOrg, Enrollment, EnrollmentRequest,
+    EnrollmentStatus, Enrollments, ErrorCode, InvitationCreated, InvitationInfo, Invitations,
+    LogPage, OrgSummary, PlanView, Proposal, Proposals, RedeemInvitation, Redeemed,
+    ScimTokenCreated, ScimTokenInfo, ScimTokens, UserSummary, Users, WebhookInfo, WebhookSecret,
+    WebhookTarget,
 };
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::envelope::{Context, Envelope, Signature};
@@ -332,6 +333,34 @@ impl Client {
     /// Fails when the server refuses.
     pub fn users(&self, org: Id) -> Result<Vec<UserSummary>> {
         Ok(self.get::<Users>(&format!("/v1/orgs/{org}/users"))?.users)
+    }
+
+    /// The machine user named `name` of an organization, created when there
+    /// is none. It is no member until an admin makes it one.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins, for a name the server does not accept, and on
+    /// servers without this route.
+    pub fn create_machine(&self, org: Id, name: &str) -> Result<UserSummary> {
+        self.call(
+            "POST",
+            &format!("/v1/orgs/{org}/machines"),
+            &CreateMachine {
+                name: name.to_owned(),
+            },
+        )
+    }
+
+    /// The machine users created in an organization, members or not.
+    ///
+    /// # Errors
+    ///
+    /// Fails for non-admins and on servers without this route.
+    pub fn machines(&self, org: Id) -> Result<Vec<UserSummary>> {
+        Ok(self
+            .get::<Users>(&format!("/v1/orgs/{org}/machines"))?
+            .users)
     }
 
     /// Pending actions this device's user could resolve.

@@ -18,6 +18,10 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>
           Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
+      --org <ORG>
+          Sign in to the organization with this identifier by the SPIFFE ID of the workload token, which the organization's log binds to this machine. Each organization gets a session of its own, and a token command reads the audience the token must carry from PASEJO_WORKLOAD_AUDIENCE
+      --public-origin <URL>
+          The server's public origin, when this machine reaches the server under another address. The audience of the workload token names it
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey
@@ -53,6 +57,10 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>
           Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
+      --org <ORG>
+          Sign in to the organization with this identifier by the SPIFFE ID of the workload token, which the organization's log binds to this machine. Each organization gets a session of its own, and a token command reads the audience the token must carry from PASEJO_WORKLOAD_AUDIENCE
+      --public-origin <URL>
+          The server's public origin, when this machine reaches the server under another address. The audience of the workload token names it
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey
@@ -88,6 +96,10 @@ Options:
           Sign in as a machine with the workload token in this file, read again whenever the session expires
       --workload-token-command <COMMAND>
           Sign in as a machine with the workload token this command prints, run again whenever the session expires. The program and its arguments are split with shell quoting rules and run without a shell; the token is its trimmed standard output
+      --org <ORG>
+          Sign in to the organization with this identifier by the SPIFFE ID of the workload token, which the organization's log binds to this machine. Each organization gets a session of its own, and a token command reads the audience the token must carry from PASEJO_WORKLOAD_AUDIENCE
+      --public-origin <URL>
+          The server's public origin, when this machine reaches the server under another address. The audience of the workload token names it
       --attestation <ATTESTATION>
           A PEM file attesting an age-plugin-yubikey recipient: the slot's attestation certificate, then the YubiKey's f9 certificate. Organizations that require hardware attestation need it
       --attestation-from-yubikey

@@ -54,6 +54,11 @@ impl Faults {
             self.pending.lock().unwrap().is_empty(),
             "a fault met no request"
         );
+        self.take_passed()
+    }
+
+    /// Like [`Self::take`], while faults still wait for their request.
+    pub fn take_passed(&self) -> Vec<String> {
         std::mem::take(&mut *self.passed.lock().unwrap())
     }
 

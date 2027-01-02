@@ -2423,7 +2423,7 @@ impl Device {
     fn end_refused_session(&self, client: &Client, error: &MobileError) {
         if *error == MobileError::NotSignedIn {
             let mut inner = self.lock_inner();
-            let token = |client: &Client| client.session().map(|session| session.token.clone());
+            let token = |client: &Client| client.session().map(|session| session.token);
             if token(&inner.client) == token(client) {
                 inner.end_session();
             }
