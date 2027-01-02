@@ -333,7 +333,7 @@ pub enum PlanRefusal {
     /// The subscription lapsed and the organization updated as many
     /// existing entries today as a lapsed organization may.
     LapsedLimit,
-    /// The organization is disabled; only its data export remains.
+    /// The organization is disabled until its subscription is paid again.
     Disabled,
     /// A plan answer this release does not know.
     Other,

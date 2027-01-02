@@ -9,9 +9,9 @@
 //! lapsed organization is read-only except for writes that protect what it
 //! holds and a limited number of commits a day that each replace one
 //! existing object, which keeps HOTP counters advancing, seven days later it is
-//! disabled except for its data export, and thirty days after lapsing its data
-//! may be deleted. A `past_due` subscription has not lapsed; the payment
-//! provider is still retrying.
+//! disabled except for the requests behind [`Gate::Export`], and thirty days
+//! after lapsing its data may be deleted. A `past_due` subscription has not
+//! lapsed; the payment provider is still retrying.
 //!
 //! Every rule takes the time as an input, so the rules run anywhere,
 //! `wasm32-unknown-unknown` included, and tests drive them with any clock.
@@ -687,7 +687,7 @@ impl ApiError {
     pub fn plan_disabled() -> Self {
         Self::new(
             ErrorCode::PlanDisabled,
-            "the organization is disabled; only its data export remains",
+            "the organization is disabled until its subscription is paid again",
         )
     }
 }

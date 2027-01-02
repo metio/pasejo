@@ -85,7 +85,7 @@ pub enum ErrorCode {
     /// The organization's subscription lapsed: it is read-only except for
     /// writes that protect what it holds.
     PlanLapsed,
-    /// The organization is disabled: only its data export remains.
+    /// The organization is disabled until its subscription is paid again.
     PlanDisabled,
     /// The organization's subscription lapsed and it replaced as many
     /// existing objects today as a lapsed organization may.

@@ -4506,7 +4506,8 @@ async fn a_disabled_organization_still_reaches_the_billing_portal() {
     let members = alice.fails(&["org", "members"]);
     assert!(
         members.contains("The organization is disabled")
-            && members.contains("'pasejo org billing'"),
+            && members.contains("'pasejo org billing'")
+            && members.contains("is disabled until its subscription is paid again"),
         "{members}"
     );
     let shown = alice.ok(&["org", "billing"]).stdout;

@@ -76,9 +76,9 @@ A server that holds organizations to plans refuses what a plan does not allow. p
 
 A server that does not report plans makes the command fail.
 
-`org billing` prints the links into the payment provider's customer portal: the overview with invoices and payment methods and, when the provider gives them, the links that show the subscription, change its payment method and cancel it. Changes of the plan or the number of seats happen in the portal as well. Only admins get the links, and only from a server that opens a portal; otherwise the command says that the server opens none or that no subscription pays for the organization. The portal is that of the customer who bought the subscription, so it may list other subscriptions of theirs.
+`org billing` prints the links into the payment provider's customer portal: the overview with invoices and payment methods and, when the provider gives them, the links that show the subscription, change its payment method and cancel it. The plan and the number of seats can be changed there where the provider's portal offers it. Only admins get the links, and only from a server that opens a portal; otherwise the command says that the server opens none or that no subscription pays for the organization. The portal is that of the customer who bought the subscription, so it may list other subscriptions of theirs.
 
-The links sign in without a password until they expire, so open one right away and keep them out of chats and tickets. pasejo prints them to standard output only and opens no browser. Every run opens a session at the provider and records `billing.portal` in the organization's audit chain.
+The links sign in without a password until they expire, so open one right away and keep them out of chats and tickets. pasejo prints them to standard output only and opens no browser. Every run that gets links opens a session at the provider and records `billing.portal` in the organization's audit chain.
 
 ## Devices and members
 
