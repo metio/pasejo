@@ -20,6 +20,7 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use age::secrecy::ExposeSecret;
+use common::paddle::{self, PaddleApi};
 use common::passkeys::{Algorithm, Authenticator};
 use common::{Harness, Options, between, capitalize};
 use pasejo_client::{Client, DeviceIdentity};
@@ -4296,6 +4297,220 @@ async fn a_server_without_the_plan_route_is_not_taken_for_an_unlimited_plan() {
         "{}",
         run.stderr
     );
+}
+
+/// A plan the sample subscription's price maps to.
+const TEAM: &str = "[plans.catalog.team]\nseats = 2\n";
+
+/// The token every link of the portal sample carries.
+const PORTAL_TOKEN: &str = "pga_placeholder";
+
+/// Lets the sample subscription pay for `org`.
+async fn subscribe(harness: &Harness, org: &str) -> Id {
+    let org = org.parse().unwrap();
+    paddle::delivered(harness, &paddle::sample("subscription.created")).await;
+    pasejo_server::billing::attach(&harness.state, org, "paddle", paddle::SUBSCRIPTION)
+        .await
+        .unwrap();
+    org
+}
+
+/// How many events of `action` the organization's audit chain holds.
+async fn recorded(harness: &Harness, org: Id, action: &str) -> usize {
+    pasejo_server::audit::events(&harness.state, &org.to_string(), 0, 1000)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|event| event.action == action)
+        .count()
+}
+
+/// The text of the byte dump ureq-proto logs at trace level: rows of eight
+/// groups of hex digits, a space, and the 16 bytes as ASCII.
+fn dumped(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| line.is_ascii() && line.len() == 57)
+        .map(|line| &line[41..])
+        .collect()
+}
+
+#[test]
+fn a_byte_dump_is_read_back() {
+    let rows = "7067 615f 706c 6163 6568 6f6c 6465 7222  pga_placeholder\"\n\
+                7d-- ---- ---- ---- ---- ---- ---- ----  }...............\n";
+    assert_eq!(dumped(rows), "pga_placeholder\"}...............");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admin_gets_the_links_into_the_billing_portal_on_standard_output_only() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, fingerprint) = founder(&harness).await;
+    let org_id = subscribe(&harness, &org).await;
+
+    let link = |action: &str| {
+        format!(
+            "https://customer-portal.paddle.com/cpl_01j7zbyqs3vah3c4fd2xb5bwg7?action={action}&token={PORTAL_TOKEN}"
+        )
+    };
+    let deep = |action: &str| {
+        link(&format!(
+            "{action}&subscription_id={}",
+            paddle::SUBSCRIPTION
+        ))
+    };
+    let shown = alice.ok(&["org", "billing"]);
+    assert_eq!(
+        shown.stdout.lines().collect::<Vec<_>>(),
+        [
+            format!("Billing portal: {}", link("overview")),
+            format!("Subscription: {}", deep("view_subscription")),
+            format!(
+                "Change the payment method: {}",
+                deep("update_subscription_payment_method")
+            ),
+            format!("Cancel the subscription: {}", deep("cancel_subscription")),
+        ]
+    );
+    assert!(
+        shown.stderr.contains("without a password and expire soon"),
+        "{}",
+        shown.stderr
+    );
+    assert!(
+        !shown.stderr.contains("customer-portal"),
+        "{}",
+        shown.stderr
+    );
+    assert_eq!(recorded(&harness, org_id, "billing.portal").await, 1);
+
+    let german = german(&alice, &["org", "billing"]);
+    assert!(german.success, "{}", german.all());
+    assert!(
+        german
+            .stdout
+            .contains(&format!("Kundenportal: {}", link("overview")))
+            && german.stdout.contains("Zahlungsmethode ändern: https://")
+            && german.stderr.contains("laufen bald ab"),
+        "{}",
+        german.all()
+    );
+
+    // The most verbose log names the request and holds neither the links
+    // nor the bytes they arrived in.
+    let verbose = alice.ok(&["org", "billing", "-vv"]);
+    assert!(
+        verbose
+            .stderr
+            .lines()
+            .any(|line| line.starts_with("POST ") && line.contains("/billing/portal")),
+        "{}",
+        verbose.stderr
+    );
+    assert!(verbose.stdout.contains(PORTAL_TOKEN));
+    assert!(
+        !verbose.stderr.contains(PORTAL_TOKEN) && !dumped(&verbose.stderr).contains(PORTAL_TOKEN),
+        "{}",
+        verbose.stderr
+    );
+
+    let bob = member(&harness, &alice, &org, &fingerprint).await;
+    let asked = api.received().len();
+    let refused = bob.run(&["org", "billing"]);
+    assert!(
+        !refused.success && refused.stdout.is_empty(),
+        "{}",
+        refused.all()
+    );
+    assert!(
+        refused.stderr.contains("you lack the permission for this"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(api.received().len(), asked);
+}
+
+/// Runs `org billing` in English and German, which must both fail with
+/// nothing on standard output and their own message.
+fn billing_fails(alice: &Installation, english: &str, german_text: &str) {
+    for (run, expected) in [
+        (alice.run(&["org", "billing"]), english),
+        (german(alice, &["org", "billing"]), german_text),
+    ] {
+        assert!(!run.success && run.stdout.is_empty(), "{}", run.all());
+        assert!(run.stderr.contains(expected), "{}", run.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn org_billing_tells_a_missing_subscription_from_a_failing_provider() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, _) = founder(&harness).await;
+    billing_fails(
+        &alice,
+        "No subscription pays for this organization.",
+        "Für diese Organisation zahlt kein Abonnement.",
+    );
+    assert!(api.received().is_empty());
+
+    subscribe(&harness, &org).await;
+    api.status.store(500, std::sync::atomic::Ordering::SeqCst);
+    billing_fails(
+        &alice,
+        "The billing portal could not be opened. Try again later.",
+        "Das Kundenportal konnte nicht geöffnet werden.",
+    );
+    assert_eq!(api.received().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn org_billing_asks_a_server_without_a_portal_for_none() {
+    let harness = paddle::start_with_billing(TEAM, "").await;
+    let (alice, org, _) = founder(&harness).await;
+    let org = subscribe(&harness, &org).await;
+    let refusals = recorded(&harness, org, "request.refused").await;
+    billing_fails(
+        &alice,
+        &format!("The server at {} opens no billing portal.", harness.url),
+        &format!("Der Server unter {} öffnet kein Kundenportal", harness.url),
+    );
+    assert_eq!(recorded(&harness, org, "request.refused").await, refusals);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disabled_organization_still_reaches_the_billing_portal() {
+    let api = PaddleApi::start().await;
+    let harness = paddle::start_with_portal(TEAM, &api).await;
+    let (alice, org, _) = founder(&harness).await;
+    let org = subscribe(&harness, &org).await;
+    pasejo_server::plans::set_plan(&harness.state, org, None, Some(Status::Lapsed))
+        .await
+        .unwrap();
+    // Moving the lapse back leaves the clock, and so the session, alone.
+    let record = harness.state.db.plan(org).await.unwrap().unwrap();
+    let lapsed_at = record.lapsed_at.map(|at| at - 8 * 86_400_000);
+    harness
+        .state
+        .db
+        .put_plan(
+            org,
+            &PlanRecord {
+                lapsed_at,
+                ..record
+            },
+        )
+        .await
+        .unwrap();
+    let members = alice.fails(&["org", "members"]);
+    assert!(
+        members.contains("The organization is disabled")
+            && members.contains("'pasejo org billing'"),
+        "{members}"
+    );
+    let shown = alice.ok(&["org", "billing"]).stdout;
+    assert_eq!(shown.lines().count(), 4, "{shown}");
 }
 
 /// The arguments that create a paper device in `key`.
