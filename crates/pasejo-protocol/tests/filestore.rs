@@ -15,6 +15,7 @@ use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::crypto::{Chain, EpochKeys, seal_chain};
 use pasejo_protocol::device::{keyholder_id, recovery_id};
 use pasejo_protocol::encoding::{Hash, Id};
+use pasejo_protocol::envelope::{Context, Envelope};
 use pasejo_protocol::filestore::entries::{EntryRefusal, check_entry, rotation_due};
 use pasejo_protocol::filestore::sealed::{
     self, Genesis, Head, HeldKeys, LogPin, Reader, Refusal, Skip,
@@ -228,6 +229,27 @@ fn a_keyholder_opens_the_log_with_its_wrapped_keys() {
         },
     );
     assert_eq!(store.open_as(keyholder).unwrap_err(), Refusal::NotEntitled);
+}
+
+#[test]
+fn everybody_who_reads_a_store_counts_as_a_reader() {
+    let (founder, mut store) = founded();
+    let id = store.ids.store;
+    let readers = |store: &Store| store.log.state().store_readers(id, store.time);
+    assert_eq!(readers(&store), 1);
+    store.member(&founder, StoreRoleChange::Reader);
+    store.member(&founder, StoreRoleChange::None);
+    assert_eq!(readers(&store), 2);
+    store.append(
+        &founder,
+        Body::KeyholderAdd {
+            store: id,
+            recipient: PQ.into(),
+            label: "safe".into(),
+        },
+    );
+    assert_eq!(readers(&store), 3);
+    assert_eq!(store.log.state().store_readers(Id::random(), TIME), 0);
 }
 
 #[test]
@@ -1003,6 +1025,92 @@ fn an_entry_built_on_a_refused_one_counts_as_withheld() {
         matches!(refused, Refusal::Withheld { seq: 4, .. }),
         "{refused:?}"
     );
+}
+
+/// The next entry of `store` with a `value` at the JSON pointer `field`
+/// that no release knows.
+fn newer(store: &Store, author: &Dev, body: Body, field: &str, value: &str) -> Envelope {
+    let time = store.log.state().last_time + 1;
+    let entry = next_entry(&store.log, author.id(), time, body);
+    let mut json = serde_json::to_value(&entry).unwrap();
+    *json.pointer_mut(field).unwrap() = value.into();
+    Envelope::seal(Context::LogEntry, &json, author.id(), &author.key).unwrap()
+}
+
+/// An entry by `author` after `prev`, which the log of `store` lacks.
+fn after(store: &Store, author: &Dev, prev: &Envelope, ahead: u64) -> Envelope {
+    let time = store.log.state().last_time + 1 + ahead;
+    let mut entry = next_entry(&store.log, author.id(), time, settings(store));
+    entry.prev = Some(prev.hash());
+    entry.seq += ahead;
+    seal_entry(&entry, &author.key).unwrap()
+}
+
+#[test]
+fn an_entry_of_a_newer_release_and_what_follows_it_are_told_from_junk() {
+    let (founder, store) = founded();
+    let role = Body::MemberRole {
+        user: Id::random(),
+        role: RoleChange::Member,
+    };
+    let guest = Dev::new(Id::random());
+    for (body, field, value) in [
+        (settings(&store), "/kind", "org.future"),
+        (role, "/body/role", "viewer"),
+    ] {
+        let first = newer(&store, &founder, body, field, value);
+        let second = after(&store, &guest, &first, 1);
+        let third = after(&store, &guest, &second, 2);
+        let seq = store.log.state().next_seq;
+        let mut unsigned = first.clone();
+        unsigned.signatures.clear();
+        let mut elsewhere: serde_json::Value = first.open().unwrap();
+        elsewhere["org"] = serde_json::to_value(Id::random()).unwrap();
+        let elsewhere =
+            Envelope::seal(Context::LogEntry, &elsewhere, founder.id(), &founder.key).unwrap();
+        let expected = [
+            (&first, Skip::Newer),
+            (&second, Skip::AfterNewer { seq: seq + 1 }),
+            (&third, Skip::AfterNewer { seq: seq + 2 }),
+            (&unsigned, Skip::Malformed),
+            (&elsewhere, Skip::Malformed),
+        ]
+        .map(|(envelope, skip)| (store.seal(envelope), skip));
+        let mut files = store.files.clone();
+        files.extend(expected.iter().map(|(file, _)| file.clone()));
+        let opened = store.open_files(founder.id(), &files).unwrap();
+        assert!(opened.newer() && !opened.unreadable());
+        let sifted = sealed::sift(
+            &store.reader(founder.id()),
+            &mut Verified::default(),
+            files.iter().map(Vec::as_slice),
+        );
+        for skipped in [&opened.skipped, &sifted] {
+            assert_eq!(skipped.len(), expected.len());
+            for (file, skip) in &expected {
+                let found = skipped.iter().find(|one| one.file == Hash::of(file));
+                assert_eq!(&found.unwrap().reason, skip);
+            }
+        }
+
+        // A follower of a device the log knows, and a pin on either entry,
+        // as after going back to an older release.
+        let known = after(&store, &founder, &second, 2);
+        let mut with_known = files.clone();
+        with_known.push(store.seal(&known));
+        assert_eq!(
+            store.open_files(founder.id(), &with_known).unwrap_err(),
+            Refusal::NewerRelease { seq: seq + 2 }
+        );
+        for (seq, pinned) in [(seq, &first), (seq + 1, &second)] {
+            let pin = LogPin {
+                seq,
+                hash: pinned.hash(),
+            };
+            let refused = store.open_pinned(founder.id(), pin, &files).unwrap_err();
+            assert_eq!(refused, Refusal::NewerRelease { seq });
+        }
+    }
 }
 
 #[test]

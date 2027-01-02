@@ -13,6 +13,7 @@ use pasejo_admin::stores::{ClassicKey, EntryKind, exposed, needs_lookup};
 use pasejo_admin::{Operation, Refusal};
 use pasejo_client::Error;
 use pasejo_client::admin::Changed;
+use pasejo_client::opened::OpenedStore;
 use pasejo_client::store::{Changes, Created};
 use pasejo_protocol::Id;
 use pasejo_protocol::log::StoreRoleChange;
@@ -281,7 +282,7 @@ pub fn add(configuration: &Configuration, args: &StoreAddRemoteArgs) -> Result<(
     let location = registration.remote.clone().unwrap_or_default();
     match funnel::connect(&configuration, registration, &location) {
         Ok(opened) => {
-            i18n::remote_store_added(&args.name, &opened.snapshot.plain.label);
+            i18n::remote_store_added(&args.name, &opened.backend.snapshot().plain.label);
             Ok(())
         }
         Err(error) => {
@@ -394,7 +395,11 @@ pub fn rekey(configuration: &Configuration, store_name: Option<&String>) -> Resu
     let next = opened
         .remote
         .client
-        .rekey(&opened.log, &opened.ring, &opened.snapshot)
+        .rekey(
+            opened.backend.log(),
+            opened.backend.ring(),
+            opened.backend.snapshot(),
+        )
         .localized()?;
     let count = next.plain.secrets.len() + next.plain.otp.len() + next.plain.passkeys.len();
     opened.advance(next)?;
@@ -422,7 +427,7 @@ pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Resu
     // Fetched before the purge, which cannot be undone: a failure to name
     // people afterwards would hide that it succeeded.
     let users = context.remote.client.users(context.id()).localized()?;
-    let mut rings = BTreeMap::from([(store, opened.ring.clone())]);
+    let mut rings = BTreeMap::from([(store, opened.backend.ring().clone())]);
     let result = context.remote.client.purge_classic(
         &mut context.log,
         &policy,
@@ -431,7 +436,7 @@ pub fn purge(configuration: &Configuration, store_name: Option<&String>) -> Resu
         &identities,
         &key,
         store,
-        opened.snapshot.pin(),
+        opened.backend.snapshot().pin(),
     );
     let purge = match result {
         Err(Error::Declined(Refusal::ClassicKeys(blockers))) => {
@@ -468,24 +473,18 @@ pub fn rotation(configuration: &Configuration, args: &StoreRotationArgs) -> Resu
     let rotation = opened
         .remote
         .client
-        .rotation(&opened.log, opened.store, user)
+        .rotation(opened.backend.log(), opened.store, user)
         .localized()?;
     if rotation.ended.is_none() {
         i18n::remote_rotation_access_continues(&args.user);
         return Ok(());
     }
-    let lookup = if needs_lookup(&opened.snapshot.plain) {
-        Some(
-            opened
-                .remote
-                .client
-                .lookup(&opened.log, &opened.ring, &opened.snapshot)
-                .localized()?,
-        )
+    let lookup = if needs_lookup(&opened.backend.snapshot().plain) {
+        Some(opened.backend.lookup().localized()?.plain)
     } else {
         None
     };
-    let listed = exposed(&rotation, &opened.snapshot.plain, lookup.as_ref());
+    let listed = exposed(&rotation, &opened.backend.snapshot().plain, lookup.as_ref());
     for item in &listed {
         let name = item.name.clone().unwrap_or_else(|| item.id.to_string());
         if item.kind == Some(EntryKind::Passkey) {

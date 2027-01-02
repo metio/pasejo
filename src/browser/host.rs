@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use pasejo_client::opened::OpenedStore;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::passkey::{Passkey, prf};
 use zeroize::Zeroizing;
@@ -614,11 +615,11 @@ fn create_in_remote_store(
     )
     .map_err(|err| fail(classify_remote(err, protected)))?;
     let lookup = opened
-        .remote
-        .client
-        .lookup(&opened.log, &opened.ring, &opened.snapshot)
+        .backend
+        .lookup()
         .localized()
-        .map_err(|err| fail(classify_remote(err, protected)))?;
+        .map_err(|err| fail(classify_remote(err, protected)))?
+        .plain;
     let stored: Vec<(String, String)> = lookup
         .passkeys
         .values()

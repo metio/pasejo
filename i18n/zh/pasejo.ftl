@@ -789,3 +789,43 @@ store-ack-nothing = 存储 '{ $store }' 与本设备上次看到的一致；无�
 error-store-ack-declined = 存储 '{ $store }' 仍不受信任
 error-store-ack-needs-yes = 没有终端时，请传入 --yes 以信任存储 '{ $store }'
 store-add-unconfirmed = 存储文件已存在：使用前请用 'pasejo store ack --store { $store }' 确认其接收者
+error-file-store-not-a-store = 此处没有文件存储。
+error-file-store-unknown-format = 此文件存储的格式是当前 pasejo 版本无法识别的格式。请升级 pasejo。
+error-file-store-format-changed = 自此设备上次打开以来，此存储的 FORMAT 文件被删除或替换。可能有人篡改了存储：请从备份或其他设备恢复该文件。
+error-file-store-occupied = { $path } 已存在且不是空目录。请为存储选择其他位置。
+error-file-store-missing-keys = 此设备没有该存储的密钥{ $known ->
+        [yes] （密钥纪元 { $epoch }）
+       *[no] { "" }
+    }。请等待存储的所有文件到达。如果仍无法解决，请让授予您访问权限的人再次向此设备提供密钥。
+error-file-store-genesis-mismatch = 该存储的创建者与此设备所预期的不同。在与创建者核对指纹之前，请勿使用它。
+error-file-store-ambiguous-genesis = 这些文件包含多个存储的起始记录。请向创建者索取正确存储的指纹。
+error-file-store-forked = 该存储的访问权限记录有 { $count } 个相互矛盾的分支。请询问最近更改访问权限的人哪个分支正确，并在该分支上继续。
+error-file-store-pin-gone = 此设备上次打开存储时存在的访问权限记录条目 { $seq } 已消失。要么是其作者撤回了它，要么是有人将存储恢复到了旧状态。在按现状接受存储之前，请先询问。
+error-file-store-pinned-version-gone = 此设备见过的一个存储版本已消失。可能有人将存储恢复到了旧状态：请恢复缺失的文件，或在询问其他使用者之后按现状接受存储。
+error-file-store-withheld = 访问权限记录中条目 { $seq } 之前的条目缺失。请等待所有文件到达。如果仍无法解决，使用设备 { $device } 的人需要提供缺失的文件。
+error-file-store-newer-log = 访问权限记录中的条目 { $seq } 由更新版本的 pasejo 写入，或位于此类条目之后，因此当前版本无法打开该存储。请升级 pasejo。
+error-file-store-keys-differ = 纪元 { $epoch } 的密钥与访问权限记录所指明的不一致。请让该存储的管理员再次向此设备提供密钥。
+error-file-store-not-entitled = 此设备已无法访问该存储。该存储的管理员可以重新授予访问权限。
+error-file-store-read-only = { $reason ->
+        [keyholder] 这些密钥只能读取该存储。要更改它，请使用拥有写入权限的人的设备。
+        [names] 此设备可以读取存储中的名称，但不能读取任何值。要更改存储，请使用其他设备。
+        [paper] 纸质密钥不能更改存储。请使用其他设备。
+       *[role] 您可以读取此存储，但不能更改它。该存储的管理员可以授予您写入权限。
+    }
+error-file-store-foreign-branch = 其他人同时更改了该存储的访问权限，且两项更改相互矛盾。该存储可以读取，但在其中一项更改被撤回之前，任何人都不应写入。
+error-file-store-files-missing = 该存储的文件尚未全部到达。请等待同步完成后重试。
+error-file-store-rotation-due = 失去该存储访问权限的人可能仍持有其密钥，因此在密钥更换之前不会写入任何内容。以下人员可以更换密钥：{ $people }。
+error-file-store-rotation-due-no-admin = 失去该存储访问权限的人可能仍持有其密钥，而该存储没有可以更换密钥的管理员。以下人员可以任命管理员：{ $people }。
+error-file-store-unseen-rotation = 该存储有 { $count } 个文件属于此设备没有的密钥，因此不会写入任何内容：可能有人失去了访问权限而此设备并不知情，也可能有两位管理员同时更换了密钥。请等待所有文件到达，或让该存储的管理员向此设备提供密钥。
+error-file-store-newer-release = 该存储的日志中有 { $count } 条记录由更新版本的 pasejo 写入，或位于此类记录之后，因此不会写入任何内容：当前版本无法判断谁有权访问该存储。请升级 pasejo。
+error-file-store-only-waiting = 写入此存储的人已失去写入权限，且尚无人接手他们的版本。请选择要从哪个版本继续。
+error-file-store-not-waiting = 所选版本并不在等待接手。请重新打开存储。
+error-file-store-lookup-missing = '{ $name }' 的值尚未到达，现在写入会丢失其搜索字段。请等待同步完成后重试。
+error-file-store-object-missing = '{ $name }' 的值尚未到达。请等待同步完成后重试。
+error-file-store-open-again = 存储打开期间其密钥已被更换。请重新打开存储。
+error-file-store-unsafe = 存储中的 { $path } 是链接或其他特殊文件。pasejo 不会跟随此类文件：请查明是谁放置的并将其删除。
+error-file-store-too-many-files = 该存储包含的文件超过了 pasejo 读取的数量。其中 { $junk } 个永远不会生效，{ $unproven } 个此设备无法判断归属。请在查看后删除前者，并仅在询问所有使用该存储的人之后再删除后者。
+error-file-store-outgrown = 该存储已超出当前 pasejo 版本可读取的规模。请升级 pasejo。
+error-file-store-too-many-wrappings = 为此设备准备的密钥文件无法给出可用的密钥，且数量超过 pasejo 一次尝试的数量。其中 { $junk } 个永远无法给出密钥，{ $unproven } 个可能属于文件仍在途中的某人。请在查看后删除前者，并仅在无人能说明来源时删除后者，然后重试。
+error-file-store-too-large = { $part } 将增长到 { $size } 字节，而存储在此处最多允许 { $limit } 字节。未写入任何内容。
+error-file-store-io = 无法读取或写入存储的文件 { $path }：{ $reason }

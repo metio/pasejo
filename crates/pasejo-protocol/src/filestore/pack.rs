@@ -136,6 +136,12 @@ impl Pack {
         Ok(())
     }
 
+    /// Takes a file out and answers its bytes, such as a damaged one that
+    /// its whole copy replaces.
+    pub fn remove(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.files.remove(path)
+    }
+
     /// The files by path, sorted.
     #[must_use]
     pub const fn files(&self) -> &BTreeMap<String, Vec<u8>> {
@@ -302,6 +308,19 @@ mod tests {
             pack.insert(path, bytes.to_vec()).unwrap();
         }
         pack
+    }
+
+    #[test]
+    fn a_removed_file_makes_room_for_other_bytes() {
+        let mut pack = pack(&[("log/0-abc", b"damaged")]);
+        assert_eq!(
+            pack.insert("log/0-abc", b"whole".to_vec()),
+            Err(PackError::Taken("log/0-abc".into()))
+        );
+        assert_eq!(pack.remove("log/0-abc"), Some(b"damaged".to_vec()));
+        assert_eq!(pack.remove("log/0-abc"), None);
+        pack.insert("log/0-abc", b"whole".to_vec()).unwrap();
+        assert_eq!(pack.get("log/0-abc"), Some(&b"whole"[..]));
     }
 
     #[test]

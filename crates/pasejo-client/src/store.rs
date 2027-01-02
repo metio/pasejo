@@ -14,6 +14,9 @@ use pasejo_protocol::api::{
 use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::device::{DeviceKind, recovery_id};
 use pasejo_protocol::encoding::{Bytes, Hash, unb64};
+use pasejo_protocol::filestore::index::Parents;
+/// Which map of the index an entry lives in.
+pub use pasejo_protocol::filestore::merge::Kind;
 use pasejo_protocol::log::{Body, OrgLog, OrgState, Principal, StoreRoleChange};
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::store::{
@@ -80,14 +83,6 @@ impl Snapshot {
             plain: IndexPlain::default(),
         }
     }
-}
-
-/// Which map an entry lives in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Secret,
-    Otp,
-    Passkey,
 }
 
 /// Changes to apply in one commit.
@@ -211,7 +206,7 @@ const fn entries_mut(plain: &mut IndexPlain, kind: Kind) -> &mut BTreeMap<String
     }
 }
 
-const fn entries(plain: &IndexPlain, kind: Kind) -> &BTreeMap<String, IndexEntry> {
+pub(crate) const fn entries(plain: &IndexPlain, kind: Kind) -> &BTreeMap<String, IndexEntry> {
     match kind {
         Kind::Secret => &plain.secrets,
         Kind::Otp => &plain.otp,
@@ -238,7 +233,7 @@ fn check_passkeys(
     plain: &IndexPlain,
     changes: &Changes,
 ) -> Result<()> {
-    let readers = log.state().store_users(store, time).len();
+    let readers = log.state().store_readers(store, time);
     let accepts = pasejo_protocol::passkey::allowed(plain.settings.passkeys, readers);
     for (name, value) in &changes.passkeys {
         if let Some(passkey) = value {
@@ -248,6 +243,52 @@ fn check_passkeys(
             if !accepts && !plain.passkeys.contains_key(name) {
                 return Err(Unavailable::PasskeysRefused(name.clone()).into());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Seals every secret `changes` writes, with its lookup text, and removes
+/// every one it deletes.
+fn seal_secrets(
+    sealer: &mut Sealer<'_>,
+    plain: &mut IndexPlain,
+    lookup: &mut LookupPlain,
+    changes: &Changes,
+) -> Result<()> {
+    for (name, value) in &changes.secrets {
+        if let Some(secret) = value {
+            let object = ObjectPlain::Secret {
+                secret: secret.clone(),
+            };
+            sealer.seal(plain, Kind::Secret, name, &object)?;
+            lookup
+                .secrets
+                .insert(name.clone(), lookup_text(secret, &plain.settings));
+        } else {
+            sealer.remove(plain, Kind::Secret, name);
+        }
+    }
+    Ok(())
+}
+
+/// Seals every one-time password `changes` writes and removes every one it
+/// deletes.
+fn seal_one_time_passwords(
+    sealer: &mut Sealer<'_>,
+    plain: &mut IndexPlain,
+    changes: &Changes,
+) -> Result<()> {
+    for (name, value) in &changes.otp {
+        if let Some(otp) = value {
+            sealer.seal(
+                plain,
+                Kind::Otp,
+                name,
+                &ObjectPlain::Otp { otp: otp.clone() },
+            )?;
+        } else {
+            sealer.remove(plain, Kind::Otp, name);
         }
     }
     Ok(())
@@ -292,22 +333,65 @@ fn seal_passkeys(
 /// new passkeys in a store that does not accept them
 /// ([`pasejo_protocol::passkey::allowed`], counting the people the log lets
 /// read the store).
-#[allow(clippy::too_many_arguments)]
 pub fn draft(
     log: &OrgLog,
     ring: &KeyRing,
     snapshot: &Snapshot,
-    mut lookup: LookupPlain,
+    lookup: LookupPlain,
     changes: &Changes,
     values: &BTreeMap<(Kind, String), ObjectPlain>,
     time: Millis,
 ) -> Result<Draft> {
-    let store = snapshot.store;
+    let basis = Basis {
+        store: snapshot.store,
+        plain: snapshot.plain.clone(),
+        parents: Parents {
+            version: snapshot.version + 1,
+            prev: snapshot.head,
+            merges: Vec::new(),
+        },
+        lookup,
+        renew: BTreeSet::new(),
+    };
+    draft_on(log, ring, basis, changes, values, time)
+}
+
+/// What the next index version goes on from.
+#[derive(Debug, Clone)]
+pub(crate) struct Basis {
+    pub store: Id,
+    /// The index the changes apply to, merged when there are several
+    /// parents.
+    pub plain: IndexPlain,
+    pub parents: Parents,
+    pub lookup: LookupPlain,
+    /// Entries that get an identifier of their own, because another name
+    /// holds the same object. Their values come with those to rewrite,
+    /// under the names they have before the changes.
+    pub renew: BTreeSet<(Kind, String)>,
+}
+
+/// [`draft`] on any basis.
+pub(crate) fn draft_on(
+    log: &OrgLog,
+    ring: &KeyRing,
+    basis: Basis,
+    changes: &Changes,
+    values: &BTreeMap<(Kind, String), ObjectPlain>,
+    time: Millis,
+) -> Result<Draft> {
+    let Basis {
+        store,
+        mut plain,
+        parents,
+        mut lookup,
+        renew,
+    } = basis;
     let epoch = ring.current;
     let keys = ring.current();
     let data = keys.data()?;
-    let version = snapshot.version + 1;
-    let mut plain = snapshot.plain.clone();
+    let version = parents.version;
+    let renewed = give_identifiers(&mut plain, renew);
     if let Some(label) = &changes.label {
         plain.label.clone_from(label);
     }
@@ -322,31 +406,8 @@ pub fn draft(
         objects: Vec::new(),
         deleted: Vec::new(),
     };
-    for (name, value) in &changes.secrets {
-        if let Some(secret) = value {
-            let object = ObjectPlain::Secret {
-                secret: secret.clone(),
-            };
-            sealer.seal(&mut plain, Kind::Secret, name, &object)?;
-            lookup
-                .secrets
-                .insert(name.clone(), lookup_text(secret, &plain.settings));
-        } else {
-            sealer.remove(&mut plain, Kind::Secret, name);
-        }
-    }
-    for (name, value) in &changes.otp {
-        if let Some(otp) = value {
-            sealer.seal(
-                &mut plain,
-                Kind::Otp,
-                name,
-                &ObjectPlain::Otp { otp: otp.clone() },
-            )?;
-        } else {
-            sealer.remove(&mut plain, Kind::Otp, name);
-        }
-    }
+    seal_secrets(&mut sealer, &mut plain, &mut lookup, changes)?;
+    seal_one_time_passwords(&mut sealer, &mut plain, changes)?;
     check_passkeys(log, store, time, &plain, changes)?;
     seal_passkeys(&mut sealer, &mut plain, &mut lookup, changes)?;
     for (kind, name) in &changes.rewrite {
@@ -370,18 +431,21 @@ pub fn draft(
                 .insert(name.clone(), lookup_text(secret, &plain.settings));
         }
     }
+    sealer.seal_renewed(&mut plain, &renewed, values)?;
     lookup
         .secrets
         .retain(|name, _| plain.secrets.contains_key(name));
     lookup
         .passkeys
         .retain(|name, _| plain.passkeys.contains_key(name));
+    let held: BTreeSet<Id> = plain.ids().collect();
+    sealer.deleted.retain(|id| !held.contains(id));
     let sealed_lookup = seal_lookup(store, epoch, version, data, &lookup)?;
     let payload = IndexPayload {
         store,
         version,
-        prev: snapshot.head,
-        merges: Vec::new(),
+        prev: parents.prev,
+        merges: parents.merges,
         epoch,
         log_head: log.head(),
         time,
@@ -396,6 +460,23 @@ pub fn draft(
         lookup: Some(sealed_lookup),
         objects: sealer.objects,
     })
+}
+
+/// Gives the entries `renew` names fresh identifiers, at version 0 until
+/// they are sealed, and answers which entry each belongs to.
+fn give_identifiers(
+    plain: &mut IndexPlain,
+    renew: BTreeSet<(Kind, String)>,
+) -> BTreeMap<Id, (Kind, String)> {
+    let mut renewed = BTreeMap::new();
+    for (kind, name) in renew {
+        if let Some(entry) = entries_mut(plain, kind).get_mut(&name) {
+            entry.id = Id::random();
+            entry.version = 0;
+            renewed.insert(entry.id, (kind, name));
+        }
+    }
+    renewed
 }
 
 /// Moves entries to new names, keeping their identifiers, versions and
@@ -469,9 +550,35 @@ impl Sealer<'_> {
     }
 
     fn remove(&mut self, plain: &mut IndexPlain, kind: Kind, name: &str) {
-        if let Some(entry) = entries_mut(plain, kind).remove(name) {
+        if let Some(entry) = entries_mut(plain, kind).remove(name)
+            && entry.version > 0
+        {
             self.deleted.push(entry.id);
         }
+    }
+
+    /// Seals the entries of `renewed` that no change has written or removed.
+    fn seal_renewed(
+        &mut self,
+        plain: &mut IndexPlain,
+        renewed: &BTreeMap<Id, (Kind, String)>,
+        values: &BTreeMap<(Kind, String), ObjectPlain>,
+    ) -> Result<()> {
+        for kind in [Kind::Secret, Kind::Otp, Kind::Passkey] {
+            let unsealed: Vec<(String, Id)> = entries(plain, kind)
+                .iter()
+                .filter(|(_, entry)| entry.version == 0)
+                .map(|(name, entry)| (name.clone(), entry.id))
+                .collect();
+            for (name, id) in unsealed {
+                let value = renewed
+                    .get(&id)
+                    .and_then(|before| values.get(before))
+                    .ok_or_else(|| Error::from(Unavailable::ValueToRewrite(name.clone())))?;
+                self.seal(plain, kind, &name, value)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1367,6 +1474,113 @@ mod tests {
         );
     }
 
+    fn secret(text: &str) -> ObjectPlain {
+        ObjectPlain::Secret {
+            secret: text.into(),
+        }
+    }
+
+    /// A merged index in which `a` and `b` hold one object and `c` its own.
+    fn sharing(fixture: &Fixture) -> Basis {
+        let entry = |mark: u8| IndexEntry {
+            id: Id([mark; 16]),
+            version: 4,
+            hash: Hash([mark; 32]),
+        };
+        let mut lookup = LookupPlain::default();
+        for name in ["a", "b", "c"] {
+            lookup.secrets.insert(name.into(), format!("url: {name}"));
+        }
+        Basis {
+            store: fixture.store,
+            plain: IndexPlain {
+                secrets: [("a", entry(1)), ("b", entry(1)), ("c", entry(3))]
+                    .map(|(name, entry)| (name.to_owned(), entry))
+                    .into(),
+                ..IndexPlain::default()
+            },
+            parents: Parents {
+                version: 8,
+                prev: Some(Hash([7; 32])),
+                merges: vec![Hash([5; 32]), Hash([6; 32])],
+            },
+            lookup,
+            renew: [(Kind::Secret, "b".to_owned())].into(),
+        }
+    }
+
+    #[test]
+    fn a_draft_on_several_parents_names_them_and_parts_shared_identifiers() {
+        let fixture = Fixture::new(1);
+        let basis = sharing(&fixture);
+        let values = BTreeMap::from([((Kind::Secret, "b".to_owned()), secret("shared"))]);
+        let draft = draft_on(
+            &fixture.log,
+            &ring(&fixture),
+            basis.clone(),
+            &Changes::default(),
+            &values,
+            TIME,
+        )
+        .unwrap();
+        assert_eq!(draft.payload.version, 8);
+        assert_eq!(draft.payload.prev, basis.parents.prev);
+        assert_eq!(draft.payload.merges, basis.parents.merges);
+        assert_eq!(draft.plain.secrets["a"], basis.plain.secrets["a"]);
+        assert_eq!(draft.plain.secrets["c"], basis.plain.secrets["c"]);
+        let renewed = &draft.plain.secrets["b"];
+        assert_ne!(renewed.id, Id([1; 16]));
+        assert_eq!(renewed.version, 1);
+        assert_eq!(draft.payload.changed, [renewed.id]);
+        assert!(draft.payload.deleted.is_empty());
+    }
+
+    #[test]
+    fn changes_to_a_renewed_entry_leave_the_other_name_alone() {
+        let fixture = Fixture::new(1);
+        let ring = ring(&fixture);
+        let values = BTreeMap::from([((Kind::Secret, "b".to_owned()), secret("shared"))]);
+        let on = |changes: &Changes| {
+            draft_on(
+                &fixture.log,
+                &ring,
+                sharing(&fixture),
+                changes,
+                &values,
+                TIME,
+            )
+            .unwrap()
+        };
+        let removing = on(&Changes {
+            secrets: [("b".to_owned(), None)].into(),
+            ..Changes::default()
+        });
+        assert!(removing.payload.deleted.is_empty());
+        assert!(removing.objects.is_empty());
+        assert!(removing.plain.secrets.contains_key("a"));
+
+        // The object belongs to the renewed name once the other one goes.
+        let removing = on(&Changes {
+            secrets: [("a".to_owned(), None)].into(),
+            ..Changes::default()
+        });
+        assert_eq!(removing.payload.deleted, [Id([1; 16])]);
+
+        let renaming = on(&Changes {
+            renames: vec![(Kind::Secret, "b".into(), "d".into())],
+            ..Changes::default()
+        });
+        assert_eq!(renaming.plain.secrets["d"].version, 1);
+        assert_eq!(renaming.objects.len(), 1);
+
+        let writing = on(&Changes {
+            secrets: [("b".to_owned(), Some("new".to_owned()))].into(),
+            ..Changes::default()
+        });
+        assert_eq!(writing.plain.secrets["b"].version, 1);
+        assert_eq!(writing.objects.len(), 1);
+    }
+
     #[test]
     fn names_only_rings_cannot_draft() {
         let fixture = Fixture::new(1);
@@ -1548,5 +1762,42 @@ mod tests {
         let mut changes = Changes::default();
         changes.secrets.insert("a".into(), None);
         assert!(!changes.is_empty());
+    }
+
+    fn listing(entries: &[(&str, u64)]) -> Snapshot {
+        let mut snapshot = Snapshot::empty(Id([0; 16]), 0);
+        for (name, version) in entries {
+            snapshot.plain.secrets.insert(
+                (*name).to_owned(),
+                IndexEntry {
+                    id: Id([1; 16]),
+                    version: *version,
+                    hash: Hash([0; 32]),
+                },
+            );
+        }
+        snapshot
+    }
+
+    #[test]
+    fn concurrent_changes_to_touched_entries_conflict() {
+        let old = listing(&[("a", 1), ("b", 1)]);
+        let mut changes = Changes::default();
+        write(&mut changes, "a", "x");
+        let fresh = listing(&[("a", 1), ("b", 2), ("c", 1)]);
+        assert_eq!(concurrent_change(&old, &fresh, &changes), None);
+        assert_eq!(
+            concurrent_change(&old, &listing(&[("a", 2), ("b", 1)]), &changes),
+            Some((Kind::Secret, "a".into()))
+        );
+        let mut adding = Changes::default();
+        write(&mut adding, "c", "x");
+        let fresh = listing(&[("a", 1), ("b", 1), ("c", 1)]);
+        assert!(concurrent_change(&old, &fresh, &adding).is_some());
+        let renaming = Changes {
+            renames: vec![(Kind::Secret, "b".into(), "d".into())],
+            ..Changes::default()
+        };
+        assert!(concurrent_change(&old, &listing(&[("a", 1)]), &renaming).is_some());
     }
 }

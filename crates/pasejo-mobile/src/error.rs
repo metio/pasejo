@@ -570,7 +570,7 @@ impl From<pasejo_client::Error> for MobileError {
                     },
                     Self::from,
                 ),
-            Error::Api { .. } | Error::NeedsSecondAdmin => Self::Refused {
+            Error::Api { .. } | Error::NeedsSecondAdmin | Error::FileStore(_) => Self::Refused {
                 reason: error.to_string(),
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
@@ -582,6 +582,7 @@ impl From<pasejo_client::Error> for MobileError {
             Error::Unavailable(missing) => missing.into(),
             Error::Outdated(_) => Self::Outdated,
             Error::ServerOutdated => Self::ServerOutdated,
+            Error::ConcurrentChange(name) => WriteRefusal::ConcurrentChange { name }.into(),
         }
     }
 }
@@ -611,7 +612,8 @@ impl From<pasejo_client::Unavailable> for MobileError {
             | Unavailable::NoRecoveryRecipient
             | Unavailable::PasskeysRefused(_)
             | Unavailable::InvalidPasskey(..)
-            | Unavailable::ClassicWrapping => Self::invalid(InvalidReason::Unsupported),
+            | Unavailable::ClassicWrapping
+            | Unavailable::NothingWaiting(_) => Self::invalid(InvalidReason::Unsupported),
         }
     }
 }

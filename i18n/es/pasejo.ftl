@@ -789,3 +789,49 @@ store-ack-nothing = El almacén '{ $store }' coincide con lo que este dispositiv
 error-store-ack-declined = El almacén '{ $store }' sigue sin ser de confianza
 error-store-ack-needs-yes = Sin terminal, pase --yes para confiar en el almacén '{ $store }'
 store-add-unconfirmed = El archivo del almacén ya existe: confirme sus destinatarios con 'pasejo store ack --store { $store }' antes de usarlo
+error-file-store-not-a-store = Aquí no hay ningún almacén de archivos.
+error-file-store-unknown-format = Este almacén de archivos tiene un formato que esta versión de pasejo no conoce. Actualice pasejo.
+error-file-store-format-changed = El archivo FORMAT de este almacén fue eliminado o sustituido desde la última vez que este dispositivo lo abrió. Es posible que alguien haya manipulado el almacén: restaure el archivo desde una copia de seguridad o desde otro dispositivo.
+error-file-store-occupied = { $path } ya existe y no es un directorio vacío. Elija otro lugar para el almacén.
+error-file-store-missing-keys = Este dispositivo no tiene claves para el almacén{ $known ->
+        [yes] { " " }(época de claves { $epoch })
+       *[no] { "" }
+    }. Espere a que lleguen todos los archivos del almacén. Si eso no ayuda, pida a la persona que le dio acceso que vuelva a dar las claves a este dispositivo.
+error-file-store-genesis-mismatch = El almacén fue fundado por alguien distinto de quien este dispositivo espera. No lo use antes de comparar su huella con la persona que lo fundó.
+error-file-store-ambiguous-genesis = Los archivos contienen el comienzo de más de un almacén. Pida la huella del correcto a la persona que lo fundó.
+error-file-store-forked = El registro de accesos del almacén tiene { $count } ramas que se contradicen. Pregunte a las personas que cambiaron los accesos por última vez qué rama es la correcta y continúe en ella.
+error-file-store-pin-gone = La entrada { $seq } del registro de accesos estaba presente cuando este dispositivo abrió el almacén por última vez y ya no está. O bien la retiró quien la creó, o bien alguien devolvió el almacén a un estado anterior. Pregúnteles antes de aceptar el almacén tal como está.
+error-file-store-pinned-version-gone = Falta una versión del almacén que este dispositivo ya había visto. Es posible que alguien haya devuelto el almacén a un estado anterior: restaure los archivos que faltan o acepte el almacén tal como está después de preguntar a quienes lo usan.
+error-file-store-withheld = Faltan entradas anteriores a la entrada { $seq } del registro de accesos. Espere a que lleguen todos los archivos. Si eso no ayuda, la persona que usa el dispositivo { $device } tiene que aportar los archivos que faltan.
+error-file-store-newer-log = La entrada { $seq } del registro de accesos la escribió una versión más reciente de pasejo o sigue a una entrada así, por lo que esta versión no puede abrir el almacén. Actualice pasejo.
+error-file-store-keys-differ = Las claves de la época { $epoch } no son las que nombra el registro de accesos. Pida a un administrador del almacén que vuelva a dar las claves a este dispositivo.
+error-file-store-not-entitled = Este dispositivo ya no tiene acceso al almacén. Un administrador del almacén puede volver a dárselo.
+error-file-store-read-only = { $reason ->
+        [keyholder] Estas claves abren el almacén solo para leer. Para cambiarlo, use el dispositivo de una persona con permiso de escritura.
+        [names] Este dispositivo puede leer los nombres del almacén, pero ningún valor. Use otro dispositivo para cambiar el almacén.
+        [paper] Una clave en papel no cambia un almacén. Use otro dispositivo.
+       *[role] Puede leer este almacén, pero no cambiarlo. Un administrador del almacén puede darle permiso de escritura.
+    }
+error-file-store-foreign-branch = Otra persona cambió los accesos al almacén al mismo tiempo, y ambos cambios se contradicen. El almacén se puede leer, pero nadie debería escribir en él hasta que se retire uno de los dos cambios.
+error-file-store-files-missing = Todavía no han llegado todos los archivos del almacén. Espere a que termine la sincronización e inténtelo de nuevo.
+error-file-store-rotation-due = Alguien que perdió el acceso al almacén puede tener todavía sus claves, así que no se escribe nada hasta que se sustituyan. Pueden hacerlo estas personas: { $people }.
+error-file-store-rotation-due-no-admin = Alguien que perdió el acceso al almacén puede tener todavía sus claves, y el almacén no tiene ningún administrador que pueda sustituirlas. Estas personas pueden nombrar uno: { $people }.
+error-file-store-unseen-rotation = { $count ->
+        [one] Un archivo del almacén pertenece
+       *[other] { $count } archivos del almacén pertenecen
+    } a claves que este dispositivo no tiene, así que no se escribe nada: alguien puede haber perdido el acceso sin que este dispositivo lo sepa, o dos administradores pueden haber reemplazado las claves al mismo tiempo. Espere a que lleguen todos los archivos o pida a un administrador del almacén que dé las claves a este dispositivo.
+error-file-store-newer-release = { $count ->
+        [one] Una entrada del registro del almacén la escribió una versión más reciente de pasejo o sigue
+       *[other] { $count } entradas del registro del almacén las escribió una versión más reciente de pasejo o siguen
+    } a una entrada así, por lo que no se escribe nada: esta versión no puede saber quién tiene acceso al almacén. Actualice pasejo.
+error-file-store-only-waiting = Las personas que escribieron en este almacén ya no tienen permiso para hacerlo, y nadie ha asumido todavía sus versiones. Elija la versión desde la que continuar.
+error-file-store-not-waiting = La versión elegida no espera a que nadie la asuma. Abra el almacén de nuevo.
+error-file-store-lookup-missing = El valor de '{ $name }' todavía no ha llegado, y escribir ahora perdería sus campos de búsqueda. Espere a que termine la sincronización e inténtelo de nuevo.
+error-file-store-object-missing = El valor de '{ $name }' todavía no ha llegado. Espere a que termine la sincronización e inténtelo de nuevo.
+error-file-store-open-again = Las claves del almacén se sustituyeron mientras estaba abierto. Abra el almacén de nuevo.
+error-file-store-unsafe = { $path } en el almacén es un enlace u otro archivo especial. pasejo no sigue ninguno: averigüe quién lo puso ahí y elimínelo.
+error-file-store-too-many-files = El almacén contiene más archivos de los que pasejo lee. { $junk } de ellos nunca pueden contar y { $unproven } no los puede atribuir este dispositivo. Elimine los primeros después de revisarlos y los demás solo después de preguntar a todos los que usan el almacén.
+error-file-store-outgrown = El almacén ha crecido más de lo que lee esta versión de pasejo. Actualice pasejo.
+error-file-store-too-many-wrappings = Los archivos de claves para este dispositivo no dan ninguna clave útil y son más de los que pasejo prueba de una vez. { $junk } de ellos nunca pueden darla y { $unproven } pueden ser de alguien cuyos archivos aún están en camino. Elimine los primeros después de revisarlos y los demás solo si nadie puede decir de dónde vienen. Después, inténtelo de nuevo.
+error-file-store-too-large = { $part } crecería hasta { $size } bytes, y un almacén admite ahí como máximo { $limit }. No se ha escrito nada.
+error-file-store-io = No se pudo leer o escribir el archivo { $path } del almacén: { $reason }

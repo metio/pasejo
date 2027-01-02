@@ -789,3 +789,43 @@ store-ack-nothing = 저장소 '{ $store }'이(가) 이 장치가 마지막으로
 error-store-ack-declined = 저장소 '{ $store }'은(는) 계속 신뢰하지 않습니다
 error-store-ack-needs-yes = 터미널 없이 저장소 '{ $store }'을(를) 신뢰하려면 --yes를 전달하세요
 store-add-unconfirmed = 저장소 파일이 이미 있습니다: 사용하기 전에 'pasejo store ack --store { $store }'(으)로 수신자를 확인하세요
+error-file-store-not-a-store = 여기에는 파일 저장소가 없습니다.
+error-file-store-unknown-format = 이 파일 저장소의 형식은 이 pasejo 릴리스가 알지 못하는 형식입니다. pasejo를 업그레이드하세요.
+error-file-store-format-changed = 이 장치가 마지막으로 연 뒤에 이 저장소의 FORMAT 파일이 제거되거나 교체되었습니다. 누군가 저장소를 변조했을 수 있습니다. 백업이나 다른 장치에서 파일을 복원하세요.
+error-file-store-occupied = { $path } 경로가 이미 있으며 빈 디렉터리가 아닙니다. 저장소를 둘 다른 위치를 선택하세요.
+error-file-store-missing-keys = 이 장치에는 저장소의 키가 없습니다{ $known ->
+        [yes] { " " }(키 에포크 { $epoch })
+       *[no] { "" }
+    }. 저장소의 모든 파일이 도착할 때까지 기다리세요. 그래도 해결되지 않으면 접근 권한을 준 사람에게 이 장치에 키를 다시 달라고 요청하세요.
+error-file-store-genesis-mismatch = 저장소를 만든 사람이 이 장치가 예상하는 사람과 다릅니다. 저장소를 만든 사람과 지문을 비교하기 전에는 사용하지 마세요.
+error-file-store-ambiguous-genesis = 파일에 둘 이상의 저장소의 시작이 들어 있습니다. 올바른 저장소의 지문을 만든 사람에게 확인하세요.
+error-file-store-forked = 저장소의 접근 권한 기록에 서로 모순되는 갈래가 { $count }개 있습니다. 마지막으로 접근 권한을 변경한 사람들에게 어느 갈래가 맞는지 묻고 그 갈래에서 계속하세요.
+error-file-store-pin-gone = 이 장치가 마지막으로 저장소를 열었을 때 있던 접근 권한 기록의 항목 { $seq }이(가) 사라졌습니다. 작성자가 철회했거나 누군가 저장소를 이전 상태로 되돌렸습니다. 저장소를 그대로 받아들이기 전에 확인하세요.
+error-file-store-pinned-version-gone = 이 장치가 이미 본 저장소 버전이 사라졌습니다. 누군가 저장소를 이전 상태로 되돌렸을 수 있습니다. 누락된 파일을 복원하거나, 저장소를 사용하는 다른 사람들에게 물어본 뒤 그대로 받아들이세요.
+error-file-store-withheld = 접근 권한 기록의 항목 { $seq } 이전 항목이 누락되었습니다. 모든 파일이 도착할 때까지 기다리세요. 그래도 해결되지 않으면 장치 { $device }을(를) 사용하는 사람이 누락된 파일을 가져와야 합니다.
+error-file-store-newer-log = 접근 권한 기록의 항목 { $seq }은(는) 더 새로운 pasejo 릴리스가 썼거나 그런 항목 뒤에 이어지므로 이 릴리스로는 저장소를 열 수 없습니다. pasejo를 업그레이드하세요.
+error-file-store-keys-differ = 에포크 { $epoch }의 키가 접근 권한 기록에 명시된 키와 다릅니다. 저장소 관리자에게 이 장치에 키를 다시 달라고 요청하세요.
+error-file-store-not-entitled = 이 장치는 더 이상 저장소에 접근할 수 없습니다. 저장소 관리자가 다시 접근 권한을 줄 수 있습니다.
+error-file-store-read-only = { $reason ->
+        [keyholder] 이 키로는 저장소를 읽을 수만 있습니다. 변경하려면 쓰기 권한이 있는 사람의 장치를 사용하세요.
+        [names] 이 장치는 저장소의 이름은 읽을 수 있지만 값은 읽을 수 없습니다. 저장소를 변경하려면 다른 장치를 사용하세요.
+        [paper] 종이 키로는 저장소를 변경할 수 없습니다. 다른 장치를 사용하세요.
+       *[role] 이 저장소를 읽을 수는 있지만 변경할 수는 없습니다. 저장소 관리자가 쓰기 권한을 줄 수 있습니다.
+    }
+error-file-store-foreign-branch = 다른 사람이 동시에 저장소의 접근 권한을 변경했고 두 변경이 서로 모순됩니다. 저장소를 읽을 수는 있지만, 두 변경 중 하나가 철회될 때까지 아무도 쓰지 않아야 합니다.
+error-file-store-files-missing = 저장소의 파일이 아직 도착하지 않았습니다. 동기화가 끝날 때까지 기다린 뒤 다시 시도하세요.
+error-file-store-rotation-due = 저장소 접근 권한을 잃은 사람이 아직 키를 가지고 있을 수 있으므로, 키가 교체될 때까지 아무것도 쓰지 않습니다. 교체할 수 있는 사람: { $people }.
+error-file-store-rotation-due-no-admin = 저장소 접근 권한을 잃은 사람이 아직 키를 가지고 있을 수 있는데, 키를 교체할 수 있는 관리자가 저장소에 없습니다. 관리자를 지정할 수 있는 사람: { $people }.
+error-file-store-unseen-rotation = 저장소의 파일 { $count }개가 이 장치에 없는 키에 속하므로 아무것도 쓰지 않습니다. 이 장치가 모르는 사이에 누군가 접근 권한을 잃었거나, 두 관리자가 동시에 키를 교체했을 수 있습니다. 모든 파일이 도착할 때까지 기다리거나 저장소 관리자에게 이 장치에 키를 달라고 요청하세요.
+error-file-store-newer-release = 저장소 로그의 항목 { $count }개를 더 새로운 pasejo 릴리스가 썼거나 그런 항목 뒤에 이어지므로 아무것도 쓰지 않습니다. 이 릴리스는 누가 저장소에 접근할 수 있는지 판단할 수 없습니다. pasejo를 업그레이드하세요.
+error-file-store-only-waiting = 이 저장소에 쓴 사람들은 쓰기 권한을 잃었고, 아직 아무도 그 버전을 이어받지 않았습니다. 이어서 진행할 버전을 선택하세요.
+error-file-store-not-waiting = 선택한 버전은 이어받기를 기다리고 있지 않습니다. 저장소를 다시 여세요.
+error-file-store-lookup-missing = '{ $name }'의 값이 아직 도착하지 않았으며, 지금 쓰면 검색 필드가 사라집니다. 동기화가 끝날 때까지 기다린 뒤 다시 시도하세요.
+error-file-store-object-missing = '{ $name }'의 값이 아직 도착하지 않았습니다. 동기화가 끝날 때까지 기다린 뒤 다시 시도하세요.
+error-file-store-open-again = 저장소가 열려 있는 동안 키가 교체되었습니다. 저장소를 다시 여세요.
+error-file-store-unsafe = 저장소의 { $path }은(는) 링크이거나 다른 특수 파일입니다. pasejo는 이런 파일을 따라가지 않습니다. 누가 두었는지 확인하고 제거하세요.
+error-file-store-too-many-files = 저장소에 pasejo가 읽는 것보다 많은 파일이 있습니다. 그중 { $junk }개는 절대 유효할 수 없고, { $unproven }개는 이 장치가 누구의 것인지 알 수 없습니다. 앞의 파일은 살펴본 뒤에, 나머지는 저장소를 사용하는 모든 사람에게 물어본 뒤에만 제거하세요.
+error-file-store-outgrown = 저장소가 이 pasejo 릴리스가 읽을 수 있는 크기를 넘었습니다. pasejo를 업그레이드하세요.
+error-file-store-too-many-wrappings = 이 장치용 키 파일에서 쓸 수 있는 키를 얻을 수 없고, 파일 수가 pasejo가 한 번에 시도하는 수보다 많습니다. 그중 { $junk }개에서는 절대 키를 얻을 수 없고, { $unproven }개는 파일이 아직 도착하지 않은 누군가의 것일 수 있습니다. 앞의 파일은 살펴본 뒤에, 나머지는 출처를 아는 사람이 없을 때만 제거한 뒤 다시 시도하세요.
+error-file-store-too-large = { $part }이(가) { $size }바이트가 되지만 저장소는 그곳에 최대 { $limit }바이트만 허용합니다. 아무것도 쓰지 않았습니다.
+error-file-store-io = 저장소의 파일 { $path }을(를) 읽거나 쓸 수 없습니다: { $reason }
