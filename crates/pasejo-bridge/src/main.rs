@@ -29,6 +29,21 @@ enum Command {
         #[arg(long, default_value = "device.json")]
         output: PathBuf,
     },
+    /// Prints the audience a JWT-SVID needs to sign this bridge in with
+    /// `workload_sign_in = "binding"`.
+    ///
+    /// It stays the same until the device keys or the server's public URL
+    /// change.
+    Audience {
+        /// The server's public URL, the `public_url` of its configuration.
+        /// It may differ from the `server` key of the bridge, which can
+        /// name a cluster-internal address.
+        #[arg(long)]
+        server: String,
+        /// The device file written by `pasejo-bridge keygen`.
+        #[arg(long, default_value = "device.json")]
+        device: PathBuf,
+    },
     /// Prints a new bearer token for a tenant and the line for the
     /// configuration.
     Credential {
@@ -59,12 +74,17 @@ fn main() -> Result<()> {
             let device = Device::generate();
             device.create(&output)?;
             eprintln!(
-                "Wrote device {} to {}.\nRecipient: {}\nFingerprint: {}",
+                "Wrote device {} to {}.\nRecipient: {}\nFingerprint: {}\nDigest: {}",
                 device.id,
                 output.display(),
                 device.recipient(),
-                device.identity("").fingerprint()
+                device.identity("").fingerprint(),
+                device.digest()
             );
+            Ok(())
+        }
+        Command::Audience { server, device } => {
+            println!("{}", Device::load(&device)?.audience(&server)?);
             Ok(())
         }
         Command::Credential { tenant, stores } => {

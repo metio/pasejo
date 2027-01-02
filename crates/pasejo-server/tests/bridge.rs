@@ -22,6 +22,7 @@ use axum::body::{Body as HttpBody, to_bytes};
 use axum::extract::Request;
 use axum::middleware::{Next, from_fn};
 use common::faults::{Fault, Faults};
+use common::svids::{DOMAIN, Issuer};
 use common::{Harness, NewStore, Options};
 use pasejo_bridge::access::Authorized;
 use pasejo_bridge::bridge::{Bridge, Failure, Part};
@@ -37,13 +38,15 @@ use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
 use pasejo_protocol::log::{
-    Body, OrgLog, Principal, RoleChange, Settings as OrgSettings, StoreRoleChange,
+    Body, MemberWorkload, OrgLog, PolicySetting, Principal, RoleChange, Settings as OrgSettings,
+    SpiffeTrust, StoreRoleChange,
 };
-use pasejo_protocol::policy::Policy;
-use pasejo_server::audit;
+use pasejo_protocol::policy::{Policy, Scope};
+use pasejo_protocol::spiffe::{SpiffeId, TrustDomain};
+use pasejo_server::{audit, users};
 use pasejo_server_core::storage::AccountStorage as _;
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn authorized(settings: &Settings, token: &str, store: &str) -> Authorized {
@@ -849,4 +852,272 @@ async fn no_failed_request_makes_the_bridge_accept_a_log_cut_short() {
     world.restart(world.settings_text.clone()).await;
     let message = world.unavailable(READ).await;
     assert!(message.contains("already active"), "{message}");
+}
+
+/// A world whose bridge signs in by the SPIFFE ID `ci`, which the
+/// organization binds to a machine. The bridge reaches the server as
+/// `localhost`, a name its public URL does not have.
+struct Bound {
+    world: World,
+    faults: Faults,
+    issuer: Issuer,
+    machine: Id,
+    _bundle: TempDir,
+}
+
+fn spiffe_id(path: &str) -> SpiffeId {
+    SpiffeId::parse(&format!("spiffe://{DOMAIN}/{path}")).unwrap()
+}
+
+async fn bound_world() -> Bound {
+    let bundle = tempfile::tempdir().unwrap();
+    let issuer = Issuer::new("one");
+    let file = bundle.path().join("bundle.json");
+    let keys = json!({ "keys": [issuer.jwk("jwt-svid")] });
+    std::fs::write(&file, keys.to_string()).unwrap();
+    let faults = Faults::default();
+    let options = Options {
+        extra: format!(
+            "\n[[spiffe]]\ntrust_domain = \"{DOMAIN}\"\nbundle_file = \"{}\"\n",
+            file.display()
+        ),
+        wrap: Some(faults.wrap()),
+        ..Options::default()
+    };
+    let harness = Harness::start_with(options).await;
+    let mut world = world_on(harness, BridgeDevice::generate()).await;
+    let machine = users::machine(&world.harness.state, "bridge")
+        .await
+        .unwrap();
+    sync(|| {
+        world.append(Body::SpiffeTrust(SpiffeTrust {
+            trust_domain: TrustDomain::parse(DOMAIN).unwrap(),
+            trusted: true,
+        }));
+        world.append(Body::MemberRole {
+            user: machine,
+            role: RoleChange::Member,
+        });
+    });
+    let internal = world.harness.url.replace("127.0.0.1", "localhost");
+    assert_ne!(internal, world.harness.url);
+    let text = format!(
+        "workload_sign_in = \"binding\"\n{}",
+        world.settings_text.replace(&world.harness.url, &internal)
+    );
+    world.restart(text).await;
+    let bound = Bound {
+        world,
+        faults,
+        issuer,
+        machine,
+        _bundle: bundle,
+    };
+    bound.write_token(&bound.token("ci", &bound.audience()));
+    bound
+}
+
+impl World {
+    fn append(&mut self, body: Body) {
+        self.alice.client.append_fresh(&mut self.log, body).unwrap();
+    }
+}
+
+impl Bound {
+    fn device(&self) -> BridgeDevice {
+        BridgeDevice::load(&self.world.dir.path().join("device.json")).unwrap()
+    }
+
+    /// The audience `pasejo-bridge audience` prints for the server's public
+    /// URL.
+    fn audience(&self) -> String {
+        self.device().audience(&self.world.harness.url).unwrap()
+    }
+
+    /// A token that lives five minutes by the server's clock.
+    fn token(&self, path: &str, audience: &str) -> String {
+        let exp = self.world.harness.now() / 1_000 + 300;
+        self.issuer.token(spiffe_id(path).as_str(), audience, exp)
+    }
+
+    fn write_token(&self, token: &str) {
+        std::fs::write(self.world.dir.path().join("token"), token).unwrap();
+    }
+
+    /// Has Alice bind the machine to `path`, listing the bridge's device.
+    fn bind(&mut self, path: Option<&str>) {
+        let digest = self.device().identity("").record(self.machine).digest();
+        let record = MemberWorkload {
+            user: self.machine,
+            spiffe_id: path.map(spiffe_id),
+            devices: vec![digest],
+        };
+        sync(|| self.world.append(Body::MemberWorkload(record)));
+    }
+
+    /// Binds the machine, lets the bridge enroll, and has Alice approve its
+    /// device and grant it `prod`.
+    async fn admit(&mut self) {
+        self.bind(Some("ci"));
+        let message = self.world.unavailable(READ).await;
+        assert!(message.contains("waits for approval"), "{message}");
+        sync(|| {
+            let org = self.world.log.state().org;
+            let waiting = self.world.alice.client.enrollments(org).unwrap();
+            assert_eq!(waiting.len(), 1);
+            let device = waiting.into_iter().next().unwrap().device;
+            assert_eq!(device.user, self.machine);
+            self.world.append(Body::DeviceAdd { device });
+            self.world.grant(StoreRoleChange::Reader);
+        });
+        assert_eq!(self.world.value(READ).await, "hunter2");
+    }
+
+    /// The details of the sessions the organization's chain records for
+    /// the bound workload.
+    async fn sessions(&self) -> usize {
+        let org = self.world.log.state().org.to_string();
+        audit::events(&self.world.harness.state, &org, 0, 10_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                event.action == "auth.session" && event.actor_user == Some(self.machine)
+            })
+            .filter_map(|event| event.detail)
+            .filter(|detail| detail.contains(spiffe_id("ci").as_str()))
+            .count()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_bridge_signs_in_with_its_own_svid() {
+    let mut bound = bound_world().await;
+    bound.admit().await;
+    assert_eq!(bound.sessions().await, 1);
+    bound.world.replaces_revoked_sessions(&bound.faults).await;
+    let before = bound.sessions().await;
+
+    #[cfg(unix)]
+    {
+        let token = bound.world.dir.path().join("token");
+        let text = bound.world.settings_text.replace(
+            &format!("workload_token_file = \"{}\"", token.display()),
+            &format!(
+                "workload_token_command = [\"cat\", \"{}\"]",
+                token.display()
+            ),
+        );
+        assert_ne!(text, bound.world.settings_text);
+        bound.world.restart(text).await;
+        assert_eq!(bound.world.value(READ).await, "hunter2");
+        assert_eq!(bound.sessions().await, before + 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn svids_for_another_key_server_or_workload_sign_no_bridge_in() {
+    let mut bound = bound_world().await;
+    bound.bind(Some("ci"));
+    let url = &bound.world.harness.url;
+    let hint = "the token's audience has to be the one `pasejo-bridge audience` prints for the server's public URL";
+    let cases = [
+        ("ci", BridgeDevice::generate().audience(url).unwrap(), true),
+        (
+            "ci",
+            bound.device().audience("https://pasejo.example").unwrap(),
+            true,
+        ),
+        ("unbound", bound.audience(), false),
+    ];
+    for (path, audience, hinted) in cases {
+        bound.write_token(&bound.token(path, &audience));
+        for request in [READ, "/readyz"] {
+            bound.faults.take();
+            let message = bound.world.unavailable(request).await;
+            assert!(
+                message.starts_with("the server refused the sign-in: "),
+                "{message}"
+            );
+            assert_eq!(message.ends_with(hint), hinted, "{message}");
+            assert_eq!(bound.faults.take().len(), 1, "{message}");
+
+            // Until the pause is over, nothing asks the server.
+            bound.world.harness.advance(5_000);
+            for request in [READ, "/readyz"] {
+                assert_eq!(bound.world.unavailable(request).await, message);
+            }
+            assert_eq!(bound.faults.take(), [""; 0]);
+            bound.world.harness.advance(5_000);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bound_bridge_signs_in_again_when_its_svid_expired() {
+    let mut bound = bound_world().await;
+    bound.admit().await;
+    bound.world.harness.advance(300_000);
+    bound.write_token(&bound.token("ci", &bound.audience()));
+    bound.faults.take();
+    assert_eq!(bound.world.value(READ).await, "hunter2");
+    assert_eq!(sign_ins(&bound.faults.take()), 1);
+
+    bound.world.harness.advance(300_000);
+    let message = bound.world.unavailable(READ).await;
+    assert!(message.contains("refused the sign-in"), "{message}");
+    assert_eq!(bound.faults.take().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unbound_bridge_pauses_until_it_is_bound_again() {
+    let mut bound = bound_world().await;
+    bound.admit().await;
+    bound.bind(None);
+    bound.faults.take();
+    let message = bound.world.unavailable(READ).await;
+    assert!(message.contains("binds no machine"), "{message}");
+    assert_eq!(sign_ins(&bound.faults.take()), 1);
+
+    bound.bind(Some("ci"));
+    bound.faults.take();
+    for request in [READ, "/readyz"] {
+        assert_eq!(bound.world.unavailable(request).await, message);
+    }
+    assert_eq!(bound.faults.take(), [""; 0]);
+    bound.world.harness.advance(10_000);
+    assert_eq!(bound.world.value(READ).await, "hunter2");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_sign_in_serves_the_bound_bridge_and_no_other() {
+    let mut bound = bound_world().await;
+    bound.admit().await;
+    let setting = PolicySetting {
+        scope: Scope::Server,
+        value: json!("spiffe"),
+    };
+    sync(|| {
+        bound.world.append(Body::OrgPolicy {
+            set: [("machine_sign_in".to_owned(), setting)].into(),
+            unset: Vec::new(),
+        });
+    });
+    assert_eq!(bound.world.value(READ).await, "hunter2");
+
+    bound.write_token(&bound.world.harness.workload_jwt(
+        "system:serviceaccount:ci:bridge",
+        "pasejo-server",
+        600,
+    ));
+    let text = bound.world.settings_text.replace(
+        "workload_sign_in = \"binding\"",
+        "workload_sign_in = \"rules\"",
+    );
+    bound.world.restart(text).await;
+    let message = bound.world.unavailable(READ).await;
+    assert!(
+        message.contains("machines sign in through a SPIFFE ID"),
+        "{message}"
+    );
 }

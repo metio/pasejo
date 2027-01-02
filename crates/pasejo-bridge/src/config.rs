@@ -29,6 +29,18 @@ fn default_label() -> String {
     "pasejo-bridge".to_owned()
 }
 
+/// What names the machine the bridge signs in as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SignIn {
+    /// The `[[workload]]` rules in the server's configuration.
+    #[default]
+    Rules,
+    /// The organization's membership log, which binds the SPIFFE ID of a
+    /// JWT-SVID to the machine.
+    Binding,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -45,15 +57,22 @@ pub struct Config {
     /// The device file written by `pasejo-bridge keygen`.
     pub device_file: PathBuf,
     /// The workload token the bridge signs in with, read again whenever the
-    /// session expires: a projected service-account token with the
-    /// audience `pasejo-server`. Exclusive with `workload_token_command`.
+    /// session expires or the server ends it: a projected service-account
+    /// token with the audience `pasejo-server`, or a JWT-SVID with the
+    /// audience `pasejo-bridge audience` prints. Exclusive with
+    /// `workload_token_command`.
     #[serde(default)]
     pub workload_token_file: Option<PathBuf>,
     /// A command printing the workload token, the program followed by its
-    /// arguments, run without a shell whenever the session expires.
+    /// arguments, run without a shell whenever the bridge signs in.
     /// Exclusive with `workload_token_file`.
     #[serde(default)]
     pub workload_token_command: Option<Vec<String>>,
+    /// Whether the server's rules or the organization's binding of the
+    /// token's SPIFFE ID sign the bridge in. The server is told which one,
+    /// whatever the token holds.
+    #[serde(default)]
+    pub workload_sign_in: SignIn,
     /// The device label shown to approvers.
     #[serde(default = "default_label")]
     pub label: String,
@@ -272,6 +291,7 @@ mod tests {
         assert_eq!(settings.config.listen, default_listen());
         assert_eq!(settings.config.timeout_seconds, 10);
         assert_eq!(settings.config.label, "pasejo-bridge");
+        assert_eq!(settings.config.workload_sign_in, SignIn::Rules);
         assert_eq!(settings.genesis, Hash([7; 32]));
         assert_eq!(
             settings.credentials,
@@ -298,6 +318,26 @@ mod tests {
                     .to_vec()
             )
         );
+    }
+
+    #[test]
+    fn the_configuration_names_the_sign_in() {
+        let text = |value: &str| {
+            format!(
+                "workload_sign_in = {value}\n{}",
+                config(&credential("team-a", &hex(&[1; 32])))
+            )
+        };
+        for (value, sign_in) in [
+            ("\"rules\"", SignIn::Rules),
+            ("\"binding\"", SignIn::Binding),
+        ] {
+            let settings = Settings::parse(&text(value)).unwrap();
+            assert_eq!(settings.config.workload_sign_in, sign_in);
+        }
+        for value in ["\"spiffe\"", "\"Binding\"", "\"\"", "true"] {
+            assert!(Settings::parse(&text(value)).is_err(), "{value}");
+        }
     }
 
     #[test]

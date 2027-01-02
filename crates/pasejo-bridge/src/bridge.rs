@@ -22,7 +22,7 @@ use pasejo_protocol::{Hash, Id};
 use zeroize::Zeroizing;
 
 use crate::access::Authorized;
-use crate::config::{Settings, TokenSource};
+use crate::config::{Settings, SignIn, TokenSource};
 use crate::device::Device;
 use crate::session::{Event, Need, State};
 
@@ -92,6 +92,17 @@ impl From<Failure> for Fault {
     }
 }
 
+/// What callers read about a refused sign-in. `unauthorized` has several
+/// causes, so the text names what to compare and claims none of them.
+fn refusal(error: &pasejo_client::Error, sign_in: SignIn) -> String {
+    let hint = if sign_in == SignIn::Binding && error.is(ErrorCode::Unauthorized) {
+        "; the token's audience has to be the one `pasejo-bridge audience` prints for the server's public URL"
+    } else {
+        ""
+    };
+    format!("the server refused the sign-in: {error}{hint}")
+}
+
 /// The bridge's connection to its organization.
 pub struct Bridge {
     client: Client,
@@ -99,6 +110,7 @@ pub struct Bridge {
     org: Id,
     genesis: Hash,
     token: TokenSource,
+    sign_in: SignIn,
     state: State,
     /// The newest log verified.
     log: Option<Arc<OrgLog>>,
@@ -131,6 +143,7 @@ impl Bridge {
             org: settings.org,
             genesis: settings.genesis,
             token: settings.token.clone(),
+            sign_in: settings.config.workload_sign_in,
             state: State::default(),
             log: None,
             labels: HashMap::new(),
@@ -188,7 +201,11 @@ impl Bridge {
                 return Err(failure);
             }
         };
-        match self.client.workload_login(token.trim(), None) {
+        let org = match self.sign_in {
+            SignIn::Rules => None,
+            SignIn::Binding => Some(self.org),
+        };
+        match self.client.workload_login(token.trim(), org) {
             Ok(session) => {
                 self.apply(Event::SignedIn {
                     expires: session.expires,
@@ -200,7 +217,7 @@ impl Bridge {
                 Err(Failure::unavailable(error))
             }
             Err(error) => {
-                let message = format!("the server refused the sign-in: {error}");
+                let message = refusal(&error, self.sign_in);
                 self.apply(Event::SignInRefused {
                     message: message.clone(),
                 });
