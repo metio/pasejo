@@ -38,6 +38,7 @@ fn enrollment(row: &Row) -> anyhow::Result<StoredEnrollment> {
         requested: row.uint("requested")?,
         user_name: row.text("name")?,
         user_email: row.text("email")?,
+        user_machine: row.flag("machine")?,
         user_active: row.flag("active")?,
     })
 }
@@ -75,7 +76,7 @@ impl<C: Connection> MemberStorage for OrganizationDatabase<C> {
         Ok(self
             .db
             .query(
-                "SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested",
+                "SELECT e.device, e.user_id, e.kind, e.recipient, e.signing_key, e.label, e.requested, e.protection, e.attestation, u.name, u.email, u.machine, u.active FROM enrollments e JOIN users u ON u.id = e.user_id WHERE e.org = $1 ORDER BY e.requested",
                 params![org],
             )?
             .iter()

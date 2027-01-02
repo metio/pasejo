@@ -91,6 +91,12 @@ fn cli_tests_config_migrations() {
 
 #[test]
 #[cfg(not(windows))]
+fn cli_tests_docker_credential() {
+    english_test_cases().case("tests/cmd/docker-credential/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
 fn cli_tests_exec() {
     english_test_cases().case("tests/cmd/exec/*.md");
 }
@@ -99,6 +105,12 @@ fn cli_tests_exec() {
 #[cfg(not(windows))]
 fn cli_tests_export() {
     english_test_cases().case("tests/cmd/export/*/*.md");
+}
+
+#[test]
+#[cfg(not(windows))]
+fn cli_tests_git_credential() {
+    english_test_cases().case("tests/cmd/git-credential/*.md");
 }
 
 #[test]

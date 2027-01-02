@@ -10,7 +10,7 @@ import { ApiError } from "./api.js";
 import { b64, randomId, sha256, unb64 } from "./encoding.js";
 import { addSignature, Context, envelopeJson, parseCheckedPublicKey, parseEnvelope, publicKeyJson, sign } from "./envelope.js";
 import { claim, deviceRecord, enrollmentRequest, recipientOf, signerOf } from "./devicekeys.js";
-import { OrgLog, ProtocolError, foundingSettings, genesisPayload, parseEntry } from "./log.js";
+import { OrgLog, ProtocolError, Refused, Rejection, foundingSettings, genesisPayload, parseEntry } from "./log.js";
 import { call, hold, load } from "./core.js";
 import { openNames } from "./keys.js";
 import { checkChain, openIndex } from "./store.js";
@@ -98,7 +98,9 @@ export async function enrollmentStatus(api, org, device) {
 
 /**
  * Enrolls the device unless it is active or waiting for approval already.
- * An enrollment that races with another counts as success.
+ * An enrollment that races with another counts as success. `retired` is
+ * true when the server refuses the device's keys without holding a request
+ * of it: the log held them before, so they can never be approved again.
  */
 export async function enroll(api, org, device) {
   const status = await enrollmentStatus(api, org, device.id);
@@ -111,6 +113,7 @@ export async function enroll(api, org, device) {
     if (!(error instanceof ApiError && error.code === "conflict")) {
       throw error;
     }
+    return (await enrollmentStatus(api, org, device.id)) ?? { pending: false, active: false, retired: true };
   }
   return { pending: true, active: false };
 }
@@ -146,16 +149,49 @@ export function consoleFacts(version) {
   return { version, protection: "browser", machine: false };
 }
 
-async function changeOnce(api, log, device, facts, operation, operator) {
-  const draft = log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator);
+/**
+ * Runs a step of a change of this browser's own. The log's rules refusing
+ * it means the change is not allowed, not that something the server sent
+ * fails verification, so their `Rejection` becomes a `Refused`.
+ */
+function ownChange(step) {
+  try {
+    return step();
+  } catch (error) {
+    if (error instanceof Rejection) {
+      throw new Refused("log", { code: error.code, detail: error.detail }, error.message);
+    }
+    throw error;
+  }
+}
+
+/** Checks and drafts `operation` as `device` without signing or sending anything. */
+export function draftChange(api, log, device, facts, operation, operator = {}) {
+  return ownChange(() => log.draft({ device: device.id, now: api.now(), client: facts }, operation, operator));
+}
+
+/** Sends a signed change; a refusal that names no policy says the person may not make it. */
+async function send(api, path, envelope) {
+  try {
+    return await api.post(path, { entry: envelopeJson(envelope) });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403 && error.code !== "policy") {
+      throw new Refused("denied", null, error.message);
+    }
+    throw error;
+  }
+}
+
+async function changeOnce(api, log, device, facts, operation, operator, expect) {
+  const draft = draftChange(api, log, device, facts, operation, operator);
+  expect(log, draft);
   const signature = await sign(Context.LogEntry, unb64(draft.payload), signerOf(device));
-  const { envelope, log: extended } = log.finish(draft, signature);
+  const { envelope, log: extended } = ownChange(() => log.finish(draft, signature));
   const org = log.state.org;
   if (extended === null) {
-    const proposal = await api.post(`/v1/orgs/${org}/log/proposals`, { entry: envelopeJson(envelope) });
-    return { log, proposal };
+    return { log, proposal: await send(api, `/v1/orgs/${org}/log/proposals`, envelope) };
   }
-  await api.post(`/v1/orgs/${org}/log`, { entry: envelopeJson(envelope) });
+  await send(api, `/v1/orgs/${org}/log`, envelope);
   return { log: extended, proposal: null };
 }
 
@@ -164,15 +200,17 @@ async function changeOnce(api, log, device, facts, operation, operator) {
  * the server's `operator` layer and the log's rules, signed and appended,
  * or proposed when it needs a second admin. When another entry took the
  * slot, the log is refetched and the operation checked and drafted again,
- * once.
+ * once. `expect(log, draft)` runs on every draft before it is signed, the
+ * second one included, and throws to stop the change: a role or grant that
+ * somebody else changed meanwhile is not the one the person decided about.
  */
-export async function change(api, log, device, facts, operation, operator = {}) {
+export async function change(api, log, device, facts, operation, operator = {}, expect = () => {}) {
   try {
-    return await changeOnce(api, log, device, facts, operation, operator);
+    return await changeOnce(api, log, device, facts, operation, operator, expect);
   } catch (error) {
     if (error instanceof ApiError && error.code === "conflict") {
       const fresh = await fetchLog(api, log.state.org, log);
-      return changeOnce(api, fresh, device, facts, operation, operator);
+      return changeOnce(api, fresh, device, facts, operation, operator, expect);
     }
     throw error;
   }
@@ -258,14 +296,19 @@ export async function* treeHeadPages(api, since, until) {
  * head, and the hash chain of the events from the first kept one. `start`
  * begins the verification against a pin. The pin is kept in `store` under
  * `audit-tree:<name>`; without a store every check trusts the first tree
- * head it sees. Returns the events with what the module verified.
+ * head it sees. With `cosigned` false, a checkpoint carrying a
+ * co-signature is refused. Returns the events with what the module verified.
  */
-async function verifyChain(api, { name, path, store, start }) {
+async function verifyChain(api, { name, path, store, start, cosigned = true }) {
   const pinKey = `audit-tree:${name}`;
   const pin = store ? ((await store.get(pinKey)) ?? null) : null;
   await load();
   const audit = hold(start(pin), "audit");
   const { checkpoints } = await api.get(`${path}/checkpoints?since=0`);
+  const foreign = cosigned ? undefined : checkpoints.find(({ checkpoint }) => checkpoint.cosignatures?.length > 0);
+  if (foreign) {
+    throw new ProtocolError(`checkpoint ${foreign.seq} carries a co-signature by an unknown device`);
+  }
   call("audit.checkpoints", { audit, checkpoints });
   const wanted = call("audit.anchor", { audit, anchor: await api.get(`${path}/tree`) });
   if (wanted) {
@@ -295,6 +338,18 @@ export async function verifyAudit(api, log, key, store = null) {
   const org = log.state.org;
   const start = (pin) => log.ask("audit.start", { chain: { org }, server_key: publicKeyJson(key), pin });
   return verifyChain(api, { name: org, path: `/v1/orgs/${org}/audit`, store, start });
+}
+
+/**
+ * Verifies the audit chain of the signed-in account `user`, which holds
+ * its sign-ins and what else it did outside organizations, as `pasejo
+ * audit account` does. No device co-signs its checkpoints, so a
+ * co-signature fails the verification. Reading the chain adds an
+ * `audit.read` event to it.
+ */
+export async function verifyAccountAudit(api, user, key, store = null) {
+  const start = (pin) => call("audit.start", { chain: { account: user }, server_key: publicKeyJson(key), pin });
+  return verifyChain(api, { name: `account:${user}`, path: "/v1/me/audit", store, start, cosigned: false });
 }
 
 /** Verifies the operator's own audit chain, which break-glass sessions read. */

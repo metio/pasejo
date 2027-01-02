@@ -9,21 +9,23 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use pasejo_protocol::encoding::b64;
-use pasejo_protocol::passkey::Passkey;
+use pasejo_protocol::passkey::{Passkey, prf};
+use zeroize::Zeroizing;
 
 use crate::browser::matcher::reveal;
 use crate::browser::protocol::{
-    ClientDataHash, ErrorKind, ErrorResponse, FEATURES, ListStoresResponse, PROTOCOL_VERSION,
-    PasskeyAssertion, PasskeyCreateRequest, PasskeyCreateResponse, PasskeyGetResponse,
-    PasskeyQueryResponse, PasskeyRegistration, PolicyRefusal, QueryResponse, Request,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, RevealResponse, StoreEntry,
-    USER_VERIFICATION,
+    ErrorKind, ErrorResponse, FEATURES, ListStoresResponse, PROTOCOL_VERSION, PasskeyAssertion,
+    PasskeyCreateRequest, PasskeyCreateResponse, PasskeyGetRequest, PasskeyGetResponse,
+    PasskeyQueryResponse, PasskeyRegistration, PolicyRefusal, PrfAssertion, PrfRegistration,
+    QueryResponse, Request, RequestEnvelope, ResponseEnvelope, ResponsePayload, RevealResponse,
+    StoreEntry, USER_VERIFICATION,
 };
 use crate::browser::release_log::{Release, ReleaseLog};
 use crate::browser::verification::{self, Platform, Refusal, Requirement, UserVerifier};
 use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::hooks::executor::HookExecutor;
+use crate::integrity::{self, PinFile};
 use crate::models::cli::HostArgs;
 use crate::models::configuration::{
     Configuration, StoreRegistration, decrypt_store_bytes, encrypt_store,
@@ -179,39 +181,13 @@ pub fn handle_request(
             allow_credentials,
             offline,
         ),
-        Request::PasskeyGet {
-            store,
-            name,
-            origin,
-            rp_id,
-            client_data_hash,
-            user_verification,
-        } => handle_passkey_get(
-            configuration,
-            context,
-            &PasskeyUse {
-                store,
-                name,
-                origin,
-                rp_id,
-                user_verification: *user_verification,
-            },
-            client_data_hash,
-            offline,
-        ),
+        Request::PasskeyGet(request) => {
+            handle_passkey_get(configuration, context, request, offline)
+        }
         Request::PasskeyCreate(request) => {
             handle_passkey_create(configuration, context, request, offline)
         }
     }
-}
-
-/// Which passkey a `passkey_get` asks for, and for which page.
-struct PasskeyUse<'a> {
-    store: &'a str,
-    name: &'a str,
-    origin: &'a str,
-    rp_id: &'a str,
-    user_verification: Requirement,
 }
 
 /// The reply to a passkey operation whose verification the person did not
@@ -232,6 +208,15 @@ fn refusal(error: ErrorKind, store: Option<&str>, hint: Option<String>) -> Respo
         hint,
         policy: None,
     })
+}
+
+/// The reply to a `prf` input WebAuthn has the client refuse.
+fn prf_refusal(error: prf::InputError) -> ResponsePayload {
+    let kind = match error {
+        prf::InputError::NotSupported => ErrorKind::PrfNotSupported,
+        prf::InputError::Syntax => ErrorKind::PrfSyntaxError,
+    };
+    refusal(kind, None, None)
 }
 
 /// Lists metadata only, from the lookup object of a remote store. The
@@ -271,23 +256,25 @@ fn handle_passkey_query(
 /// leaves the host: the reply carries the signature. UV is set only when the
 /// operating system verified the person for this assertion, which happens
 /// after the passkey is chosen so the dialog names the relying party it
-/// signs for; a dismissed or failed dialog signs nothing. Each assertion is
-/// recorded in the release log before the reply is sent.
+/// signs for; a dismissed or failed dialog signs nothing. A request that
+/// evaluates the passkey's pseudo-random function requires that
+/// verification whatever the relying party's `userVerification` says, as
+/// WebAuthn prescribes. Each assertion is recorded in the release log before
+/// the reply is sent.
 fn handle_passkey_get(
     configuration: &Configuration,
     context: &HostContext,
-    request: &PasskeyUse<'_>,
-    client_data_hash: &ClientDataHash,
+    request: &PasskeyGetRequest,
     offline: bool,
 ) -> ResponsePayload {
-    if !pasejo_match::passkey::rp_id_permitted(request.rp_id, request.origin) {
-        return refusal(ErrorKind::OriginMismatch, Some(request.store), None);
+    if !pasejo_match::passkey::rp_id_permitted(&request.rp_id, &request.origin) {
+        return refusal(ErrorKind::OriginMismatch, Some(&request.store), None);
     }
-    let registration = match resolve_store(configuration, Some(request.store)) {
+    let registration = match resolve_store(configuration, Some(&request.store)) {
         Ok(reg) => reg,
         Err(err) => return ResponsePayload::Error(err),
     };
-    let fetch = Fetch::LookupWithPasskey(request.name.to_owned());
+    let fetch = Fetch::LookupWithPasskey(request.name.clone());
     let store = match open_store_for_read(configuration, registration, offline, &fetch) {
         Ok(store) => store,
         Err((kind, err)) => return error_response(kind, configuration, registration, &err),
@@ -295,37 +282,50 @@ fn handle_passkey_get(
     let Some(passkey) = pasejo_match::passkey::select(
         &store.passkeys,
         &store.secrets,
-        request.rp_id,
-        request.origin,
-        request.name,
-    ) else {
+        &request.rp_id,
+        &request.origin,
+        &request.name,
+    )
+    .filter(|passkey| {
+        request.allow_credentials.is_empty()
+            || request.allow_credentials.contains(&passkey.credential_id)
+    }) else {
         return refusal(ErrorKind::NotMatched, Some(&registration.name), None);
     };
-    let user_verified = match verification::verify(
-        request.user_verification,
-        context.verifier.as_deref(),
-        || i18n::prompt_passkey_verify_sign_in(request.rp_id, request.name),
-    ) {
+    let values = match prf_values(request, passkey) {
+        Ok(values) => values,
+        Err(err) => return prf_refusal(err),
+    };
+    let requirement = if values.is_some() {
+        Requirement::Required
+    } else {
+        request.user_verification
+    };
+    let user_verified = match verification::verify(requirement, context.verifier.as_deref(), || {
+        i18n::prompt_passkey_verify_sign_in(&request.rp_id, &request.name)
+    }) {
         Ok(verified) => verified,
         Err(refused) => return verification_refusal(refused, Some(&registration.name)),
     };
-    let assertion = match passkey.assert(&client_data_hash.0, user_verified) {
+    let assertion = match passkey.assert(&request.client_data_hash.0, user_verified) {
         Ok(assertion) => assertion,
         Err(err) => {
             return refusal(
                 ErrorKind::StoreUnreachable,
                 Some(&registration.name),
-                Some(crate::commands::passkeys::invalid(request.name, &err)),
+                Some(crate::commands::passkeys::invalid(&request.name, &err)),
             );
         }
     };
+    let results = values.and_then(|values| passkey.evaluate_prf(values, user_verified));
     if let Some(log) = &context.release_log {
         let release = Release::passkey_now(
-            request.rp_id,
-            request.origin,
+            &request.rp_id,
+            &request.origin,
             &registration.name,
-            request.name,
+            &request.name,
             context.caller.as_deref(),
+            results.is_some(),
         );
         if let Err(err) = log.append(&release) {
             eprintln!("pasejo browser host: {err:#}");
@@ -338,14 +338,34 @@ fn handle_passkey_get(
     }
     ResponsePayload::PasskeyGet(PasskeyGetResponse {
         assertion: PasskeyAssertion {
-            name: request.name.to_owned(),
+            name: request.name.clone(),
             store: registration.name.clone(),
             credential_id: passkey.credential_id.clone(),
             authenticator_data: b64(&assertion.authenticator_data),
             signature: b64(&assertion.signature),
             user_handle: passkey.user_handle.clone(),
+            prf: request.prf.as_ref().map(|_| PrfAssertion { results }),
         },
     })
+}
+
+/// The inputs `request` evaluates with `passkey`: none without a `prf`
+/// input or for a passkey without a PRF secret, which answers no results and
+/// never gets a secret afterwards. The input is checked either way.
+fn prf_values<'a>(
+    request: &'a PasskeyGetRequest,
+    passkey: &Passkey,
+) -> Result<Option<&'a prf::Values>, prf::InputError> {
+    let Some(input) = &request.prf else {
+        return Ok(None);
+    };
+    let values = prf::choose(
+        input,
+        prf::Ceremony::Get,
+        &request.allow_credentials,
+        &passkey.credential_id,
+    )?;
+    Ok(values.filter(|_| passkey.prf.is_some()))
 }
 
 /// Creates a passkey of the first algorithm the relying party offers that
@@ -354,7 +374,9 @@ fn handle_passkey_get(
 /// credential the store lacks. A store that refuses passkeys, a name already
 /// taken and a credential `excludeCredentials` lists write nothing. The person
 /// is verified, when the request asks for it, before the store is opened, so
-/// no store lock is held while the dialog waits.
+/// no store lock is held while the dialog waits. A request with a `prf`
+/// input gives the passkey a PRF secret; creating one evaluates nothing, so
+/// it asks for no verification of its own.
 fn handle_passkey_create(
     configuration: &Configuration,
     context: &HostContext,
@@ -368,6 +390,13 @@ fn handle_passkey_create(
     let Some(algorithm) = pasejo_protocol::passkey::select(&request.algorithms) else {
         return refusal(ErrorKind::AlgorithmUnsupported, store_name, None);
     };
+    if let Some(Err(err)) = request
+        .prf
+        .as_ref()
+        .map(|input| prf::choose(input, prf::Ceremony::Create, &[], ""))
+    {
+        return prf_refusal(err);
+    }
     if request.name.trim().is_empty() {
         return refusal(
             ErrorKind::DecodeError,
@@ -383,30 +412,10 @@ fn handle_passkey_create(
         Ok(verified) => verified,
         Err(refused) => return verification_refusal(refused, store_name),
     };
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        });
-    let passkey = match Passkey::generate(
-        &request.rp_id,
-        &request.user_handle,
-        &request.user_name,
-        &request.user_display_name,
-        algorithm,
-        created,
-    ) {
-        Ok(passkey) => passkey,
-        Err(err) => {
-            return refusal(
-                ErrorKind::DecodeError,
-                store_name,
-                Some(crate::commands::passkeys::invalid(&request.name, &err)),
-            );
-        }
-    };
-    let registration_reply = match registration_of(&passkey, request, user_verified) {
-        Ok(reply) => reply,
+    let generated = new_passkey(request, algorithm)
+        .and_then(|passkey| Ok((registration_of(&passkey, request, user_verified)?, passkey)));
+    let (registration_reply, passkey) = match generated {
+        Ok(generated) => generated,
         Err(err) => {
             return refusal(
                 ErrorKind::DecodeError,
@@ -437,6 +446,31 @@ fn handle_passkey_create(
     }
 }
 
+/// The passkey `request` asks for, created now.
+fn new_passkey(
+    request: &PasskeyCreateRequest,
+    algorithm: i64,
+) -> Result<Passkey, pasejo_protocol::passkey::PasskeyError> {
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    let passkey = Passkey::generate(
+        &request.rp_id,
+        &request.user_handle,
+        &request.user_name,
+        &request.user_display_name,
+        algorithm,
+        created,
+    )?;
+    Ok(if request.prf.is_some() {
+        passkey.with_new_prf()
+    } else {
+        passkey
+    })
+}
+
 /// Everything the registration reply carries, computed before the store is
 /// written so a failure writes nothing.
 fn registration_of(
@@ -452,6 +486,9 @@ fn registration_of(
         authenticator_data: b64(&passkey.registration_authenticator_data(user_verified)?),
         public_key: b64(&passkey.public_key_der()?),
         public_key_algorithm: passkey.algorithm,
+        prf: request.prf.as_ref().map(|_| PrfRegistration {
+            enabled: passkey.prf.is_some(),
+        }),
     })
 }
 
@@ -526,8 +563,8 @@ fn create_in_file_store(
     hooks
         .execute_pull_commands()
         .map_err(|err| fail(ErrorKind::HookFailed, &err))?;
-    let encrypted = read_store_file(registration).map_err(|(kind, err)| fail(kind, &err))?;
-    let mut store = decrypt_with_host_identities(configuration, registration, &encrypted)
+    let file = read_store_file(registration).map_err(|(kind, err)| fail(kind, &err))?;
+    let mut store = decrypt_with_host_identities(configuration, registration, &file)
         .map_err(|(kind, err)| fail(kind, &err))?;
     let stored: Vec<(String, String)> = store
         .passkeys
@@ -685,7 +722,7 @@ fn handle_reveal(
     )
 }
 
-/// Hand-rolled equivalent of the read-only prefix of `store_op::with_store`
+/// Hand-rolled equivalent of the read-only prefix of `store_op::with_store_for`
 /// (minus the encrypt + push tail, which a read-only operation never
 /// needs). The store lock is acquired, pull hooks fire (throttled), the
 /// store file is read and the lock released, then the identities are read
@@ -733,17 +770,24 @@ fn open_store_for_read(
     // A plugin identity may wait for a touch or a PIN for as long as its
     // dialog stays open, so only the read happens under the lock: CLI edits
     // and other requests for this store need not wait for the user.
-    let encrypted = read_store_file(registration)?;
+    let file = read_store_file(registration)?;
     drop(lock);
 
-    decrypt_with_host_identities(configuration, registration, &encrypted)
+    decrypt_with_host_identities(configuration, registration, &file)
+}
+
+/// A store file as it was read under the store lock, with this device's pin
+/// at that time.
+struct StoreFile {
+    encrypted: Vec<u8>,
+    pin: Option<PinFile>,
 }
 
 /// The encrypted store file. A missing file is unreachable: the host never
 /// creates stores.
 fn read_store_file(
     registration: &StoreRegistration,
-) -> std::result::Result<Vec<u8>, (ErrorKind, anyhow::Error)> {
+) -> std::result::Result<StoreFile, (ErrorKind, anyhow::Error)> {
     if !registration.path().exists() {
         return Err((
             ErrorKind::StoreUnreachable,
@@ -752,19 +796,33 @@ fn read_store_file(
             )),
         ));
     }
-    secrets::read_encrypted(registration.path()).map_err(|err| (ErrorKind::StoreUnreachable, err))
+    let unreachable = |err| (ErrorKind::StoreUnreachable, err);
+    Ok(StoreFile {
+        pin: integrity::load(registration.path()).map_err(unreachable)?,
+        encrypted: secrets::read_encrypted(registration.path()).map_err(unreachable)?,
+    })
 }
 
 fn decrypt_with_host_identities(
     configuration: &Configuration,
     registration: &StoreRegistration,
-    encrypted: &[u8],
+    file: &StoreFile,
 ) -> std::result::Result<PasswordStore, (ErrorKind, anyhow::Error)> {
     let (identities, protected) = host_identities(configuration, registration)?;
-    decrypt_store_bytes(encrypted, &identities).map_err(|err| {
+    let store = decrypt_store_bytes(&file.encrypted, &identities).map_err(|err| {
         let kind = decrypt_error_kind(&err);
         with_passphrase_hint(kind, err, protected)
-    })
+    })?;
+    // A store that changed against this device's pin is neither read nor
+    // filled from until its person acknowledges the change in the CLI.
+    integrity::verify_seen(
+        &registration.name,
+        registration.path(),
+        file.pin.as_ref(),
+        &store,
+    )
+    .map_err(|err| (ErrorKind::StoreUnreachable, err))?;
+    Ok(store)
 }
 
 /// Names the passphrase-protected identities the host left out when no
@@ -1152,14 +1210,18 @@ fn handle_one_message(
 /// per-request error envelope that keeps the connection alive and
 /// tells the extension which request could not be answered. The
 /// replacement envelope is a fixed shape whose size does not depend
-/// on any user data, so it cannot itself exceed the limit.
-fn serialize_capped(request_id: Option<u64>, payload: &ResponsePayload) -> Option<Vec<u8>> {
+/// on any user data, so it cannot itself exceed the limit. The bytes are
+/// scrubbed when dropped, since they may carry a password or PRF outputs.
+fn serialize_capped(
+    request_id: Option<u64>,
+    payload: &ResponsePayload,
+) -> Option<Zeroizing<Vec<u8>>> {
     let envelope = ResponseEnvelope {
         request_id,
         payload,
     };
     let response_bytes = match serde_json::to_vec(&envelope) {
-        Ok(bytes) => bytes,
+        Ok(bytes) => Zeroizing::new(bytes),
         Err(err) => {
             eprintln!("pasejo browser host: failed to serialize response: {err}");
             return None;
@@ -1182,7 +1244,7 @@ fn serialize_capped(request_id: Option<u64>, payload: &ResponsePayload) -> Optio
         payload: &too_large,
     };
     match serde_json::to_vec(&fallback) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => Some(Zeroizing::new(bytes)),
         Err(err) => {
             eprintln!("pasejo browser host: failed to serialize fallback response: {err}");
             None
@@ -1744,7 +1806,7 @@ mod tests {
             policy: None,
         });
         let bytes = serialize_capped(Some(7), &payload).expect("must serialize");
-        let text = String::from_utf8(bytes).expect("valid utf8");
+        let text = String::from_utf8(bytes.to_vec()).expect("valid utf8");
         assert!(text.contains(r#""request_id":7"#));
         assert!(text.contains(r#""error":"unknown_store""#));
     }
@@ -1768,7 +1830,7 @@ mod tests {
             "fallback must fit the limit, got {} bytes",
             bytes.len()
         );
-        let text = String::from_utf8(bytes).expect("valid utf8");
+        let text = String::from_utf8(bytes.to_vec()).expect("valid utf8");
         assert!(text.contains(r#""error":"response_too_large""#));
         assert!(
             text.contains(r#""request_id":42"#),
@@ -2380,7 +2442,7 @@ mod tests {
             true,
         );
         let bytes = serialize_capped(None, &response).unwrap();
-        let text = String::from_utf8(bytes).unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
         assert!(text.contains(r#""name":"alice""#), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
     }
@@ -2454,19 +2516,25 @@ mod tests {
     }
 
     fn read_back(cfg: &Configuration) -> PasswordStore {
-        let encrypted = secrets::read_encrypted(cfg.stores[0].path()).unwrap();
-        decrypt_with_host_identities(cfg, &cfg.stores[0], &encrypted).unwrap()
+        let Ok(file) = read_store_file(&cfg.stores[0]) else {
+            panic!("the store file does not read");
+        };
+        decrypt_with_host_identities(cfg, &cfg.stores[0], &file).unwrap()
     }
 
     fn passkey_get(name: &str, origin: &str, rp_id: &str) -> Request {
-        Request::PasskeyGet {
+        Request::PasskeyGet(PasskeyGetRequest {
             store: "personal".into(),
             name: name.into(),
             origin: origin.into(),
             rp_id: rp_id.into(),
-            client_data_hash: ClientDataHash(pasejo_protocol::encoding::sha256(b"client data")),
+            client_data_hash: crate::browser::protocol::ClientDataHash(
+                pasejo_protocol::encoding::sha256(b"client data"),
+            ),
             user_verification: Requirement::Discouraged,
-        }
+            allow_credentials: vec![],
+            prf: None,
+        })
     }
 
     fn passkey_create(name: &str) -> PasskeyCreateRequest {
@@ -2481,6 +2549,7 @@ mod tests {
             algorithms: vec![-8, ES256],
             exclude_credentials: vec![],
             user_verification: Requirement::Discouraged,
+            prf: None,
         }
     }
 
@@ -2519,7 +2588,7 @@ mod tests {
         assert_eq!(query.passkeys[0].name, "example");
         assert_eq!(query.passkeys[0].credential_id, passkey.credential_id);
         assert!(query.passkeys[0].confirm);
-        let text = String::from_utf8(serialize_capped(None, &response).unwrap()).unwrap();
+        let text = String::from_utf8(serialize_capped(None, &response).unwrap().to_vec()).unwrap();
         assert!(!text.contains(&passkey.key), "{text}");
         assert!(!text.contains(&passkey.user_handle), "{text}");
         assert!(!text.contains("hunter2"), "{text}");
@@ -2624,7 +2693,7 @@ mod tests {
             p256::ecdsa::VerifyingKey::from_public_key_der(&passkey.public_key_der().unwrap())
                 .unwrap();
         assert!(public.verify(&message, &signature).is_ok());
-        let text = String::from_utf8(serialize_capped(None, &response).unwrap()).unwrap();
+        let text = String::from_utf8(serialize_capped(None, &response).unwrap().to_vec()).unwrap();
         assert!(!text.contains(&passkey.key), "{text}");
 
         let log = context.release_log.as_ref().unwrap();
@@ -2762,7 +2831,7 @@ mod tests {
             b64(&passkey.attestation_object(false).unwrap())
         );
         assert_eq!(stored.secrets["example"], "pw");
-        let text = String::from_utf8(serialize_capped(None, &response).unwrap()).unwrap();
+        let text = String::from_utf8(serialize_capped(None, &response).unwrap().to_vec()).unwrap();
         assert!(!text.contains(&passkey.key), "{text}");
     }
 
@@ -2883,7 +2952,10 @@ mod tests {
     fn list_stores_announces_the_passkey_actions() {
         let cfg = configuration_with(&["personal"], None);
         let response = list_stores_response(&cfg, &HostContext::default());
-        assert_eq!(response.features, ["passkeys", "passkeys-ml-dsa"]);
+        assert_eq!(
+            response.features,
+            ["passkeys", "passkeys-ml-dsa", "passkeys-prf"]
+        );
     }
 
     // --- user verification --------------------------------------------------
@@ -2906,8 +2978,16 @@ mod tests {
     fn list_stores_announces_user_verification_only_while_a_verifier_is_available() {
         let cfg = configuration_with(&["personal"], None);
         for (available, features) in [
-            (true, vec!["passkeys", "passkeys-ml-dsa", USER_VERIFICATION]),
-            (false, vec!["passkeys", "passkeys-ml-dsa"]),
+            (
+                true,
+                vec![
+                    "passkeys",
+                    "passkeys-ml-dsa",
+                    "passkeys-prf",
+                    USER_VERIFICATION,
+                ],
+            ),
+            (false, vec!["passkeys", "passkeys-ml-dsa", "passkeys-prf"]),
         ] {
             let context = HostContext {
                 verifier: Some(Arc::new(Fake::new(available, Outcome::Verified))),
@@ -2928,11 +3008,8 @@ mod tests {
         let verifier = Arc::new(Fake::new(true, Outcome::Verified));
         let context = verifying_context(&temp, &verifier);
         let mut request = passkey_get("example", ORIGIN, "example.com");
-        if let Request::PasskeyGet {
-            user_verification, ..
-        } = &mut request
-        {
-            *user_verification = Requirement::Required;
+        if let Request::PasskeyGet(request) = &mut request {
+            request.user_verification = Requirement::Required;
         }
         let response = handle_request(&request, &cfg, &context, true);
         let ResponsePayload::PasskeyGet(get) = &response else {
@@ -2976,14 +3053,10 @@ mod tests {
         ] {
             let verifier = Arc::new(verifier);
             let context = verifying_context(&temp, &verifier);
-            let request = Request::PasskeyGet {
-                store: "personal".into(),
-                name: "example".into(),
-                origin: ORIGIN.into(),
-                rp_id: "example.com".into(),
-                client_data_hash: ClientDataHash([7; 32]),
-                user_verification: requirement,
-            };
+            let mut request = passkey_get("example", ORIGIN, "example.com");
+            if let Request::PasskeyGet(request) = &mut request {
+                request.user_verification = requirement;
+            }
             let response = handle_request(&request, &cfg, &context, true);
             assert_eq!(error_kind(&response), Some(kind), "{verifier:?}");
             let entries = context.release_log.as_ref().unwrap().read().unwrap();
@@ -3002,11 +3075,8 @@ mod tests {
         let verifier = Arc::new(Fake::new(true, Outcome::Verified));
         let context = verifying_context(&temp, &verifier);
         let mut request = passkey_get("ghost", ORIGIN, "example.com");
-        if let Request::PasskeyGet {
-            user_verification, ..
-        } = &mut request
-        {
-            *user_verification = Requirement::Required;
+        if let Request::PasskeyGet(request) = &mut request {
+            request.user_verification = Requirement::Required;
         }
         let response = handle_request(&request, &cfg, &context, true);
         assert_eq!(error_kind(&response), Some(ErrorKind::NotMatched));
@@ -3024,11 +3094,8 @@ mod tests {
         let verifier = Arc::new(Fake::new(false, Outcome::Verified));
         let context = verifying_context(&temp, &verifier);
         let mut request = passkey_get("example", ORIGIN, "example.com");
-        if let Request::PasskeyGet {
-            user_verification, ..
-        } = &mut request
-        {
-            *user_verification = Requirement::Preferred;
+        if let Request::PasskeyGet(request) = &mut request {
+            request.user_verification = Requirement::Preferred;
         }
         let response = handle_request(&request, &cfg, &context, true);
         let ResponsePayload::PasskeyGet(get) = &response else {
@@ -3036,6 +3103,193 @@ mod tests {
         };
         assert!(!uv_flag(&get.assertion.authenticator_data));
         assert_eq!(verifier.asked(), 0);
+    }
+
+    fn prf_values_of(first: &[u8], second: Option<&[u8]>) -> prf::Values {
+        prf::Values {
+            first: first.to_vec(),
+            second: second.map(<[u8]>::to_vec),
+        }
+    }
+
+    /// A `passkey_get` of `example` with `input`, whose relying party
+    /// discourages verification.
+    fn prf_get(input: prf::Request, allow_credentials: Vec<String>) -> Request {
+        let mut request = passkey_get("example", ORIGIN, "example.com");
+        if let Request::PasskeyGet(request) = &mut request {
+            request.prf = Some(input);
+            request.allow_credentials = allow_credentials;
+        }
+        request
+    }
+
+    fn eval(values: prf::Values) -> prf::Request {
+        prf::Request {
+            eval: Some(values),
+            ..prf::Request::default()
+        }
+    }
+
+    #[test]
+    fn passkey_get_verifies_the_person_and_releases_the_prf_outputs() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let passkey = new_passkey("example.com").with_new_prf();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", passkey.clone())], &[]),
+        );
+        let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+        let context = verifying_context(&temp, &verifier);
+        let values = prf_values_of(b"one", Some(b"two"));
+        let request = prf_get(eval(values.clone()), vec![passkey.credential_id.clone()]);
+        let response = handle_request(&request, &cfg, &context, true);
+        assert_eq!(verifier.asked(), 1);
+        let json = serde_json::to_value(&response).unwrap();
+        let outputs = passkey.evaluate_prf(&values, true).unwrap();
+        assert_eq!(
+            json["assertion"]["prf"],
+            serde_json::json!({"results": {
+                "first": b64(&*outputs.first),
+                "second": b64(&*outputs.second.unwrap()),
+            }})
+        );
+        assert!(uv_flag(
+            json["assertion"]["authenticator_data"].as_str().unwrap()
+        ));
+        let entries = context.release_log.as_ref().unwrap().read().unwrap();
+        assert_eq!(entries.releases.len(), 1);
+        assert!(entries.releases[0].prf);
+        let logged = serde_json::to_string(&entries.releases[0]).unwrap();
+        assert!(!logged.contains(&b64(&*outputs.first)), "{logged}");
+    }
+
+    #[test]
+    fn passkey_get_releases_no_prf_outputs_without_verification() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(
+                &[("example", new_passkey("example.com").with_new_prf())],
+                &[],
+            ),
+        );
+        for (verifier, kind) in [
+            (
+                Fake::new(true, Outcome::Cancelled),
+                ErrorKind::UserVerificationCancelled,
+            ),
+            (
+                Fake::new(false, Outcome::Verified),
+                ErrorKind::UserVerificationUnavailable,
+            ),
+        ] {
+            let context = verifying_context(&temp, &Arc::new(verifier));
+            let request = prf_get(eval(prf_values_of(b"one", None)), vec![]);
+            let response = handle_request(&request, &cfg, &context, true);
+            assert_eq!(error_kind(&response), Some(kind));
+            let entries = context.release_log.as_ref().unwrap().read().unwrap();
+            assert!(entries.releases.is_empty());
+        }
+    }
+
+    #[test]
+    fn passkey_get_answers_no_results_and_asks_nobody_without_secret_or_inputs() {
+        crate::cli::i18n::init_for_tests();
+        let input = eval(prf_values_of(b"one", None));
+        for (passkey, input) in [
+            (new_passkey("example.com"), input),
+            (
+                new_passkey("example.com").with_new_prf(),
+                prf::Request::default(),
+            ),
+        ] {
+            let temp = assert_fs::TempDir::new().unwrap();
+            let cfg = configuration_with_store(
+                &temp,
+                store_with_passkeys(&[("example", passkey.clone())], &[]),
+            );
+            let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+            let context = verifying_context(&temp, &verifier);
+            let response = handle_request(&prf_get(input, vec![]), &cfg, &context, true);
+            let json = serde_json::to_value(&response).unwrap();
+            assert_eq!(json["assertion"]["prf"], serde_json::json!({}));
+            assert_eq!(verifier.asked(), 0);
+            let entries = context.release_log.as_ref().unwrap().read().unwrap();
+            assert!(!entries.releases[0].prf);
+            // An assertion never gives a stored passkey a secret.
+            assert_eq!(read_back(&cfg).passkeys["example"].prf, passkey.prf);
+        }
+    }
+
+    #[test]
+    fn passkey_requests_refuse_prf_inputs_webauthn_refuses_and_credentials_not_allowed() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let passkey = new_passkey("example.com").with_new_prf();
+        let cfg = configuration_with_store(
+            &temp,
+            store_with_passkeys(&[("example", passkey.clone())], &[]),
+        );
+        let verifier = Arc::new(Fake::new(true, Outcome::Verified));
+        let context = verifying_context(&temp, &verifier);
+        let by_credential = prf::Request {
+            eval: None,
+            eval_by_credential: [("AQ".to_owned(), prf_values_of(b"one", None))].into(),
+        };
+        let mut create = passkey_create("new");
+        create.prf = Some(by_credential.clone());
+        for (request, expected) in [
+            (
+                prf_get(by_credential.clone(), vec![]),
+                serde_json::json!({"error": "prf_not_supported"}),
+            ),
+            (
+                prf_get(by_credential, vec![passkey.credential_id.clone()]),
+                serde_json::json!({"error": "prf_syntax_error"}),
+            ),
+            (
+                Request::PasskeyCreate(create),
+                serde_json::json!({"error": "prf_not_supported"}),
+            ),
+            (
+                prf_get(prf::Request::default(), vec!["AQ".into()]),
+                serde_json::json!({"error": "not_matched", "store": "personal"}),
+            ),
+        ] {
+            let response = handle_request(&request, &cfg, &context, true);
+            assert_eq!(serde_json::to_value(&response).unwrap(), expected);
+        }
+        assert_eq!(verifier.asked(), 0);
+        assert_eq!(read_back(&cfg).passkeys.len(), 1);
+    }
+
+    #[test]
+    fn passkey_create_stores_a_prf_secret_only_when_asked() {
+        crate::cli::i18n::init_for_tests();
+        let temp = assert_fs::TempDir::new().unwrap();
+        let cfg = configuration_with_store(&temp, PasswordStore::default());
+        let mut with_prf = passkey_create("with");
+        with_prf.prf = Some(prf::Request::default());
+        for (request, expected) in [
+            (with_prf, Some(serde_json::json!({"enabled": true}))),
+            (passkey_create("without"), None),
+        ] {
+            let name = request.name.clone();
+            let response = handle_request(
+                &Request::PasskeyCreate(request),
+                &cfg,
+                &empty_context(),
+                true,
+            );
+            let json = serde_json::to_value(&response).unwrap();
+            assert!(json["registration"]["credential_id"].is_string(), "{json}");
+            assert_eq!(json["registration"].get("prf"), expected.as_ref());
+            let stored = read_back(&cfg).passkeys[&name].prf.clone();
+            assert_eq!(stored.is_some(), expected.is_some());
+            assert!(stored.is_none_or(|prf| !json.to_string().contains(&prf.with_uv)));
+        }
     }
 
     #[test]

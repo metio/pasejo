@@ -3,16 +3,19 @@
 
 //! A software authenticator that answers WebAuthn creation and request
 //! options the way a browser's `PublicKeyCredential.toJSON()` does, with
-//! ES256 or EdDSA keys and attestation `none`, and the steps the passkey
-//! page's module takes against the server.
+//! ES256, EdDSA or ML-DSA keys and attestation `none`, and the steps the
+//! passkey page's module takes against the server.
 
 // Not every test target names the algorithm.
+use pasejo_protocol::api::{DeviceAuthorization, TokenResponse};
+use pasejo_protocol::composite::CompositeKey;
+use pasejo_protocol::envelope::Signer as _;
 #[allow(unused_imports)]
 pub use pasejo_server_core::testing::{Algorithm, Authenticator};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::{Client, Harness, Reply, between};
+use super::{Client, Harness, Member, Reply, between, capitalize};
 
 impl Reply {
     /// The `name=value` pairs of the cookies the reply sets.
@@ -74,6 +77,74 @@ impl Harness {
             &[],
         )
         .await
+    }
+
+    /// Creates an account named `name` with a new passkey of
+    /// `authenticator`, redeeming `invitation`.
+    pub async fn passkey_sign_up_invited(
+        &self,
+        authenticator: &mut Authenticator,
+        name: &str,
+        invitation: &str,
+    ) -> Reply {
+        let options = self
+            .passkey_post(
+                "/auth/passkey/sign-up/options",
+                &json!({"name": name, "invitation": invitation}),
+                &[],
+            )
+            .await;
+        assert_eq!(options.status, StatusCode::OK, "{}", options.text());
+        let options: Value = options.json();
+        let credential = authenticator.create(&options["options"]);
+        self.passkey_post(
+            "/auth/passkey/sign-up",
+            &json!({"token": options["token"], "credential": credential}),
+            &[],
+        )
+        .await
+    }
+
+    /// Opens a page of a browser flow and follows its link to the identity
+    /// provider, where `subject` signs in, to the callback's reply.
+    pub async fn oidc_through_page(&self, url: &str, subject: &str) -> Reply {
+        self.idp.set_user(
+            subject,
+            &format!("{subject}@example.com"),
+            &capitalize(subject),
+        );
+        let page = Reply::from(self.http.get(url).send().await.unwrap()).await;
+        let oidc = between(&page.text(), "data-oidc=\"", "\"").expect("a link to the provider");
+        self.follow_to_callback(&format!("{}{oidc}", self.url))
+            .await
+    }
+
+    /// A member signed in at the identity provider through the passkey
+    /// page's link to it.
+    pub async fn oidc_member(&self, subject: &str) -> Member {
+        let key = CompositeKey::generate();
+        let authorization: DeviceAuthorization = self
+            .raw(
+                Method::POST,
+                "/v1/auth/device",
+                Some(json!({
+                    "signing_key": key.public_key(),
+                    "label": "laptop",
+                })),
+            )
+            .await
+            .ok();
+        let reply = self
+            .oidc_through_page(&authorization.verification_uri_complete, subject)
+            .await;
+        let approval =
+            between(&reply.text(), "name=\"approval\" value=\"", "\"").expect("approval token");
+        assert_eq!(
+            self.approve(&approval, "approve").await.status,
+            StatusCode::OK
+        );
+        let response: TokenResponse = self.poll(&key, &authorization.device_code).await.ok();
+        Member::new(self.client(key, response))
     }
 
     /// Signs in with `authenticator`'s newest passkey, continuing `flow`.

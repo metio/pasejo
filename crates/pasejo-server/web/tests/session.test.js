@@ -27,6 +27,7 @@ import {
   consoleFacts,
   cosignCheckpoint,
   cosignProposal,
+  enroll,
   endOtherSessions,
   endSession,
   eventPages,
@@ -35,10 +36,12 @@ import {
   proposals,
   serverKey,
   treeHeadPages,
+  verifyAccountAudit,
   verifyAudit,
 } from "../js/session.js";
 import { errorResponse, fakeFetch, memoryStore, publicKey, signingKey, vectorKey, vectors } from "./helpers.js";
 import { digest } from "./merkle.js";
+import { Refused, Rejection } from "../js/log.js";
 import { ADMIN, NOW, ORG, OWN_SESSION, READER, SERVER_SEED, WRITER, accountSession, browserDevice, fakeServer, keyedDevice } from "./server.js";
 
 async function signedApi(server, device) {
@@ -255,6 +258,33 @@ describe("the server key", () => {
   });
 });
 
+describe("enrolling", () => {
+  const status = `GET /v1/orgs/${ORG}/enrollments/`;
+  /** Enrolls the browser against a server refusing its keys, answering its status from `answers` in turn. */
+  async function refusedWith(answers) {
+    const server = await fakeServer();
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    server.on(`${status}${device.id}`, () => answers.shift());
+    server.on(`POST /v1/orgs/${ORG}/enrollments`, () => errorResponse(409, "conflict", "taken"));
+    const answer = await enroll(api, ORG, device);
+    assert.equal(answers.length, 0);
+    return answer;
+  }
+  const unknown = () => errorResponse(404, "not_found", "no such enrollment");
+
+  test("a request that raced with another is taken as the server holds it", async () => {
+    const pending = { pending: true, active: false };
+    const active = { pending: false, active: true };
+    assert.deepEqual(await refusedWith([unknown(), pending]), pending);
+    assert.deepEqual(await refusedWith([unknown(), active]), active);
+  });
+
+  test("keys the server refuses without holding a request of them are retired", async () => {
+    assert.deepEqual(await refusedWith([unknown(), unknown()]), { pending: false, active: false, retired: true });
+  });
+});
+
 const FACTS = consoleFacts("2026.12.20");
 const setRole = (user, role) => ({ operation: "set_role", user, role });
 const changeSettings = (settings) => ({ operation: "change_settings", settings });
@@ -282,7 +312,10 @@ describe("the membership log", () => {
     const server = await fakeServer();
     const api = await signedApi(server, await browserDevice());
     const log = await fetchLog(api, ORG);
-    await assert.rejects(change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")));
+    await assert.rejects(
+      change(api, log, await browserDevice(), FACTS, setRole(ADMIN, "member")),
+      (error) => error instanceof Refused && error.refusal === "log" && error.data.code === "LastAdmin",
+    );
     assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/log`));
   });
 
@@ -295,6 +328,47 @@ describe("the membership log", () => {
     assert.equal(after.state.members.get(READER), "auditor");
     server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(409, "conflict", "taken"));
     await assert.rejects(change(api, after, device, FACTS, setRole(READER, "member")), { code: "conflict" });
+  });
+
+  test("asks the expectation about every draft, before anything is signed or sent", async () => {
+    const server = await fakeServer({ compete: setRole(READER, "none") });
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    const seen = [];
+    const expect = (current, draft) => {
+      seen.push([current.state.members.get(READER), Array.isArray(draft.consequences)]);
+      if (!current.state.members.has(READER)) {
+        throw new Refused("meanwhile", null, "changed");
+      }
+    };
+    await assert.rejects(change(api, log, device, FACTS, setRole(READER, "auditor"), {}, expect), { refusal: "meanwhile" });
+    assert.deepEqual(seen, [["member", true], [undefined, true]]);
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(server.paths().filter((path) => path === `POST /v1/orgs/${ORG}/log`).length, 1);
+  });
+
+  test("a forged entry fetched after a conflict stays a verification failure", async () => {
+    const server = await fakeServer({ conflictOnce: true });
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    server.state.envelopes.push(server.state.envelopes.at(-1));
+    await assert.rejects(change(api, log, device, FACTS, setRole(READER, "auditor")), (error) => error instanceof Rejection);
+  });
+
+  test("a server forbidding a change is told apart from a policy or a plan refusing it", async () => {
+    const server = await fakeServer();
+    const device = await browserDevice();
+    const api = await signedApi(server, device);
+    const log = await fetchLog(api, ORG);
+    const refusedWith = (status, code) => {
+      server.on(`POST /v1/orgs/${ORG}/log`, () => errorResponse(status, code, "no"));
+      return change(api, log, device, FACTS, setRole(READER, "auditor"));
+    };
+    await assert.rejects(refusedWith(403, "forbidden"), (error) => error instanceof Refused && error.refusal === "denied");
+    await assert.rejects(refusedWith(403, "policy"), (error) => error instanceof ApiError && error.code === "policy");
+    await assert.rejects(refusedWith(402, "plan_limit"), (error) => error instanceof ApiError && error.code === "plan_limit");
   });
 
   test("settings entries open and close the periods of offline reads", async () => {
@@ -439,5 +513,84 @@ describe("checkpoints", () => {
     const result = await verifyAudit(api, log, key, kv);
     assert.equal(result.tree, 2);
     assert.deepEqual((await kv.get(`audit-tree:${ORG}`)).leaf, [last.seq, last.hash]);
+  });
+});
+
+describe("the account's audit chain", () => {
+  const { user, events, checkpoint, checkpoint_payload: payload } = vectors.audit.account;
+  const CHAIN = `account:${user}`;
+  const KEY = parsePublicKey(vectors.audit.server_key);
+  const last = events.at(-1);
+
+  async function signedCheckpoint(changes = {}, seed = SERVER_SEED) {
+    const bytes = utf8(JSON.stringify({ ...payload, ...changes }));
+    return {
+      payload: b64(bytes),
+      server_signature: b64(await sign(Context.Checkpoint, bytes, await signingKey(seed))),
+      cosignatures: [],
+    };
+  }
+
+  async function reading(options = {}) {
+    const server = await fakeServer({ accountEvents: events, accountCheckpoints: [{ seq: last.seq, checkpoint }], ...options });
+    const api = await signedApi(server, await browserDevice());
+    return { server, api, kv: memoryStore() };
+  }
+
+  test("verifies from its first event", async () => {
+    const { api } = await reading();
+    const result = await verifyAccountAudit(api, user, KEY);
+    assert.deepEqual([result.events, result.checkpoints, result.cosignatures], [events, 1, 0]);
+    assert.equal(result.leaf, null);
+  });
+
+  test("verifies from the checkpoint before a pruned start", async () => {
+    const before = await signedCheckpoint({ seq: 1, hash: events[0].hash });
+    const { api } = await reading({ accountEvents: events.slice(1), accountCheckpoints: [{ seq: 1, checkpoint: before }, { seq: last.seq, checkpoint }] });
+    const result = await verifyAccountAudit(api, user, KEY);
+    assert.equal(result.events.length, events.length - 1);
+  });
+
+  test("refuses checkpoints that are not the server's or not about this chain", async () => {
+    const cosignature = { device: "9".repeat(32), signature: checkpoint.server_signature };
+    const cases = [
+      [await signedCheckpoint({ chain: `account:${WRITER}` }), /another chain or position/],
+      [await signedCheckpoint({ chain: undefined, org: ORG }), /another chain or position/],
+      [await signedCheckpoint({ chain: undefined }), /another chain or position/],
+      [await signedCheckpoint({ seq: 2 }), /another chain or position/],
+      [await signedCheckpoint({}, vectorKey(9)), /not signed by the server/],
+      [{ ...checkpoint, cosignatures: [cosignature] }, /checkpoint 3 carries a co-signature by an unknown device/],
+    ];
+    for (const [candidate, message] of cases) {
+      const { api } = await reading({ accountCheckpoints: [{ seq: last.seq, checkpoint: candidate }] });
+      await assert.rejects(verifyAccountAudit(api, user, KEY), (error) => error.name === "ProtocolError" && message.test(error.message));
+    }
+  });
+
+  test("refuses altered and missing events", async () => {
+    const altered = events.map((event, index) => (index === 1 ? { ...event, ip: "192.0.2.1" } : event));
+    for (const accountEvents of [altered, [events[0], events[2]]]) {
+      const { api } = await reading({ accountEvents });
+      await assert.rejects(verifyAccountAudit(api, user, KEY), { name: "ProtocolError" });
+    }
+  });
+
+  test("is pinned per account in the audit tree and may not roll back", async () => {
+    const { server, api, kv } = await reading();
+    const other = { chain: "server", seq: 1, hash: events[0].hash };
+    await server.signTree([other, { chain: CHAIN, seq: last.seq, hash: last.hash }]);
+    const result = await verifyAccountAudit(api, user, KEY, kv);
+    assert.deepEqual([result.tree, result.leaf.seq], [1, last.seq]);
+    const pin = await kv.get(`audit-tree:${CHAIN}`);
+    assert.deepEqual(pin.leaf, [last.seq, last.hash]);
+    await server.signTree([other, { chain: CHAIN, seq: 2, hash: events[1].hash }]);
+    await assert.rejects(verifyAccountAudit(api, user, KEY, kv), /rolled the chain back/);
+    assert.deepEqual(await kv.get(`audit-tree:${CHAIN}`), pin);
+  });
+
+  test("refuses a tampered inclusion proof", async () => {
+    const { server, api } = await reading({ tamperProof: (proof) => ({ ...proof, path: proof.path.map(() => b64(new Uint8Array(32))) }) });
+    await server.signTree([{ chain: "server", seq: 1, hash: events[0].hash }, { chain: CHAIN, seq: last.seq, hash: last.hash }]);
+    await assert.rejects(verifyAccountAudit(api, user, KEY), /inclusion proof/);
   });
 });

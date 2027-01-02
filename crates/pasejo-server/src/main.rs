@@ -68,6 +68,10 @@ enum Command {
         /// key did not sign.
         #[arg(long)]
         source_key: String,
+        /// The organization's plan, one of `plans.catalog`. Defaults to
+        /// `plans.default`; with neither, the organization is unlimited.
+        #[arg(long)]
+        plan: Option<String>,
     },
     /// Manages organizations' plans.
     #[command(subcommand)]
@@ -250,22 +254,12 @@ async fn shutdown_signal() {
     }
 }
 
-async fn run(cli: Cli) -> anyhow::Result<()> {
-    match cli.command {
-        Command::Keygen => {
-            println!("{}", b64(&random::<32>()));
-        }
-        Command::Migrate => {
-            let config = Config::load(&cli.config)?;
-            Db::connect(&config.database_url).await?.migrate().await?;
-            println!("migrations applied");
-        }
-        Command::Serve => serve(open(&cli.config).await?).await?,
-        Command::BreakGlass(BreakGlass::Create { username }) => {
-            let state = open(&cli.config).await?;
-            let created = break_glass::create(&state, &username).await?;
+async fn run_break_glass(state: &AppState, command: BreakGlass) -> anyhow::Result<()> {
+    match command {
+        BreakGlass::Create { username } => {
+            let created = break_glass::create(state, &username).await?;
             audit::record(
-                &state,
+                state,
                 None,
                 Event::ok("break-glass.create").detail(username.clone()),
             )
@@ -281,11 +275,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
             }
         }
-        Command::BreakGlass(BreakGlass::Disable { username }) => {
-            let state = open(&cli.config).await?;
-            break_glass::disable(&state, &username).await?;
+        BreakGlass::Disable { username } => {
+            break_glass::disable(state, &username).await?;
             audit::record(
-                &state,
+                state,
                 None,
                 Event::ok("break-glass.disable").detail(username.clone()),
             )
@@ -293,6 +286,104 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!(error.message))?;
             println!("disabled {username}");
         }
+    }
+    Ok(())
+}
+
+async fn run_founding(state: &AppState, command: FoundingCommand) -> anyhow::Result<()> {
+    match command {
+        FoundingCommand::Allow { account } => {
+            if founding::allow(state, account).await? {
+                println!("{account} may found organizations");
+            } else {
+                println!("{account} already may found organizations");
+            }
+        }
+        FoundingCommand::Revoke { account } => {
+            if founding::revoke(state, account).await? {
+                println!("revoked the founding grant of {account}");
+            } else {
+                println!("{account} had no founding grant");
+            }
+        }
+        FoundingCommand::List => {
+            for grant in founding::grants(state).await? {
+                println!("{}\t{}", grant.account, time::rfc3339(grant.granted));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run_import(
+    config: &Path,
+    file: &Path,
+    source_key: &str,
+    plan: Option<&str>,
+) -> anyhow::Result<()> {
+    let source_key = unb64(source_key.trim())
+        .ok()
+        .and_then(|key| PublicKey::from_parts(composite::ALGORITHM, &key).ok())
+        .context("--source-key must be a base64 composite ML-DSA-87 and P-384 public key")?;
+    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
+    let state = open(config).await?;
+    let imported = import::import(&state, &bytes, &source_key, plan).await?;
+    println!("imported organization {} ({})", imported.org, imported.name);
+    println!("genesis: {}", b64(&imported.genesis.0));
+    println!(
+        "{} stores, {} audit events",
+        imported.stores, imported.events
+    );
+    println!("checkpoint key: {}", b64(imported.checkpoint_key.bytes()));
+    for line in import::plan_lines(imported.org, &imported.plan) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+async fn run_plan(state: &AppState, command: PlanCommand) -> anyhow::Result<()> {
+    match command {
+        PlanCommand::Set { org, plan, status } => {
+            let id = pasejo_server::state::parse_id(&org)
+                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
+            let record = plans::set_plan(state, id, plan.as_deref(), status)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            print_plan(&org, &record, state.now());
+        }
+        PlanCommand::Attach {
+            org,
+            subscription,
+            provider,
+        } => {
+            let id = pasejo_server::state::parse_id(&org)
+                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
+            let record = billing::attach(state, id, &provider, &subscription)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?;
+            print_plan(&org, &record, state.now());
+        }
+        PlanCommand::List => {
+            let now = state.now();
+            for (org, record) in state.db.plans().await? {
+                print_plan(&org.to_string(), &record, now);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    match cli.command {
+        Command::Keygen => {
+            println!("{}", b64(&random::<32>()));
+        }
+        Command::Migrate => {
+            let config = Config::load(&cli.config)?;
+            Db::connect(&config.database_url).await?.migrate().await?;
+            println!("migrations applied");
+        }
+        Command::Serve => serve(open(&cli.config).await?).await?,
         Command::Audit(AuditCommand::Prune { days }) => {
             let state = open(&cli.config).await?;
             let before = state.now().saturating_sub(days * 86_400_000);
@@ -301,76 +392,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map_err(|error| anyhow::anyhow!(error.message))?;
             println!("removed {removed} events before {}", time::rfc3339(before));
         }
-        Command::Founding(FoundingCommand::Allow { account }) => {
-            let state = open(&cli.config).await?;
-            if founding::allow(&state, account).await? {
-                println!("{account} may found organizations");
-            } else {
-                println!("{account} already may found organizations");
-            }
-        }
-        Command::Founding(FoundingCommand::Revoke { account }) => {
-            let state = open(&cli.config).await?;
-            if founding::revoke(&state, account).await? {
-                println!("revoked the founding grant of {account}");
-            } else {
-                println!("{account} had no founding grant");
-            }
-        }
-        Command::Founding(FoundingCommand::List) => {
-            let state = open(&cli.config).await?;
-            for grant in founding::grants(&state).await? {
-                println!("{}\t{}", grant.account, time::rfc3339(grant.granted));
-            }
-        }
-        Command::Import { file, source_key } => {
-            let source_key = unb64(source_key.trim())
-                .ok()
-                .and_then(|key| PublicKey::from_parts(composite::ALGORITHM, &key).ok())
-                .context(
-                    "--source-key must be a base64 composite ML-DSA-87 and P-384 public key",
-                )?;
-            let bytes =
-                std::fs::read(&file).with_context(|| format!("cannot read {}", file.display()))?;
-            let state = open(&cli.config).await?;
-            let imported = import::import(&state, &bytes, &source_key).await?;
-            println!("imported organization {} ({})", imported.org, imported.name);
-            println!("genesis: {}", b64(&imported.genesis.0));
-            println!(
-                "{} stores, {} audit events",
-                imported.stores, imported.events
-            );
-            println!("checkpoint key: {}", b64(imported.checkpoint_key.bytes()));
-        }
-        Command::Plan(PlanCommand::Set { org, plan, status }) => {
-            let state = open(&cli.config).await?;
-            let id = pasejo_server::state::parse_id(&org)
-                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
-            let record = plans::set_plan(&state, id, plan.as_deref(), status)
-                .await
-                .map_err(|error| anyhow::anyhow!(error.message))?;
-            print_plan(&org, &record, state.now());
-        }
-        Command::Plan(PlanCommand::Attach {
-            org,
-            subscription,
-            provider,
-        }) => {
-            let state = open(&cli.config).await?;
-            let id = pasejo_server::state::parse_id(&org)
-                .map_err(|_| anyhow::anyhow!("{org} is not an organization identifier"))?;
-            let record = billing::attach(&state, id, &provider, &subscription)
-                .await
-                .map_err(|error| anyhow::anyhow!(error.message))?;
-            print_plan(&org, &record, state.now());
-        }
-        Command::Plan(PlanCommand::List) => {
-            let state = open(&cli.config).await?;
-            let now = state.now();
-            for (org, record) in state.db.plans().await? {
-                print_plan(&org.to_string(), &record, now);
-            }
-        }
+        Command::BreakGlass(command) => run_break_glass(&open(&cli.config).await?, command).await?,
+        Command::Founding(command) => run_founding(&open(&cli.config).await?, command).await?,
+        Command::Import {
+            file,
+            source_key,
+            plan,
+        } => run_import(&cli.config, &file, &source_key, plan.as_deref()).await?,
+        Command::Plan(command) => run_plan(&open(&cli.config).await?, command).await?,
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: The pasejo Authors
 # SPDX-License-Identifier: 0BSD
-"""Decide which jobs of the Verify workflow a pull request needs.
+"""Decide which jobs of the Verify workflow the changes of a pull request reach.
 
 Every changed path maps to one of four outcomes:
 
@@ -13,7 +13,10 @@ Every changed path maps to one of four outcomes:
 - no job, for prose and lint configuration that the Baseline workflow checks.
 
 A path no rule names runs every job, so a new kind of file is tested until a
-rule says otherwise. The merge queue runs every job regardless.
+rule says otherwise. The merge queue runs every job regardless. On the pull
+request itself Verify runs the dependency checks and the macOS job (for check
+and build) from this answer; the other jobs wait for the merge queue, and the
+summary names them so the author knows which checks the change can break.
 
     dev/ci_changes.py --base REV --head REV   # compare two revisions
     dev/ci_changes.py --all                   # every job, for merge_group
@@ -40,6 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 JOBS = (
     "check",
+    "ci-local",
     "server",
     "wasm",
     "model",
@@ -100,10 +104,10 @@ JOB_PATHS = (
     ("crates/pasejo-git/Cargo.lock", {"git", "dependencies"}),
     ("crates/pasejo-git/*", {"git"}),
     ("deny.toml", {"dependencies"}),
-    # rustfmt and clippy read these in pasejo-git as well, the only crate
-    # Verify formats and lints.
-    ("rustfmt.toml", {"git"}),
-    ("clippy.toml", {"git"}),
+    # rustfmt and clippy read these in the workspace, which the ci-local job
+    # formats and lints, and in pasejo-git.
+    ("rustfmt.toml", {"ci-local", "git"}),
+    ("clippy.toml", {"ci-local", "git"}),
     (".dockerignore", {"container"}),
     ("LICENSES/AGPL-3.0-or-later.txt", {"container"}),
     ("dev/verify-windows-install-manifest.ps1", {"check"}),
@@ -113,9 +117,10 @@ JOB_PATHS = (
     # Rebuilds the console's WebAssembly modules and compares them with the
     # committed ones.
     ("dev/build-console-wasm.sh", {"wasm"}),
-    # Snapshot tests of the CLI, run by the check job only.
-    ("tests/*", {"check"}),
-    ("docs/commands/*", {"check"}),
+    ("dev/build-console-wasm-test.sh", {"wasm"}),
+    # Snapshot tests of the CLI, run by the check and ci-local jobs.
+    ("tests/*", {"check", "ci-local"}),
+    ("docs/commands/*", {"check", "ci-local"}),
 )
 
 # Files of a workspace package that a job outside the package's dependents
@@ -125,6 +130,12 @@ PACKAGE_FILE_JOBS = (
     # rebuild of crates/pasejo-console-wasm and crates/pasejo-console-core.
     ("crates/pasejo-server/web/js/xwing.wasm", {"wasm"}),
     ("crates/pasejo-server/web/js/core.wasm", {"wasm"}),
+    # The Worker's deployment command and the files its tests read, which the
+    # server job runs beside the console's since it has Node.
+    ("crates/pasejo-server-workers/deploy/*", {"server"}),
+    ("crates/pasejo-server-workers/.breto.edn", {"server"}),
+    ("crates/pasejo-server-workers/wrangler.toml", {"server"}),
+    ("crates/pasejo-server-workers/migrations/*", {"server"}),
 )
 
 # Source of the CLI outside src/.
@@ -294,8 +305,10 @@ def jobs_for(paths: list[str], packages: dict[str, Package]):
         changed |= names
     if changed:
         # Every workspace package compiles, and all but the server are
-        # tested, on each of the three operating systems.
+        # tested, on each of the three operating systems. The ci-local job
+        # formats, lints and type-checks all of them.
         run["check"] = True
+        run["ci-local"] = True
         for job, (roots, dev) in JOB_PACKAGES.items():
             if changed & closure(packages, roots, dev):
                 run[job] = True
@@ -348,10 +361,10 @@ def main(argv: list[str]) -> int:
     sys.stdout.write(lines)
     _write("GITHUB_OUTPUT", lines)
 
-    summary = ["## Jobs this change runs", ""]
-    summary += [f"- {job}: {'runs' if run[job] else 'skipped'}" for job in JOBS]
+    summary = ["## Jobs this change reaches", ""]
+    summary += [f"- {job}: {'reached' if run[job] else 'not reached'}" for job in JOBS]
     if args.all:
-        summary += ["", "Every job runs outside pull requests."]
+        summary += ["", "Every job runs in the merge queue."]
     elif reasons:
         summary += ["", "| Path | Outcome | Names |", "| --- | --- | --- |"]
         summary += [f"| `{p}` | {o} | {', '.join(n)} |" for p, o, n in reasons]

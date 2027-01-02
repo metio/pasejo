@@ -12,10 +12,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use pasejo_client::session::{Poll, session_valid};
 use pasejo_protocol::Id;
+use pasejo_protocol::api::Me;
 use pasejo_protocol::attestation::DeviceAttestation;
 use pasejo_protocol::device::org_fingerprint;
 
 use crate::cli::i18n;
+use crate::commands::org::user_label;
 use crate::models::cli::{ServerCommands, ServerKeysArgs, ServerLoginArgs, ServerLogoutArgs};
 use crate::models::configuration::{CheckpointPin, Configuration, ServerRegistration};
 use crate::recipients::protection;
@@ -24,6 +26,7 @@ use crate::remote::connect::{
 };
 use crate::remote::device::DeviceFiles;
 use crate::remote::errors::Localize;
+use crate::remote::onboarding;
 
 pub fn dispatch(command: &ServerCommands, configuration: &Configuration) -> Result<()> {
     match command {
@@ -38,12 +41,21 @@ pub fn dispatch(command: &ServerCommands, configuration: &Configuration) -> Resu
 /// organization of the server with a `device.keys` entry the device signs
 /// itself, then keeps it in the configuration. Stores whose keys the device
 /// holds get a new epoch once their pending actions run.
+///
+/// The attestation is checked before any server is contacted, and every
+/// organization's log before the first one is changed, so keys one of them
+/// refuses change no organization.
 fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
     let recipient = match &args.recipient {
         Some(recipient) => recipient.clone(),
         None => derive_recipient(configuration)?,
     };
     crate::remote::funnel::validate_recipient(&recipient)?;
+    let attestation = attestation(
+        args.attestation.as_deref(),
+        args.attestation_from_yubikey,
+        &recipient,
+    )?;
     protection::require_post_quantum(
         &recipient,
         args.allow_classic,
@@ -51,8 +63,9 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
     )?;
     let server = connect::server(configuration, args.url.as_deref())?;
     let url = server.url.clone();
+    let mut changes = Vec::new();
     for org in &server.orgs {
-        let mut context = crate::commands::org::OrgContext::open(configuration, Some(&org.id))?;
+        let context = crate::commands::org::OrgContext::open(configuration, Some(&org.id))?;
         let device = context.remote.client.device.id;
         let current = context
             .log
@@ -62,11 +75,20 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
         if current.as_deref() == Some(recipient.as_str()) {
             continue;
         }
+        context
+            .remote
+            .client
+            .try_keys(&context.log, &recipient, attestation.clone())
+            .localized()
+            .with_context(|| i18n::error_remote_device_keys_refused(&org.name))?;
+        changes.push((org, context));
+    }
+    for (org, mut context) in changes {
         let mut log = context.log.clone();
         context
             .remote
             .client
-            .change_keys(&mut log, &recipient, None)
+            .change_keys(&mut log, &recipient, attestation.clone())
             .localized()?;
         context.remote.files.save_log(context.id(), &log)?;
         i18n::remote_device_keys_changed(&org.name);
@@ -77,8 +99,12 @@ fn keys(configuration: &Configuration, args: &ServerKeysArgs) -> Result<()> {
         .iter_mut()
         .find(|registration| registration.url == url)
     {
+        // An attestation covers one recipient, so only an unchanged one
+        // keeps what the registration holds.
+        if attestation.is_some() || registration.recipient != recipient {
+            registration.attestation = attestation;
+        }
         registration.recipient = recipient;
-        registration.attestation = None;
     }
     configuration.save_configuration()
 }
@@ -139,15 +165,17 @@ fn recipient_of(path: &Path) -> Option<String> {
         .map(|_| recipient)
 }
 
-/// The attestation `args` ask for, of the device's `recipient`: recorded
-/// from a YubiKey, read from a file, or none.
-fn attestation(args: &ServerLoginArgs, recipient: &str) -> Result<Option<DeviceAttestation>> {
-    if args.attestation_from_yubikey {
+/// The attestation of the device's `recipient` a command asks for: recorded
+/// from a YubiKey, read from `file`, or none.
+fn attestation(
+    file: Option<&Path>,
+    from_yubikey: bool,
+    recipient: &str,
+) -> Result<Option<DeviceAttestation>> {
+    if from_yubikey {
         return crate::remote::yubikey::record(recipient).map(Some);
     }
-    args.attestation
-        .as_deref()
-        .map(|path| crate::remote::attestation::read(path, recipient))
+    file.map(|path| crate::remote::attestation::read(path, recipient))
         .transpose()
 }
 
@@ -179,7 +207,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
                 .workload_token_command
                 .clone_from(&workload_token_command);
         }
-        if let Some(attestation) = attestation(args, &configuration.servers[index].recipient)? {
+        if let Some(attestation) = attestation(
+            args.attestation.as_deref(),
+            args.attestation_from_yubikey,
+            &configuration.servers[index].recipient,
+        )? {
             configuration.servers[index].attestation = Some(attestation);
         }
         index
@@ -189,7 +221,11 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
             None => derive_recipient(&configuration)?,
         };
         crate::remote::funnel::validate_recipient(&recipient)?;
-        let attestation = attestation(args, &recipient)?;
+        let attestation = attestation(
+            args.attestation.as_deref(),
+            args.attestation_from_yubikey,
+            &recipient,
+        )?;
         protection::require_post_quantum(
             &recipient,
             args.allow_classic,
@@ -225,8 +261,18 @@ fn login(configuration: &Configuration, args: &ServerLoginArgs) -> Result<()> {
     }
     let me = remote.client.me().localized()?;
     configuration.save_configuration()?;
-    i18n::remote_logged_in(&url, &me.email);
+    i18n::remote_logged_in(&url, &account_label(&me));
+    onboarding::print(&onboarding::steps(
+        &me,
+        info.checkout,
+        &configuration.servers[index],
+    ));
     Ok(())
+}
+
+/// The signed-in account as the CLI names it.
+pub fn account_label(me: &Me) -> String {
+    user_label(me.user, &me.name, &me.email, me.machine)
 }
 
 /// Signs an already registered device in while the server's emergency
@@ -249,7 +295,7 @@ fn emergency_login(configuration: &Configuration, url: &str) -> Result<()> {
     let me = remote.client.me().localized()?;
     i18n::remote_emergency_logged_in(
         &url,
-        &me.email,
+        &account_label(&me),
         &crate::commands::audit::rfc3339(session.expires),
     );
     Ok(())
@@ -263,7 +309,7 @@ fn device_login(remote: &mut Remote) -> Result<()> {
         &authorization.verification_uri_complete,
         &authorization.user_code,
     );
-    i18n::remote_device_fingerprint(&remote.client.device.fingerprint());
+    i18n::remote_login_key_fingerprint(&remote.client.device.key_fingerprint());
     let mut interval = authorization.interval.max(1);
     let deadline = remote.client.now() + authorization.expires_in * 1000;
     loop {

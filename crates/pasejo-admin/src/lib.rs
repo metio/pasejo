@@ -22,8 +22,14 @@
 //! [`actions::plan`] turns each pending action the server computes into the
 //! operations it asks for, or into what else a client does about it.
 //!
+//! [`consequences`] says what a draft brings about for the access to stores, so
+//! a client tells the person before it signs.
+//!
 //! [`view`] derives what an admin reads first, members and teams, from the
 //! same verified log.
+//!
+//! [`workload`] turns what an admin typed about a machine's device into the
+//! digest its record lists.
 //!
 //! [`OrgLog`]: pasejo_protocol::log::OrgLog
 
@@ -31,16 +37,19 @@
 
 pub mod actions;
 mod change;
+mod consequences;
 mod operation;
 mod rules;
 pub mod stores;
 #[cfg(test)]
 mod tests;
 pub mod view;
+pub mod workload;
 
 pub use change::{Actor, Draft, Refusal, Route, Signed, draft, finish, sign, signature};
+pub use consequences::{Consequence, consequences};
 pub use operation::{Operation, SettingsPatch};
 pub use rules::{
-    ClassicExposure, SettingsWarning, check_policy_setting, check_unset_key, classic_exposure,
-    settings_warnings,
+    ChangeWarning, ClassicExposure, SettingsWarning, change_warnings, check_policy_setting,
+    check_unset_key, classic_exposure, settings_warnings,
 };

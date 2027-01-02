@@ -188,6 +188,7 @@ pub async fn enroll<B: Backend>(backend: &B, authed: &Authed, org: Id) -> ApiRes
         requested: now,
         user_name: summary.name,
         user_email: summary.email,
+        user_machine: summary.machine,
     })
 }
 

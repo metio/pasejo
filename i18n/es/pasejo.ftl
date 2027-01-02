@@ -296,6 +296,9 @@ error-provider-session-failed = La sesión del proveedor de secretspec ha fallad
 error-provider-register-invalid-scheme = '{ $scheme }' no es un esquema de proveedor de secretspec válido: debe empezar por una letra minúscula y contener solo letras minúsculas, dígitos y '-'.
 error-provider-register-no-directory = No se pudo determinar el directorio del que secretspec lee los registros de proveedores.
 error-provider-register-write-failed = No se pudo escribir el registro de proveedor de secretspec { $path }
+provider-register-writable-directory = secretspec rechaza este registro mientras el grupo u otros puedan escribir en { $path }; 'chmod go-w "{ $path }"' lo corrige.
+provider-register-foreign-directory = secretspec rechaza este registro mientras { $path } pertenezca a un usuario distinto de usted y de root.
+provider-register-writable-executable = secretspec se niega a iniciar { $path } mientras el grupo u otros puedan escribir en ese archivo; 'chmod go-w "{ $path }"' lo corrige.
 provider-registered = pasejo se registró en secretspec para los URI de proveedor { $scheme }:// en { $path }
 error-identity-passphrase-needs-terminal = Todas las identidades de este almacén están protegidas por una frase de contraseña, y aquí nada puede pedirla. Use una identidad sin cifrar o basada en un plugin para este almacén.
 error-identity-passphrase-needs-pinentry = Todas las identidades de este almacén están protegidas por una frase de contraseña. Sin un terminal en stderr, pasejo la pide a través de pinentry, y no se encontró ningún pinentry. Instale pinentry, defina PINENTRY_PROGRAM o ejecute el comando en un terminal.
@@ -314,6 +317,7 @@ browser-log-header-caller = Solicitante
 browser-log-header-kind = Tipo
 browser-log-kind-password = contraseña
 browser-log-kind-passkey = llave de acceso
+browser-log-kind-passkey-prf = llave de acceso (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' no es una fecha con el formato AAAA-MM-DD.
@@ -363,11 +367,39 @@ error-remote-no-server = No hay ningún servidor registrado. Ejecute 'pasejo ser
 error-remote-no-session = Este dispositivo no ha iniciado sesión.
 error-remote-not-found = El servidor no conoce lo que se solicitó.
 error-remote-outdated = Esta organización usa una versión de pasejo más reciente que esta. Actualice pasejo para trabajar con ella.
+error-remote-server-outdated = Este servidor es demasiado antiguo para guardar con seguridad las claves nuevas de un almacén, así que no se ha cambiado nada. Su operador debe actualizar antes pasejo-server.
+error-remote-rotating-device = Este dispositivo no podría abrir las claves que crearía, así que no se ha cambiado nada. Asígnele otra clave con 'pasejo server keys' o use el dispositivo de otro administrador del almacén.
+error-remote-recovery-recipient = Las claves del almacén no se pueden cifrar para el destinatario de recuperación de la organización, así que no se ha cambiado nada. Ejecute esto donde esté instalado su complemento de age o sustitúyalo con 'pasejo org recovery set'.
 error-remote-policy = La política { $policy } de la organización lo prohíbe.
 error-remote-plan-limit = El plan de la organización no permite más. Un administrador puede cambiar el plan.
 error-remote-plan-lapsed = La suscripción de la organización ha caducado. Es de solo lectura, salvo para revocar y retirar accesos y modificar entradas existentes de una en una, hasta que se vuelva a pagar.
 error-remote-plan-lapsed-limit = La suscripción de la organización ha caducado y se han agotado las modificaciones de entradas existentes de hoy. Mañana habrá más, o en cuanto se vuelva a pagar.
-error-remote-plan-disabled = La organización está desactivada porque su suscripción caducó. Solo queda la exportación de sus datos.
+error-remote-plan-disabled = La organización está desactivada porque su suscripción caducó. Hasta que se vuelva a pagar, sus administradores solo pueden usar 'pasejo org plan', 'pasejo org billing', 'pasejo org export' y 'pasejo org recover'.
+error-remote-plan-not-reported = El servidor en { $url } no informa de los planes de las organizaciones.
+error-remote-billing-no-portal = El servidor en { $url } no abre ningún portal de clientes.
+error-remote-billing-no-subscription = Ninguna suscripción paga por esta organización.
+error-remote-billing-unavailable = No se pudo abrir el portal de clientes. Inténtelo de nuevo más tarde.
+remote-billing-overview = Portal de clientes: { $url }
+remote-billing-subscription = Suscripción: { $url }
+remote-billing-payment-method = Cambiar el método de pago: { $url }
+remote-billing-cancel = Cancelar la suscripción: { $url }
+remote-billing-notice = Estos enlaces inician sesión sin contraseña en el portal del proveedor de pagos y caducan pronto. Abra uno ahora y no los comparta con nadie.
+remote-plan-name = Plan: { $plan }
+remote-plan-none = Sin plan: el servidor no impone límites a esta organización.
+remote-plan-unknown = El catálogo del servidor no contiene este plan, así que no se puede añadir nada hasta que el operador del servidor lo corrija.
+remote-plan-phase = Estado: { $phase ->
+    [active] activo
+    [past_due] pago pendiente. Falló un pago de renovación; todavía no hay ninguna restricción.
+    [lapsed] caducado desde { $lapsed }. La organización es de solo lectura, salvo para revocar y retirar accesos y modificar entradas existentes de una en una. Si no se paga, quedará desactivada a partir de { $disabled } y sus datos podrán eliminarse a partir de { $deletable }.
+   *[disabled] desactivado desde { $disabled }, porque la suscripción caducó en { $lapsed }. Solo es posible exportar los datos y pagar. Los datos pueden eliminarse a partir de { $deletable }.
+}
+remote-plan-usage = { $what }: { $used } de { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, sin límite
+remote-plan-seats = Plazas
+remote-plan-devices = Máximo de dispositivos de una persona
+remote-plan-stores = Almacenes
+remote-plan-storage = Espacio de almacenamiento
+remote-plan-at-device-limit = En el límite de dispositivos: { $users }
 error-remote-invitation-other-org = La invitación es para la organización { $invited }, no para { $org }.
 error-remote-not-logged-in = Este dispositivo no ha iniciado sesión en { $url }. Ejecute 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Varias organizaciones coinciden con '{ $org }'. Pase el identificador de la organización.
@@ -376,14 +408,23 @@ error-remote-pending-device = Este dispositivo espera la aprobación de un admin
 error-remote-rate-limited = El servidor pide esperar antes de volver a intentarlo.
 error-remote-recipient-required = Ninguna identidad global proporciona un destinatario age para este dispositivo. Pase uno con --recipient.
 error-remote-rejected = El registro de membresía de la organización rechazó el cambio.
+error-remote-device-not-listed = Ningún administrador ha incluido este dispositivo en la lista de su usuario máquina. Un administrador debe incluir antes su resumen: { $digest }
+error-remote-device-keys-refused = La organización { $org } rechaza las claves nuevas, así que no se han cambiado en ninguna organización.
+error-remote-workload-role = Este usuario está registrado como máquina, y una máquina registrada solo puede ser miembro.
 error-remote-server-ambiguous = Hay varios servidores registrados. Indique la URL del servidor.
 error-remote-server-failed = El servidor no pudo responder a la solicitud.
 error-remote-session-rejected = El servidor ya no acepta la sesión de este dispositivo. Ejecute 'pasejo server login' de nuevo.
 error-remote-signing-key-unreadable = No se puede leer la clave de firma del dispositivo en { $path }.
 error-remote-signing-key-outdated = La clave de firma del dispositivo en { $path } no es una clave compuesta ML-DSA-87 y ECDSA P-384, que este pasejo requiere. Registre el dispositivo de nuevo: ejecute 'pasejo server logout --forget' y después 'pasejo server login'.
 error-remote-checkpoint-key-outdated = La clave de checkpoint fijada para { $url } no es una clave compuesta ML-DSA-87 y ECDSA P-384, que este pasejo requiere. Registre el dispositivo de nuevo: ejecute 'pasejo server logout --forget { $url }' y después 'pasejo server login { $url }'.
+error-remote-device-keys-retired = La organización { $org } rechaza inscribir este dispositivo: su clave de firma o su identificador pertenece a un dispositivo que la organización ya conoce, por ejemplo uno revocado, y las claves revocadas nunca vuelven. Cree claves de dispositivo nuevas: ejecute 'pasejo server logout --forget { $url }' y después 'pasejo server login { $url }', y vuelva a unirse.
 error-remote-store-command-not-applicable = El almacén '{ $store_name }' es remoto; los destinatarios, hooks y fusiones no se aplican a él.
 error-remote-store-name-taken = Ya existe un almacén llamado '{ $name }'.
+error-remote-store-not-created = El almacén no se creó y no queda nada de él. Cuando se resuelva la causa, ejecute: { $command }
+error-remote-store-deletion-proposed = El almacén no se completó. Lo que queda de él, { $store }, es inutilizable, y la propuesta { $proposal } para eliminarlo espera a un segundo administrador. Pídale que la cofirme primero con 'pasejo org cosign': cualquier otro cambio en la organización antes de eso anula la propuesta. Cuando la eliminación esté cofirmada y la causa resuelta, ejecute: { $command }
+error-remote-store-left-over = El almacén no se completó, y es posible que la organización aún contenga lo que queda de él, { $store }. No contiene nada, un nuevo intento no lo completa y cuenta como un almacén del plan de la organización. '{ $list }' lo muestra. Cuando se resuelva la causa, ejecute: { $command }
+error-remote-store-not-registered = El almacén se creó, pero no se pudo registrar aquí. Cuando se resuelva la causa, ejecute: { $command }
+error-remote-org-created-without-store = La organización { $org } se creó y está registrada aquí. No vuelva a ejecutar 'pasejo org create', porque crearía una segunda organización.
 error-remote-store-required = El almacén '{ $store_name }' no es un almacén remoto.
 error-remote-team-exists = Ya existe un equipo llamado '{ $name }'.
 error-remote-too-large = La solicitud es más grande de lo que acepta el servidor.
@@ -414,9 +455,9 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] ¿Coincide la huella { $fingerprint } (código de aprobación { $code }) con la que se muestra en el otro lado?
     }
 prompt-remote-delete-store = ¿Eliminar el almacén '{ $name }' en el servidor para todos los dispositivos?
-remote-action-approve-device = aprobar el dispositivo '{ $label }' de { $email } (huella { $fingerprint })
+remote-action-approve-device = aprobar el dispositivo '{ $label }' de { $user } (huella { $fingerprint })
 remote-action-cosign-checkpoint = cofirmar el checkpoint de auditoría { $seq }
-remote-action-join-member = añadir a { $email } como miembro
+remote-action-join-member = añadir a { $user } como miembro
 remote-action-remove-member = quitar a { $user } de la organización
 remote-action-revoke-grant = revocar el permiso de { $principal } sobre el almacén { $store }
 remote-action-rotate-epoch = rotar las claves del almacén { $store }
@@ -430,10 +471,12 @@ remote-device-state-active = activo
 remote-device-state-pending = pendiente
 remote-action-done = hecho: { $action }
 remote-action-skipped = omitido: { $action } ({ $reason })
+remote-action-unlisted-device = ningún administrador ha incluido el dispositivo con el resumen { $digest } en la lista de su usuario máquina
 remote-action-failed = falló: { $action }: { $error }
 remote-action-pending = pendiente: { $action }
 remote-audit-line = { $seq }  { $time }  { $actor }  { $action }  { $outcome }  { $store }  { $detail }
-remote-device-line = { $id }  { $label }  { $email }  { $fingerprint }  { $state }
+remote-device-line = { $id }  { $label }  { $user }  { $fingerprint }  { $state }
+remote-user-without-email = { $name } (cuenta { $id })
 remote-proposal-line = { $proposal }  { $kind }  { $author }
 remote-store-line = { $store }  { $label }  { $role }  { $local }
 remote-member-line = { $user }  { $role }  { $teams }
@@ -452,15 +495,26 @@ remote-change-proposed = El cambio { $kind } necesita un segundo administrador. 
 remote-change-recorded = Se registró { $kind } en el registro de membresía.
 remote-device-active = Este dispositivo está activo en { $org }.
 remote-device-pending = Este dispositivo espera aprobación en { $org }. Dé a un administrador o aprobador su identificador { $device } y su huella { $fingerprint }.
-remote-device-fingerprint = La huella de este dispositivo es { $fingerprint }.
 remote-device-approval-code = El código de aprobación de este dispositivo es { $code }. Apruébelo en otro de sus dispositivos con 'pasejo org approve --fingerprint { $code }' o dé el código a un administrador o aprobador.
 remote-enrollment-refused = Se rechazó el dispositivo pendiente { $device }.
 remote-own-device-pending = Su dispositivo '{ $label }' espera aprobación en { $org } desde { $requested }. Si muestra el código de aprobación { $code }, apruébelo con 'pasejo org approve --org { $id } --fingerprint { $code }'. Si no es suyo, otra persona inició sesión en su nombre: rechácelo con 'pasejo org refuse --org { $id } { $device }'.
 remote-own-device-pending-automatic = Su dispositivo '{ $label }' (código de aprobación { $code }) pidió unirse a { $org } el { $requested } y se aprobará sin que nadie compare su huella, porque la organización aprueba los dispositivos automáticamente. Si no es suyo, otra persona inició sesión en su nombre: rechácelo con 'pasejo org refuse --org { $id } { $device }'.
 remote-own-devices-more = Otros { $count } dispositivos suyos esperan aprobación en { $org }. Enumérelos con 'pasejo org devices --org { $id }'.
 remote-own-devices-unchecked = No se pudieron consultar los dispositivos pendientes: { $error }
-remote-logged-in = Sesión iniciada en { $url } como { $email }.
+remote-logged-in = Sesión iniciada en { $url } como { $user }.
+remote-next-create-with-store = Todavía no pertenece a ninguna organización en este servidor. Para crear la suya con su primer almacén, ejecute: { $command }
+remote-next-change-keys = Este servidor solo acepta dispositivos con claves poscuánticas, y la clave de este dispositivo es clásica. Antes de crear una organización o unirse a una, asigne al dispositivo el destinatario de una identidad poscuántica. Para ello, ejecute: { $command }
+remote-next-create = Todavía no pertenece a ninguna organización en este servidor. Para crear la suya, ejecute: { $command }
+remote-next-buy = Todavía no pertenece a ninguna organización en este servidor. Puede comprar una en la consola: { $url }
+remote-next-request-access = En este servidor las organizaciones se crean por invitación. Solicite acceso anticipado en la consola: { $url }
+remote-next-request-again = Su solicitud de acceso anticipado fue rechazada. Puede volver a solicitarlo en la consola: { $url }
+remote-next-request-pending = Su solicitud de acceso anticipado espera al operador del servidor. Cuando se conceda, vuelva a iniciar sesión para saber cómo crear su organización.
+remote-next-ask-operator = Este servidor no permite que su cuenta cree organizaciones. Pida a su operador que lo permita e indíquele su cuenta: { $account }
+remote-next-join-invited = Si alguien le invitó a su organización, pídale el identificador y la huella de esta. Añada '--invitation TOKEN' solo para un token que no se haya usado; registrarse con un token lo consume. Ejecute: { $command }
+remote-next-join = Si alguien quiere incluirle en su organización, pídale el identificador y la huella de esta y ejecute: { $command }
+remote-org-only-device = Este dispositivo es el único de la organización: si lo pierde, pierde el acceso a la organización. Para conservar en papel una forma de volver a entrar, ejecute: { $command }
 remote-logged-out = Sesión cerrada en { $url }.
+remote-login-key-fingerprint = Apruebe solo si la página de aprobación muestra la huella de la clave de inicio de sesión { $fingerprint }.
 remote-login-visit = Abra { $url } en un navegador y confirme el código { $code }.
 remote-no-actions = No hay acciones pendientes.
 remote-no-proposals = No hay propuestas abiertas.
@@ -471,6 +525,7 @@ remote-org-created = Se creó la organización { $name } con el identificador { 
 remote-rotation-access-continues = { $user } todavía tiene acceso al almacén.
 remote-rotation-nothing = { $user } no obtuvo nada que aún deba rotarse.
 remote-settings-unchanged = La configuración ya tiene estos valores.
+remote-recovery-unchanged = Este ya es el destinatario de recuperación de la organización.
 remote-automatic-approval-warning = Con la aprobación automática, `pasejo org actions --run` añade cada dispositivo que inscribe un miembro de la organización sin que nadie compare su huella. Un servidor o proveedor de identidad comprometido puede entonces inscribir un dispositivo propio y recibir las claves de los almacenes. Revisa `pasejo org devices` con regularidad.
 remote-offline-reads-warning = Las lecturas sin conexión permiten a los dispositivos guardar una copia de los secretos y leerla sin el servidor. Esa lectura llega al registro de auditoría solo cuando el dispositivo la informa al volver a conectarse; un dispositivo perdido o comprometido no informa nada, y quitar a un miembro deja las copias en sus dispositivos. Permítelas solo donde leer sin red pese más que un registro de auditoría completo.
 remote-audit-offline-reads-open = Las lecturas sin conexión están permitidas desde { $from }. Las lecturas de copias sin conexión aparecen en este registro solo en la medida en que los dispositivos las informaron.
@@ -506,12 +561,23 @@ org-exported = Organización { $org } exportada a { $path }. 'pasejo-server impo
 error-remote-emergency-unregistered = El inicio de sesión de emergencia necesita un dispositivo ya registrado en { $url }.
 error-remote-unknown-review = Ninguna revisión de acceso tiene el identificador { $review }.
 error-remote-not-under-review = { $principal } no tiene ningún permiso en la revisión { $review }.
-remote-emergency-logged-in = Sesión iniciada en { $url } como { $email } mediante la ventana de emergencia, hasta { $expires }.
+remote-emergency-logged-in = Sesión iniciada en { $url } como { $user } mediante la ventana de emergencia, hasta { $expires }.
 remote-paper-device-created = Se escribió el dispositivo de papel { $device } con la huella { $fingerprint } en { $path } y se envolvieron para él las claves de { $count } almacenes. Imprima el archivo, guárdelo sin conexión y bórrelo de este equipo.
 remote-paper-device-approved = Se aprobó { $device } con el dispositivo de papel y se envolvieron para él las claves de { $count } almacenes.
 remote-paper-device-revoked = Se revocó { $device } con el dispositivo de papel.
 remote-device-keys-waiting = { $count } almacenes aún no han entregado sus claves a { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
+remote-device-left-out = { $device } no recibió las claves del almacén: { $reason ->
+        [plugin] el complemento de age de su destinatario no está instalado aquí. Ejecute 'pasejo org actions --run' en un dispositivo que lo tenga.
+        [classic] su destinatario es clásico y se exigen destinatarios poscuánticos. Su propietario establece otro con 'pasejo server keys'.
+       *[unusable] pasejo no puede cifrar para su destinatario. Su propietario establece otro con 'pasejo server keys'.
+    }
+remote-recovery-left-out = El destinatario de recuperación de la organización no recibió las claves del almacén, por lo que 'pasejo org recover' no puede abrir este almacén: { $reason ->
+        [plugin] su complemento de age no está instalado aquí. Ejecute 'pasejo org actions --run' en un dispositivo que lo tenga.
+        [classic] es clásico y se exigen destinatarios poscuánticos. Sustitúyalo con 'pasejo org recovery set'.
+       *[unusable] pasejo no puede cifrar para él. Sustitúyalo con 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = Las claves del almacén { $store } no se envolvieron para { $device }; ejecute 'pasejo org actions --run' en un dispositivo que las tenga.
+remote-paper-keys-excluded = El dispositivo de papel no tiene claves actuales del almacén { $store }, porque la política key_protection excluye los dispositivos de papel. { $device } las recibe cuando un dispositivo que las tenga ejecute 'pasejo org actions --run'. Si no queda ninguno, un administrador descifra el almacén con la identidad de recuperación: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } ya existe; una clave de papel nunca se escribe sobre otro archivo.
 error-remote-paper-key-unwritable = No se pudo escribir el archivo de clave de papel { $path }.
 error-remote-paper-key-unreadable = No se pudo leer el archivo de clave de papel { $path }.
@@ -519,6 +585,7 @@ error-remote-paper-key-invalid = { $path } no es un archivo de clave de papel.
 error-remote-paper-requires-admin = Solo los administradores de { $org } añaden dispositivos de papel.
 error-remote-paper-device-inactive = El dispositivo de papel { $device } no está activo en { $org }.
 error-remote-paper-other-user = El dispositivo { $device } pertenece a otra persona; un dispositivo de papel solo aprueba y revoca los dispositivos de su propietario.
+error-remote-paper-outcome-unknown = No se sabe si el dispositivo de papel { $device } se añadió. { $path } se conservó: si 'pasejo org devices' muestra el dispositivo, el archivo contiene sus claves; si no, elimine el archivo.
 remote-scim-token-created = Token SCIM { $id } creado. Se muestra abajo una sola vez y no puede volver a mostrarse.
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = No hay tokens SCIM vigentes.
@@ -530,7 +597,7 @@ remote-no-webhook = La organización no tiene webhook.
 remote-webhook-removed = Webhook de la organización eliminado; no se le envían más eventos.
 remote-webhook-rotated = Se generó un nuevo secreto de firma, mostrado abajo una sola vez; el secreto anterior ya no firma entregas.
 remote-invitation-created = Se creó la invitación { $id }, válida hasta { $expires }. Su token se muestra abajo una sola vez y no se puede volver a mostrar.
-remote-invitation-usage = Entrega el token. Quien sea nuevo se registra en { $url }/auth/signup?invitation=TOKEN y después cada persona invitada ejecuta: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = Entrega el token con la huella { $fingerprint }. Quien tenga una cuenta abre { $url }/console/#invitation=TOKEN o ejecuta: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN. Quien sea nuevo se registra en { $url }/auth/signup?invitation=TOKEN, lo que consume el token, y después abre la organización en la consola en { $url }/console/ o ejecuta: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = No hay invitaciones.
 remote-invitation-revoked = Se revocó la invitación { $id }.
@@ -561,7 +628,7 @@ error-policy-device-approval = { $org } requiere comparar la huella de un dispos
 error-policy-clipboard-allowed = { $org } no permite copiar secretos al portapapeles.
 error-policy-export-allowed = { $org } no permite exportar ni descifrar sus almacenes.
 error-policy-file-stores-allowed = { $org } no permite almacenes en archivo en una instalación que tiene sus almacenes.
-error-policy-stdout-reveal-allowed = { $org } no permite mostrar valores secretos; cópialos con --clip.
+error-policy-stdout-reveal-allowed = { $org } no permite mostrar valores secretos; cópialos con `pasejo secret show --clip`.
 error-policy-offline-reads = { $org } no permite copias sin conexión de los valores secretos.
 error-policy-forbidden = La política { $policy } de { $org } lo prohíbe.
 policy-source-organization = Un administrador lo estableció en la entrada { $seq } del registro el { $date }.
@@ -611,23 +678,26 @@ prompt-remove-passkey = ¿Eliminar la llave de acceso?
 error-no-passkey-found = No se encontró ninguna llave de acceso en '{ $name }'
 error-not-allowed-to-remove-passkey = No está permitido eliminar la llave de acceso en '{ $name }'
 passkey-setting-allowed = El almacén acepta llaves de acceso.
+passkey-setting-allowed-prf = Cada lector obtiene además los mismos resultados PRF de una llave de acceso, así que los datos que un sitio cifró con ella se abren para todos ellos.
 passkey-setting-refused = El almacén rechaza nuevas llaves de acceso.
 passkey-setting-default-accepts = El almacén no tiene ajuste de llaves de acceso y las acepta mientras una sola persona lo lee.
 passkey-setting-default-refuses = El almacén no tiene ajuste de llaves de acceso y las rechaza porque más de una persona lo lee.
 error-passkeys-refused = El almacén rechaza llaves de acceso, así que no se escribió nada: { $names }. Una llave de acceso en un almacén es una credencial que tiene cada lector; ejecuta 'pasejo passkey setting allow' solo si cada lector puede tenerla.
-passkey-shared-warning = Advertencia: más de una persona lee este almacén, y cada una puede iniciar sesión con estas llaves de acceso: { $names }. Quitar a un lector no recupera una llave de acceso; solo lo hace registrar una nueva en la parte que confía y eliminar allí la anterior.
+passkey-shared-warning = Advertencia: más de una persona lee este almacén, y cada una puede iniciar sesión con estas llaves de acceso: { $names }. Quitar a un lector no recupera una llave de acceso; solo lo hace registrar una nueva en la parte que confía y eliminar allí la anterior. Cada lector obtiene además los mismos resultados PRF de una llave de acceso, así que los datos que un sitio cifró con ella se abren para todos ellos.
 error-invalid-passkey = La llave de acceso '{ $name }' no es utilizable: { $reason ->
     [rp-id] su parte que confía no es un dominio.
     [credential-id] su identificador de credencial no son de 1 a 1023 bytes en base64url.
     [user-handle] su identificador de usuario no son de 1 a 64 bytes en base64url.
     [user-name] un nombre de usuario contiene caracteres de control o más de 1024 caracteres.
     [algorithm] su algoritmo no es ML-DSA-87, ML-DSA-65, ES256 ni EdDSA.
+    [prf] un secreto PRF no son 32 bytes en base64url.
    *[key] su clave no es una clave privada de su algoritmo.
 }
 error-store-format = El almacén está escrito en un formato que esta versión de pasejo no conoce, o su contenido contradice su formato. Actualiza pasejo.
 import-bitwarden-unreadable-passkeys = Advertencia: estos inicios de sesión se importaron sin sus llaves de acceso, que no son llaves ES256 únicas: { $names }
 export-passkeys-not-requested = Estas llaves de acceso no forman parte de la exportación; usa --passkeys para exportarlas con sus claves privadas: { $names }
 export-passkeys-unsupported = Advertencia: Bitwarden solo guarda llaves de acceso ES256, así que estas no forman parte de la exportación: { $names }
+export-passkeys-prf-omitted = Advertencia: Bitwarden no guarda secretos PRF, así que estas llaves de acceso se exportaron sin el suyo: { $names }. Los datos que un sitio cifró con una de ellas no se abren con la copia exportada.
 export-passkeys-warning = Advertencia: la exportación contiene las claves privadas de { $count } llaves de acceso. Quien la tenga puede iniciar sesión con ellas.
 export-google-csv-passkeys-omitted = Advertencia: el formato CSV de Google no tiene llaves de acceso, así que estas no forman parte de la exportación: { $names }
 remote-rotation-passkey = { $name }: llave de acceso en { $rp_id }. Registra allí una nueva y elimina esta; pasejo no puede recuperarla.
@@ -682,3 +752,39 @@ transfer-one-time-password-moved = Contraseña de un solo uso '{ $source_path }'
 transfer-target-readers = El almacén '{ $target_store }' tiene otros lectores que el almacén '{ $source_store }': { $readers }
 error-transfer-same-store-file = Los almacenes '{ $source_store }' y '{ $target_store }' usan el mismo archivo '{ $path }'. Copie dentro de un almacén omitiendo --to-store.
 error-transfer-source-kept = Se escribió '{ $target_path }' en el almacén '{ $target_store }', pero no se pudo eliminar '{ $source_path }' del almacén '{ $source_store }': la entrada existe ahora en ambos almacenes.
+
+docker-credential-refused = pasejo no entregó credenciales de registro; el motivo está en la salida de error estándar.
+docker-credential-read-only = pasejo no guarda ni elimina credenciales de registros. Edite el secreto con pasejo.
+docker-credential-failed = No se pudo responder a la solicitud de credenciales de registro desde el almacén '{ $store }': { $error }
+docker-credential-several-matches = Varios secretos del almacén '{ $store }' nombran el registro '{ $registry }': { $names }. Conserve su campo pasejo-registry solo en uno de ellos.
+docker-credential-needs-confirmation = El secreto '{ $name }' del almacén '{ $store }' pide una confirmación antes de rellenarse, lo que no es posible para el acceso a un registro.
+docker-credential-no-username = El secreto '{ $name }' del almacén '{ $store }' nombra un registro pero ningún usuario, necesario para acceder a un registro.
+docker-credential-store-in-pull-hook = Un hook de pull del almacén '{ $store }' pide credenciales de registro del mismo almacén, que permanece bloqueado mientras se ejecuta el hook. Guarde esas credenciales en otro almacén.
+
+git-credential-store-in-pull-hook = Un hook de pull del almacén '{ $store }' pide a git una credencial del mismo almacén, que permanece bloqueado mientras se ejecuta el hook. Guarde la credencial de ese remoto en otro almacén.
+git-credential-failed = No se pudo responder a git desde el almacén '{ $store }': { $error }
+git-credential-several-matches = Varios secretos del almacén '{ $store }' coinciden con '{ $host }': { $names }. Indique el usuario en la URL del remoto o en credential.<url>.username para elegir uno.
+git-credential-needs-confirmation = El secreto '{ $name }' del almacén '{ $store }' pide una confirmación antes de rellenarse, lo que no es posible para git.
+git-credential-unsafe-value = El secreto '{ $name }' del almacén '{ $store }' contiene un salto de línea o un carácter NUL en el usuario o la contraseña, que git no puede recibir.
+
+# File-store integrity
+error-store-changed = El almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que pasejo no lo lee ni lo escribe:
+error-store-changed-in-merge = La otra versión del almacén '{ $store }' cambió de formas que este dispositivo no hizo, así que la fusión se detiene:
+error-store-changed-hint = Si confía en el cambio, ejecute 'pasejo store ack --store { $store }'. Si no, restaure el archivo del almacén desde su historial, por ejemplo con 'git revert'.
+error-store-unconfirmed = El almacén '{ $store }' se añadió desde un archivo existente y nadie ha confirmado todavía sus destinatarios en este dispositivo. Ejecute 'pasejo store ack --store { $store }' para revisarlos.
+store-changed-recipient-added = destinatario añadido: { $recipient }
+store-changed-recipient-removed = destinatario eliminado: { $recipient }
+store-changed-store-key-missing = falta su clave de almacén: una versión de pasejo anterior a esta reescribió el almacén, o alguien lo escribió desde cero
+store-changed-store-key-replaced = su clave de almacén fue reemplazada: alguien que nunca leyó este almacén lo escribió, u otro dispositivo eliminó un destinatario
+store-changed-rolled-back = volvió de la generación { $pinned } a la { $found }
+error-pin-unreadable = No se pudo leer el estado fijado de un almacén: { $path }
+error-pin-unwritable = No se pudo escribir el estado fijado de un almacén: { $path }
+store-ack-recipients = El almacén '{ $store }' está cifrado para:
+store-ack-changes = El almacén '{ $store }' cambió desde la última vez que este dispositivo lo vio:
+store-ack-other-version = Una fusión rechazó otra versión del almacén '{ $store }', que cambió:
+prompt-store-ack = ¿Confiar en el almacén '{ $store }' tal como se muestra?
+store-ack-success = Se confía en el almacén '{ $store }' tal como se muestra
+store-ack-nothing = El almacén '{ $store }' coincide con lo que este dispositivo vio por última vez; nada que confirmar
+error-store-ack-declined = El almacén '{ $store }' sigue sin ser de confianza
+error-store-ack-needs-yes = Sin terminal, pase --yes para confiar en el almacén '{ $store }'
+store-add-unconfirmed = El archivo del almacén ya existe: confirme sus destinatarios con 'pasejo store ack --store { $store }' antes de usarlo

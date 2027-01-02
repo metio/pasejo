@@ -7,8 +7,8 @@ use pasejo_protocol::api::Proposal;
 use pasejo_protocol::envelope::Envelope;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::error::is_unique_violation;
-use pasejo_server_core::storage::{LogStorage, NewOrg, StorageResult};
-use sqlx::Row;
+use pasejo_server_core::storage::{LogStorage, NewEpoch, NewOrg, StorageResult};
+use sqlx::{AnyConnection, Row};
 
 use crate::db::{self, Db, to_i64};
 
@@ -48,6 +48,36 @@ impl Db {
     }
 }
 
+impl Db {
+    /// Stores an entry at `seq` through `connection`, unless another entry
+    /// holds it: answers whether it stored the entry. In a transaction, a
+    /// `false` leaves only the rollback.
+    async fn insert_entry(
+        &self,
+        connection: &mut AnyConnection,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+    ) -> StorageResult<bool> {
+        let result = sqlx::query(self.sql(
+            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5)",
+        ))
+        .bind(org.to_string())
+        .bind(to_i64(seq))
+        .bind(envelope_text(envelope)?)
+        .bind(envelope.hash().0.to_vec())
+        .bind(to_i64(time))
+        .execute(connection)
+        .await;
+        match result {
+            Ok(_) => Ok(true),
+            Err(error) if is_unique_violation(&error) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 impl LogStorage for Db {
     async fn log_last_seq(&self, org: Id) -> StorageResult<Option<u64>> {
         Ok(
@@ -83,21 +113,49 @@ impl LogStorage for Db {
         envelope: &Envelope,
         time: Millis,
     ) -> StorageResult<bool> {
-        let result = sqlx::query(self.sql(
-            "INSERT INTO log_entries (org, seq, envelope, hash, time) VALUES ($1, $2, $3, $4, $5)",
-        ))
-        .bind(org.to_string())
-        .bind(to_i64(seq))
-        .bind(envelope_text(envelope)?)
-        .bind(envelope.hash().0.to_vec())
-        .bind(to_i64(time))
-        .execute(self.pool())
-        .await;
-        match result {
-            Ok(_) => Ok(true),
-            Err(error) if is_unique_violation(&error) => Ok(false),
-            Err(error) => Err(error.into()),
+        let mut connection = self.pool().acquire().await?;
+        self.insert_entry(&mut connection, org, seq, envelope, time)
+            .await
+    }
+
+    async fn append_epoch(
+        &self,
+        org: Id,
+        seq: u64,
+        envelope: &Envelope,
+        time: Millis,
+        epoch: NewEpoch<'_>,
+    ) -> StorageResult<bool> {
+        let mut transaction = self.begin().await?;
+        if !self
+            .insert_entry(&mut transaction, org, seq, envelope, time)
+            .await?
+        {
+            return Ok(false);
         }
+        if let Some(link) = epoch.chain {
+            sqlx::query(self.sql(
+                "INSERT INTO chain_links (store, epoch, prev_names, prev_data) VALUES ($1, $2, $3, $4)",
+            ))
+            .bind(epoch.store.to_string())
+            .bind(to_i64(link.epoch))
+            .bind(link.prev_names.0.clone())
+            .bind(link.prev_data.0.clone())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        for wrapping in epoch.wrappings {
+            self.insert_wrapping(
+                &mut transaction,
+                epoch.store,
+                epoch.epoch,
+                epoch.uploader,
+                wrapping,
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(true)
     }
 
     async fn create_org(&self, org: NewOrg<'_>) -> StorageResult<bool> {

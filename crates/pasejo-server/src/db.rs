@@ -51,7 +51,11 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         14,
-        include_str!("../migrations/sqlite/0014_session_use.sql"),
+        include_str!("../migrations/sqlite/0014_refuse_classic_passkeys.sql"),
+    ),
+    (
+        15,
+        include_str!("../migrations/sqlite/0015_session_use.sql"),
     ),
 ];
 const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
@@ -93,7 +97,11 @@ const POSTGRES_MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         14,
-        include_str!("../migrations/postgres/0014_session_use.sql"),
+        include_str!("../migrations/postgres/0014_refuse_classic_passkeys.sql"),
+    ),
+    (
+        15,
+        include_str!("../migrations/postgres/0015_session_use.sql"),
     ),
 ];
 

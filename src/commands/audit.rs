@@ -195,7 +195,7 @@ fn account(configuration: &Configuration, args: &AuditAccountArgs) -> Result<()>
     for event in &events {
         let actor = event.actor_user.map_or_default(|user| {
             if user == me.user {
-                me.name.clone()
+                crate::commands::server::account_label(&me)
             } else {
                 user.to_string()
             }

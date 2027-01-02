@@ -16,15 +16,15 @@ use pasejo_protocol::api::{ClientKind, ErrorCode};
 use pasejo_protocol::log::OrgLog;
 use pasejo_protocol::passkey::Passkey;
 use pasejo_protocol::policy::{Action, Policy};
-use pasejo_protocol::store::{ObjectPlain, OtpParams, Pin, StoreSettings};
+use pasejo_protocol::store::{ObjectPlain, Pin, StoreSettings};
+use zeroize::Zeroizing;
 
 use crate::cli::{atomic_write, i18n};
 use crate::models::configuration::{
     Configuration, OrgRegistration, RemoteLocation, StoreRegistration,
 };
 use crate::models::password_store::{
-    OneTimePassword, OneTimePasswordAlgorithm, OneTimePasswordType, PasswordStore,
-    StoreSettings as FileSettings,
+    OneTimePassword, PasswordStore, StoreSettings as FileSettings,
 };
 use crate::remote::connect::{self, Remote, parse_id};
 use crate::remote::errors::Localize;
@@ -46,6 +46,9 @@ pub enum Fetch {
     Everything,
     /// Every value, passkeys included.
     WithPasskeys,
+    /// The passkeys alone; secrets and one-time passwords stay
+    /// placeholders.
+    Passkeys,
     /// The lookup and policy fields of every secret and the metadata of
     /// every passkey, from the lookup object, under a placeholder password
     /// and without passkey keys. Commands reading this never write.
@@ -263,6 +266,7 @@ pub fn open_with(
             .collect(),
         Fetch::Everything => every(snapshot, &[Kind::Secret, Kind::Otp]),
         Fetch::WithPasskeys => every(snapshot, &[Kind::Secret, Kind::Otp, Kind::Passkey]),
+        Fetch::Passkeys => every(snapshot, &[Kind::Passkey]),
     };
     let values = opened
         .remote
@@ -319,7 +323,8 @@ fn build(
     }
     for name in snapshot.plain.otp.keys() {
         let value = match values.get(&(Kind::Otp, name.clone())) {
-            Some(ObjectPlain::Otp { otp }) => from_params(otp, name)?,
+            Some(ObjectPlain::Otp { otp }) => OneTimePassword::from_params(otp)
+                .map_err(|_| anyhow::anyhow!(i18n::error_remote_wrong_object_kind(name)))?,
             Some(_) => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
             None => OneTimePassword::default(),
         };
@@ -367,56 +372,6 @@ pub fn validate_recipient(recipient: &str) -> Result<()> {
     Ok(())
 }
 
-/// The wire form of a one-time password.
-pub fn to_params(otp: &OneTimePassword) -> OtpParams {
-    OtpParams {
-        secret: otp.secret.clone(),
-        otp_type: match otp.otp_type {
-            OneTimePasswordType::Totp => "totp",
-            OneTimePasswordType::Hotp => "hotp",
-        }
-        .into(),
-        algorithm: match otp.algorithm {
-            OneTimePasswordAlgorithm::Sha1 => "sha1",
-            OneTimePasswordAlgorithm::Sha256 => "sha256",
-            OneTimePasswordAlgorithm::Sha512 => "sha512",
-        }
-        .into(),
-        digits: otp.digits,
-        period: otp.period,
-        counter: otp.counter,
-        skew: otp.skew,
-    }
-}
-
-/// A one-time password from its wire form.
-///
-/// # Errors
-///
-/// Fails for unknown types and algorithms.
-pub fn from_params(params: &OtpParams, name: &str) -> Result<OneTimePassword> {
-    let otp_type = match params.otp_type.as_str() {
-        "totp" => OneTimePasswordType::Totp,
-        "hotp" => OneTimePasswordType::Hotp,
-        _ => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
-    };
-    let algorithm = match params.algorithm.as_str() {
-        "sha1" => OneTimePasswordAlgorithm::Sha1,
-        "sha256" => OneTimePasswordAlgorithm::Sha256,
-        "sha512" => OneTimePasswordAlgorithm::Sha512,
-        _ => anyhow::bail!(i18n::error_remote_wrong_object_kind(name)),
-    };
-    Ok(OneTimePassword {
-        secret: params.secret.clone(),
-        otp_type,
-        algorithm,
-        digits: params.digits,
-        period: params.period,
-        counter: params.counter,
-        skew: params.skew,
-    })
-}
-
 /// What changed from `base` to `current`. Values outside `known` were
 /// never fetched; their placeholders count as unchanged. A removed entry
 /// whose known value reappears under a new name becomes a rename, which
@@ -446,7 +401,7 @@ pub fn diff(
     changes.otp = otp
         .writes
         .into_iter()
-        .map(|(name, value)| (name, value.map(|otp| to_params(&otp))))
+        .map(|(name, value)| (name, value.map(|otp| otp.to_params())))
         .collect();
     changes
 }
@@ -520,6 +475,28 @@ impl Opened {
         write_pin(&self.pin_path, snapshot.pin())?;
         self.snapshot = snapshot;
         Ok(())
+    }
+
+    /// The value of the secret `name`, for a store opened with
+    /// [`Fetch::Lookup`]. It reads one object with the keys already open, so
+    /// the identities are not asked again. `None` when the store holds no
+    /// secret of that name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server refuses or the object does not verify.
+    pub fn fetch_secret(&self, name: &str) -> Result<Option<Zeroizing<String>>> {
+        if !exists(&self.snapshot, Kind::Secret, name) {
+            return Ok(None);
+        }
+        let wanted = [(Kind::Secret, name.to_owned())];
+        let values = self
+            .remote
+            .client
+            .objects(&self.log, &self.ring, &self.snapshot, &wanted)
+            .localized()?;
+        let mut store = build(&self.snapshot, &values)?;
+        Ok(store.secrets.remove(name).map(Zeroizing::new))
     }
 
     /// Commits what changed from the opened content to `current`, retrying
@@ -651,24 +628,6 @@ mod tests {
         assert!(changes.renames.is_empty());
         assert_eq!(changes.secrets["x"], None);
         assert_eq!(changes.secrets["y"].as_deref(), Some(""));
-    }
-
-    #[test]
-    fn one_time_passwords_round_trip_through_their_wire_form() {
-        let otp = OneTimePassword {
-            secret: "JBSWY3DPEHPK3PXP".into(),
-            otp_type: OneTimePasswordType::Hotp,
-            algorithm: OneTimePasswordAlgorithm::Sha512,
-            digits: 8,
-            period: 30,
-            counter: 7,
-            skew: 1,
-        };
-        assert_eq!(from_params(&to_params(&otp), "x").unwrap(), otp);
-        let mut bad = to_params(&otp);
-        bad.algorithm = "md5".into();
-        i18n::init_for_tests();
-        assert!(from_params(&bad, "x").is_err());
     }
 
     #[test]

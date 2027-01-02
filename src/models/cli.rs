@@ -53,6 +53,10 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
+    /// Answer Docker's and Podman's registry credential requests from a store
+    /// (they start this)
+    DockerCredential(DockerCredentialArgs),
+
     /// Run a command with values from secrets in its environment
     Exec(ExecArgs),
 
@@ -61,6 +65,9 @@ pub enum Commands {
         #[command(subcommand)]
         command: ExportCommands,
     },
+
+    /// Answer git's credential requests from a store (git starts this)
+    GitCredential(GitCredentialArgs),
 
     /// Manage hooks
     Hook {
@@ -177,6 +184,18 @@ pub struct ServerKeysArgs {
     /// could decrypt every store key the device receives
     #[arg(long)]
     pub allow_classic: bool,
+
+    /// A PEM file attesting the new age-plugin-yubikey recipient: the slot's
+    /// attestation certificate, then the YubiKey's f9 certificate.
+    /// Organizations that require hardware attestation need it
+    #[arg(long, value_hint = FilePath)]
+    pub attestation: Option<PathBuf>,
+
+    /// Record the attestation of the new age-plugin-yubikey recipient from
+    /// the connected YubiKey that holds it, instead of reading
+    /// --attestation. Needs a pasejo built with the yubikey feature
+    #[arg(long, conflicts_with = "attestation")]
+    pub attestation_from_yubikey: bool,
 }
 
 #[derive(Args)]
@@ -257,6 +276,10 @@ pub enum OrgCommands {
     /// Approve a pending device
     Approve(OrgApproveArgs),
 
+    /// Show the links into the payment provider's customer portal (admins
+    /// only)
+    Billing(OrgSelectionArgs),
+
     /// Co-sign a change proposed by another admin
     Cosign(OrgCosignArgs),
 
@@ -280,6 +303,10 @@ pub enum OrgCommands {
 
     /// List the organization's members with their roles and teams
     Members(OrgSelectionArgs),
+
+    /// Show the organization's plan, its limits and what is used of them
+    /// (admins only)
+    Plan(OrgSelectionArgs),
 
     /// Show and change the organization's policies
     Policy {
@@ -525,6 +552,11 @@ pub struct OrgCreateArgs {
     /// `false` to admit devices or a recovery recipient with classic keys
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub pq_wrappings: bool,
+
+    /// Also create the organization's first store with this label, and
+    /// register it under the same name
+    #[arg(long, value_name = "LABEL")]
+    pub store: Option<String>,
 }
 
 #[derive(Args)]
@@ -1068,6 +1100,49 @@ pub struct QueryArgs {
     /// Toggle whether to print pretty JSON or not
     #[arg(long, default_missing_value="true", default_value("false"), num_args=0..=1)]
     pub pretty: Option<bool>,
+}
+
+#[derive(Args)]
+pub struct DockerCredentialArgs {
+    #[command(flatten)]
+    pub store: StoreSelectionArgs,
+
+    #[arg(long, default_values_t = default_username_keys())]
+    pub username_keys: Vec<String>,
+
+    /// The operation the client appends
+    #[arg(value_enum)]
+    pub operation: DockerCredentialOperation,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum DockerCredentialOperation {
+    /// Print the login of the registry named on standard input
+    Get,
+    /// Print the registries `get` answers for, with their usernames
+    List,
+    /// Refused: pasejo saves no login a client sends
+    Store,
+    /// Refused: pasejo removes no login for a client
+    Erase,
+    /// Print the version
+    Version,
+}
+
+#[derive(Args)]
+pub struct GitCredentialArgs {
+    #[command(flatten)]
+    pub store: StoreSelectionArgs,
+
+    #[arg(long, default_values_t = default_username_keys())]
+    pub username_keys: Vec<String>,
+
+    #[arg(long, default_values_t = default_uri_keys())]
+    pub uri_keys: Vec<String>,
+
+    /// The operation git appends. Only `get` is answered; every other one is
+    /// ignored
+    pub operation: String,
 }
 
 #[derive(Args, Default)]
@@ -2072,6 +2147,10 @@ pub struct SecretShowArgs {
 
 #[derive(Subcommand)]
 pub enum StoreCommands {
+    /// Trust a store that changed in ways this device did not make, or whose
+    /// recipients this device has not confirmed yet
+    Ack(StoreAckArgs),
+
     /// Adds a new store
     Add(StoreAddArgs),
 
@@ -2264,6 +2343,16 @@ pub struct StoreDecryptArgs {
     /// Acknowledge that every secret will be printed in plaintext to stdout
     #[arg(long)]
     pub yes_i_know: bool,
+}
+
+#[derive(Args)]
+pub struct StoreAckArgs {
+    #[command(flatten)]
+    pub store_selection: StoreSelectionArgs,
+
+    /// Trust the store as shown without asking
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Args)]

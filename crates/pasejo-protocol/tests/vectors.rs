@@ -20,6 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use pasejo_protocol::api::ChainLink;
 use pasejo_protocol::api::ClientKind;
+use pasejo_protocol::audit::Chain;
 use pasejo_protocol::checkpoint::{AuditEvent, Checkpoint, CheckpointPayload, verify_chain};
 use pasejo_protocol::crypto::{
     EpochKeys, Key, data_commitment, derive, names_commitment, open_chain, seal_chain,
@@ -32,8 +33,8 @@ use pasejo_protocol::envelope::{
     Context, Envelope, PublicKey, Signature, Signer, TokenClaim, sign,
 };
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, OrgState, PolicySetting, Principal, Rejection, RoleChange, Settings,
-    StoreRoleChange, genesis, next_entry, seal_entry,
+    Approval, Body, MemberWorkload, OrgLog, OrgState, PolicySetting, Principal, Rejection,
+    RoleChange, Settings, SpiffeTrust, StoreRoleChange, genesis, next_entry, seal_entry,
 };
 use pasejo_protocol::padding::padme;
 use pasejo_protocol::policy::{
@@ -241,6 +242,22 @@ fn summary(state: &OrgState) -> Value {
                 )
             })
             .collect::<BTreeMap<_, _>>(),
+        "trust_domains": state.trust_domains,
+        "workloads": state
+            .workloads
+            .iter()
+            .map(|(user, workload)| {
+                (
+                    user.to_string(),
+                    json!({
+                        "spiffe_id": workload.spiffe_id,
+                        "devices": workload.devices,
+                        "bound_seq": workload.bound_seq,
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>(),
+        "spiffe_since": state.spiffe_since,
         "next_seq": state.next_seq,
         "head": state.head,
         "last_time": state.last_time,
@@ -1463,6 +1480,123 @@ fn paper_scenario() -> Value {
     s.finish()
 }
 
+/// Trusted SPIFFE domains and the records of machine users, whose devices
+/// the log admits only when an admin listed them.
+fn spiffe_scenario() -> Value {
+    let trust = |domain: &str, trusted| {
+        Body::SpiffeTrust(SpiffeTrust {
+            trust_domain: domain.parse().unwrap(),
+            trusted,
+        })
+    };
+    let record = |user, spiffe_id: Option<&str>, devices: &[&DeviceRecord]| {
+        let mut devices: Vec<Hash> = devices.iter().map(|device| device.digest()).collect();
+        devices.sort_unstable();
+        Body::MemberWorkload(MemberWorkload {
+            user,
+            spiffe_id: spiffe_id.map(|id| id.parse().unwrap()),
+            devices,
+        })
+    };
+    let add = |device: &Dev| Body::DeviceAdd {
+        device: device.record.clone(),
+    };
+    let ci = Some("spiffe://example.org/ci");
+    let admin = founder();
+    let mut s = Scenario::new("spiffe", &admin, Settings::default());
+    let machine = s.member(&admin, 2, RoleChange::Member);
+    let approver = s.member(&admin, 3, RoleChange::Approver);
+    let user = machine.user();
+    s.refused(
+        "no ID of a domain nobody trusts",
+        &admin,
+        record(user, ci, &[&machine.record]),
+    );
+    s.refused(
+        "approvers trust no domain",
+        &approver,
+        trust("example.org", true),
+    );
+    s.ok("trust a domain", &admin, trust("example.org", true));
+    s.ok("trust another", &admin, trust("other.org", true));
+    s.refused(
+        "a record leaves no active device out",
+        &admin,
+        record(user, ci, &[]),
+    );
+    s.refused(
+        "no record of an approver",
+        &admin,
+        record(approver.user(), None, &[&approver.record]),
+    );
+    s.ok(
+        "record a machine",
+        &admin,
+        record(user, ci, &[&machine.record]),
+    );
+    let other = s.member(&admin, 4, RoleChange::Member);
+    s.refused(
+        "no second user with the ID",
+        &admin,
+        record(other.user(), ci, &[&other.record]),
+    );
+    s.refused(
+        "a recorded machine is no auditor",
+        &admin,
+        Body::MemberRole {
+            user,
+            role: RoleChange::Auditor,
+        },
+    );
+    let second = Dev::new(40, user, DeviceKind::Age);
+    s.refused("an unlisted device", &admin, add(&second));
+    s.ok(
+        "list it",
+        &admin,
+        record(user, ci, &[&machine.record, &second.record]),
+    );
+    s.refused("the machine adds no device", &machine, add(&second));
+    s.ok("an approver adds the listed one", &approver, add(&second));
+    let keys = Body::DeviceKeys {
+        device: second.id(),
+        recipient: RECOVERY.into(),
+        attestation: None,
+    };
+    s.refused("unlisted new keys", &second, keys.clone());
+    let changed = DeviceRecord {
+        recipient: RECOVERY.into(),
+        ..second.record.clone()
+    };
+    s.ok(
+        "list the new keys",
+        &admin,
+        record(user, ci, &[&machine.record, &second.record, &changed]),
+    );
+    s.ok("change the keys", &second, keys);
+    s.ok(
+        "revoke the first device",
+        &admin,
+        Body::DeviceRevoke {
+            device: machine.id(),
+        },
+    );
+    let mut again = Dev::new(2, user, DeviceKind::Age);
+    again.record.id = Id([0x41; 16]);
+    s.refused("a revoked device stays away", &admin, add(&again));
+    s.ok(
+        "record a second machine",
+        &admin,
+        record(
+            other.user(),
+            Some("spiffe://other.org/build"),
+            &[&other.record],
+        ),
+    );
+    s.ok("distrust a domain", &admin, trust("example.org", false));
+    s.ok("trust it again", &admin, trust("example.org", true));
+    s.finish()
+}
+
 /// Devices changing their own keys, and an organization moving to
 /// post-quantum wrappings: classic devices and recovery recipients lose
 /// their entitlement and cannot be added.
@@ -2208,6 +2342,7 @@ fn store() -> Value {
             store,
             version,
             prev,
+            merges: Vec::new(),
             epoch,
             log_head: head,
             time,
@@ -2317,6 +2452,51 @@ fn audit_event(seq: u64, prev: Hash, detail: Option<&str>, org: Option<Id>) -> A
     event
 }
 
+/// The audit chain of a user's account: events outside organizations and a
+/// checkpoint that names the chain instead of an organization.
+fn account_audit(server: &Det) -> Value {
+    let user = user(1);
+    let mut events = Vec::new();
+    let mut prev = Hash([0; 32]);
+    for (offset, (action, detail)) in [
+        ("auth.device", None),
+        ("auth.session", Some("person")),
+        ("audit.read", Some("2 events")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut event = audit_event(offset as u64 + 1, prev, detail, None);
+        event.actor_user = Some(user);
+        event.action = action.into();
+        event.store = None;
+        event.object = None;
+        event.version = None;
+        event.hash = event.compute_hash();
+        prev = event.hash;
+        events.push(event);
+    }
+    let payload = CheckpointPayload {
+        chain: Some(format!("account:{user}")),
+        org: None,
+        seq: events.len() as u64,
+        hash: prev,
+        log_head: None,
+        time: 1_700_000_000_100,
+    };
+    let payload_bytes = serde_json::to_vec(&payload).unwrap();
+    json!({
+        "user": user,
+        "events": events,
+        "checkpoint": Checkpoint {
+            payload: Bytes(payload_bytes.clone()),
+            server_signature: Bytes(sign(Context::Checkpoint, &payload_bytes, server).unwrap()),
+            cosignatures: Vec::new(),
+        },
+        "checkpoint_payload": payload,
+    })
+}
+
 fn audit() -> Value {
     let server = det(0x5e);
     let founder = founder();
@@ -2362,6 +2542,7 @@ fn audit() -> Value {
         "checkpoint": checkpoint,
         "checkpoint_payload": payload,
         "cosigner": {"device": founder.id(), "key": founder.record.signing_key},
+        "account": account_audit(&server),
     })
 }
 
@@ -2862,6 +3043,7 @@ fn generate() -> Value {
             epochs_scenario(),
             policies_scenario(),
             paper_scenario(),
+            spiffe_scenario(),
             post_quantum_scenario(),
         ],
         "policy": policy_vectors(),
@@ -2894,7 +3076,9 @@ const ATTESTATION_NOW: u64 = 1_795_910_400;
 fn attestation_vectors() -> Value {
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
     use pasejo_protocol::attestation::requirement::xwing_challenge;
-    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use pasejo_protocol::attestation::testing::{
+        Authority, Description, LeafKey, hybrid_recipient,
+    };
     use pasejo_protocol::attestation::{BootState, DeviceAttestation, SecurityLevel, hex};
     use pasejo_protocol::device::{agreement_key, xwing_halves};
 
@@ -3164,6 +3348,64 @@ fn attestation_vectors() -> Value {
         json!("foreign"),
     );
 
+    let mut tagged = person(None);
+    tagged.recipient = bech32::encode::<bech32::Bech32>(
+        bech32::Hrp::parse("age1tag").unwrap(),
+        key.to_encoded_point(true).as_bytes(),
+    )
+    .unwrap();
+    tagged.attestation = Some(piv(&key));
+    case(
+        "a YubiKey with a tagged recipient under hardware",
+        &tagged,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+
+    let mut hybrid = person(None);
+    hybrid.recipient = hybrid_recipient(&[13; 1184], &key);
+    hybrid.attestation = Some(piv(&key));
+    case(
+        "a post-quantum YubiKey under hardware",
+        &hybrid,
+        "hardware",
+        Value::Null,
+        Value::Null,
+    );
+    case(
+        "a post-quantum YubiKey under verified_boot",
+        &hybrid,
+        "verified_boot",
+        Value::Null,
+        json!("boot"),
+    );
+    hybrid.attestation = Some(piv(&yubikey_key(8)));
+    case(
+        "a post-quantum YubiKey attesting another P-256 key",
+        &hybrid,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+    let chain = |leaf| authority.chain(leaf, &Description::verified(), now - DAY, now + DAY);
+    hybrid.attestation = Some(DeviceAttestation {
+        platform: "android".into(),
+        signing: chain(LeafKey::P384(
+            hybrid.signing_key.ecdsa_half().unwrap().try_into().unwrap(),
+        )),
+        agreement: chain(LeafKey::P256(
+            key.to_encoded_point(false).as_bytes().try_into().unwrap(),
+        )),
+    });
+    case(
+        "an Android chain over a post-quantum YubiKey's P-256 key",
+        &hybrid,
+        "hardware",
+        Value::Null,
+        json!("foreign"),
+    );
+
     json!({
         "now": now,
         "google": [STANDARD.encode(authority.root())],
@@ -3195,7 +3437,7 @@ fn replay(scenario: &Value) -> OrgLog {
 
 fn verify_scenarios(scenarios: &Value) {
     let scenarios = scenarios.as_array().unwrap();
-    assert_eq!(scenarios.len(), 11);
+    assert_eq!(scenarios.len(), 12);
     for scenario in scenarios {
         let log = replay(scenario);
         assert_eq!(
@@ -3334,6 +3576,27 @@ fn verify_audit(vectors: &Value) {
             &public_key(&vectors["cosigner"]["key"]),
         )
         .unwrap();
+    verify_account_audit(&vectors["account"], &public_key(&vectors["server_key"]));
+}
+
+fn verify_account_audit(vectors: &Value, server_key: &PublicKey) {
+    let user = id(&vectors["user"]);
+    let events: Vec<AuditEvent> = serde_json::from_value(vectors["events"].clone()).unwrap();
+    let end = verify_chain(Hash([0; 32]), 1, &events).unwrap();
+    let checkpoint: Checkpoint = serde_json::from_value(vectors["checkpoint"].clone()).unwrap();
+    let payload = checkpoint.verify_server(server_key).unwrap();
+    assert_eq!(payload.hash, end);
+    assert_eq!(
+        serde_json::to_value(&payload).unwrap(),
+        vectors["checkpoint_payload"]
+    );
+    let seq = events.len() as u64;
+    Chain::Account(user)
+        .check_payload(seq, &payload, None)
+        .unwrap();
+    Chain::Account(Id([0xff; 16]))
+        .check_payload(seq, &payload, None)
+        .unwrap_err();
 }
 
 fn verify_tree(vectors: &Value) {

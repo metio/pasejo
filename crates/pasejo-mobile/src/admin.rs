@@ -15,21 +15,25 @@
 use std::collections::BTreeMap;
 
 use pasejo_admin::stores::{ClassicKey, store_of};
-use pasejo_admin::{Operation, Refusal, SettingsPatch, SettingsWarning};
+use pasejo_admin::workload::resolve;
+use pasejo_admin::{ChangeWarning, Operation, Refusal, SettingsPatch, SettingsWarning};
+use pasejo_client::Client;
 use pasejo_client::actions::{Outcome, Skip};
 use pasejo_client::admin::Changed;
-use pasejo_protocol::Id;
+use pasejo_client::epochs::LeftOut;
 use pasejo_protocol::api::{Action, Enrollment, ErrorCode, ReplaceReason, UserSummary};
 use pasejo_protocol::attestation::DeviceAttestation;
-use pasejo_protocol::device::{ApprovalLink, DeviceRecord};
+use pasejo_protocol::device::{ApprovalLink, DeviceRecord, digest_text, parse_digest};
 use pasejo_protocol::log::{
     Approval, OrgState, PolicySetting, Principal, Role, RoleChange, StoreRole, StoreRoleChange,
 };
 use pasejo_protocol::policy::{Action as PolicyAction, Scope};
+use pasejo_protocol::{Hash, Id, Rejection};
+use pasejo_store::recipient::parse_recipient;
 
 use crate::attestation::{AttestationReport, report_of};
 use crate::device::{Device, parse_id};
-use crate::error::MobileError;
+use crate::error::{InvalidReason, MobileError};
 
 /// An organization role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -167,6 +171,58 @@ impl From<SettingsWarning> for SettingsNotice {
     }
 }
 
+/// What an admin should know before a change of trusted domains, of machine
+/// records or of a member's role takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WorkloadNotice {
+    /// The organization's log holds no entry about SPIFFE yet, and releases
+    /// that know none refuse the whole log once it does: every device and
+    /// the server need a current release first.
+    OlderReleases,
+    /// The change needs a second admin's signature, and fewer than two
+    /// admins hold a device that can give one.
+    NoSecondAdmin,
+    /// Removing this member deletes their record as a machine, so they are
+    /// an ordinary user when they return.
+    DropsWorkload,
+}
+
+impl WorkloadNotice {
+    /// The notice of `warning`, unless it is about settings or policies.
+    const fn of(warning: ChangeWarning) -> Option<Self> {
+        match warning {
+            ChangeWarning::OlderReleases => Some(Self::OlderReleases),
+            ChangeWarning::NoSecondAdmin => Some(Self::NoSecondAdmin),
+            ChangeWarning::DropsWorkload => Some(Self::DropsWorkload),
+            ChangeWarning::AutomaticApproval
+            | ChangeWarning::OfflineReads
+            | ChangeWarning::ClassicDevices { .. }
+            | ChangeWarning::ShortDevices { .. } => None,
+        }
+    }
+}
+
+/// The record of a machine user: the log admits only the devices it lists.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkloadView {
+    /// The SPIFFE ID the machine signs in with; `None` once unbound.
+    pub spiffe_id: Option<String>,
+    /// The digests of the listed devices, 64 hex digits each.
+    pub devices: Vec<String>,
+    /// The sequence number of the entry that set the SPIFFE ID.
+    pub bound_seq: Option<u64>,
+}
+
+impl From<pasejo_admin::view::WorkloadView> for WorkloadView {
+    fn from(workload: pasejo_admin::view::WorkloadView) -> Self {
+        Self {
+            spiffe_id: workload.spiffe_id.map(|id| id.to_string()),
+            devices: workload.devices.iter().map(digest_text).collect(),
+            bound_seq: workload.bound_seq,
+        }
+    }
+}
+
 /// A member, with the name and email address the server lists.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct MemberView {
@@ -180,6 +236,8 @@ pub struct MemberView {
     pub devices: Vec<String>,
     /// The teams the member belongs to, by name.
     pub teams: Vec<String>,
+    /// What the log records of the member as a machine.
+    pub workload: Option<WorkloadView>,
 }
 
 /// A team and its members.
@@ -197,6 +255,9 @@ pub struct DeviceView {
     pub user: String,
     pub label: String,
     pub fingerprint: String,
+    /// The whole digest behind the fingerprint, 64 hex digits, as a
+    /// machine's record lists it.
+    pub digest: String,
     pub post_quantum: bool,
     pub paper: bool,
     /// What the device's attestation proves, when it carries one.
@@ -216,6 +277,9 @@ pub struct PendingDevice {
     pub fingerprint: String,
     /// The short form of the fingerprint, which the new device shows too.
     pub approval_code: String,
+    /// The whole digest behind the fingerprint, 64 hex digits, as a
+    /// machine's record lists it.
+    pub digest: String,
     /// Whether the owner is a member already; approving needs that.
     pub member: bool,
     pub requested: u64,
@@ -327,6 +391,8 @@ pub struct OrgAdminView {
     /// anyone else.
     pub pending: Vec<PendingDevice>,
     pub stores: Vec<StoreGrants>,
+    /// The SPIFFE trust domains the organization trusts.
+    pub trust_domains: Vec<String>,
 }
 
 /// A change waiting for a second admin's signature.
@@ -389,7 +455,8 @@ pub enum OrgChange {
     DeleteTeam {
         team: String,
     },
-    /// Sets or clears the recovery recipient.
+    /// Sets or clears the recovery recipient, refusing text that is no
+    /// public key.
     SetRecovery {
         recipient: Option<String>,
     },
@@ -406,6 +473,33 @@ pub enum OrgChange {
     DeleteStore {
         store: String,
     },
+    /// Trusts a SPIFFE trust domain, as the person typed it.
+    TrustDomain {
+        trust_domain: String,
+    },
+    /// Withdraws the trust in a domain, which unbinds every machine whose
+    /// SPIFFE ID it names.
+    DistrustDomain {
+        trust_domain: String,
+    },
+    /// Records a user as a machine, or changes its record.
+    BindWorkload {
+        user: String,
+        /// The SPIFFE ID the person typed; `None` keeps the one the record
+        /// has, or none.
+        spiffe_id: Option<String>,
+        /// Devices to list: each the 64 digits of a digest, or the
+        /// fingerprint, the approval code or the scanned QR code of a
+        /// device of the user that is active or waits for approval.
+        add: Vec<String>,
+        /// Digests to take off the list, as [`WorkloadView::devices`]
+        /// names them.
+        remove: Vec<String>,
+    },
+    /// Takes the SPIFFE ID off a machine, which keeps its device list.
+    UnbindWorkload {
+        user: String,
+    },
 }
 
 /// What became of a change.
@@ -417,11 +511,20 @@ pub enum ChangeOutcome {
     Proposed { proposal: String },
 }
 
-/// Why the core refused a change before signing it. The policy refuses
+/// Why the core refused a change before signing it.
+///
+/// The policy refuses
 /// with [`MobileError::Policy`], and the log's own rules with
-/// [`MobileError::Refused`].
+/// [`MobileError::Refused`], except for the ones about machines and their
+/// domains, which are named here.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum AdminRefusal {
+    /// This device could not open the store's keys it would create: its key
+    /// is classic or a policy excludes it. Nothing was changed.
+    RotatingDevice,
+    /// The store's keys cannot be encrypted to the organization's recovery
+    /// recipient. Nothing was changed.
+    RecoveryRecipient,
     /// The change leaves everything as it is.
     Unchanged,
     UnknownDevice {
@@ -490,6 +593,63 @@ pub enum AdminRefusal {
     /// entries sealed under an older one; settling and purging again
     /// clears them.
     PurgePending,
+    /// The text is no SPIFFE trust domain in its canonical spelling.
+    InvalidTrustDomain {
+        trust_domain: String,
+    },
+    /// The text is no SPIFFE ID in its canonical spelling.
+    InvalidSpiffeId {
+        spiffe_id: String,
+    },
+    /// The SPIFFE ID names a domain the organization does not trust.
+    UntrustedDomain {
+        trust_domain: String,
+    },
+    /// Another machine has the SPIFFE ID.
+    SpiffeIdInUse,
+    /// A recorded machine is a plain member and gets no other role, and a
+    /// user with another role is not recorded as a machine.
+    WorkloadRole,
+    /// The device with this digest is not on the machine's list.
+    UnlistedDevice {
+        digest: String,
+    },
+    /// The machine's list holds the digest already.
+    ListedDevice {
+        digest: String,
+    },
+    /// The digest belongs to a revoked device of the machine.
+    RevokedDevice {
+        digest: String,
+    },
+    /// Another active device of the machine has the same keys.
+    DuplicateDevice,
+    /// The user is not recorded as a machine.
+    NotWorkload {
+        user: String,
+    },
+    /// The text names no device of the machine.
+    UnknownFingerprint {
+        fingerprint: String,
+    },
+}
+
+impl AdminRefusal {
+    /// The refusal of a log rule about machines and their domains.
+    pub(crate) fn of_rejection(rejection: &Rejection) -> Option<Self> {
+        Some(match rejection {
+            Rejection::UntrustedDomain(domain) => Self::UntrustedDomain {
+                trust_domain: domain.to_string(),
+            },
+            Rejection::SpiffeIdInUse => Self::SpiffeIdInUse,
+            Rejection::WorkloadRole => Self::WorkloadRole,
+            Rejection::UnlistedDevice(digest) => Self::UnlistedDevice {
+                digest: digest_text(digest),
+            },
+            Rejection::DuplicateDevice => Self::DuplicateDevice,
+            _ => return None,
+        })
+    }
 }
 
 impl From<AdminRefusal> for MobileError {
@@ -535,6 +695,21 @@ impl From<Refusal> for AdminRefusal {
                 }
                 Self::ClassicKeys { devices, recovery }
             }
+            Refusal::InvalidTrustDomain(trust_domain) => Self::InvalidTrustDomain { trust_domain },
+            Refusal::InvalidSpiffeId(spiffe_id) => Self::InvalidSpiffeId { spiffe_id },
+            Refusal::UnlistedDevice(digest) => Self::UnlistedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::ListedDevice(digest) => Self::ListedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::RevokedDevice(digest) => Self::RevokedDevice {
+                digest: digest_text(&digest),
+            },
+            Refusal::NotWorkload(user) => Self::NotWorkload {
+                user: user.to_string(),
+            },
+            Refusal::UnknownFingerprint(fingerprint) => Self::UnknownFingerprint { fingerprint },
             // The client turns these two into their own errors before they
             // reach the app; mapped for completeness.
             Refusal::Policy(_) | Refusal::Log(_) | Refusal::BadSignature => Self::BadSignature,
@@ -683,6 +858,9 @@ pub enum ActionSkip {
     /// The device falls short of `key_protection`: an admin removes it
     /// and its owner enrolls one that meets the policy.
     ReplaceDevice { device: String },
+    /// The device belongs to a recorded machine, and no admin listed its
+    /// digest.
+    UnlistedDevice { digest: String },
 }
 
 impl From<&Skip> for ActionSkip {
@@ -696,6 +874,9 @@ impl From<&Skip> for ActionSkip {
             Skip::UnseenLogHead => Self::UnseenLogHead,
             Skip::ReplaceDevice { device } => Self::ReplaceDevice {
                 device: device.to_string(),
+            },
+            Skip::UnlistedDevice { digest } => Self::UnlistedDevice {
+                digest: digest_text(digest),
             },
         }
     }
@@ -766,11 +947,53 @@ impl ActionFailure {
     }
 }
 
+/// Why a device was left out of a store's keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UnwrappedReason {
+    /// Its recipient belongs to an age plugin this device does not have.
+    Plugin,
+    /// Its recipient is classic while post-quantum ones are required.
+    Classic,
+    /// Nobody can encrypt to its recipient as it is recorded.
+    Unusable,
+}
+
+/// A device, or the recovery recipient, that is entitled to a store's keys and
+/// did not receive them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LeftOutDevice {
+    pub device: String,
+    /// Whether this is the organization's recovery recipient, which an admin
+    /// replaces, and no device of a person.
+    pub recovery: bool,
+    pub reason: UnwrappedReason,
+}
+
+impl From<&LeftOut> for LeftOutDevice {
+    fn from(left_out: &LeftOut) -> Self {
+        use pasejo_client::{Error, Unavailable};
+        Self {
+            device: left_out.device.to_string(),
+            recovery: left_out.recovery,
+            reason: match left_out.error {
+                Error::Unavailable(Unavailable::AgePlugin(_)) => UnwrappedReason::Plugin,
+                Error::Unavailable(Unavailable::ClassicWrapping) => UnwrappedReason::Classic,
+                _ => UnwrappedReason::Unusable,
+            },
+        }
+    }
+}
+
 /// How running a pending action ended. `reason` is an English diagnostic
 /// for logs; apps word the codes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ActionResult {
     Done,
+    /// Carried out for everybody but these devices. The action stays
+    /// pending for them.
+    Incomplete {
+        left_out: Vec<LeftOutDevice>,
+    },
     /// Left for a person.
     Skipped {
         skip: ActionSkip,
@@ -795,6 +1018,12 @@ impl From<Outcome> for ActionOutcome {
             Outcome::Done(action) => Self {
                 action: (&action).into(),
                 result: ActionResult::Done,
+            },
+            Outcome::Incomplete(action, left_out) => Self {
+                action: (&action).into(),
+                result: ActionResult::Incomplete {
+                    left_out: left_out.iter().map(LeftOutDevice::from).collect(),
+                },
             },
             Outcome::Skipped(action, skip) => Self {
                 action: (&action).into(),
@@ -836,6 +1065,7 @@ fn device_view(record: &DeviceRecord, now: u64) -> DeviceView {
         user: record.user.to_string(),
         label: record.label.clone(),
         fingerprint: record.fingerprint(),
+        digest: digest_text(&record.digest()),
         post_quantum: record.post_quantum(),
         paper: record.is_paper(),
         attestation: record
@@ -856,6 +1086,7 @@ pub fn pending_device(state: &OrgState, enrollment: &Enrollment, now: u64) -> Pe
         label: device.label.clone(),
         fingerprint: device.fingerprint(),
         approval_code: device.approval_code(),
+        digest: digest_text(&device.digest()),
         member: state.members.contains_key(&device.user),
         requested: enrollment.requested,
         attestation: device
@@ -896,6 +1127,7 @@ pub fn view(
                     .iter()
                     .filter_map(|team| team_names.get(team).map(|name| (*name).to_owned()))
                     .collect(),
+                workload: member.workload.map(WorkloadView::from),
             }
         })
         .collect();
@@ -952,15 +1184,73 @@ pub fn view(
         devices,
         pending,
         stores,
+        trust_domains: pasejo_admin::view::trust_domains(state)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     }
+}
+
+/// The digest of the device `typed` names for the machine `user`: a digest,
+/// fingerprint or approval code, or the text of the device's QR code.
+fn device_digest(
+    state: &OrgState,
+    enrollments: &[Enrollment],
+    user: Id,
+    typed: &str,
+) -> Result<Hash, MobileError> {
+    let named = match typed.trim().parse::<ApprovalLink>() {
+        Ok(link) if link.org == state.org => resolve(state, enrollments, user, &link.fingerprint),
+        Ok(_) => Err(Refusal::UnknownFingerprint(typed.trim().to_owned())),
+        Err(_) => resolve(state, enrollments, user, typed),
+    };
+    Ok(named.map_err(AdminRefusal::from)?)
+}
+
+/// The trimmed recovery recipient, which must be a public key age can name.
+/// Plugin recipients are accepted, although this device cannot recover with
+/// them.
+fn recovery_recipient(recipient: &str) -> Result<String, MobileError> {
+    let recipient = recipient.trim();
+    parse_recipient(recipient)
+        .map_err(|_| MobileError::invalid(InvalidReason::NotARecipientKey))?;
+    Ok(recipient.to_owned())
+}
+
+/// The policy settings `entries` name, each key once.
+fn policy_settings(
+    entries: &[PolicyAssignment],
+) -> Result<BTreeMap<String, PolicySetting>, MobileError> {
+    let mut set = BTreeMap::new();
+    for entry in entries {
+        let value = serde_json::from_str(&entry.value_json).map_err(|_| AdminRefusal::NotJson {
+            key: entry.key.clone(),
+        })?;
+        let setting = PolicySetting {
+            scope: if entry.server {
+                Scope::Server
+            } else {
+                Scope::Client
+            },
+            value,
+        };
+        if set.insert(entry.key.clone(), setting).is_some() {
+            return Err(AdminRefusal::RepeatedPolicyKey {
+                key: entry.key.clone(),
+            }
+            .into());
+        }
+    }
+    Ok(set)
 }
 
 /// The operation `change` names, once its identifiers and values parse.
 /// An approval takes the record of the pending device from `enrollments`,
-/// the ones of the organization `org`, and refuses what does not confirm
-/// that record's keys.
+/// the ones of the organization `state` describes, and refuses what does not
+/// confirm that record's keys. A machine's record finds the devices it
+/// lists there and in `state`.
 pub fn operation(
-    org: Id,
+    state: &OrgState,
     change: &OrgChange,
     enrollments: &[Enrollment],
 ) -> Result<Operation, MobileError> {
@@ -976,7 +1266,7 @@ pub fn operation(
                 .ok_or_else(|| AdminRefusal::NotPending {
                     device: device.clone(),
                 })?;
-            if !confirms(org, &enrollment.device, fingerprint) {
+            if !confirms(state.org, &enrollment.device, fingerprint) {
                 return Err(AdminRefusal::FingerprintMismatch.into());
             }
             Operation::ApproveDevice {
@@ -993,30 +1283,9 @@ pub fn operation(
         OrgChange::ChangeSettings { change } => Operation::ChangeSettings {
             settings: (*change).into(),
         },
-        OrgChange::SetPolicy { entries } => {
-            let mut set = BTreeMap::new();
-            for entry in entries {
-                let value =
-                    serde_json::from_str(&entry.value_json).map_err(|_| AdminRefusal::NotJson {
-                        key: entry.key.clone(),
-                    })?;
-                let setting = PolicySetting {
-                    scope: if entry.server {
-                        Scope::Server
-                    } else {
-                        Scope::Client
-                    },
-                    value,
-                };
-                if set.insert(entry.key.clone(), setting).is_some() {
-                    return Err(AdminRefusal::RepeatedPolicyKey {
-                        key: entry.key.clone(),
-                    }
-                    .into());
-                }
-            }
-            Operation::SetPolicy { set }
-        }
+        OrgChange::SetPolicy { entries } => Operation::SetPolicy {
+            set: policy_settings(entries)?,
+        },
         OrgChange::UnsetPolicy { keys } => Operation::UnsetPolicy { keys: keys.clone() },
         OrgChange::CreateTeam { name } => Operation::CreateTeam {
             team: Id::random(),
@@ -1031,9 +1300,7 @@ pub fn operation(
             team: parse_id(team)?,
         },
         OrgChange::SetRecovery { recipient } => Operation::SetRecovery {
-            recipient: recipient
-                .as_ref()
-                .map(|recipient| recipient.trim().to_owned()),
+            recipient: recipient.as_deref().map(recovery_recipient).transpose()?,
         },
         OrgChange::GrantStore {
             store,
@@ -1049,7 +1316,52 @@ pub fn operation(
         OrgChange::DeleteStore { store } => Operation::DeleteStore {
             store: parse_id(store)?,
         },
+        OrgChange::TrustDomain { trust_domain } => Operation::TrustDomain {
+            trust_domain: trust_domain.clone(),
+        },
+        OrgChange::DistrustDomain { trust_domain } => Operation::DistrustDomain {
+            trust_domain: trust_domain.clone(),
+        },
+        OrgChange::BindWorkload {
+            user,
+            spiffe_id,
+            add,
+            remove,
+        } => {
+            let user = parse_id(user)?;
+            Operation::BindWorkload {
+                user,
+                spiffe_id: spiffe_id.clone(),
+                add: add
+                    .iter()
+                    .map(|typed| device_digest(state, enrollments, user, typed))
+                    .collect::<Result<_, _>>()?,
+                remove: remove
+                    .iter()
+                    .map(|digest| {
+                        parse_digest(digest).ok_or_else(|| AdminRefusal::UnknownFingerprint {
+                            fingerprint: digest.clone(),
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            }
+        }
+        OrgChange::UnbindWorkload { user } => Operation::UnbindWorkload {
+            user: parse_id(user)?,
+        },
     })
+}
+
+/// The pending enrollments `change` needs to name a device, or none.
+fn enrollments_for(
+    client: &Client,
+    org: Id,
+    change: &OrgChange,
+) -> pasejo_client::Result<Vec<Enrollment>> {
+    match change {
+        OrgChange::ApproveDevice { .. } | OrgChange::BindWorkload { .. } => client.enrollments(org),
+        _ => Ok(Vec::new()),
+    }
 }
 
 impl From<Changed> for ChangeOutcome {
@@ -1103,6 +1415,27 @@ impl Device {
         })
     }
 
+    /// What the person should know before the app applies `change`, of
+    /// trusted domains, machine records or a member's role. Other changes
+    /// have no such notices.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Device::admin_view`], and with `Admin` when the change
+    /// names no device of the machine.
+    pub fn workload_notices(&self, change: OrgChange) -> Result<Vec<WorkloadNotice>, MobileError> {
+        self.administer(|client, log, policy, _| {
+            let state = log.state();
+            let enrollments = enrollments_for(client, state.org, &change)?;
+            Ok(operation(state, &change, &enrollments).map(|operation| {
+                pasejo_admin::change_warnings(state, policy, &operation)
+                    .into_iter()
+                    .filter_map(WorkloadNotice::of)
+                    .collect()
+            }))
+        })?
+    }
+
     /// Makes `change` as this device: checks it against the verified log,
     /// the policy in force and the log's rules, signs it with the device
     /// key and appends it, or proposes it when it needs a second admin.
@@ -1113,17 +1446,16 @@ impl Device {
     /// in force forbids changing the organization, `Refused` when the
     /// log's rules or the server do, and like every call otherwise.
     pub fn administer_org(&self, change: OrgChange) -> Result<ChangeOutcome, MobileError> {
-        let enrollments = if matches!(change, OrgChange::ApproveDevice { .. }) {
-            self.administer(|client, log, _, _| client.enrollments(log.state().org))?
-        } else {
-            Vec::new()
-        };
-        let operation = operation(self.joined()?, &change, &enrollments)?;
         let outcome = self.administer(|client, log, policy, facts| {
-            client
-                .change(log, policy, facts, &operation)
-                .map(ChangeOutcome::from)
-        })?;
+            let state = log.state();
+            let enrollments = enrollments_for(client, state.org, &change)?;
+            match operation(state, &change, &enrollments) {
+                Ok(operation) => client
+                    .change(log, policy, facts, &operation)
+                    .map(|changed| Ok(changed.into())),
+                Err(refused) => Ok(Err(refused)),
+            }
+        })??;
         if outcome == ChangeOutcome::Recorded {
             self.forget_deleted(&change)?;
         }
@@ -1235,7 +1567,7 @@ mod tests {
     const ORG: Id = Id([7; 16]);
 
     fn operation(change: &OrgChange, enrollments: &[Enrollment]) -> Result<Operation, MobileError> {
-        super::operation(ORG, change, enrollments)
+        super::operation(Org::new().log.state(), change, enrollments)
     }
 
     fn record(user: Id, key: &CompositeKey) -> DeviceRecord {
@@ -1266,15 +1598,8 @@ mod tests {
         fn new() -> Self {
             let key = CompositeKey::generate();
             let admin = record(Id::random(), &key);
-            let envelope = genesis(
-                Id::random(),
-                "Acme",
-                admin.clone(),
-                Settings::default(),
-                TIME,
-                &key,
-            )
-            .unwrap();
+            let envelope =
+                genesis(ORG, "Acme", admin.clone(), Settings::default(), TIME, &key).unwrap();
             let bob = record(Id::random(), &CompositeKey::generate());
             let mut org = Self {
                 log: OrgLog::genesis(envelope).unwrap(),
@@ -1326,6 +1651,7 @@ mod tests {
             requested: TIME,
             user_name: "Carol".into(),
             user_email: "carol@example.com".into(),
+            user_machine: false,
         }
     }
 
@@ -1471,6 +1797,33 @@ mod tests {
     }
 
     #[test]
+    fn a_recovery_recipient_must_be_a_public_key() {
+        let set = |recipient: Option<&str>| {
+            operation(
+                &OrgChange::SetRecovery {
+                    recipient: recipient.map(str::to_owned),
+                },
+                &[],
+            )
+        };
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        assert_eq!(
+            set(Some(&format!(" {recipient}\n"))),
+            Ok(Operation::SetRecovery {
+                recipient: Some(recipient)
+            })
+        );
+        assert_eq!(set(None), Ok(Operation::SetRecovery { recipient: None }));
+        for text in ["not-a-recipient", ""] {
+            assert_eq!(
+                set(Some(text)),
+                Err(MobileError::invalid(InvalidReason::NotARecipientKey)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn identifiers_must_parse() {
         assert_eq!(
             operation(
@@ -1573,6 +1926,44 @@ mod tests {
     }
 
     #[test]
+    fn left_out_devices_cross_with_a_reason_code() {
+        use pasejo_client::Unavailable;
+        let store = Id::random();
+        let reasons = [
+            (
+                Unavailable::AgePlugin("x".into()),
+                false,
+                UnwrappedReason::Plugin,
+            ),
+            (Unavailable::ClassicWrapping, true, UnwrappedReason::Classic),
+            (
+                Unavailable::UnsupportedRecipient("x".into()),
+                false,
+                UnwrappedReason::Unusable,
+            ),
+        ];
+        for (missing, recovery, reason) in reasons {
+            let device = Id::random();
+            let left_out = vec![LeftOut {
+                device,
+                recovery,
+                error: missing.into(),
+            }];
+            let action = Action::RotateEpoch { store, epoch: 1 };
+            assert_eq!(
+                ActionOutcome::from(Outcome::Incomplete(action, left_out)).result,
+                ActionResult::Incomplete {
+                    left_out: vec![LeftOutDevice {
+                        device: device.to_string(),
+                        recovery,
+                        reason,
+                    }]
+                }
+            );
+        }
+    }
+
+    #[test]
     fn skips_cross_as_codes_with_the_english_reason_beside_them() {
         let device = Id::random();
         let action = Action::ReplaceDevice {
@@ -1598,6 +1989,207 @@ mod tests {
             ActionSkip::CompareFingerprint {
                 fingerprint: "ab-cd".into()
             }
+        );
+    }
+
+    /// An organization trusting `example.org`, where bob is a machine with
+    /// its one device listed.
+    fn with_machine() -> Org {
+        let mut org = Org::new();
+        let (user, digest) = (org.bob.user, org.bob.digest());
+        org.append(Body::SpiffeTrust(pasejo_protocol::log::SpiffeTrust {
+            trust_domain: "example.org".parse().unwrap(),
+            trusted: true,
+        }));
+        org.append(Body::MemberWorkload(pasejo_protocol::log::MemberWorkload {
+            user,
+            spiffe_id: Some("spiffe://example.org/ci".parse().unwrap()),
+            devices: vec![digest],
+        }));
+        org
+    }
+
+    #[test]
+    fn the_view_lists_domains_machines_and_digests() {
+        let org = with_machine();
+        let waiting = record(org.bob.user, &CompositeKey::generate());
+        let view = view(org.log.state(), &[], &[enrollment(waiting.clone())], TIME);
+        assert_eq!(view.trust_domains, ["example.org"]);
+        assert_eq!(view.members[0].workload, None);
+        let digest = digest_text(&org.bob.digest());
+        assert_eq!(
+            view.members[1].workload,
+            Some(WorkloadView {
+                spiffe_id: Some("spiffe://example.org/ci".into()),
+                devices: vec![digest.clone()],
+                bound_seq: Some(org.log.state().next_seq - 1),
+            })
+        );
+        assert!(view.devices.iter().any(|device| device.digest == digest));
+        assert_eq!(view.pending[0].digest, digest_text(&waiting.digest()));
+    }
+
+    #[test]
+    fn a_machine_record_takes_devices_in_every_form_a_person_has() {
+        let org = with_machine();
+        let user = org.bob.user;
+        let waiting = record(user, &CompositeKey::generate());
+        let enrollments = [enrollment(waiting.clone())];
+        let bind = |add: &str, remove: &str| {
+            super::operation(
+                org.log.state(),
+                &OrgChange::BindWorkload {
+                    user: user.to_string(),
+                    spiffe_id: None,
+                    add: vec![add.to_owned()],
+                    remove: vec![remove.to_owned()],
+                },
+                &enrollments,
+            )
+        };
+        let digest = digest_text(&org.bob.digest());
+        for typed in [
+            digest_text(&waiting.digest()),
+            waiting.fingerprint(),
+            waiting.approval_code(),
+            format!("{}\n", ApprovalLink::for_record(ORG, &waiting)),
+        ] {
+            assert_eq!(
+                bind(&typed, &digest),
+                Ok(Operation::BindWorkload {
+                    user,
+                    spiffe_id: None,
+                    add: vec![waiting.digest()],
+                    remove: vec![org.bob.digest()],
+                }),
+                "{typed}"
+            );
+        }
+        let foreign = ApprovalLink::for_record(Id::random(), &waiting).to_string();
+        for typed in [org.admin.fingerprint(), foreign] {
+            assert_eq!(
+                bind(&typed, &digest),
+                Err(AdminRefusal::UnknownFingerprint { fingerprint: typed }.into())
+            );
+        }
+        assert_eq!(
+            bind(&digest_text(&waiting.digest()), "nope"),
+            Err(AdminRefusal::UnknownFingerprint {
+                fingerprint: "nope".into()
+            }
+            .into())
+        );
+    }
+
+    #[test]
+    fn the_other_machine_changes_become_their_operations() {
+        let user = Id::random();
+        let domain = "example.org".to_owned();
+        for (change, expected) in [
+            (
+                OrgChange::TrustDomain {
+                    trust_domain: domain.clone(),
+                },
+                Operation::TrustDomain {
+                    trust_domain: domain.clone(),
+                },
+            ),
+            (
+                OrgChange::DistrustDomain {
+                    trust_domain: domain.clone(),
+                },
+                Operation::DistrustDomain {
+                    trust_domain: domain.clone(),
+                },
+            ),
+            (
+                OrgChange::UnbindWorkload {
+                    user: user.to_string(),
+                },
+                Operation::UnbindWorkload { user },
+            ),
+        ] {
+            assert_eq!(operation(&change, &[]), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn refusals_about_machines_keep_their_subject() {
+        let (digest, user) = (Hash::of(b"device"), Id::random());
+        let text = digest_text(&digest);
+        for (error, refusal) in [
+            (
+                pasejo_client::Error::Refused(Rejection::UntrustedDomain(
+                    "example.org".parse().unwrap(),
+                )),
+                AdminRefusal::UntrustedDomain {
+                    trust_domain: "example.org".into(),
+                },
+            ),
+            (
+                pasejo_client::Error::Refused(Rejection::SpiffeIdInUse),
+                AdminRefusal::SpiffeIdInUse,
+            ),
+            (
+                pasejo_client::Error::Refused(Rejection::WorkloadRole),
+                AdminRefusal::WorkloadRole,
+            ),
+            (
+                pasejo_client::Error::Refused(Rejection::UnlistedDevice(digest)),
+                AdminRefusal::UnlistedDevice {
+                    digest: text.clone(),
+                },
+            ),
+            (
+                pasejo_client::Error::Refused(Rejection::DuplicateDevice),
+                AdminRefusal::DuplicateDevice,
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::UnlistedDevice(digest)),
+                AdminRefusal::UnlistedDevice {
+                    digest: text.clone(),
+                },
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::ListedDevice(digest)),
+                AdminRefusal::ListedDevice {
+                    digest: text.clone(),
+                },
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::RevokedDevice(digest)),
+                AdminRefusal::RevokedDevice {
+                    digest: text.clone(),
+                },
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::NotWorkload(user)),
+                AdminRefusal::NotWorkload {
+                    user: user.to_string(),
+                },
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::InvalidTrustDomain("A".into())),
+                AdminRefusal::InvalidTrustDomain {
+                    trust_domain: "A".into(),
+                },
+            ),
+            (
+                pasejo_client::Error::Declined(Refusal::InvalidSpiffeId("A".into())),
+                AdminRefusal::InvalidSpiffeId {
+                    spiffe_id: "A".into(),
+                },
+            ),
+        ] {
+            assert_eq!(MobileError::from(error), MobileError::Admin { refusal });
+        }
+        assert!(matches!(
+            MobileError::from(pasejo_client::Error::Refused(Rejection::LastStoreAdmin)),
+            MobileError::Refused { .. }
+        ));
+        assert_eq!(
+            ActionSkip::from(&Skip::UnlistedDevice { digest }),
+            ActionSkip::UnlistedDevice { digest: text }
         );
     }
 

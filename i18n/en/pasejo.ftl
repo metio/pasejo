@@ -296,6 +296,9 @@ error-provider-session-failed = The secretspec provider session failed.
 error-provider-register-invalid-scheme = '{ $scheme }' is not a valid secretspec provider scheme: it must start with a lowercase letter and contain only lowercase letters, digits and '-'.
 error-provider-register-no-directory = Could not determine the directory secretspec reads provider registrations from.
 error-provider-register-write-failed = Could not write the secretspec provider registration { $path }
+provider-register-writable-directory = secretspec refuses this registration while { $path } is writable by its group or by others; 'chmod go-w "{ $path }"' fixes it.
+provider-register-foreign-directory = secretspec refuses this registration while { $path } belongs to a user other than you and root.
+provider-register-writable-executable = secretspec refuses to start { $path } while it is writable by its group or by others; 'chmod go-w "{ $path }"' fixes it.
 provider-registered = Registered pasejo with secretspec for { $scheme }:// provider URIs in { $path }
 error-identity-passphrase-needs-terminal = Every identity of this store is protected by a passphrase, and nothing can ask for it here. Use an unencrypted or plugin-backed identity for this store.
 error-identity-passphrase-needs-pinentry = Every identity of this store is protected by a passphrase. Without a terminal on stderr, pasejo asks for it through pinentry, and no pinentry was found. Install pinentry, set PINENTRY_PROGRAM, or run the command in a terminal.
@@ -314,6 +317,7 @@ browser-log-header-caller = Caller
 browser-log-header-kind = Kind
 browser-log-kind-password = password
 browser-log-kind-passkey = passkey
+browser-log-kind-passkey-prf = passkey (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }' is not a date in the form YYYY-MM-DD.
@@ -363,11 +367,39 @@ error-remote-no-server = No server is registered. Run 'pasejo server login URL'.
 error-remote-no-session = This device is not signed in.
 error-remote-not-found = The server does not know what was asked for.
 error-remote-outdated = This organization uses a newer pasejo than this one. Upgrade pasejo to work with it.
+error-remote-server-outdated = This server is too old to store a store's new keys safely, so nothing was changed. Its operator has to upgrade pasejo-server first.
+error-remote-rotating-device = This device could not open the keys it would create, so nothing was changed. Give it another key with 'pasejo server keys', or use the device of another admin of the store.
+error-remote-recovery-recipient = The store's keys cannot be encrypted to the organization's recovery recipient, so nothing was changed. Run this where its age plugin is installed, or replace it with 'pasejo org recovery set'.
 error-remote-policy = The organization's policy { $policy } forbids this.
 error-remote-plan-limit = The organization's plan allows no more of this. An admin can change the plan.
 error-remote-plan-lapsed = The organization's subscription lapsed. It is read-only, apart from revoking and removing access and updating existing entries one at a time, until it is paid again.
 error-remote-plan-lapsed-limit = The organization's subscription lapsed, and today's updates of existing entries are used up. More are possible tomorrow, or as soon as it is paid again.
-error-remote-plan-disabled = The organization is disabled because its subscription lapsed. Only its data export remains.
+error-remote-plan-disabled = The organization is disabled because its subscription lapsed. Until it is paid again, its admins can only use 'pasejo org plan', 'pasejo org billing', 'pasejo org export' and 'pasejo org recover'.
+error-remote-plan-not-reported = The server at { $url } does not report the plans of organizations.
+error-remote-billing-no-portal = The server at { $url } opens no billing portal.
+error-remote-billing-no-subscription = No subscription pays for this organization.
+error-remote-billing-unavailable = The billing portal could not be opened. Try again later.
+remote-billing-overview = Billing portal: { $url }
+remote-billing-subscription = Subscription: { $url }
+remote-billing-payment-method = Change the payment method: { $url }
+remote-billing-cancel = Cancel the subscription: { $url }
+remote-billing-notice = These links sign in to the payment provider's portal without a password and expire soon. Open one now and share them with nobody.
+remote-plan-name = Plan: { $plan }
+remote-plan-none = No plan: the server sets this organization no limits.
+remote-plan-unknown = The server's catalog does not contain this plan, so nothing can be added until the server's operator corrects it.
+remote-plan-phase = Status: { $phase ->
+    [active] active
+    [past_due] payment overdue. A renewal payment failed; nothing is restricted yet.
+    [lapsed] lapsed since { $lapsed }. The organization is read-only, apart from revoking and removing access and updating existing entries one at a time. Unless it is paid, it is disabled from { $disabled } and its data may be deleted from { $deletable }.
+   *[disabled] disabled since { $disabled }, because the subscription lapsed on { $lapsed }. Only exporting the data and paying remain possible. The data may be deleted from { $deletable }.
+}
+remote-plan-usage = { $what }: { $used } of { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, unlimited
+remote-plan-seats = Seats
+remote-plan-devices = Most devices held by one person
+remote-plan-stores = Stores
+remote-plan-storage = Storage
+remote-plan-at-device-limit = At the device limit: { $users }
 error-remote-invitation-other-org = The invitation is for organization { $invited }, not { $org }.
 error-remote-not-logged-in = This device is not signed in to { $url }. Run 'pasejo server login { $url }'.
 error-remote-org-ambiguous = Several organizations match '{ $org }'. Pass the organization's identifier.
@@ -376,14 +408,23 @@ error-remote-pending-device = This device waits for approval by an admin or appr
 error-remote-rate-limited = The server asks to wait before trying again.
 error-remote-recipient-required = No global identity provides an age recipient for this device. Pass one with --recipient.
 error-remote-rejected = The organization's membership log refused the change.
+error-remote-device-not-listed = No admin listed this device for its machine user. An admin has to list its digest first: { $digest }
+error-remote-device-keys-refused = The organization { $org } refuses the new keys, so they were changed in no organization.
+error-remote-workload-role = This user is recorded as a machine, and a recorded machine can be a member only.
 error-remote-server-ambiguous = Several servers are registered. Name the server's URL.
 error-remote-server-failed = The server failed to answer the request.
 error-remote-session-rejected = The server no longer accepts this device's session. Run 'pasejo server login' again.
 error-remote-signing-key-unreadable = The device's signing key at { $path } cannot be read.
 error-remote-signing-key-outdated = The device's signing key at { $path } is not a composite ML-DSA-87 and ECDSA P-384 key, which this pasejo requires. Register the device again: run 'pasejo server logout --forget' and then 'pasejo server login'.
 error-remote-checkpoint-key-outdated = The checkpoint key pinned for { $url } is not a composite ML-DSA-87 and ECDSA P-384 key, which this pasejo requires. Register the device again: run 'pasejo server logout --forget { $url }' and then 'pasejo server login { $url }'.
+error-remote-device-keys-retired = The organization { $org } refuses to enroll this device: its signing key or identifier belongs to a device the organization already knows, such as a revoked one, and revoked keys never return. Create new device keys: run 'pasejo server logout --forget { $url }' and then 'pasejo server login { $url }', then join again.
 error-remote-store-command-not-applicable = The store '{ $store_name }' is a remote store; recipients, hooks and merges do not apply to it.
 error-remote-store-name-taken = A store named '{ $name }' already exists.
+error-remote-store-not-created = The store was not created, and nothing of it is left. Once the cause is resolved, run: { $command }
+error-remote-store-deletion-proposed = The store was not finished. What is left of it, { $store }, is unusable, and proposal { $proposal } to delete it waits for a second admin. Have them co-sign it with 'pasejo org cosign' first: any other change to the organization before that voids the proposal. Once the deletion is co-signed and the cause is resolved, run: { $command }
+error-remote-store-left-over = The store was not finished, and the organization may still hold what is left of it, { $store }. It contains nothing, a new attempt does not finish it, and it counts as a store of the organization's plan. '{ $list }' lists it. Once the cause is resolved, run: { $command }
+error-remote-store-not-registered = The store was created but could not be registered here. Once the cause is resolved, run: { $command }
+error-remote-org-created-without-store = The organization { $org } was created and is registered here. Do not run 'pasejo org create' again, which would create a second organization.
 error-remote-store-required = The store '{ $store_name }' is not a remote store.
 error-remote-team-exists = A team named '{ $name }' already exists.
 error-remote-too-large = The request is larger than the server accepts.
@@ -414,9 +455,9 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] Does the fingerprint { $fingerprint } (approval code { $code }) match the one shown on the other side?
     }
 prompt-remote-delete-store = Delete the store '{ $name }' on the server for every device?
-remote-action-approve-device = approve device '{ $label }' of { $email } (fingerprint { $fingerprint })
+remote-action-approve-device = approve device '{ $label }' of { $user } (fingerprint { $fingerprint })
 remote-action-cosign-checkpoint = co-sign audit checkpoint { $seq }
-remote-action-join-member = add { $email } as a member
+remote-action-join-member = add { $user } as a member
 remote-action-remove-member = remove { $user } from the organization
 remote-action-revoke-grant = revoke the grant of { $principal } on store { $store }
 remote-action-rotate-epoch = rotate the keys of store { $store }
@@ -430,10 +471,12 @@ remote-device-state-active = active
 remote-device-state-pending = pending
 remote-action-done = done: { $action }
 remote-action-skipped = skipped: { $action } ({ $reason })
+remote-action-unlisted-device = no admin listed the device with the digest { $digest } for its machine user
 remote-action-failed = failed: { $action }: { $error }
 remote-action-pending = pending: { $action }
 remote-audit-line = { $seq }  { $time }  { $actor }  { $action }  { $outcome }  { $store }  { $detail }
-remote-device-line = { $id }  { $label }  { $email }  { $fingerprint }  { $state }
+remote-device-line = { $id }  { $label }  { $user }  { $fingerprint }  { $state }
+remote-user-without-email = { $name } (account { $id })
 remote-proposal-line = { $proposal }  { $kind }  { $author }
 remote-store-line = { $store }  { $label }  { $role }  { $local }
 remote-member-line = { $user }  { $role }  { $teams }
@@ -452,15 +495,26 @@ remote-change-proposed = The change { $kind } needs a second admin. Proposal { $
 remote-change-recorded = Recorded { $kind } in the membership log.
 remote-device-active = This device is active in { $org }.
 remote-device-pending = This device waits for approval in { $org }. Give an admin or approver its identifier { $device } and fingerprint { $fingerprint }.
-remote-device-fingerprint = This device's fingerprint is { $fingerprint }.
 remote-device-approval-code = This device's approval code is { $code }. Approve it on another device of yours with 'pasejo org approve --fingerprint { $code }', or give the code to an admin or approver.
 remote-enrollment-refused = Refused the pending device { $device }.
 remote-own-device-pending = Your device '{ $label }' waits for approval in { $org } since { $requested }. If it shows the approval code { $code }, approve it with 'pasejo org approve --org { $id } --fingerprint { $code }'. If it is not yours, somebody else signed in as you: refuse it with 'pasejo org refuse --org { $id } { $device }'.
 remote-own-device-pending-automatic = Your device '{ $label }' (approval code { $code }) asked to join { $org } at { $requested } and will be approved without anyone comparing its fingerprint, because the organization approves devices automatically. If it is not yours, somebody else signed in as you: refuse it with 'pasejo org refuse --org { $id } { $device }'.
 remote-own-devices-more = { $count } more devices of yours wait for approval in { $org }. List them with 'pasejo org devices --org { $id }'.
 remote-own-devices-unchecked = Could not look for pending devices: { $error }
-remote-logged-in = Signed in to { $url } as { $email }.
+remote-logged-in = Signed in to { $url } as { $user }.
+remote-next-create-with-store = You belong to no organization on this server yet. To create your own with its first store, run: { $command }
+remote-next-change-keys = This server accepts only devices with post-quantum keys, and this device's key is classic. Before you create or join an organization, give the device the recipient of a post-quantum identity. To do so, run: { $command }
+remote-next-create = You belong to no organization on this server yet. To create your own, run: { $command }
+remote-next-buy = You belong to no organization on this server yet. You can buy one in the console: { $url }
+remote-next-request-access = Organizations on this server are created by invitation. Request early access in the console: { $url }
+remote-next-request-again = Your request for early access was declined. You can ask again in the console: { $url }
+remote-next-request-pending = Your request for early access waits for the server's operator. Once it is granted, sign in again to read how to create your organization.
+remote-next-ask-operator = This server does not let your account create organizations. Ask its operator to allow it, and name your account: { $account }
+remote-next-join-invited = If somebody invited you to their organization, ask them for its identifier and fingerprint. Add '--invitation TOKEN' only for a token that has not been used; signing up with a token uses it. Run: { $command }
+remote-next-join = If somebody wants you in their organization, ask them for its identifier and fingerprint, then run: { $command }
+remote-org-only-device = This device is the organization's only one: if you lose it, you lose access to the organization. To keep a way back in on paper, run: { $command }
 remote-logged-out = Signed out of { $url }.
+remote-login-key-fingerprint = Approve only if the approval page shows the sign-in key fingerprint { $fingerprint }.
 remote-login-visit = Open { $url } in a browser and confirm the code { $code }.
 remote-no-actions = No pending actions.
 remote-no-proposals = No open proposals.
@@ -471,6 +525,7 @@ remote-org-created = Created organization { $name } with identifier { $org } and
 remote-rotation-access-continues = { $user } still has access to the store.
 remote-rotation-nothing = { $user } fetched nothing that still needs rotating.
 remote-settings-unchanged = The settings already have these values.
+remote-recovery-unchanged = This is already the organization's recovery recipient.
 remote-automatic-approval-warning = Automatic approval lets `pasejo org actions --run` add every device an organization member enrolls, without anyone comparing its fingerprint. A compromised server or identity provider can then enroll a device of its own and receive store keys. Review `pasejo org devices` regularly.
 remote-offline-reads-warning = Offline reads let devices keep a copy of secret values and read it without the server. Such a read reaches the audit log only when the device reports it after reconnecting; a lost or compromised device reports nothing, and removing a member leaves the copies on their devices. Allow them only where reading without a network outweighs a complete audit trail.
 remote-audit-offline-reads-open = Offline reads have been allowed since { $from }. Reads from offline copies appear in this log only as far as devices reported them.
@@ -506,12 +561,23 @@ org-exported = Exported the organization { $org } to { $path }. 'pasejo-server i
 error-remote-emergency-unregistered = Emergency sign-in needs a device that is already registered at { $url }.
 error-remote-unknown-review = No access review has the identifier { $review }.
 error-remote-not-under-review = { $principal } has no grant in review { $review }.
-remote-emergency-logged-in = Signed in to { $url } as { $email } through the emergency window, until { $expires }.
+remote-emergency-logged-in = Signed in to { $url } as { $user } through the emergency window, until { $expires }.
 remote-paper-device-created = Wrote the paper device { $device } with fingerprint { $fingerprint } to { $path } and wrapped the keys of { $count } stores for it. Print the file, keep it offline and delete it from this computer.
 remote-paper-device-approved = Approved { $device } with the paper device and wrapped the keys of { $count } stores for it.
 remote-paper-device-revoked = Revoked { $device } with the paper device.
 remote-device-keys-waiting = { $count } stores have not handed { $device } their keys yet; run 'pasejo org actions --run' on a device that holds them.
+remote-device-left-out = { $device } did not receive the store's keys: { $reason ->
+        [plugin] the age plugin of its recipient is not installed here. Run 'pasejo org actions --run' on a device that has the plugin.
+        [classic] its recipient is classic, and post-quantum ones are required. Its owner sets another one with 'pasejo server keys'.
+       *[unusable] pasejo cannot encrypt to its recipient. Its owner sets another one with 'pasejo server keys'.
+    }
+remote-recovery-left-out = The organization's recovery recipient did not receive the store's keys, so 'pasejo org recover' cannot open this store: { $reason ->
+        [plugin] its age plugin is not installed here. Run 'pasejo org actions --run' on a device that has the plugin.
+        [classic] it is classic, and post-quantum ones are required. Replace it with 'pasejo org recovery set'.
+       *[unusable] pasejo cannot encrypt to it. Replace it with 'pasejo org recovery set'.
+    }
 remote-paper-keys-not-wrapped = The keys of store { $store } were not wrapped for { $device }; run 'pasejo org actions --run' on a device that holds them.
+remote-paper-keys-excluded = The paper device holds no current keys of store { $store }, because the policy key_protection excludes paper devices. { $device } receives them when a device that holds them runs 'pasejo org actions --run'. If no such device is left, an admin decrypts the store with the recovery identity: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path } already exists; a paper key is never written over another file.
 error-remote-paper-key-unwritable = Could not write the paper key file { $path }.
 error-remote-paper-key-unreadable = Could not read the paper key file { $path }.
@@ -519,6 +585,7 @@ error-remote-paper-key-invalid = { $path } is not a paper key file.
 error-remote-paper-requires-admin = Only admins of { $org } add paper devices.
 error-remote-paper-device-inactive = The paper device { $device } is not active in { $org }.
 error-remote-paper-other-user = Device { $device } belongs to another person; a paper device approves and revokes only its owner's devices.
+error-remote-paper-outcome-unknown = It is not known whether the paper device { $device } was added. { $path } was kept: if 'pasejo org devices' lists the device, the file holds its keys; otherwise delete the file.
 remote-scim-token-created = Created SCIM token { $id }. It is printed below once and cannot be shown again.
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = No live SCIM tokens.
@@ -530,7 +597,7 @@ remote-no-webhook = The organization has no webhook.
 remote-webhook-removed = Removed the organization's webhook; no further events are sent to it.
 remote-webhook-rotated = Generated a new signing secret, printed below once; the previous secret no longer signs deliveries.
 remote-invitation-created = Created invitation { $id }, valid until { $expires }. Its token is printed below once and cannot be shown again.
-remote-invitation-usage = Pass the token on. Someone new signs up at { $url }/auth/signup?invitation=TOKEN, then everyone invited runs: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = Pass the token on with the fingerprint { $fingerprint }. Someone with an account opens { $url }/console/#invitation=TOKEN or runs: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN. Someone new signs up at { $url }/auth/signup?invitation=TOKEN, which uses the token up, then opens the organization in the console at { $url }/console/ or runs: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = No invitations.
 remote-invitation-revoked = Revoked invitation { $id }.
@@ -561,7 +628,7 @@ error-policy-device-approval = { $org } requires comparing a device's fingerprin
 error-policy-clipboard-allowed = { $org } does not allow copying secrets to the clipboard.
 error-policy-export-allowed = { $org } does not allow exporting or decrypting its stores.
 error-policy-file-stores-allowed = { $org } does not allow file stores on an installation holding its stores.
-error-policy-stdout-reveal-allowed = { $org } does not allow printing secret values; copy them with --clip instead.
+error-policy-stdout-reveal-allowed = { $org } does not allow printing secret values; copy them with `pasejo secret show --clip` instead.
 error-policy-offline-reads = { $org } does not allow offline copies of secret values.
 error-policy-forbidden = The policy { $policy } of { $org } forbids this.
 policy-source-organization = An admin set this in log entry { $seq } on { $date }.
@@ -611,23 +678,26 @@ prompt-remove-passkey = Remove the passkey?
 error-no-passkey-found = No passkey found at '{ $name }'
 error-not-allowed-to-remove-passkey = Not allowed to remove the passkey at '{ $name }'
 passkey-setting-allowed = The store accepts passkeys.
+passkey-setting-allowed-prf = Every reader also gets the same PRF results from a passkey, so data a site encrypted with such a passkey opens for each of them.
 passkey-setting-refused = The store refuses new passkeys.
 passkey-setting-default-accepts = The store has no passkey setting and accepts passkeys while a single person reads it.
 passkey-setting-default-refuses = The store has no passkey setting and refuses passkeys because more than one person reads it.
 error-passkeys-refused = The store refuses passkeys, so nothing was written: { $names }. A passkey in a store is a credential every reader holds; run 'pasejo passkey setting allow' only if every reader may hold it.
-passkey-shared-warning = Warning: more than one person reads this store, and each of them can sign in with these passkeys: { $names }. Removing a reader does not take a passkey back; only registering a new passkey at the relying party and deleting the old one there does.
+passkey-shared-warning = Warning: more than one person reads this store, and each of them can sign in with these passkeys: { $names }. Removing a reader does not take a passkey back; only registering a new passkey at the relying party and deleting the old one there does. Every reader also gets the same PRF results from a passkey, so data a site encrypted with such a passkey opens for each of them.
 error-invalid-passkey = The passkey '{ $name }' is unusable: { $reason ->
     [rp-id] its relying party is not a domain.
     [credential-id] its credential identifier is not 1 to 1023 bytes of base64url.
     [user-handle] its user handle is not 1 to 64 bytes of base64url.
     [user-name] a user name holds control characters or more than 1024 characters.
     [algorithm] its algorithm is none of ML-DSA-87, ML-DSA-65, ES256 and EdDSA.
+    [prf] a PRF secret is not 32 bytes of base64url.
    *[key] its key is not a private key of its algorithm.
 }
 error-store-format = The store is written in a format this version of pasejo does not know, or its content contradicts its format. Update pasejo.
 import-bitwarden-unreadable-passkeys = Warning: these logins were imported without their passkeys, which are not single ES256 passkeys: { $names }
 export-passkeys-not-requested = These passkeys are not part of the export; pass --passkeys to export them with their private keys: { $names }
 export-passkeys-unsupported = Warning: Bitwarden stores only ES256 passkeys, so these are not part of the export: { $names }
+export-passkeys-prf-omitted = Warning: Bitwarden stores no PRF secrets, so these passkeys were exported without theirs: { $names }. Data a site encrypted with one of them does not open with the exported copy.
 export-passkeys-warning = Warning: the export holds the private keys of { $count } passkeys. Anybody holding it can sign in with them.
 export-google-csv-passkeys-omitted = Warning: Google's CSV format has no passkeys, so these are not part of the export: { $names }
 remote-rotation-passkey = { $name }: passkey at { $rp_id }. Register a new passkey there and delete this one; pasejo cannot take it back.
@@ -682,3 +752,39 @@ transfer-one-time-password-moved = Moved one-time password '{ $source_path }' fr
 transfer-target-readers = Store '{ $target_store }' has other readers than store '{ $source_store }': { $readers }
 error-transfer-same-store-file = Stores '{ $source_store }' and '{ $target_store }' use the same file '{ $path }'. Copy within one store by leaving out --to-store.
 error-transfer-source-kept = Wrote '{ $target_path }' to store '{ $target_store }', but could not remove '{ $source_path }' from store '{ $source_store }': the entry now exists in both stores.
+
+docker-credential-refused = pasejo did not release a registry login; the reason is on standard error.
+docker-credential-read-only = pasejo saves and removes no registry logins. Edit the secret with pasejo instead.
+docker-credential-failed = Could not answer the registry login request from store '{ $store }': { $error }
+docker-credential-several-matches = Several secrets in store '{ $store }' name registry '{ $registry }': { $names }. Keep its pasejo-registry field in one of them.
+docker-credential-needs-confirmation = Secret '{ $name }' in store '{ $store }' asks for a confirmation before it is filled, which is not possible for a registry login.
+docker-credential-no-username = Secret '{ $name }' in store '{ $store }' names a registry and no username, which a registry login needs.
+docker-credential-store-in-pull-hook = A pull hook of store '{ $store }' asks for a registry login of the same store, which stays locked while the hook runs. Keep that login in another store.
+
+git-credential-store-in-pull-hook = A pull hook of store '{ $store }' asks git for a credential of the same store, which stays locked while the hook runs. Keep the credential of that remote in another store.
+git-credential-failed = Could not answer git from store '{ $store }': { $error }
+git-credential-several-matches = Several secrets in store '{ $store }' match '{ $host }': { $names }. Name the user in the remote's URL or in credential.<url>.username to choose one.
+git-credential-needs-confirmation = Secret '{ $name }' in store '{ $store }' asks for a confirmation before it is filled, which is not possible for git.
+git-credential-unsafe-value = Secret '{ $name }' in store '{ $store }' holds a line break or a NUL character in its username or password, which git cannot receive.
+
+# File-store integrity
+error-store-changed = The store '{ $store }' changed in ways this device did not make, so pasejo neither reads nor writes it:
+error-store-changed-in-merge = The other version of the store '{ $store }' changed in ways this device did not make, so the merge stops:
+error-store-changed-hint = If you trust the change, run 'pasejo store ack --store { $store }'. Otherwise restore the store file from its history, for example with 'git revert'.
+error-store-unconfirmed = The store '{ $store }' was added from an existing file and nobody confirmed its recipients on this device yet. Run 'pasejo store ack --store { $store }' to review them.
+store-changed-recipient-added = recipient added: { $recipient }
+store-changed-recipient-removed = recipient removed: { $recipient }
+store-changed-store-key-missing = its store key is missing: a pasejo release older than this one rewrote the store, or somebody wrote it from scratch
+store-changed-store-key-replaced = its store key was replaced: somebody who never read this store wrote it, or another device removed a recipient
+store-changed-rolled-back = it went back from generation { $pinned } to { $found }
+error-pin-unreadable = Could not read the pinned state of a store: { $path }
+error-pin-unwritable = Could not write the pinned state of a store: { $path }
+store-ack-recipients = The store '{ $store }' is encrypted to:
+store-ack-changes = The store '{ $store }' changed since this device last saw it:
+store-ack-other-version = A merge refused another version of the store '{ $store }', which changed:
+prompt-store-ack = Trust the store '{ $store }' as shown?
+store-ack-success = The store '{ $store }' is trusted as shown
+store-ack-nothing = The store '{ $store }' matches what this device saw last; nothing to acknowledge
+error-store-ack-declined = The store '{ $store }' stays untrusted
+error-store-ack-needs-yes = Without a terminal, pass --yes to trust the store '{ $store }'
+store-add-unconfirmed = The store file exists already: confirm its recipients with 'pasejo store ack --store { $store }' before using it

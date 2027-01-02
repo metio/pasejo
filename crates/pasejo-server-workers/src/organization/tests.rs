@@ -3,7 +3,9 @@
 
 use futures::future::join_all;
 use pasejo_protocol::api::Commit;
-use pasejo_server_core::storage::{DailyAllowance, LogStorage, MemberStorage, NewOrg, NewUser};
+use pasejo_server_core::storage::{
+    DailyAllowance, LogStorage, MemberStorage, NewEpoch, NewOrg, NewUser,
+};
 
 use super::*;
 use crate::memory::{Memory, ready};
@@ -325,17 +327,11 @@ fn a_purge_deletes_the_named_wrappings_and_the_objects_of_its_epochs() {
 
 #[test]
 fn chain_links_read_back_in_epoch_order() {
-    let (db, _, store) = founded();
-    for epoch in [3, 2] {
-        ready(db.put_chain_link(
-            store,
-            &ChainLink {
-                epoch,
-                prev_names: Bytes(vec![1]),
-                prev_data: Bytes(vec![2]),
-            },
-        ))
-        .unwrap();
+    let (db, org, store) = founded();
+    for (seq, epoch) in [(1, 3), (2, 2)] {
+        let link = link(epoch);
+        let keys = new_epoch(store, epoch, Some(&link), &[]);
+        assert!(ready(db.append_epoch(org, seq, &envelope(1), 1, keys)).unwrap());
     }
     let epochs: Vec<u64> = ready(db.chain(store))
         .unwrap()
@@ -343,8 +339,72 @@ fn chain_links_read_back_in_epoch_order() {
         .map(|link| link.epoch)
         .collect();
     assert_eq!(epochs, vec![2, 3]);
-    assert!(ready(db.chain_link(store, 3)).unwrap().is_some());
-    assert!(ready(db.chain_link(store, 4)).unwrap().is_none());
+}
+
+fn link(epoch: u64) -> ChainLink {
+    ChainLink {
+        epoch,
+        prev_names: Bytes(vec![1]),
+        prev_data: Bytes(vec![2]),
+    }
+}
+
+fn new_epoch<'a>(
+    store: Id,
+    epoch: u64,
+    chain: Option<&'a ChainLink>,
+    wrappings: &'a [WrappingUpload],
+) -> NewEpoch<'a> {
+    NewEpoch {
+        store,
+        epoch,
+        uploader: Id([5; 16]),
+        chain,
+        wrappings,
+    }
+}
+
+#[test]
+fn an_epoch_is_stored_with_its_keys_or_not_at_all() {
+    let (db, org, store) = founded();
+    let wrapping = |byte, full| WrappingUpload {
+        device: Id([byte; 16]),
+        full,
+        ciphertext: Bytes(vec![byte]),
+    };
+    let stored = || {
+        (
+            ready(db.log_last_seq(org)).unwrap(),
+            ready(db.chain(store)).unwrap(),
+            ready(db.all_wrappings(store)).unwrap(),
+        )
+    };
+    let link = link(1);
+    let winner = [wrapping(1, true), wrapping(2, false)];
+    let keys = new_epoch(store, 1, Some(&link), &winner);
+    assert!(ready(db.append_epoch(org, 1, &envelope(1), 1, keys)).unwrap());
+    let first = stored();
+    assert_eq!(first.0, Some(1));
+    assert_eq!(first.1, vec![link.clone()]);
+    assert_eq!(
+        first
+            .2
+            .iter()
+            .map(|wrapping| (wrapping.epoch, wrapping.device, wrapping.full))
+            .collect::<Vec<_>>(),
+        vec![(1, Id([1; 16]), true), (1, Id([2; 16]), false)]
+    );
+
+    // Another entry holds the sequence number.
+    let loser = [wrapping(3, true)];
+    let keys = new_epoch(store, 2, None, &loser);
+    assert!(!ready(db.append_epoch(org, 1, &envelope(2), 1, keys)).unwrap());
+    assert_eq!(stored(), first);
+    // A wrapping that cannot be stored takes the entry with it.
+    let twice = [wrapping(3, true), wrapping(3, true)];
+    let keys = new_epoch(store, 2, None, &twice);
+    assert!(ready(db.append_epoch(org, 2, &envelope(2), 1, keys)).is_err());
+    assert_eq!(stored(), first);
 }
 
 #[test]
@@ -380,8 +440,37 @@ fn enrollments_carry_the_copy_of_their_user() {
     assert_eq!(enrollments.len(), 1);
     assert_eq!(enrollments[0].record, record);
     assert_eq!(enrollments[0].user_name, "Ada");
+    assert!(!enrollments[0].user_machine);
     assert!(enrollments[0].user_active);
     assert!(ready(db.has_enrollment(org, user)).unwrap());
+    let machine = Id::random();
+    db.remember_user(
+        NewUser {
+            id: machine,
+            issuer: "urn:pasejo:machine",
+            subject: "ci",
+            email: "",
+            name: "ci",
+            machine: true,
+            created: 2,
+        },
+        true,
+    )
+    .unwrap();
+    let runner = pasejo_protocol::device::DeviceRecord {
+        id: Id::random(),
+        user: machine,
+        signing_key: crate::memory::test_key(8),
+        label: "runner".into(),
+        ..record.clone()
+    };
+    assert!(ready(db.put_enrollment(org, &runner, 6)).unwrap());
+    let flags: Vec<bool> = ready(db.enrollments(org))
+        .unwrap()
+        .iter()
+        .map(|enrollment| enrollment.user_machine)
+        .collect();
+    assert_eq!(flags, [false, true]);
     ready(db.delete_enrollment(org, record.id)).unwrap();
     assert!(!ready(db.has_enrollment(org, user)).unwrap());
 }

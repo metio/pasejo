@@ -15,11 +15,14 @@ pub mod actions;
 pub mod admin;
 pub mod archive;
 pub mod audit;
+pub mod billing;
+pub mod epochs;
 pub mod error;
 #[cfg(test)]
 mod fixtures;
 pub mod keys;
 pub mod org;
+pub mod paper;
 pub mod passkey;
 pub mod recipient;
 pub mod reviews;

@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: Ninguna organización registrada coincide con 'nope'.
 
+$ pasejo org plan --org nope
+? 1
+Error: Ninguna organización registrada coincide con 'nope'.
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: No hay ningún servidor registrado en https://other.example. Ejecute 'pasejo server login https://other.example'.
@@ -57,13 +61,17 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem no contiene certificados PEM.
 
+$ pasejo server keys https://pasejo.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem no contiene certificados PEM.
+
 $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation-from-yubikey
 ? 1
 Error: Este pasejo se compiló sin soporte para YubiKey. Registra la atestación con ykman y pásala con --attestation.
 
 $ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p --attestation-from-yubikey
 ? 1
-Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p no es un destinatario de age-plugin-yubikey, así que ninguna YubiKey puede atestarlo.
+Error: age1ql3z7hjy54pw3hyw…aqmcac8p no es un destinatario de age-plugin-yubikey, así que ninguna YubiKey puede atestarlo.
 
 $ pasejo org paper-device create --output not-an-attestation.pem
 ? 1

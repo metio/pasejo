@@ -296,6 +296,9 @@ error-provider-session-failed = secretspec 공급자 세션이 실패했습니�
 error-provider-register-invalid-scheme = '{ $scheme }'은(는) 올바른 secretspec 공급자 스킴이 아닙니다. 소문자로 시작해야 하며 소문자, 숫자, '-'만 포함할 수 있습니다.
 error-provider-register-no-directory = secretspec이 공급자 등록을 읽는 디렉터리를 확인할 수 없습니다.
 error-provider-register-write-failed = secretspec 공급자 등록 { $path }을(를) 쓸 수 없습니다
+provider-register-writable-directory = 그룹이나 다른 사용자가 { $path }에 쓸 수 있는 동안 secretspec은 이 등록을 거부합니다. 'chmod go-w "{ $path }"'로 해결할 수 있습니다.
+provider-register-foreign-directory = { $path }의 소유자가 본인이나 root가 아닌 동안 secretspec은 이 등록을 거부합니다.
+provider-register-writable-executable = 그룹이나 다른 사용자가 { $path }에 쓸 수 있는 동안 secretspec은 이 파일의 실행을 거부합니다. 'chmod go-w "{ $path }"'로 해결할 수 있습니다.
 provider-registered = { $scheme }:// 공급자 URI용으로 pasejo를 secretspec에 등록했습니다: { $path }
 error-identity-passphrase-needs-terminal = 이 저장소의 모든 ID가 암호 문구로 보호되어 있으며 여기서는 이를 요청할 수 없습니다. 이 저장소에는 암호화되지 않았거나 플러그인 기반인 ID를 사용하세요.
 error-identity-passphrase-needs-pinentry = 이 저장소의 모든 ID가 암호 문구로 보호되어 있습니다. stderr가 터미널이 아니면 pasejo는 pinentry로 암호 문구를 요청하지만 pinentry를 찾을 수 없습니다. pinentry를 설치하거나 PINENTRY_PROGRAM을 설정하거나 터미널에서 명령을 실행하세요.
@@ -314,6 +317,7 @@ browser-log-header-caller = 호출자
 browser-log-header-kind = 종류
 browser-log-kind-password = 비밀번호
 browser-log-kind-passkey = 패스키
+browser-log-kind-passkey-prf = 패스키 (PRF)
 
 ## Remote stores
 error-invalid-date = '{ $value }'은(는) YYYY-MM-DD 형식의 날짜가 아닙니다.
@@ -363,11 +367,39 @@ error-remote-no-server = 등록된 서버가 없습니다. 'pasejo server login 
 error-remote-no-session = 이 기기는 로그인되어 있지 않습니다.
 error-remote-not-found = 서버가 요청한 대상을 알지 못합니다.
 error-remote-outdated = 이 조직은 이것보다 새로운 pasejo를 사용합니다. 이 조직에서 작업하려면 pasejo를 업데이트하세요.
+error-remote-server-outdated = 이 서버는 너무 오래되어 저장소의 새 키를 안전하게 저장할 수 없으므로 아무것도 변경되지 않았습니다. 먼저 서버 운영자가 pasejo-server를 업데이트해야 합니다.
+error-remote-rotating-device = 이 장치는 자신이 만들 키를 열 수 없으므로 아무것도 변경되지 않았습니다. 'pasejo server keys'로 다른 키를 지정하거나 저장소의 다른 관리자의 장치를 사용하세요.
+error-remote-recovery-recipient = 조직의 복구 수신자에 대해 저장소의 키를 암호화할 수 없으므로 아무것도 변경되지 않았습니다. 해당 age 플러그인이 설치된 곳에서 실행하거나 'pasejo org recovery set'으로 교체하세요.
 error-remote-policy = 조직의 정책 { $policy }에 의해 금지되어 있습니다.
 error-remote-plan-limit = 조직의 요금제로는 더 이상 추가할 수 없습니다. 관리자가 요금제를 변경할 수 있습니다.
 error-remote-plan-lapsed = 조직의 구독이 만료되었습니다. 다시 결제될 때까지 접근 권한 취소와 제거, 기존 항목을 하나씩 수정하는 것을 제외하고 읽기 전용입니다.
 error-remote-plan-lapsed-limit = 조직의 구독이 만료되었고 오늘 기존 항목을 수정할 수 있는 횟수를 모두 사용했습니다. 내일 또는 다시 결제되는 즉시 다시 수정할 수 있습니다.
-error-remote-plan-disabled = 구독이 만료되어 조직이 비활성화되었습니다. 데이터 내보내기만 가능합니다.
+error-remote-plan-disabled = 구독이 만료되어 조직이 비활성화되었습니다. 다시 결제될 때까지 관리자는 'pasejo org plan', 'pasejo org billing', 'pasejo org export', 'pasejo org recover'만 사용할 수 있습니다.
+error-remote-plan-not-reported = { $url }의 서버는 조직의 요금제를 알려 주지 않습니다.
+error-remote-billing-no-portal = { $url }의 서버는 고객 포털을 열지 않습니다.
+error-remote-billing-no-subscription = 이 조직의 요금을 내는 구독이 없습니다.
+error-remote-billing-unavailable = 고객 포털을 열 수 없습니다. 나중에 다시 시도하세요.
+remote-billing-overview = 고객 포털: { $url }
+remote-billing-subscription = 구독: { $url }
+remote-billing-payment-method = 결제 수단 변경: { $url }
+remote-billing-cancel = 구독 해지: { $url }
+remote-billing-notice = 이 링크는 비밀번호 없이 결제 제공업체의 포털에 로그인하며 곧 만료됩니다. 지금 하나를 열고 누구와도 공유하지 마세요.
+remote-plan-name = 요금제: { $plan }
+remote-plan-none = 요금제 없음: 서버가 이 조직에 제한을 두지 않습니다.
+remote-plan-unknown = 서버의 카탈로그에 이 요금제가 없으므로 서버 운영자가 수정할 때까지 아무것도 추가할 수 없습니다.
+remote-plan-phase = 상태: { $phase ->
+    [active] 활성
+    [past_due] 결제 연체. 갱신 결제에 실패했습니다. 아직 제한된 것은 없습니다.
+    [lapsed] { $lapsed }에 만료됨. 접근 권한 취소와 제거, 기존 항목을 하나씩 수정하는 것을 제외하고 조직은 읽기 전용입니다. 결제하지 않으면 { $disabled }부터 비활성화되고 { $deletable }부터 데이터가 삭제될 수 있습니다.
+   *[disabled] { $disabled }부터 비활성화됨. 구독이 { $lapsed }에 만료되었기 때문입니다. 데이터 내보내기와 결제만 가능합니다. { $deletable }부터 데이터가 삭제될 수 있습니다.
+}
+remote-plan-usage = { $what }: { $used } / { $limit }
+remote-plan-usage-unlimited = { $what }: { $used }, 무제한
+remote-plan-seats = 사용자 수
+remote-plan-devices = 한 사람이 가진 최대 장치 수
+remote-plan-stores = 저장소
+remote-plan-storage = 저장 용량
+remote-plan-at-device-limit = 장치 한도에 도달한 사용자: { $users }
 error-remote-invitation-other-org = 이 초대는 { $org }가 아니라 조직 { $invited }에 대한 것입니다.
 error-remote-not-logged-in = 이 기기는 { $url }에 로그인되어 있지 않습니다. 'pasejo server login { $url }'을 실행하세요.
 error-remote-org-ambiguous = '{ $org }'과(와) 일치하는 조직이 여러 개입니다. 조직 식별자를 전달하세요.
@@ -376,14 +408,23 @@ error-remote-pending-device = 이 기기는 조직의 관리자나 승인자의 
 error-remote-rate-limited = 서버가 다시 시도하기 전에 기다리라고 요청합니다.
 error-remote-recipient-required = 이 기기의 age 수신자를 제공하는 전역 ID가 없습니다. --recipient로 전달하세요.
 error-remote-rejected = 조직의 구성원 로그가 변경을 거부했습니다.
+error-remote-device-not-listed = 어떤 관리자도 이 기기를 해당 머신 사용자의 목록에 올리지 않았습니다. 먼저 관리자가 다이제스트를 목록에 올려야 합니다: { $digest }
+error-remote-device-keys-refused = 조직 { $org }이(가) 새 키를 거부하여 어떤 조직에서도 키가 변경되지 않았습니다.
+error-remote-workload-role = 이 사용자는 머신으로 기록되어 있으며, 기록된 머신은 구성원만 될 수 있습니다.
 error-remote-server-ambiguous = 여러 서버가 등록되어 있습니다. 서버 URL을 지정하세요.
 error-remote-server-failed = 서버가 요청에 응답하지 못했습니다.
 error-remote-session-rejected = 서버가 더 이상 이 기기의 세션을 받아들이지 않습니다. 'pasejo server login'을 다시 실행하세요.
 error-remote-signing-key-unreadable = { $path }에 있는 기기 서명 키를 읽을 수 없습니다.
 error-remote-signing-key-outdated = { $path }에 있는 기기 서명 키는 이 pasejo가 요구하는 ML-DSA-87 및 ECDSA P-384 복합 키가 아닙니다. 기기를 다시 등록하세요: 'pasejo server logout --forget'을 실행한 다음 'pasejo server login'을 실행합니다.
 error-remote-checkpoint-key-outdated = { $url }에 고정된 체크포인트 키는 이 pasejo가 요구하는 ML-DSA-87 및 ECDSA P-384 복합 키가 아닙니다. 기기를 다시 등록하세요: 'pasejo server logout --forget { $url }'을 실행한 다음 'pasejo server login { $url }'을 실행합니다.
+error-remote-device-keys-retired = 조직 { $org }이(가) 이 기기의 등록을 거부했습니다. 서명 키 또는 식별자가 취소된 기기와 같이 조직이 이미 알고 있는 기기의 것이며, 취소된 키는 다시 유효해지지 않습니다. 새 기기 키를 만드세요: 'pasejo server logout --forget { $url }'을 실행한 다음 'pasejo server login { $url }'을 실행하고 다시 참여하세요.
 error-remote-store-command-not-applicable = 저장소 '{ $store_name }'은(는) 원격 저장소이므로 수신자, 훅, 병합이 적용되지 않습니다.
 error-remote-store-name-taken = '{ $name }'이라는 저장소가 이미 있습니다.
+error-remote-store-not-created = 저장소가 만들어지지 않았고 남은 것도 없습니다. 원인을 해결한 뒤 다음을 실행하세요: { $command }
+error-remote-store-deletion-proposed = 저장소가 완성되지 않았습니다. 남은 { $store }은(는) 사용할 수 없으며, 이를 삭제하는 제안 { $proposal }은(는) 두 번째 관리자를 기다립니다. 먼저 'pasejo org cosign'으로 공동 서명하게 하세요. 그 전에 조직을 다르게 변경하면 제안이 무효가 됩니다. 삭제가 공동 서명되고 원인이 해결된 뒤 다음을 실행하세요: { $command }
+error-remote-store-left-over = 저장소가 완성되지 않았고, 남은 { $store }이(가) 아직 조직에 있을 수 있습니다. 내용은 비어 있고, 다시 시도해도 완성되지 않으며, 조직 요금제의 저장소 수에 포함됩니다. '{ $list }'로 목록에서 볼 수 있습니다. 원인을 해결한 뒤 다음을 실행하세요: { $command }
+error-remote-store-not-registered = 저장소가 만들어졌지만 여기에 등록하지 못했습니다. 원인을 해결한 뒤 다음을 실행하세요: { $command }
+error-remote-org-created-without-store = 조직 { $org }이(가) 만들어져 여기에 등록되었습니다. 'pasejo org create'를 다시 실행하지 마세요. 두 번째 조직이 만들어집니다.
 error-remote-store-required = 저장소 '{ $store_name }'은(는) 원격 저장소가 아닙니다.
 error-remote-team-exists = '{ $name }'이라는 팀이 이미 있습니다.
 error-remote-too-large = 요청이 서버가 허용하는 크기보다 큽니다.
@@ -414,9 +455,9 @@ prompt-remote-confirm-fingerprint = { $code ->
        *[other] 지문 { $fingerprint }(승인 코드 { $code })이(가) 상대편에 표시된 지문과 일치합니까?
     }
 prompt-remote-delete-store = 서버에서 모든 기기의 저장소 '{ $name }'을(를) 삭제하시겠습니까?
-remote-action-approve-device = { $email }의 기기 '{ $label }' 승인 (지문 { $fingerprint })
+remote-action-approve-device = { $user }의 기기 '{ $label }' 승인 (지문 { $fingerprint })
 remote-action-cosign-checkpoint = 감사 체크포인트 { $seq }에 공동 서명
-remote-action-join-member = { $email }을(를) 구성원으로 추가
+remote-action-join-member = { $user }을(를) 구성원으로 추가
 remote-action-remove-member = { $user }을(를) 조직에서 제거
 remote-action-revoke-grant = 저장소 { $store }에 대한 { $principal }의 권한 철회
 remote-action-rotate-epoch = 저장소 { $store }의 키 교체
@@ -430,10 +471,12 @@ remote-device-state-active = 활성
 remote-device-state-pending = 대기 중
 remote-action-done = 완료: { $action }
 remote-action-skipped = 건너뜀: { $action } ({ $reason })
+remote-action-unlisted-device = 어떤 관리자도 다이제스트가 { $digest }인 기기를 해당 머신 사용자의 목록에 올리지 않았습니다
 remote-action-failed = 실패: { $action }: { $error }
 remote-action-pending = 대기 중: { $action }
 remote-audit-line = { $seq }  { $time }  { $actor }  { $action }  { $outcome }  { $store }  { $detail }
-remote-device-line = { $id }  { $label }  { $email }  { $fingerprint }  { $state }
+remote-device-line = { $id }  { $label }  { $user }  { $fingerprint }  { $state }
+remote-user-without-email = { $name } (계정 { $id })
 remote-proposal-line = { $proposal }  { $kind }  { $author }
 remote-store-line = { $store }  { $label }  { $role }  { $local }
 remote-member-line = { $user }  { $role }  { $teams }
@@ -452,15 +495,26 @@ remote-change-proposed = 변경 { $kind }에는 두 번째 관리자가 필요�
 remote-change-recorded = { $kind }을(를) 구성원 로그에 기록했습니다.
 remote-device-active = 이 기기는 { $org }에서 활성 상태입니다.
 remote-device-pending = 이 기기는 { $org }에서 승인을 기다립니다. 관리자나 승인자에게 식별자 { $device }와 지문 { $fingerprint }을(를) 전달하세요.
-remote-device-fingerprint = 이 기기의 지문은 { $fingerprint }입니다.
 remote-device-approval-code = 이 기기의 승인 코드는 { $code }입니다. 본인의 다른 기기에서 'pasejo org approve --fingerprint { $code }'로 승인하거나 관리자나 승인자에게 코드를 전달하세요.
 remote-enrollment-refused = 대기 중인 기기 { $device }을(를) 거부했습니다.
 remote-own-device-pending = 본인의 기기 '{ $label }'이(가) { $requested }부터 { $org }에서 승인을 기다립니다. 그 기기에 승인 코드 { $code }이(가) 표시되면 'pasejo org approve --org { $id } --fingerprint { $code }'로 승인하세요. 본인의 기기가 아니라면 다른 사람이 본인으로 로그인한 것입니다. 'pasejo org refuse --org { $id } { $device }'로 거부하세요.
 remote-own-device-pending-automatic = 본인의 기기 '{ $label }'(승인 코드 { $code })이(가) { $requested }에 { $org } 참여를 요청했습니다. 조직이 기기를 자동으로 승인하므로 아무도 지문을 비교하지 않은 채 승인됩니다. 본인의 기기가 아니라면 다른 사람이 본인으로 로그인한 것입니다. 'pasejo org refuse --org { $id } { $device }'로 거부하세요.
 remote-own-devices-more = 본인의 기기 { $count }대가 더 { $org }에서 승인을 기다립니다. 'pasejo org devices --org { $id }'로 목록을 확인하세요.
 remote-own-devices-unchecked = 대기 중인 기기를 확인할 수 없습니다: { $error }
-remote-logged-in = { $url }에 { $email }(으)로 로그인했습니다.
+remote-logged-in = { $url }에 { $user }(으)로 로그인했습니다.
+remote-next-create-with-store = 아직 이 서버의 어떤 조직에도 속해 있지 않습니다. 첫 저장소와 함께 자신의 조직을 만들려면 다음을 실행하세요: { $command }
+remote-next-change-keys = 이 서버는 양자 내성 키를 가진 장치만 받아들이는데, 이 장치의 키는 기존 방식입니다. 조직을 만들거나 조직에 참여하기 전에 양자 내성 신원의 수신자를 이 장치에 지정하세요. 그러려면 다음을 실행하세요: { $command }
+remote-next-create = 아직 이 서버의 어떤 조직에도 속해 있지 않습니다. 자신의 조직을 만들려면 다음을 실행하세요: { $command }
+remote-next-buy = 아직 이 서버의 어떤 조직에도 속해 있지 않습니다. 콘솔에서 조직을 구매할 수 있습니다: { $url }
+remote-next-request-access = 이 서버에서는 조직을 초대로만 만들 수 있습니다. 콘솔에서 얼리 액세스를 요청하세요: { $url }
+remote-next-request-again = 얼리 액세스 요청이 거절되었습니다. 콘솔에서 다시 요청할 수 있습니다: { $url }
+remote-next-request-pending = 얼리 액세스 요청이 서버 운영자의 결정을 기다리고 있습니다. 승인되면 다시 로그인하여 조직을 만드는 방법을 확인하세요.
+remote-next-ask-operator = 이 서버에서는 계정으로 조직을 만들 수 없습니다. 운영자에게 계정을 알려 주고 허용해 달라고 요청하세요: { $account }
+remote-next-join-invited = 누군가 자신의 조직에 초대했다면 그 조직의 식별자와 지문을 물어보세요. '--invitation TOKEN'은 아직 사용하지 않은 토큰에만 추가하세요. 토큰으로 가입하면 토큰이 사용됩니다. 다음을 실행하세요: { $command }
+remote-next-join = 누군가의 조직에 참여하려면 그 조직의 식별자와 지문을 물어본 뒤 다음을 실행하세요: { $command }
+remote-org-only-device = 이 장치는 조직의 유일한 장치입니다. 잃어버리면 조직에 접근할 수 없습니다. 종이에 돌아올 방법을 남겨 두려면 다음을 실행하세요: { $command }
 remote-logged-out = { $url }에서 로그아웃했습니다.
+remote-login-key-fingerprint = 승인 페이지에 로그인 키의 지문 { $fingerprint }이(가) 표시될 때만 승인하세요.
 remote-login-visit = 브라우저에서 { $url }을(를) 열고 코드 { $code }을(를) 확인하세요.
 remote-no-actions = 대기 중인 작업이 없습니다.
 remote-no-proposals = 열린 제안이 없습니다.
@@ -471,6 +525,7 @@ remote-org-created = 식별자 { $org }, 지문 { $fingerprint }(으)로 조직 
 remote-rotation-access-continues = { $user }은(는) 여전히 저장소에 접근할 수 있습니다.
 remote-rotation-nothing = { $user }이(가) 가져간 것 중 아직 교체가 필요한 것은 없습니다.
 remote-settings-unchanged = 설정이 이미 이 값입니다.
+remote-recovery-unchanged = 이미 조직의 복구 수신자입니다.
 remote-automatic-approval-warning = 자동 승인을 사용하면 `pasejo org actions --run`이 조직 구성원이 등록한 모든 기기를 아무도 지문을 비교하지 않은 채 추가합니다. 손상된 서버나 ID 공급자는 자신의 기기를 등록하고 저장소 키를 받을 수 있습니다. `pasejo org devices`를 정기적으로 확인하세요.
 remote-offline-reads-warning = 오프라인 읽기를 허용하면 기기가 시크릿 사본을 보관하고 서버 없이 읽을 수 있습니다. 이러한 읽기는 기기가 다시 연결된 후 보고할 때만 감사 로그에 기록됩니다. 분실되었거나 손상된 기기는 아무것도 보고하지 않으며, 구성원을 제거해도 그 기기의 사본은 남습니다. 네트워크 없이 읽는 것이 완전한 감사 로그보다 중요한 경우에만 허용하세요.
 remote-audit-offline-reads-open = 오프라인 읽기는 { $from }부터 허용되어 있습니다. 오프라인 사본에서의 읽기는 기기가 보고한 범위에서만 이 로그에 표시됩니다.
@@ -506,12 +561,23 @@ org-exported = 조직 { $org }을(를) { $path }(으)로 내보냈습니다. 'pa
 error-remote-emergency-unregistered = 긴급 로그인에는 { $url }에 이미 등록된 기기가 필요합니다.
 error-remote-unknown-review = 식별자가 { $review }인 접근 검토가 없습니다.
 error-remote-not-under-review = { $principal }에게는 검토 { $review }에 해당하는 권한이 없습니다.
-remote-emergency-logged-in = 긴급 창을 통해 { $email }(으)로 { $url }에 로그인했습니다({ $expires }까지).
+remote-emergency-logged-in = 긴급 창을 통해 { $user }(으)로 { $url }에 로그인했습니다({ $expires }까지).
 remote-paper-device-created = 지문이 { $fingerprint }인 종이 장치 { $device }를 { $path }에 기록하고 { $count }개 저장소의 키를 감쌌습니다. 파일을 인쇄해 오프라인으로 보관하고 이 컴퓨터에서 삭제하세요.
 remote-paper-device-approved = 종이 장치로 { $device }를 승인하고 { $count }개 저장소의 키를 감쌌습니다.
 remote-paper-device-revoked = 종이 장치로 { $device }를 폐기했습니다.
 remote-device-keys-waiting = { $count }개 저장소가 아직 { $device }에 키를 넘기지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
+remote-device-left-out = { $device }이(가) 저장소의 키를 받지 못했습니다: { $reason ->
+        [plugin] 수신자의 age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
+        [classic] 수신자가 기존 방식이지만 포스트 양자 수신자가 필요합니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+       *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 소유자가 'pasejo server keys'로 다른 수신자를 설정합니다.
+    }
+remote-recovery-left-out = 조직의 복구 수신자가 저장소의 키를 받지 못해 'pasejo org recover'로 이 저장소를 열 수 없습니다: { $reason ->
+        [plugin] age 플러그인이 여기에 설치되어 있지 않습니다. 플러그인이 있는 장치에서 'pasejo org actions --run'을 실행하세요.
+        [classic] 기존 방식이지만 포스트 양자 수신자가 필요합니다. 'pasejo org recovery set'으로 교체하세요.
+       *[unusable] pasejo가 이 수신자에 대해 암호화할 수 없습니다. 'pasejo org recovery set'으로 교체하세요.
+    }
 remote-paper-keys-not-wrapped = 저장소 { $store }의 키가 { $device }용으로 감싸지지 않았습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하세요.
+remote-paper-keys-excluded = 정책 key_protection이 종이 장치를 제외하므로 종이 장치에는 저장소 { $store }의 현재 키가 없습니다. 키를 가진 장치에서 'pasejo org actions --run'을 실행하면 { $device }이(가) 키를 받습니다. 그런 장치가 남아 있지 않으면 관리자가 복구 신원으로 저장소를 복호화합니다: 'pasejo org recover'.
 error-remote-paper-key-exists = { $path }이(가) 이미 있습니다. 종이 키는 다른 파일을 덮어쓰지 않습니다.
 error-remote-paper-key-unwritable = 종이 키 파일 { $path }을(를) 쓸 수 없습니다.
 error-remote-paper-key-unreadable = 종이 키 파일 { $path }을(를) 읽을 수 없습니다.
@@ -519,6 +585,7 @@ error-remote-paper-key-invalid = { $path }은(는) 종이 키 파일이 아닙�
 error-remote-paper-requires-admin = { $org }의 관리자만 종이 장치를 추가할 수 있습니다.
 error-remote-paper-device-inactive = 종이 장치 { $device }는 { $org }에서 활성 상태가 아닙니다.
 error-remote-paper-other-user = 장치 { $device }는 다른 사람의 것입니다. 종이 장치는 소유자의 장치만 승인하고 폐기합니다.
+error-remote-paper-outcome-unknown = 종이 장치 { $device }이(가) 추가되었는지 알 수 없습니다. { $path }은(는) 남겨 두었습니다. 'pasejo org devices'에 장치가 표시되면 이 파일에 그 키가 들어 있습니다. 그렇지 않으면 파일을 삭제하세요.
 remote-scim-token-created = SCIM 토큰 { $id }을(를) 만들었습니다. 아래에 한 번만 표시되며 다시 볼 수 없습니다.
 remote-scim-token-line = { $id }  { $created }
 remote-no-scim-tokens = 유효한 SCIM 토큰이 없습니다.
@@ -530,7 +597,7 @@ remote-no-webhook = 조직에 웹훅이 없습니다.
 remote-webhook-removed = 조직의 웹훅을 제거했습니다. 더 이상 이벤트를 보내지 않습니다.
 remote-webhook-rotated = 새 서명 비밀을 생성했으며 아래에 한 번만 출력합니다. 이전 비밀은 더 이상 전송에 서명하지 않습니다.
 remote-invitation-created = 초대 { $id }를 만들었습니다. { $expires }까지 유효합니다. 토큰은 아래에 한 번만 표시되며 다시 표시할 수 없습니다.
-remote-invitation-usage = 토큰을 전달하세요. 새로운 사람은 { $url }/auth/signup?invitation=TOKEN 에서 가입하고, 이후 초대받은 모든 사람이 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint { $fingerprint } --invitation TOKEN
+remote-invitation-usage = 토큰을 지문 { $fingerprint } 와 함께 전달하세요. 계정이 있는 사람은 { $url }/console/#invitation=TOKEN 을 열거나 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }" --invitation TOKEN . 새로운 사람은 { $url }/auth/signup?invitation=TOKEN 에서 가입하고(이때 토큰이 사용됩니다), 이후 { $url }/console/ 의 콘솔에서 조직을 열거나 다음을 실행합니다: pasejo org join { $url } { $org } --fingerprint "{ $fingerprint }"
 remote-invitation-line = { $id }  { $created }  { $expires }  { $state }
 remote-no-invitations = 초대가 없습니다.
 remote-invitation-revoked = 초대 { $id }를 취소했습니다.
@@ -561,7 +628,7 @@ error-policy-device-approval = { $org }은(는) 기기를 승인하기 전에 �
 error-policy-clipboard-allowed = { $org }은(는) 비밀을 클립보드에 복사하는 것을 허용하지 않습니다.
 error-policy-export-allowed = { $org }은(는) 저장소를 내보내거나 복호화하는 것을 허용하지 않습니다.
 error-policy-file-stores-allowed = { $org }은(는) 해당 저장소가 있는 설치에서 파일 저장소를 허용하지 않습니다.
-error-policy-stdout-reveal-allowed = { $org }은(는) 비밀 값 출력을 허용하지 않습니다. 대신 --clip으로 복사하세요.
+error-policy-stdout-reveal-allowed = { $org }은(는) 비밀 값 출력을 허용하지 않습니다. 대신 `pasejo secret show --clip`으로 복사하세요.
 error-policy-offline-reads = { $org }은(는) 비밀 값의 오프라인 사본을 허용하지 않습니다.
 error-policy-forbidden = { $org }의 정책 { $policy }에 의해 금지되어 있습니다.
 policy-source-organization = 관리자가 { $date }에 로그 항목 { $seq }에서 설정했습니다.
@@ -611,23 +678,26 @@ prompt-remove-passkey = 패스키를 제거하시겠습니까?
 error-no-passkey-found = '{ $name }'에서 패스키를 찾을 수 없습니다
 error-not-allowed-to-remove-passkey = '{ $name }'의 패스키를 제거할 수 없습니다
 passkey-setting-allowed = 저장소가 패스키를 허용합니다.
+passkey-setting-allowed-prf = 또한 모든 독자는 패스키에서 같은 PRF 결과를 얻으므로, 사이트가 그 패스키로 암호화한 데이터를 누구나 열 수 있습니다.
 passkey-setting-refused = 저장소가 새 패스키를 거부합니다.
 passkey-setting-default-accepts = 저장소에 패스키 설정이 없으며, 한 사람만 읽는 동안 패스키를 허용합니다.
 passkey-setting-default-refuses = 저장소에 패스키 설정이 없으며, 여러 사람이 읽기 때문에 패스키를 거부합니다.
 error-passkeys-refused = 저장소가 패스키를 거부하므로 아무것도 쓰지 않았습니다: { $names }. 저장소의 패스키는 모든 독자가 갖는 자격 증명입니다. 모든 독자가 가져도 될 때만 'pasejo passkey setting allow'를 실행하세요.
-passkey-shared-warning = 경고: 여러 사람이 이 저장소를 읽으며, 각자 다음 패스키로 로그인할 수 있습니다: { $names }. 독자를 제거해도 패스키를 회수할 수 없습니다. 신뢰 당사자에서 새 패스키를 등록하고 그곳에서 이전 패스키를 삭제해야 합니다.
+passkey-shared-warning = 경고: 여러 사람이 이 저장소를 읽으며, 각자 다음 패스키로 로그인할 수 있습니다: { $names }. 독자를 제거해도 패스키를 회수할 수 없습니다. 신뢰 당사자에서 새 패스키를 등록하고 그곳에서 이전 패스키를 삭제해야 합니다. 또한 모든 독자는 패스키에서 같은 PRF 결과를 얻으므로, 사이트가 그 패스키로 암호화한 데이터를 누구나 열 수 있습니다.
 error-invalid-passkey = 패스키 '{ $name }'을(를) 사용할 수 없습니다: { $reason ->
     [rp-id] 신뢰 당사자가 도메인이 아닙니다.
     [credential-id] 자격 증명 ID가 base64url 1~1023바이트가 아닙니다.
     [user-handle] 사용자 핸들이 base64url 1~64바이트가 아닙니다.
     [user-name] 사용자 이름에 제어 문자가 있거나 1024자를 넘습니다.
     [algorithm] 알고리즘이 ML-DSA-87, ML-DSA-65, ES256, EdDSA 중 어느 것도 아닙니다.
+    [prf] PRF 비밀이 base64url 32바이트가 아닙니다.
    *[key] 키가 해당 알고리즘의 개인 키가 아닙니다.
 }
 error-store-format = 저장소가 이 버전의 pasejo가 모르는 형식으로 작성되었거나, 내용이 형식과 맞지 않습니다. pasejo를 업데이트하세요.
 import-bitwarden-unreadable-passkeys = 경고: 다음 로그인은 단일 ES256 패스키가 아니어서 패스키 없이 가져왔습니다: { $names }
 export-passkeys-not-requested = 다음 패스키는 내보내기에 포함되지 않았습니다. 개인 키와 함께 내보내려면 --passkeys를 지정하세요: { $names }
 export-passkeys-unsupported = 경고: Bitwarden은 ES256 패스키만 저장하므로 다음은 내보내기에 포함되지 않았습니다: { $names }
+export-passkeys-prf-omitted = 경고: Bitwarden은 PRF 비밀을 저장하지 않으므로 다음 패스키는 PRF 비밀 없이 내보냈습니다: { $names }. 사이트가 이 패스키로 암호화한 데이터는 내보낸 사본으로 열 수 없습니다.
 export-passkeys-warning = 경고: 내보내기에 패스키 { $count }개의 개인 키가 들어 있습니다. 이를 가진 사람은 누구나 그 패스키로 로그인할 수 있습니다.
 export-google-csv-passkeys-omitted = 경고: Google CSV 형식에는 패스키가 없으므로 다음은 내보내기에 포함되지 않았습니다: { $names }
 remote-rotation-passkey = { $name }: { $rp_id }의 패스키. 그곳에서 새 패스키를 등록하고 이것을 삭제하세요. pasejo는 이를 회수할 수 없습니다.
@@ -682,3 +752,39 @@ transfer-one-time-password-moved = 일회용 비밀번호 '{ $source_path }'을(
 transfer-target-readers = 저장소 '{ $target_store }'에는 저장소 '{ $source_store }'와(과) 다른 읽기 권한자가 있습니다: { $readers }
 error-transfer-same-store-file = 저장소 '{ $source_store }'와(과) '{ $target_store }'이(가) 같은 파일 '{ $path }'을(를) 사용합니다. 한 저장소 안에서 복사하려면 --to-store를 생략하세요.
 error-transfer-source-kept = '{ $target_path }'을(를) 저장소 '{ $target_store }'에 기록했지만 저장소 '{ $source_store }'에서 '{ $source_path }'을(를) 제거하지 못했습니다. 항목이 이제 두 저장소 모두에 있습니다.
+
+docker-credential-refused = pasejo가 레지스트리 로그인 정보를 제공하지 않았습니다. 이유는 표준 오류에 있습니다.
+docker-credential-read-only = pasejo는 레지스트리 로그인 정보를 저장하거나 제거하지 않습니다. 대신 pasejo로 비밀을 편집하세요.
+docker-credential-failed = 저장소 '{ $store }'에서 레지스트리 로그인 요청에 응답할 수 없습니다: { $error }
+docker-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 레지스트리 '{ $registry }'을(를) 지정합니다: { $names }. 해당 pasejo-registry 필드를 그중 하나에만 남겨 두세요.
+docker-credential-needs-confirmation = 저장소 '{ $store }'의 비밀 '{ $name }'은(는) 채우기 전에 확인을 요구하지만 레지스트리 로그인에서는 확인할 수 없습니다.
+docker-credential-no-username = 저장소 '{ $store }'의 비밀 '{ $name }'에는 레지스트리가 지정되어 있지만 레지스트리 로그인에 필요한 사용자 이름이 없습니다.
+docker-credential-store-in-pull-hook = 저장소 '{ $store }'의 풀 훅이 같은 저장소의 레지스트리 로그인 정보를 요청합니다. 이 저장소는 훅이 실행되는 동안 잠겨 있습니다. 해당 로그인 정보를 다른 저장소에 보관하세요.
+
+git-credential-store-in-pull-hook = 저장소 '{ $store }'의 풀 훅이 git을 통해 같은 저장소의 자격 증명을 요청합니다. 이 저장소는 훅이 실행되는 동안 잠겨 있습니다. 해당 원격의 자격 증명은 다른 저장소에 보관하세요.
+git-credential-failed = 저장소 '{ $store }'에서 git에 응답할 수 없습니다: { $error }
+git-credential-several-matches = 저장소 '{ $store }'의 여러 비밀이 '{ $host }'와(과) 일치합니다: { $names }. 원격 URL 또는 credential.<url>.username에 사용자 이름을 지정하여 하나를 선택하세요.
+git-credential-needs-confirmation = 저장소 '{ $store }'의 비밀 '{ $name }'은(는) 채우기 전에 확인을 요구하지만 git에서는 확인할 수 없습니다.
+git-credential-unsafe-value = 저장소 '{ $store }'의 비밀 '{ $name }'의 사용자 이름 또는 비밀번호에 git이 받을 수 없는 줄바꿈이나 NUL 문자가 있습니다.
+
+# File-store integrity
+error-store-changed = 저장소 '{ $store }'이(가) 이 장치가 하지 않은 방식으로 변경되어 pasejo가 읽거나 쓰지 않습니다:
+error-store-changed-in-merge = 저장소 '{ $store }'의 다른 버전이 이 장치가 하지 않은 방식으로 변경되어 병합을 중단합니다:
+error-store-changed-hint = 변경을 신뢰한다면 'pasejo store ack --store { $store }'을(를) 실행하세요. 그렇지 않으면 예를 들어 'git revert'로 저장소 파일을 기록에서 복원하세요.
+error-store-unconfirmed = 저장소 '{ $store }'은(는) 기존 파일에서 추가되었고 이 장치에서 아직 아무도 수신자를 확인하지 않았습니다. 'pasejo store ack --store { $store }'을(를) 실행하여 확인하세요.
+store-changed-recipient-added = 추가된 수신자: { $recipient }
+store-changed-recipient-removed = 제거된 수신자: { $recipient }
+store-changed-store-key-missing = 저장소 키가 없습니다: 이보다 오래된 pasejo 릴리스가 저장소를 다시 썼거나 누군가 처음부터 작성했습니다
+store-changed-store-key-replaced = 저장소 키가 교체되었습니다: 이 저장소를 읽은 적이 없는 누군가가 작성했거나 다른 장치가 수신자를 제거했습니다
+store-changed-rolled-back = 세대 { $pinned }에서 { $found }(으)로 되돌아갔습니다
+error-pin-unreadable = 저장소의 고정된 상태를 읽을 수 없습니다: { $path }
+error-pin-unwritable = 저장소의 고정된 상태를 쓸 수 없습니다: { $path }
+store-ack-recipients = 저장소 '{ $store }'의 암호화 대상:
+store-ack-changes = 이 장치가 마지막으로 본 이후 저장소 '{ $store }'이(가) 변경되었습니다:
+store-ack-other-version = 병합이 저장소 '{ $store }'의 다른 버전을 거부했습니다. 변경 사항:
+prompt-store-ack = 표시된 대로 저장소 '{ $store }'을(를) 신뢰하시겠습니까?
+store-ack-success = 저장소 '{ $store }'을(를) 표시된 대로 신뢰합니다
+store-ack-nothing = 저장소 '{ $store }'이(가) 이 장치가 마지막으로 본 것과 일치합니다. 확인할 것이 없습니다
+error-store-ack-declined = 저장소 '{ $store }'은(는) 계속 신뢰하지 않습니다
+error-store-ack-needs-yes = 터미널 없이 저장소 '{ $store }'을(를) 신뢰하려면 --yes를 전달하세요
+store-add-unconfirmed = 저장소 파일이 이미 있습니다: 사용하기 전에 'pasejo store ack --store { $store }'(으)로 수신자를 확인하세요

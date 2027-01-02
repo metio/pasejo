@@ -128,6 +128,10 @@ mod interactive_tests {
 
         let cargo_package_name = env!("CARGO_PKG_NAME");
         let temp = TempDir::new()?;
+        // Pins and hook markers of every child stay in the sandbox.
+        unsafe {
+            env::set_var("PASEJO_DATA_DIR", temp.path().join("data"));
+        }
         let identity_file = temp.path().join("private-key");
         let mut output = file_io::OutputWriter::new(
             identity_file.to_str().map(String::from),
@@ -452,6 +456,59 @@ mod interactive_tests {
         let output = process.exp_eof()?;
         assert!(output.contains("token=${TOKEN}"), "{output}");
         assert!(!output.contains("tok-123456"), "{output}");
+        Ok(())
+    }
+
+    /// Adds a copy of the store as `copy` on a PTY, so `store add` can ask
+    /// for its recipients, and answers with `answer`.
+    fn add_existing_store(answer: &str) -> anyhow::Result<(String, TempDir)> {
+        let key = age::x25519::Identity::generate();
+        let public_key = key.to_public().to_string();
+        let temp = prepare_environment(&public_key, key.to_string().expose_secret())?;
+        std::fs::copy(
+            temp.path().join("pasejo-store"),
+            temp.path().join("copy.age"),
+        )?;
+        Command::cargo_bin(env!("CARGO_PKG_NAME"))?
+            .args(["identity", "add", "--global", "--file"])
+            .arg(temp.path().join("private-key"))
+            .assert()
+            .success();
+        let mut spawn_cmd = std::process::Command::new(cargo_bin(env!("CARGO_PKG_NAME")));
+        spawn_cmd
+            .args(["store", "add", "--name", "copy", "--path"])
+            .arg(temp.path().join("copy.age"));
+        let mut process = rexpect::session::spawn_command(spawn_cmd, Some(30_000))?;
+        process.exp_string("The store 'copy' is encrypted to:")?;
+        process.exp_string(&public_key[..12])?;
+        process.exp_string("Trust the store 'copy' as shown?")?;
+        process.send_line(answer)?;
+        let output = process.exp_eof()?;
+        Ok((output, temp))
+    }
+
+    fn list_copy() -> anyhow::Result<assert_cmd::assert::Assert> {
+        Ok(Command::cargo_bin(env!("CARGO_PKG_NAME"))?
+            .args(["secret", "list", "--store", "copy"])
+            .assert())
+    }
+
+    #[test]
+    #[serial]
+    fn store_add_pins_an_existing_file_once_its_recipients_are_trusted() -> anyhow::Result<()> {
+        let (output, _temp) = add_existing_store("y")?;
+        assert!(output.contains("is trusted as shown"), "{output}");
+        list_copy()?.success();
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn store_add_leaves_an_existing_file_unconfirmed_when_declined() -> anyhow::Result<()> {
+        let (output, _temp) = add_existing_store("n")?;
+        assert!(output.contains("stays untrusted"), "{output}");
+        assert!(output.contains("pasejo store ack --store copy"), "{output}");
+        list_copy()?.failure();
         Ok(())
     }
 

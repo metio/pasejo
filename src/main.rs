@@ -4,11 +4,14 @@
 mod browser;
 mod cli;
 mod commands;
+mod docker_credential;
 mod downloader;
 mod exporters;
+mod git_credential;
 mod hooks;
 mod identities;
 mod importers;
+mod integrity;
 mod models;
 mod one_time_passwords;
 mod recipients;
@@ -44,7 +47,11 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
     let mut logger = env_logger::builder();
-    logger.filter_level(cli.verbose.log_level_filter());
+    let level = cli.verbose.log_level_filter();
+    logger.filter_level(level);
+    // At trace level ureq-proto dumps every byte sent and received, session
+    // tokens and links that sign somebody in included.
+    logger.filter_module("ureq_proto", level.min(log::LevelFilter::Debug));
     // The yubikey crate logs its PC/SC steps in English at info level,
     // between the localized lines this logger prints.
     #[cfg(feature = "yubikey")]
@@ -72,9 +79,15 @@ fn main() -> Result<()> {
             commands::browser::dispatch(command, configuration, cli.offline)
         }
         Commands::Config { command } => commands::config::dispatch(command, configuration),
+        Commands::DockerCredential(args) => {
+            commands::docker_credential::dispatch(args, configuration, cli.offline)
+        }
         Commands::Exec(args) => commands::environment::exec(configuration, args, cli.offline),
         Commands::Export { command } => {
             commands::export::dispatch(command, configuration, cli.offline)
+        }
+        Commands::GitCredential(args) => {
+            commands::git_credential::dispatch(args, configuration, cli.offline)
         }
         Commands::Hook { command } => commands::hooks::dispatch(command, configuration),
         Commands::Identity { command } => commands::identities::dispatch(command, configuration),
@@ -110,6 +123,8 @@ fn main() -> Result<()> {
 const fn announces_pending_devices(command: &Commands) -> bool {
     match command {
         Commands::Browser { .. }
+        | Commands::DockerCredential(_)
+        | Commands::GitCredential(_)
         | Commands::Provider(_)
         | Commands::SecretService { .. }
         | Commands::SystemdCredential { .. } => false,
@@ -144,6 +159,8 @@ mod tests {
         for arguments in [
             &["browser", "host"][..],
             &["browser", "query", "example.com"],
+            &["docker-credential", "get"],
+            &["git-credential", "get"],
             &["provider"],
             &["secret-service", "serve"],
             &["systemd-credential", "serve"],

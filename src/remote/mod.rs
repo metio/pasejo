@@ -11,6 +11,7 @@ pub mod device;
 pub mod errors;
 pub mod funnel;
 pub mod notice;
+pub mod onboarding;
 pub mod paper;
 pub mod policy;
 pub mod yubikey;

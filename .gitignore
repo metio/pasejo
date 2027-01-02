@@ -15,3 +15,4 @@ target/
 TODO.md
 dist/
 crates/pasejo-server-workers/build/
+crates/pasejo-server-workers/wrangler.*.generated.toml

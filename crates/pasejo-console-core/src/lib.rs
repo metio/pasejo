@@ -14,6 +14,7 @@
 
 pub mod abi;
 pub mod audit;
+#[allow(clippy::too_many_lines)] // `dispatch` is one flat match over the requests.
 pub mod calls;
 pub mod view;
 

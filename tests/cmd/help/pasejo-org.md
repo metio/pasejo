@@ -7,6 +7,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -14,6 +15,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -46,6 +48,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -53,6 +56,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin
@@ -85,6 +89,7 @@ Usage: pasejo org [OPTIONS] <COMMAND>
 Commands:
   actions       Show and run pending actions
   approve       Approve a pending device
+  billing       Show the links into the payment provider's customer portal (admins only)
   cosign        Co-sign a change proposed by another admin
   create        Create an organization with this device as its founding device
   devices       List the organization's devices and pending enrollments
@@ -92,6 +97,7 @@ Commands:
   invitation    Manage the invitations people join the organization through
   join          Join an organization, or check whether this device was approved
   members       List the organization's members with their roles and teams
+  plan          Show the organization's plan, its limits and what is used of them (admins only)
   policy        Show and change the organization's policies
   paper-device  Create paper devices and recover from lost devices with them
   proposals     List changes waiting for a second admin

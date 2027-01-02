@@ -77,7 +77,12 @@ impl From<crate::Error> for Refusal {
 /// backdated entry could act on a grant that has already ended.
 pub const MAX_ENTRY_SKEW: Millis = 5 * 60_000;
 
-/// Refuses an entry whose time is far from `now`.
+/// Refuses an entry whose time is far from `now`, the clock of whoever
+/// checks it.
+///
+/// A server checks against its own clock when it accepts a
+/// write; a file store has no such moment, because a write authored offline
+/// reaches others later, so its readers do not apply this rule.
 ///
 /// # Errors
 ///
@@ -85,7 +90,7 @@ pub const MAX_ENTRY_SKEW: Millis = 5 * 60_000;
 pub fn require_fresh(time: Millis, now: Millis) -> RuleResult<()> {
     if time.abs_diff(now) > MAX_ENTRY_SKEW {
         return Err(Refusal::bad_request(
-            "the entry's time is too far from the server's clock",
+            "the entry's time is too far from the checker's clock",
         ));
     }
     Ok(())

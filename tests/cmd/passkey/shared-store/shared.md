@@ -29,7 +29,7 @@ The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm
 The store accepts passkeys.
 
 $ pasejo import bitwarden vault.json
-Warning: more than one person reads this store, and each of them can sign in with these passkeys: work/Mail, Forge. Removing a reader does not take a passkey back; only registering a new passkey at the relying party and deleting the old one there does.
+Warning: more than one person reads this store, and each of them can sign in with these passkeys: work/Mail, Forge. Removing a reader does not take a passkey back; only registering a new passkey at the relying party and deleting the old one there does. Every reader also gets the same PRF results from a passkey, so data a site encrypted with such a passkey opens for each of them.
 The store 'something' is encrypted to the classic recipient 'age1fdalwkzzv0vztxm0…qssxx8qd': whoever breaks its key with a quantum computer could decrypt the store. Move the store to post-quantum recipients with 'pasejo recipient add --replace ...'.
 Secrets imported: 3
 Warning: these logins were imported without their passkeys, which are not single ES256 passkeys: Old

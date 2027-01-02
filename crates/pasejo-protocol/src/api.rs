@@ -85,11 +85,14 @@ pub enum ErrorCode {
     /// The organization's subscription lapsed: it is read-only except for
     /// writes that protect what it holds.
     PlanLapsed,
-    /// The organization is disabled: only its data export remains.
+    /// The organization is disabled until its subscription is paid again.
     PlanDisabled,
     /// The organization's subscription lapsed and it replaced as many
     /// existing objects today as a lapsed organization may.
     PlanLapsedLimit,
+    /// Only post-quantum account passkeys are accepted here, and this one's
+    /// key is classic.
+    ClassicPasskey,
 }
 
 impl ErrorCode {
@@ -103,7 +106,7 @@ impl ErrorCode {
             | Self::ExpiredToken
             | Self::AccessDenied => 400,
             Self::Unauthorized | Self::InvalidProof => 401,
-            Self::Forbidden | Self::PendingDevice | Self::Policy => 403,
+            Self::Forbidden | Self::PendingDevice | Self::Policy | Self::ClassicPasskey => 403,
             Self::NotFound | Self::UnknownOrg | Self::UnknownStore => 404,
             Self::PlanLimit | Self::PlanLapsed | Self::PlanDisabled | Self::PlanLapsedLimit => 402,
             Self::Conflict => 409,
@@ -155,6 +158,14 @@ pub struct ServerInfo {
     /// `POST /v1/orgs/{org}/billing/portal`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub billing_portal: bool,
+    /// Whether the server takes an epoch with its wrappings in one request
+    /// ([`EpochStart`]). Clients start no epoch on a server without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub epoch_start: bool,
+    /// Whether the server takes post-quantum wrappings only, whatever an
+    /// organization's `pq_wrappings` setting says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_pq_wrappings: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +394,10 @@ pub struct Enrollment {
     pub requested: Millis,
     pub user_name: String,
     pub user_email: String,
+    /// Whether the enrolling user is a machine. A server that does not say
+    /// so leaves it out, which reads as a person.
+    #[serde(default)]
+    pub user_machine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,9 +488,15 @@ pub struct WrappingUpload {
     pub ciphertext: Bytes,
 }
 
+/// `POST /v1/orgs/{org}/stores/{store}/epochs`: the `store.epoch` entry that
+/// starts an epoch together with what opens it. A server stores all of it
+/// or nothing, so no epoch is current that nobody can open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EpochUpload {
+pub struct EpochStart {
+    pub entry: Envelope,
+    /// The link into this epoch; `None` for a store's first epoch.
     pub chain: Option<ChainLink>,
+    /// One wrapping for every device the entry names.
     pub wrappings: Vec<WrappingUpload>,
 }
 
@@ -1005,6 +1026,37 @@ mod tests {
         assert_eq!(ErrorCode::InvalidProof.status(), 401);
         assert_eq!(ErrorCode::PendingDevice.status(), 403);
         assert_eq!(ErrorCode::RateLimited.status(), 429);
+        assert_eq!(
+            serde_json::to_string(&ErrorCode::ClassicPasskey).unwrap(),
+            "\"classic_passkey\""
+        );
+        assert_eq!(ErrorCode::ClassicPasskey.status(), 403);
+    }
+
+    #[test]
+    fn an_enrollment_without_the_machine_flag_is_a_persons() {
+        let mut enrollment = serde_json::json!({
+            "device": {
+                "id": Id([1; 16]),
+                "user": Id([2; 16]),
+                "kind": "age",
+                "recipient": "age1",
+                "signing_key": crate::envelope::Signer::public_key(
+                    &crate::composite::CompositeKey::generate(),
+                ),
+                "label": "laptop",
+            },
+            "fingerprint": "",
+            "requested": 0,
+            "user_name": "Alice",
+            "user_email": "",
+        });
+        let read = |value: &serde_json::Value| {
+            serde_json::from_value::<Enrollment>(value.clone()).unwrap()
+        };
+        assert!(!read(&enrollment).user_machine);
+        enrollment["user_machine"] = true.into();
+        assert!(read(&enrollment).user_machine);
     }
 
     #[test]

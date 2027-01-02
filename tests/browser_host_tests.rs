@@ -46,6 +46,7 @@ fn host_answers_query_with_matching_secret() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -91,6 +92,7 @@ fn host_emits_decode_error_for_malformed_request() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -124,6 +126,7 @@ fn host_lists_stores_with_default_marker() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -169,6 +172,7 @@ fn host_reports_store_unreachable_when_store_file_missing() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -206,6 +210,7 @@ fn host_echoes_request_id_on_a_query() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -247,6 +252,7 @@ fn host_omits_request_id_when_caller_does_not_send_one() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -287,6 +293,7 @@ fn host_drains_a_pipeline_deeper_than_the_worker_queue_without_dropping_requests
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -367,6 +374,7 @@ fn host_processes_requests_concurrently_so_a_slow_store_does_not_gate_a_fast_one
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -487,6 +495,7 @@ fn host_handles_multiple_requests_in_sequence() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -541,6 +550,7 @@ fn host_runs_pull_hooks_of_stores_sharing_a_directory_one_at_a_time() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env_remove("LANGUAGE")
         .env("LANG", "en")
         .env("LC_ALL", "en")
@@ -801,6 +811,7 @@ fn host_runs_no_pull_hook_while_another_process_holds_the_store_lock() {
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", &config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env("PASEJO_DISABLE_HOOK_THROTTLING", "1")
         .env_remove("LANGUAGE")
         .env("LANG", "en")
@@ -862,6 +873,7 @@ fn query_with_pinentry(config: &std::path::Path, pinentry: &std::path::Path) -> 
     let mut child = StdCommand::new(cargo_bin("pasejo"))
         .args(["browser", "host"])
         .env("PASEJO_CONFIG", config)
+        .env("PASEJO_DATA_DIR", common::data_dir(&config))
         .env("PINENTRY_PROGRAM", pinentry)
         .env_remove("LANGUAGE")
         .env("LANG", "en")
@@ -1228,8 +1240,14 @@ fn host_answers_callers_among_its_allowed_callers() {
             serde_json::from_str(&read_response(&mut stdout)).unwrap();
         let features = response["features"].as_array().unwrap();
         assert!(
-            features == &["passkeys", "passkeys-ml-dsa"]
-                || features == &["passkeys", "passkeys-ml-dsa", "passkeys-user-verification"],
+            features == &["passkeys", "passkeys-ml-dsa", "passkeys-prf"]
+                || features
+                    == &[
+                        "passkeys",
+                        "passkeys-ml-dsa",
+                        "passkeys-prf",
+                        "passkeys-user-verification"
+                    ],
             "{browser_args:?}: {response}"
         );
         assert_eq!(
@@ -1516,4 +1534,64 @@ fn host_translates_the_refusal_of_a_passkey_in_a_shared_store() {
     );
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn host_creates_a_prf_passkey_and_the_cli_says_what_its_secret_means() {
+    let temp = setup_store_with_secret("example", "hunter2\nurl: https://example.com\n");
+    let config = temp.path().join("config.toml");
+    let mut child = spawn_host_for_extension(&temp, "en");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let request = String::from_utf8(PASSKEY_CREATE.to_vec()).unwrap();
+    write_request(
+        &mut stdin,
+        request
+            .replace(r#""algorithms""#, r#""prf":{},"algorithms""#)
+            .as_bytes(),
+    );
+    let created: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    assert_eq!(
+        created["registration"]["prf"],
+        serde_json::json!({"enabled": true}),
+        "{created}"
+    );
+    // Without inputs nothing is evaluated, so nobody is asked to verify.
+    write_request(
+        &mut stdin,
+        br#"{"request_id":2,"action":"passkey_get","store":"test","name":"example","origin":"https://login.example.com","rp_id":"example.com","client_data_hash":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","prf":{}}"#,
+    );
+    let signed: serde_json::Value = serde_json::from_str(&read_response(&mut stdout)).unwrap();
+    assert!(signed["assertion"]["signature"].is_string(), "{signed}");
+    assert_eq!(signed["assertion"]["prf"], serde_json::json!({}));
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+
+    let german = |args: &[&str]| {
+        let output = pasejo(&config)
+            .args(args)
+            .env("LANG", "de")
+            .env("LC_ALL", "de")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let (exported, warnings) = german(&["export", "bitwarden", "--passkeys"]);
+    assert!(
+        warnings.contains(
+            "Bitwarden speichert keine PRF-Geheimnisse, daher wurden diese Passkeys ohne ihres exportiert: example."
+        ),
+        "{warnings}"
+    );
+    assert!(exported.contains("fido2Credentials"));
+    assert!(!exported.contains("with_uv"));
+    let sentence = "Jede lesende Person erhält außerdem dieselben PRF-Ergebnisse eines Passkeys";
+    let (allowed, _) = german(&["passkey", "setting", "allow"]);
+    assert!(allowed.contains(sentence), "{allowed}");
+    let (shown, _) = german(&["passkey", "setting"]);
+    assert!(!shown.contains(sentence), "{shown}");
 }

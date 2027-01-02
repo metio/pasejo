@@ -1384,6 +1384,24 @@ mod tests {
         }
 
         #[test]
+        fn merge_keeps_the_prf_secret_of_a_passkey_added_on_one_side() {
+            let ancestor = store(&[("a", "a.example")], None);
+            let mut added = store(&[("a", "a.example")], None);
+            added
+                .passkeys
+                .insert(String::from("b"), passkey("b.example").with_new_prf());
+            let other = store(&[("a", "a.example"), ("c", "c.example")], None);
+            for merged in [
+                merge_stores(&ancestor, &added, &other).unwrap(),
+                merge_stores(&ancestor, &other, &added).unwrap(),
+            ] {
+                assert_eq!(merged.passkey_names_as_list(), ["a", "b", "c"]);
+                assert_eq!(merged.passkeys["b"], added.passkeys["b"]);
+                assert_eq!(merged.format(), 3);
+            }
+        }
+
+        #[test]
         fn merge_reports_passkeys_changed_on_both_sides() {
             let ancestor = store(&[("a", "a.example")], None);
             let current = store(&[("a", "b.example")], None);

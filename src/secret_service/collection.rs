@@ -30,9 +30,10 @@ use crate::cli::i18n;
 use crate::commands::store_op::try_acquire_store_lock;
 use crate::hooks::executor::HookExecutor;
 use crate::identities;
+use crate::integrity::{self, PinFile};
 use crate::models::configuration::{
     Configuration, DEFAULT_IGNORE_MISSING_IDENTITIES, StoreRegistration, decrypt_store_bytes,
-    encrypt_store,
+    write_store,
 };
 use crate::models::password_store::PasswordStore;
 use crate::secrets;
@@ -120,11 +121,20 @@ impl Inner {
         secrets::read_encrypted(&path).map_err(|error| failed(&error))
     }
 
-    /// Decrypts `ciphertext` with the store's identities, whose requests go
-    /// to `prompter`. Passphrase-protected identity files are left out: the
-    /// service cannot ask for their passphrase.
+    /// This device's pin of the store, read before the store file: a write
+    /// that finishes in between leaves a file newer than the pin, which
+    /// passes the check.
+    fn pin(&self) -> Result<Option<PinFile>, Error> {
+        integrity::load(self.registration.path()).map_err(|error| failed(&error))
+    }
+
+    /// Decrypts `ciphertext` with the store's identities and checks it
+    /// against `pin`. The identities' requests go to `prompter`.
+    /// Passphrase-protected identity files are left out: the service cannot ask
+    /// for their passphrase.
     fn decrypt(
         &self,
+        pin: Option<&PinFile>,
         ciphertext: &[u8],
         prompter: &Arc<dyn Prompter>,
     ) -> Result<PasswordStore, Error> {
@@ -148,7 +158,15 @@ impl Inner {
             &PrompterCallbacks(Arc::clone(prompter)),
         )
         .map_err(|error| failed(&error))?;
-        decrypt_store_bytes(ciphertext, &identities).map_err(|error| failed(&error))
+        let store = decrypt_store_bytes(ciphertext, &identities).map_err(|error| failed(&error))?;
+        integrity::verify_seen(
+            &self.registration.name,
+            self.registration.path(),
+            pin,
+            &store,
+        )
+        .map_err(|error| failed(&error))?;
+        Ok(store)
     }
 
     fn stored_prompter(&self) -> Result<Arc<dyn Prompter>, Error> {
@@ -167,11 +185,12 @@ impl Inner {
         let Some(unlocked) = state.as_mut() else {
             return Err(Error::Locked);
         };
+        let pin = self.pin()?;
         let ciphertext = self.read_file()?;
         if ciphertext != unlocked.ciphertext {
             match self
                 .stored_prompter()
-                .and_then(|prompter| self.decrypt(&ciphertext, &prompter))
+                .and_then(|prompter| self.decrypt(pin.as_ref(), &ciphertext, &prompter))
             {
                 Ok(store) => {
                     unlocked.store = store;
@@ -197,7 +216,7 @@ impl Inner {
         let mut state = self.current()?;
         let unlocked = state.as_mut().ok_or(Error::Locked)?;
         mutate(&mut unlocked.store)?;
-        let written = encrypt_store(&self.registration, &unlocked.store)
+        let written = write_store(&self.registration, &mut unlocked.store)
             .map_err(|error| failed(&error))
             .and_then(|()| self.read_file());
         match written {
@@ -314,9 +333,10 @@ impl Collection for FileCollection {
         HookExecutor::new(inner.configuration, &inner.registration, inner.offline)
             .execute_pull_commands()
             .map_err(|error| failed(&error))?;
+        let pin = inner.pin()?;
         let ciphertext = inner.read_file()?;
         drop(lock);
-        let store = inner.decrypt(&ciphertext, &prompter)?;
+        let store = inner.decrypt(pin.as_ref(), &ciphertext, &prompter)?;
         *guard(&inner.prompter) = Some(prompter);
         *guard(&inner.state) = Some(Unlocked { store, ciphertext });
         inner.unlocked.store(true, Ordering::SeqCst);

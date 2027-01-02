@@ -35,6 +35,10 @@ pub enum MobileError {
     /// not know; the app asks the person to upgrade.
     #[error("the organization uses a newer pasejo")]
     Outdated,
+    /// The server cannot store an epoch of a store's keys together with its
+    /// wrappings; its operator has to upgrade it. Nothing was changed.
+    #[error("the server is too old to change a store's keys")]
+    ServerOutdated,
     /// An organization, device or operator policy refused the request; the
     /// app words the denial.
     #[error("the policy {key} forbids this", key = denial.key)]
@@ -62,9 +66,9 @@ pub enum MobileError {
     /// left the entry in both stores; the app words the reason.
     #[error("the transfer was refused: {refusal:?}")]
     Transfer { refusal: TransferRefusal },
-    /// A founding request the core or the server refused; the app words
-    /// the reason.
-    #[error("the founding request was refused: {refusal:?}")]
+    /// A founding, or a request to be let found organizations, that the
+    /// core or the server refused; the app words the reason.
+    #[error("the founding was refused: {refusal:?}")]
     Founding {
         refusal: crate::founding::FoundingRefusal,
     },
@@ -87,6 +91,53 @@ pub enum MobileError {
         failure: AuditFailure,
         reason: String,
     },
+    /// An emergency sign-in the core or the server refused; the app words
+    /// the reason.
+    #[error("the emergency sign-in was refused: {refusal:?}")]
+    Emergency { refusal: EmergencyRefusal },
+    /// Recovering the organization was refused before anything was fetched;
+    /// the app words the reason.
+    #[error("the recovery was refused: {refusal:?}")]
+    Recovery { refusal: RecoveryRefusal },
+}
+
+/// Why an emergency sign-in was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EmergencyRefusal {
+    /// The app did not verify the person for this sign-in.
+    VerificationRequired,
+    /// The server has no emergency window open.
+    WindowClosed,
+    /// No active device of an organization on the server holds this
+    /// device's key, or its user is suspended.
+    NotAdmitted,
+}
+
+impl From<EmergencyRefusal> for MobileError {
+    fn from(refusal: EmergencyRefusal) -> Self {
+        Self::Emergency { refusal }
+    }
+}
+
+/// Why the organization was not recovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RecoveryRefusal {
+    /// The organization names no recovery recipient.
+    NoRecipient,
+    /// The person is no admin of the organization.
+    NotAdmin,
+    /// The identity is no age X25519 or post-quantum key: a plugin or SSH
+    /// key, a passphrase-protected file or something else.
+    UnsupportedIdentity,
+    /// The identity does not belong to the organization's recovery
+    /// recipient.
+    WrongIdentity,
+}
+
+impl From<RecoveryRefusal> for MobileError {
+    fn from(refusal: RecoveryRefusal) -> Self {
+        Self::Recovery { refusal }
+    }
 }
 
 /// Why the organization's archive was not exported. `reason` is an English
@@ -160,12 +211,16 @@ pub enum PasskeyRefusal {
     OtherRelyingParty,
     /// The server does not accept the passkey or the app's origin. After
     /// [`crate::Device::finish_passkey_sign_up`] this also means that no
-    /// account holds the passkey.
+    /// account holds the passkey. After
+    /// [`crate::Device::sign_in_with_passkey`] either no account holds it, or
+    /// the account holding it refuses classic passkeys and this one is
+    /// classic; such an account always holds a post-quantum passkey as well.
     NotAccepted,
     /// The server refused the registration of a sign-up whose earlier
     /// answer may have been lost, or that continued in a restored state:
     /// the account may exist. Signing in with the passkey tells; when that
-    /// is refused too, no account holds it.
+    /// answers `NotAccepted`, no account holds it or its account refuses
+    /// this classic passkey, and removing it locks nobody out.
     Unconfirmed,
     /// No passkey sign-up is in progress.
     NoSignUp,
@@ -187,7 +242,27 @@ pub enum PasskeyRefusal {
     /// The relying party requires user verification and the app did not
     /// verify the person for this operation: the prompt was cancelled or
     /// failed, or the app did not show one. Nothing was signed or created.
+    /// An assertion that would release results of the `prf` extension
+    /// requires it whatever the relying party's `userVerification` says.
     VerificationRequired,
+    /// The `prf` extension's input carries `evalByCredential` in a creation
+    /// or in a request without `allowCredentials`. WebAuthn answers the
+    /// caller with a `NotSupportedError`.
+    PrfNotSupported,
+    /// The `prf` extension's `evalByCredential` names a credential that
+    /// `allowCredentials` does not list. WebAuthn answers the caller with a
+    /// `SyntaxError`.
+    PrfSyntax,
+}
+
+impl From<pasejo_protocol::passkey::prf::InputError> for PasskeyRefusal {
+    fn from(error: pasejo_protocol::passkey::prf::InputError) -> Self {
+        use pasejo_protocol::passkey::prf::InputError;
+        match error {
+            InputError::NotSupported => Self::PrfNotSupported,
+            InputError::Syntax => Self::PrfSyntax,
+        }
+    }
 }
 
 impl From<PasskeyRefusal> for MobileError {
@@ -258,7 +333,7 @@ pub enum PlanRefusal {
     /// The subscription lapsed and the organization updated as many
     /// existing entries today as a lapsed organization may.
     LapsedLimit,
-    /// The organization is disabled; only its data export remains.
+    /// The organization is disabled until its subscription is paid again.
     Disabled,
     /// A plan answer this release does not know.
     Other,
@@ -308,8 +383,13 @@ pub enum InvalidReason {
     NotAnIdentifier,
     /// The organization fingerprint is malformed.
     NotAFingerprint,
+    /// The organization on the server is not the one the given fingerprint
+    /// names, or the fingerprint is not that of the joined organization.
+    FingerprintMismatch,
     /// The device joined another organization.
     OtherOrganization,
+    /// The organization's name is empty or longer than 200 bytes.
+    OrganizationName,
     /// The device has not joined an organization.
     NotJoined,
     /// The organization has not approved this device.
@@ -317,6 +397,9 @@ pub enum InvalidReason {
     /// The invitation is unknown, used, expired or revoked; the server
     /// does not tell which.
     InvitationUnusable,
+    /// The invitation was for another organization than the one to join. It
+    /// is spent, and that organization now holds a request to join.
+    InvitationForOtherOrganization,
     /// No sign-in waits for its redirect.
     NoSignIn,
     /// The saved device state does not parse.
@@ -338,6 +421,8 @@ pub enum InvalidReason {
     AppLinks,
     /// The text is not a host name.
     NotAHostName,
+    /// The recovery recipient is no public key.
+    NotARecipientKey,
     /// A request this core never makes, such as a server action for another
     /// kind of device.
     Unsupported,
@@ -383,6 +468,11 @@ pub enum FileRefusal {
     NotAStoreFile,
     /// Encrypting the store failed.
     EncryptionFailed,
+    /// The file of a pinned store changed in ways no save of this device
+    /// accounts for; `FileStores::open_pinned` says how.
+    StoreChanged,
+    /// The pin the app passed does not parse.
+    PinUnreadable,
 }
 
 /// Why the password options produce no password.
@@ -473,7 +563,14 @@ impl From<pasejo_client::Error> for MobileError {
             Error::PurgePending(_) => Self::Admin {
                 refusal: crate::admin::AdminRefusal::PurgePending,
             },
-            Error::Api { .. } | Error::NeedsSecondAdmin | Error::Refused(_) => Self::Refused {
+            Error::Refused(ref rejection) => crate::admin::AdminRefusal::of_rejection(rejection)
+                .map_or_else(
+                    || Self::Refused {
+                        reason: error.to_string(),
+                    },
+                    Self::from,
+                ),
+            Error::Api { .. } | Error::NeedsSecondAdmin => Self::Refused {
                 reason: error.to_string(),
             },
             Error::Protocol(pasejo_protocol::Error::Signing(reason)) => Self::Key { reason },
@@ -484,6 +581,7 @@ impl From<pasejo_client::Error> for MobileError {
             },
             Error::Unavailable(missing) => missing.into(),
             Error::Outdated(_) => Self::Outdated,
+            Error::ServerOutdated => Self::ServerOutdated,
         }
     }
 }
@@ -497,6 +595,10 @@ impl From<pasejo_client::Unavailable> for MobileError {
             Unavailable::EpochKeys(_) => Self::invalid(InvalidReason::EpochKeys),
             Unavailable::DeviceNotActive(_) => Self::invalid(InvalidReason::NotApproved),
             Unavailable::NoSuchEntry(_) => Self::NotFound,
+            Unavailable::RotatingDevice(_) => crate::admin::AdminRefusal::RotatingDevice.into(),
+            Unavailable::RecoveryRecipient(_) => {
+                crate::admin::AdminRefusal::RecoveryRecipient.into()
+            }
             Unavailable::AgePlugin(_)
             | Unavailable::UnsupportedRecipient(_)
             | Unavailable::OnlyAgeDevices
@@ -581,6 +683,27 @@ mod tests {
         )
         .into();
         assert_eq!(error, MobileError::Outdated);
+    }
+
+    #[test]
+    fn an_epoch_that_cannot_start_reaches_the_app_as_its_reason() {
+        use crate::AdminRefusal;
+        for (error, expected) in [
+            (
+                pasejo_client::Error::ServerOutdated,
+                MobileError::ServerOutdated,
+            ),
+            (
+                Unavailable::RotatingDevice("x".into()).into(),
+                AdminRefusal::RotatingDevice.into(),
+            ),
+            (
+                Unavailable::RecoveryRecipient("x".into()).into(),
+                AdminRefusal::RecoveryRecipient.into(),
+            ),
+        ] {
+            assert_eq!(MobileError::from(error), expected);
+        }
     }
 
     #[test]

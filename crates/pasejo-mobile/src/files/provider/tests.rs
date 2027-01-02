@@ -10,7 +10,7 @@ use std::sync::Arc;
 use p256::ecdsa::signature::Verifier as _;
 use p256::pkcs8::DecodePublicKey as _;
 use pasejo_protocol::encoding::{b64, sha256, unb64};
-use pasejo_protocol::passkey::Passkey;
+use pasejo_protocol::passkey::{ES256, ML_DSA_87, Passkey};
 use pasejo_store::recipient::encryption_recipients;
 use pasejo_store::{PasswordStore, Recipient};
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ fn passkey(rp_id: &str, user: &str) -> Passkey {
         &b64(user.as_bytes()),
         user,
         &format!("{user} A."),
-        pasejo_protocol::passkey::ES256,
+        ES256,
         1,
     )
     .unwrap()
@@ -497,6 +497,51 @@ fn a_created_passkey_s_registration_is_answered_once_its_save_is_written() {
 }
 
 #[test]
+fn a_creation_stores_the_algorithm_the_relying_party_lists_first() {
+    for (offered, algorithm, post_quantum) in
+        [([-50, -7], ML_DSA_87, true), ([-7, -50], ES256, false)]
+    {
+        let phone = identity();
+        let files = FileStores::new();
+        let bytes = open(
+            &files,
+            &phone,
+            "personal",
+            &store(&[phone.recipient()], &[], &[]),
+        );
+        let mut options: Value =
+            serde_json::from_str(&creation_options("example.com", &[])).unwrap();
+        options["pubKeyCredParams"] = offered
+            .iter()
+            .map(|alg| json!({"type": "public-key", "alg": alg}))
+            .collect();
+        let save = files
+            .create_passkey(
+                "personal".into(),
+                "bob".into(),
+                options.to_string(),
+                app(),
+                true,
+                bytes,
+                None,
+            )
+            .unwrap();
+        files.committed("personal".into(), written(save)).unwrap();
+        let listed = files.passkeys("personal".into()).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].algorithm, algorithm);
+        assert_eq!(listed[0].post_quantum, post_quantum);
+        let registration: Value = serde_json::from_str(
+            &files
+                .passkey_registration("personal".into(), "bob".into())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(registration["response"]["publicKeyAlgorithm"], algorithm);
+    }
+}
+
+#[test]
 fn a_browser_s_creation_needs_an_origin_that_may_use_the_relying_party() {
     let phone = identity();
     let files = FileStores::new();
@@ -827,4 +872,138 @@ fn a_creation_requiring_verification_is_refused_unless_the_app_verified_the_pers
         field(&registration, &["response", "authenticatorData"])[32] & UV,
         UV
     );
+}
+
+/// `options` with `input` as the `prf` extension's input.
+fn with_prf(options: &str, input: &Value) -> String {
+    let mut options: Value = serde_json::from_str(options).unwrap();
+    options["extensions"] = json!({"prf": input});
+    options.to_string()
+}
+
+#[test]
+fn an_assertion_releases_prf_results_only_after_verification() {
+    let phone = identity();
+    let files = FileStores::new();
+    let secret = passkey("example.com", "alice").with_new_prf();
+    let plain = passkey("example.com", "bob");
+    open(
+        &files,
+        &phone,
+        "s",
+        &store(
+            &[phone.recipient()],
+            &[("alice", secret.clone()), ("bob", plain)],
+            &[],
+        ),
+    );
+    let assert = |name: &str, options: &str, verified: bool| {
+        files.assert_passkey("s".into(), name.into(), options.into(), app(), verified)
+    };
+    let input = json!({"eval": {"first": "AQ", "second": "Ag"}});
+    let options = with_prf(&request("example.com", &[]), &input);
+    assert_eq!(
+        refusal(assert("alice", &options, false)),
+        PasskeyRefusal::VerificationRequired
+    );
+    let answer: Value = serde_json::from_str(&assert("alice", &options, true).unwrap()).unwrap();
+    let expected = secret
+        .evaluate_prf(
+            &prf::Values {
+                first: vec![1],
+                second: Some(vec![2]),
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        answer["clientExtensionResults"],
+        json!({"prf": {"results": {
+            "first": b64(&*expected.first),
+            "second": b64(&*expected.second.unwrap()),
+        }}})
+    );
+    // A passkey without a secret answers no results and needs no
+    // verification for them.
+    let answer: Value = serde_json::from_str(&assert("bob", &options, false).unwrap()).unwrap();
+    assert_eq!(answer["clientExtensionResults"], json!({"prf": {}}));
+    let unasked = request("example.com", &[]);
+    let answer: Value = serde_json::from_str(&assert("alice", &unasked, true).unwrap()).unwrap();
+    assert_eq!(answer["clientExtensionResults"], json!({}));
+
+    let by_credential = json!({"evalByCredential": {"AQ": {"first": "AQ"}}});
+    assert_eq!(
+        refusal(assert(
+            "alice",
+            &with_prf(&request("example.com", &[]), &by_credential),
+            true
+        )),
+        PasskeyRefusal::PrfNotSupported
+    );
+    assert_eq!(
+        refusal(assert(
+            "alice",
+            &with_prf(
+                &request("example.com", &[&secret.credential_id]),
+                &by_credential
+            ),
+            true
+        )),
+        PasskeyRefusal::PrfSyntax
+    );
+}
+
+#[test]
+fn a_creation_with_the_prf_extension_stores_a_secret_and_answers_enabled() {
+    let phone = identity();
+    let files = FileStores::new();
+    let bytes = open(&files, &phone, "s", &store(&[phone.recipient()], &[], &[]));
+    let create = |name: &str, options: String, current: Vec<u8>| {
+        files.create_passkey(
+            "s".into(),
+            name.into(),
+            options,
+            app(),
+            false,
+            current,
+            None,
+        )
+    };
+    let options = creation_options("example.com", &[]);
+    assert_eq!(
+        refusal(create(
+            "prf",
+            with_prf(
+                &options,
+                &json!({"evalByCredential": {"AQ": {"first": "AQ"}}})
+            ),
+            bytes.clone()
+        )),
+        PasskeyRefusal::PrfNotSupported
+    );
+    let bytes = written(create("prf", with_prf(&options, &json!({})), bytes).unwrap());
+    files.committed("s".into(), bytes.clone()).unwrap();
+    let answer: Value = serde_json::from_str(
+        &files
+            .passkey_registration("s".into(), "prf".into())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["clientExtensionResults"],
+        json!({"prf": {"enabled": true}})
+    );
+    let bytes = written(create("plain", options, bytes).unwrap());
+    files.committed("s".into(), bytes).unwrap();
+    let answer: Value = serde_json::from_str(
+        &files
+            .passkey_registration("s".into(), "plain".into())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["clientExtensionResults"], json!({}));
+    let files = files.lock_files();
+    let passkeys = &files["s"].store.passkeys;
+    assert!(passkeys["prf"].prf.is_some());
+    assert!(passkeys["plain"].prf.is_none());
 }

@@ -233,7 +233,8 @@ macro_rules! fl_log_error {
 /// for content the caller embeds in a `Result` / `anyhow` context, or
 /// passes as a prompt string to `inquire`.
 macro_rules! fl_string {
-    ($fn:ident, $key:literal $(, $arg:ident)* $(,)?) => {
+    ($(#[$attribute:meta])* $fn:ident, $key:literal $(, $arg:ident)* $(,)?) => {
+        $(#[$attribute])*
         pub fn $fn($($arg: &str),*) -> String {
             fl!(LANGUAGE_LOADER, $key $(, $arg = $arg)*)
         }
@@ -348,6 +349,78 @@ fl_log!(
     recipient
 );
 fl_log!(warn, export_hotp_omitted, "export-hotp-omitted", names);
+fl_string!(docker_credential_refused, "docker-credential-refused");
+fl_string!(docker_credential_read_only, "docker-credential-read-only");
+fl_log!(
+    warn,
+    docker_credential_failed,
+    "docker-credential-failed",
+    store,
+    error
+);
+fl_log!(
+    warn,
+    docker_credential_several_matches,
+    "docker-credential-several-matches",
+    store,
+    registry,
+    names
+);
+fl_log!(
+    warn,
+    docker_credential_needs_confirmation,
+    "docker-credential-needs-confirmation",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    docker_credential_no_username,
+    "docker-credential-no-username",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    docker_credential_store_in_pull_hook,
+    "docker-credential-store-in-pull-hook",
+    store
+);
+fl_log!(
+    warn,
+    git_credential_store_in_pull_hook,
+    "git-credential-store-in-pull-hook",
+    store
+);
+fl_log!(
+    warn,
+    git_credential_failed,
+    "git-credential-failed",
+    store,
+    error
+);
+fl_log!(
+    warn,
+    git_credential_several_matches,
+    "git-credential-several-matches",
+    store,
+    host,
+    names
+);
+fl_log!(
+    warn,
+    git_credential_needs_confirmation,
+    "git-credential-needs-confirmation",
+    store,
+    name
+);
+fl_log!(
+    warn,
+    git_credential_unsafe_value,
+    "git-credential-unsafe-value",
+    store,
+    name
+);
 fl_log!(
     warn,
     transfer_target_readers,
@@ -796,6 +869,53 @@ fl_string!(
     "error-no-store-in-configuration"
 );
 fl_string!(error_unknown_store, "error-unknown-store", store_name);
+fl_string!(error_store_changed, "error-store-changed", store);
+fl_string!(
+    error_store_changed_in_merge,
+    "error-store-changed-in-merge",
+    store
+);
+fl_string!(error_store_changed_hint, "error-store-changed-hint", store);
+fl_string!(error_store_unconfirmed, "error-store-unconfirmed", store);
+fl_string!(
+    store_changed_recipient_added,
+    "store-changed-recipient-added",
+    recipient
+);
+fl_string!(
+    store_changed_recipient_removed,
+    "store-changed-recipient-removed",
+    recipient
+);
+fl_string!(
+    store_changed_store_key_missing,
+    "store-changed-store-key-missing"
+);
+fl_string!(
+    store_changed_store_key_replaced,
+    "store-changed-store-key-replaced"
+);
+fl_string!(
+    store_changed_rolled_back,
+    "store-changed-rolled-back",
+    pinned,
+    found
+);
+fl_string!(error_pin_unreadable, "error-pin-unreadable", path);
+fl_string!(error_pin_unwritable, "error-pin-unwritable", path);
+fl_string!(store_ack_recipients, "store-ack-recipients", store);
+fl_string!(store_ack_changes, "store-ack-changes", store);
+fl_string!(store_ack_other_version, "store-ack-other-version", store);
+fl_string!(prompt_store_ack, "prompt-store-ack", store);
+fl_log!(info, store_ack_success, "store-ack-success", store);
+fl_log!(info, store_ack_nothing, "store-ack-nothing", store);
+fl_string!(error_store_ack_declined, "error-store-ack-declined", store);
+fl_string!(
+    error_store_ack_needs_yes,
+    "error-store-ack-needs-yes",
+    store
+);
+fl_log!(warn, store_add_unconfirmed, "store-add-unconfirmed", store);
 fl_string!(
     error_decrypt_requires_yes_i_know,
     "error-decrypt-requires-yes-i-know"
@@ -870,13 +990,19 @@ fl_string!(
     "error-failed-to-decode-qrcode",
     qrcode
 );
-fl_string!(error_qr_sandbox_failed, "error-qr-sandbox-failed");
 fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    error_qr_sandbox_failed,
+    "error-qr-sandbox-failed"
+);
+fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     error_qr_sandbox_child_signal,
     "error-qr-sandbox-child-signal",
     signal
 );
 fl_string!(
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     error_qr_sandbox_not_enforced,
     "error-qr-sandbox-not-enforced"
 );
@@ -1378,6 +1504,7 @@ fl_string!(browser_log_header_caller, "browser-log-header-caller");
 fl_string!(browser_log_header_kind, "browser-log-header-kind");
 fl_string!(browser_log_kind_password, "browser-log-kind-password");
 fl_string!(browser_log_kind_passkey, "browser-log-kind-passkey");
+fl_string!(browser_log_kind_passkey_prf, "browser-log-kind-passkey-prf");
 
 fl_log_path!(
     warn,
@@ -1423,6 +1550,28 @@ pub fn error_provider_register_write_failed(path: &Path) -> String {
         path = path.as_str()
     )
 }
+
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_writable_directory,
+    "provider-register-writable-directory",
+    path
+);
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_foreign_directory,
+    "provider-register-foreign-directory",
+    path
+);
+#[cfg(unix)]
+fl_log_path!(
+    warn,
+    provider_register_writable_executable,
+    "provider-register-writable-executable",
+    path
+);
 
 pub fn provider_registered(scheme: &str, path: &Path) {
     let path = path_string(path);
@@ -1565,6 +1714,22 @@ fl_string!(
 );
 fl_string!(error_remote_rejected, "error-remote-rejected");
 fl_string!(
+    error_remote_device_not_listed,
+    "error-remote-device-not-listed",
+    digest
+);
+fl_string!(
+    error_remote_device_keys_refused,
+    "error-remote-device-keys-refused",
+    org
+);
+fl_string!(error_remote_workload_role, "error-remote-workload-role");
+fl_string!(
+    remote_action_unlisted_device,
+    "remote-action-unlisted-device",
+    digest
+);
+fl_string!(
     error_remote_server_ambiguous,
     "error-remote-server-ambiguous"
 );
@@ -1589,6 +1754,12 @@ fl_string!(
     url
 );
 fl_string!(
+    error_remote_device_keys_retired,
+    "error-remote-device-keys-retired",
+    org,
+    url
+);
+fl_string!(
     error_remote_store_command_not_applicable,
     "error-remote-store-command-not-applicable",
     store_name
@@ -1599,6 +1770,35 @@ fl_string!(
     name
 );
 fl_string!(
+    error_remote_store_not_created,
+    "error-remote-store-not-created",
+    command
+);
+fl_string!(
+    error_remote_store_deletion_proposed,
+    "error-remote-store-deletion-proposed",
+    store,
+    proposal,
+    command
+);
+fl_string!(
+    error_remote_store_left_over,
+    "error-remote-store-left-over",
+    store,
+    list,
+    command
+);
+fl_string!(
+    error_remote_store_not_registered,
+    "error-remote-store-not-registered",
+    command
+);
+fl_string!(
+    error_remote_org_created_without_store,
+    "error-remote-org-created-without-store",
+    org
+);
+fl_string!(
     error_remote_store_required,
     "error-remote-store-required",
     store_name
@@ -1606,6 +1806,12 @@ fl_string!(
 fl_string!(error_remote_team_exists, "error-remote-team-exists", name);
 fl_string!(error_remote_too_large, "error-remote-too-large");
 fl_string!(error_remote_outdated, "error-remote-outdated");
+fl_string!(error_remote_server_outdated, "error-remote-server-outdated");
+fl_string!(error_remote_rotating_device, "error-remote-rotating-device");
+fl_string!(
+    error_remote_recovery_recipient,
+    "error-remote-recovery-recipient"
+);
 fl_string!(error_remote_policy, "error-remote-policy", policy);
 fl_string!(error_remote_plan_limit, "error-remote-plan-limit");
 fl_string!(error_remote_plan_lapsed, "error-remote-plan-lapsed");
@@ -1614,6 +1820,64 @@ fl_string!(
     "error-remote-plan-lapsed-limit"
 );
 fl_string!(error_remote_plan_disabled, "error-remote-plan-disabled");
+fl_string!(
+    error_remote_plan_not_reported,
+    "error-remote-plan-not-reported",
+    url
+);
+fl_string!(
+    error_remote_billing_no_portal,
+    "error-remote-billing-no-portal",
+    url
+);
+fl_string!(
+    error_remote_billing_no_subscription,
+    "error-remote-billing-no-subscription"
+);
+fl_string!(
+    error_remote_billing_unavailable,
+    "error-remote-billing-unavailable"
+);
+fl_string!(remote_billing_overview, "remote-billing-overview", url);
+fl_string!(
+    remote_billing_subscription,
+    "remote-billing-subscription",
+    url
+);
+fl_string!(
+    remote_billing_payment_method,
+    "remote-billing-payment-method",
+    url
+);
+fl_string!(remote_billing_cancel, "remote-billing-cancel", url);
+fl_log!(info, remote_billing_notice, "remote-billing-notice");
+fl_string!(remote_plan_name, "remote-plan-name", plan);
+fl_string!(remote_plan_none, "remote-plan-none");
+fl_string!(remote_plan_unknown, "remote-plan-unknown");
+fl_string!(
+    remote_plan_phase,
+    "remote-plan-phase",
+    phase,
+    lapsed,
+    disabled,
+    deletable
+);
+fl_string!(remote_plan_usage, "remote-plan-usage", what, used, limit);
+fl_string!(
+    remote_plan_usage_unlimited,
+    "remote-plan-usage-unlimited",
+    what,
+    used
+);
+fl_string!(remote_plan_seats, "remote-plan-seats");
+fl_string!(remote_plan_devices, "remote-plan-devices");
+fl_string!(remote_plan_stores, "remote-plan-stores");
+fl_string!(remote_plan_storage, "remote-plan-storage");
+fl_string!(
+    remote_plan_at_device_limit,
+    "remote-plan-at-device-limit",
+    users
+);
 fl_string!(
     error_remote_invitation_other_org,
     "error-remote-invitation-other-org",
@@ -1861,7 +2125,7 @@ fl_string!(
     remote_action_approve_device,
     "remote-action-approve-device",
     label,
-    email,
+    user,
     fingerprint
 );
 fl_string!(
@@ -1869,10 +2133,12 @@ fl_string!(
     "remote-action-cosign-checkpoint",
     seq
 );
+fl_string!(remote_action_join_member, "remote-action-join-member", user);
 fl_string!(
-    remote_action_join_member,
-    "remote-action-join-member",
-    email
+    remote_user_without_email,
+    "remote-user-without-email",
+    name,
+    id
 );
 fl_string!(
     remote_action_remove_member,
@@ -1931,7 +2197,7 @@ fl_println!(
     "remote-device-line",
     id,
     label,
-    email,
+    user,
     fingerprint,
     state
 );
@@ -2050,14 +2316,64 @@ fl_log!(
     "remote-own-devices-unchecked",
     error
 );
+fl_log!(info, remote_logged_in, "remote-logged-in", url, user);
+fl_log!(info, remote_logged_out, "remote-logged-out", url);
 fl_log!(
     info,
-    remote_device_fingerprint,
-    "remote-device-fingerprint",
+    remote_next_create_with_store,
+    "remote-next-create-with-store",
+    command
+);
+fl_log!(
+    info,
+    remote_next_change_keys,
+    "remote-next-change-keys",
+    command
+);
+fl_log!(info, remote_next_create, "remote-next-create", command);
+fl_log!(info, remote_next_buy, "remote-next-buy", url);
+fl_log!(
+    info,
+    remote_next_request_access,
+    "remote-next-request-access",
+    url
+);
+fl_log!(
+    info,
+    remote_next_request_again,
+    "remote-next-request-again",
+    url
+);
+fl_log!(
+    info,
+    remote_next_request_pending,
+    "remote-next-request-pending"
+);
+fl_log!(
+    info,
+    remote_next_ask_operator,
+    "remote-next-ask-operator",
+    account
+);
+fl_log!(
+    info,
+    remote_next_join_invited,
+    "remote-next-join-invited",
+    command
+);
+fl_log!(info, remote_next_join, "remote-next-join", command);
+fl_log!(
+    warn,
+    remote_org_only_device,
+    "remote-org-only-device",
+    command
+);
+fl_log!(
+    info,
+    remote_login_key_fingerprint,
+    "remote-login-key-fingerprint",
     fingerprint
 );
-fl_log!(info, remote_logged_in, "remote-logged-in", url, email);
-fl_log!(info, remote_logged_out, "remote-logged-out", url);
 fl_log!(info, remote_login_visit, "remote-login-visit", url, code);
 fl_log!(info, remote_no_actions, "remote-no-actions");
 fl_log!(info, remote_no_proposals, "remote-no-proposals");
@@ -2085,6 +2401,7 @@ fl_log!(
     user
 );
 fl_log!(info, remote_settings_unchanged, "remote-settings-unchanged");
+fl_log!(info, remote_recovery_unchanged, "remote-recovery-unchanged");
 fl_log!(
     warn,
     remote_automatic_approval_warning,
@@ -2248,8 +2565,28 @@ fl_log!(
 );
 fl_log!(
     warn,
+    remote_device_left_out,
+    "remote-device-left-out",
+    device,
+    reason
+);
+fl_log!(
+    warn,
+    remote_recovery_left_out,
+    "remote-recovery-left-out",
+    reason
+);
+fl_log!(
+    warn,
     remote_paper_keys_not_wrapped,
     "remote-paper-keys-not-wrapped",
+    store,
+    device
+);
+fl_log!(
+    warn,
+    remote_paper_keys_excluded,
+    "remote-paper-keys-excluded",
     store,
     device
 );
@@ -2288,6 +2625,12 @@ fl_string!(
     error_remote_paper_other_user,
     "error-remote-paper-other-user",
     device
+);
+fl_string!(
+    error_remote_paper_outcome_unknown,
+    "error-remote-paper-outcome-unknown",
+    device,
+    path
 );
 fl_string!(
     error_org_export_output_exists,
@@ -2336,7 +2679,7 @@ fl_log!(
     remote_emergency_logged_in,
     "remote-emergency-logged-in",
     url,
-    email,
+    user,
     expires
 );
 fl_log!(
@@ -2577,6 +2920,7 @@ fl_string!(
     name
 );
 fl_println!(passkey_setting_allowed, "passkey-setting-allowed");
+fl_println!(passkey_setting_allowed_prf, "passkey-setting-allowed-prf");
 fl_println!(passkey_setting_refused, "passkey-setting-refused");
 fl_println!(
     passkey_setting_default_accepts,
@@ -2611,6 +2955,12 @@ fl_log!(
     warn,
     export_passkeys_unsupported,
     "export-passkeys-unsupported",
+    names
+);
+fl_log!(
+    warn,
+    export_passkeys_prf_omitted,
+    "export-passkeys-prf-omitted",
     names
 );
 fl_log!(

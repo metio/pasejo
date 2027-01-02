@@ -29,6 +29,8 @@ use super::{Anchors, BootState, SecurityLevel};
 pub enum LeafKey {
     Ed25519([u8; 32]),
     X25519([u8; 32]),
+    /// The uncompressed point of a P-256 key.
+    P256([u8; 65]),
     /// The uncompressed point of a P-384 key, the ECDSA half of a device's
     /// signing key.
     P384([u8; 97]),
@@ -59,6 +61,19 @@ impl Description {
             challenge: b"pasejo".to_vec(),
         }
     }
+}
+
+/// The `age1tagpq1…` recipient of the ML-KEM-768 encapsulation key `mlkem`
+/// and the P-256 key `key`, as age-plugin-yubikey prints a hybrid identity.
+#[must_use]
+pub fn hybrid_recipient(mlkem: &[u8; 1184], key: &p256::PublicKey) -> String {
+    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    let data = [mlkem.as_slice(), key.to_encoded_point(false).as_bytes()].concat();
+    bech32::encode_lower::<crate::device::AgeBech32>(
+        bech32::Hrp::parse("age1tagpq").unwrap(),
+        &data,
+    )
+    .unwrap()
 }
 
 /// A root that signs leaves directly.
@@ -230,6 +245,7 @@ impl Authority {
         let (oid, curve, raw): (_, _, &[u8]) = match &key {
             LeafKey::Ed25519(raw) => (super::ED25519, None, raw),
             LeafKey::X25519(raw) => (super::X25519, None, raw),
+            LeafKey::P256(raw) => (super::EC_PUBLIC_KEY, Some(super::P256), raw),
             LeafKey::P384(raw) => (super::EC_PUBLIC_KEY, Some(super::P384), raw),
         };
         let spki = SubjectPublicKeyInfoOwned {

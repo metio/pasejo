@@ -27,7 +27,7 @@ El almacén 'something' está cifrado para el destinatario clásico 'age1fdalwkz
 El almacén acepta llaves de acceso.
 
 $ pasejo import bitwarden vault.json
-Advertencia: más de una persona lee este almacén, y cada una puede iniciar sesión con estas llaves de acceso: work/Mail, Forge. Quitar a un lector no recupera una llave de acceso; solo lo hace registrar una nueva en la parte que confía y eliminar allí la anterior.
+Advertencia: más de una persona lee este almacén, y cada una puede iniciar sesión con estas llaves de acceso: work/Mail, Forge. Quitar a un lector no recupera una llave de acceso; solo lo hace registrar una nueva en la parte que confía y eliminar allí la anterior. Cada lector obtiene además los mismos resultados PRF de una llave de acceso, así que los datos que un sitio cifró con ella se abren para todos ellos.
 El almacén 'something' está cifrado para el destinatario clásico 'age1fdalwkzzv0vztxm0…qssxx8qd': quien rompa su clave con un ordenador cuántico podría descifrar el almacén. Cambie el almacén a destinatarios poscuánticos con 'pasejo recipient add --replace ...'.
 Secretos importados: 3
 Advertencia: estos inicios de sesión se importaron sin sus llaves de acceso, que no son llaves ES256 únicas: Old

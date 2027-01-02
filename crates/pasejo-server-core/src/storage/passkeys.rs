@@ -7,7 +7,9 @@
 use pasejo_protocol::{Id, Millis};
 
 use super::{NewUser, StorageResult};
-use crate::passkeys::{AccountEvent, AccountEventDraft, StoredCredential};
+use crate::passkeys::{
+    AccountEvent, AccountEventDraft, AccountKeys, AccountRefusal, Authority, StoredCredential,
+};
 
 /// A passkey to store.
 #[derive(Debug, Clone, Copy)]
@@ -32,14 +34,6 @@ pub struct PasskeySummary {
     pub last_used: Option<Millis>,
 }
 
-/// What removing a passkey did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Removal {
-    Removed(AccountEvent),
-    Last,
-    Unknown,
-}
-
 /// An account to create with its first passkey.
 #[derive(Debug, Clone, Copy)]
 pub struct NewAccount<'a> {
@@ -52,6 +46,10 @@ pub struct NewAccount<'a> {
 }
 
 /// The storage of passkey accounts.
+///
+/// The changes a signed-in person makes take the [`Authority`] of their grant.
+/// Each locks the account, reads its [`AccountKeys`], applies the matching rule
+/// and writes, all in one transaction; a refused change writes nothing.
 #[allow(async_fn_in_trait)]
 pub trait PasskeyStorage {
     /// Creates a user, its first passkey, its recovery codes and the first
@@ -60,24 +58,43 @@ pub trait PasskeyStorage {
     async fn create_account(&self, account: NewAccount<'_>) -> StorageResult<Option<AccountEvent>>;
 
     /// Stores another passkey of an existing account and appends `event`
-    /// to its chain atomically. Answers `None`, writing nothing, when the
-    /// passkey is already stored.
+    /// to its chain, when [`AccountKeys::may_add`] lets `by` add it. Answers
+    /// [`AccountRefusal::Registered`] when the passkey is already stored.
     async fn add_passkey(
         &self,
         passkey: NewPasskey<'_>,
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Option<AccountEvent>>;
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>>;
 
-    /// Removes passkey `id` of `user` and appends `event` atomically.
-    /// Writes nothing and answers [`Removal::Last`] when it is the
-    /// account's only passkey, [`Removal::Unknown`] when `user` holds no
-    /// such passkey.
+    /// Removes passkey `id` of `user` and appends `event`, when
+    /// [`AccountKeys::may_remove`] lets `by` remove it.
     async fn remove_passkey(
         &self,
         user: Id,
         id: &[u8],
+        by: Authority<'_>,
         event: &AccountEventDraft,
-    ) -> StorageResult<Removal>;
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>>;
+
+    /// The passkeys of `user` and whether the account refuses classic ones.
+    async fn account_keys(&self, user: Id) -> StorageResult<AccountKeys>;
+
+    /// Makes the account of `user` refuse classic passkeys, or accept them
+    /// again, and appends `event`, when [`AccountKeys::may_set_refusal`] lets
+    /// `by` do it. Answers `None`, writing nothing, when the account is set
+    /// so already.
+    ///
+    /// Refusing ends no session and removes no passkey. A sign-in a classic
+    /// passkey completed before may still finish its device approval, app
+    /// code or console cookie within [`crate::flows::FLOW_LIFETIME`].
+    async fn set_classic_refusal(
+        &self,
+        user: Id,
+        refuse: bool,
+        by: Authority<'_>,
+        event: &AccountEventDraft,
+    ) -> StorageResult<Result<Option<AccountEvent>, AccountRefusal>>;
 
     /// The passkey with credential identifier `id`.
     async fn passkey(&self, id: &[u8]) -> StorageResult<Option<StoredCredential>>;
@@ -95,14 +112,15 @@ pub trait PasskeyStorage {
     ) -> StorageResult<()>;
 
     /// Replaces every recovery code of `user` with `codes` and appends
-    /// `event` atomically.
+    /// `event`, when [`AccountKeys::may_replace_codes`] lets `by` do it.
     async fn replace_recovery_codes(
         &self,
         user: Id,
         codes: &[[u8; 32]],
+        by: Authority<'_>,
         event: &AccountEventDraft,
         time: Millis,
-    ) -> StorageResult<AccountEvent>;
+    ) -> StorageResult<Result<AccountEvent, AccountRefusal>>;
 
     /// Spends the unspent recovery code with SHA-256 `hash` at `time` and
     /// appends `event` to its account's chain atomically. Answers the

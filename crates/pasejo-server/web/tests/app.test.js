@@ -4,22 +4,26 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Api } from "../js/api.js";
-import { change, consoleFacts } from "../js/session.js";
+import { change, consoleFacts, cosignProposal, proposals } from "../js/session.js";
 import { Console } from "../js/app.js";
 import { approvalCode, orgFingerprint, parseRecord, recordFingerprint } from "../js/device.js";
 import { deviceApprovalCode, deviceFingerprint, signerOf } from "../js/devicekeys.js";
-import { parsePublicKey, publicKeyJson } from "../js/envelope.js";
-import { b64, fromUtf8, unb64 } from "../js/encoding.js";
+import { Context, envelopeJson, parsePublicKey, publicKeyJson, sign } from "../js/envelope.js";
+import { b64, concat, fromUtf8, unb64, utf8 } from "../js/encoding.js";
 import { translator } from "../js/i18n.js";
+import { Refused } from "../js/log.js";
+import { changeErrorText } from "../js/views.js";
 import { findAll } from "../js/view.js";
-import { memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
-import { ADMIN, NOW, ORG, OTHER_LEAVES, OWN_SESSION, READER, STORE, WRITER, accountSession, browserDevice, fakeServer, leafOf, postedEntry, strangerDevice } from "./server.js";
-import { alerts, buttons, click, submit, text } from "./tree.js";
+import { RECIPIENTS, deviceKeys, errorResponse, memoryStore, publicKey, vectorKey, vectors } from "./helpers.js";
+import { ADMIN, NOW, NO_PLAN, ORG, OTHER_LEAVES, OWN_SESSION, READER, STORE, WRITER, accountSession, archiveOf, browserDevice, fakeServer, keyedDevice, leafOf, postedEntry, strangerDevice } from "./server.js";
+import { alerts, buttons, click, clickInRow, dialog, fill, rowOf, rows, saveDisabled, submit, text } from "./tree.js";
 
 const t = translator("en");
 
-async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}) {
-  const server = await fakeServer(options);
+const ORIGIN = "https://pasejo.example";
+
+async function setup(options = {}, { kv = memoryStore(), device, schedule, server: running, now = () => NOW, fragment, clearFragment } = {}) {
+  const server = running ?? (await fakeServer(options));
   const own = device ?? (await browserDevice());
   const api = new Api({ signingKey: signerOf(own), fetch: server.fetch, now: () => NOW });
   let tree = null;
@@ -29,7 +33,10 @@ async function setup(options = {}, { kv = memoryStore(), device, schedule } = {}
     api,
     kv,
     device: own,
-    now: () => NOW,
+    now,
+    origin: ORIGIN,
+    fragment,
+    clearFragment,
     ...(schedule ? { schedule, cancel: () => {} } : {}),
     show: (next) => {
       tree = next;
@@ -51,7 +58,20 @@ async function opened(options, extra) {
 
 const LABEL = vectors.store.index_plain.label;
 
+const connectSection = (tree) => findAll(tree, (node) => node.attributes.class === "connect")[0];
+const connectToggle = (tree) => buttons(connectSection(tree))[0];
+/** The address, identifier and fingerprint the open section shows. */
+const connectValues = (tree) => findAll(connectSection(tree), (node) => node.tag === "dd").map((node) => text(node.children[0]));
+const connectCommands = (tree) => findAll(connectSection(tree), (node) => node.tag === "pre").map(text);
+
 const FACTS = consoleFacts("2026.12.20");
+
+/** The forms that found an organization or ask to, without the one for an invitation. */
+const foundingForms = (tree) =>
+  findAll(
+    tree,
+    (node) => node.tag === "form" && findAll(node, (field) => field.attributes?.name === "invitation").length === 0,
+  );
 
 describe("signing in", () => {
   test("exchanges the console cookie for a session bound to the device key", async () => {
@@ -279,7 +299,24 @@ describe("founding an organization", () => {
     assert.equal(log.state.members.get(ADMIN), "admin");
     assert.ok(log.state.devices.get(device.id).active);
     assert.equal(await kv.get(`genesis:${log.state.org}`), log.genesisHash);
-    assert.match(text(view()), /Acme is ready\. Enroll the CLI or the app next/);
+    assert.match(text(view()), /Acme is ready\. Connect the CLI next: .* under Connect a device\./);
+  });
+
+  test("a founder sees what the next device needs on every tab, and again after reopening", async () => {
+    const { app, view } = await setup({ orgs: [] });
+    await app.start();
+    await submit(view(), { name: "Acme" });
+    const { log } = app.model;
+    const values = [ORIGIN, log.state.org, orgFingerprint(unb64(log.fingerprintHash))];
+    assert.deepEqual(connectValues(view()), values);
+    await click(view(), "Devices");
+    assert.deepEqual(connectValues(view()), values);
+    await app.openOrg(app.model.org);
+    assert.equal(connectToggle(view()).attributes["aria-expanded"], "false");
+    assert.deepEqual(connectValues(view()), []);
+    await click(view(), "Connect a device");
+    assert.equal(connectToggle(view()).attributes["aria-expanded"], "true");
+    assert.deepEqual(connectValues(view()), values);
   });
 
   test("a founded organization opens again without asking for its fingerprint", async () => {
@@ -300,7 +337,7 @@ describe("founding an organization", () => {
     await app.start();
     assert.equal(app.model.screen, "start");
     assert.match(text(view()), /does not let your account create organizations/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
   });
 
   test("an account that may not found an organization copies its identifier for the operator", async () => {
@@ -330,7 +367,7 @@ describe("founding an organization", () => {
     assert.deepEqual(server.state.foundingNotes, ["a team of five"]);
     assert.match(text(view()), /Requested early access/);
     assert.match(text(view()), /waiting for the operator/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
     assert.ok(findAll(view(), (node) => node.tag === "code" && text(node) === ADMIN).length === 1);
   });
 
@@ -349,14 +386,14 @@ describe("founding an organization", () => {
     const { app, view } = await setup({ orgs: [], orgCreation: "forbidden", foundingRequest: "pending" });
     await app.start();
     assert.match(text(view()), /waiting for the operator/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(foundingForms(view()).length, 0);
   });
 
   test("a granted request leads to the form founding an organization", async () => {
     const { app, view } = await setup({ orgs: [], foundingRequest: "granted" });
     await app.start();
     assert.match(text(view()), /was granted/);
-    assert.equal(findAll(view(), (node) => node.tag === "form").length, 1);
+    assert.equal(foundingForms(view()).length, 1);
     assert.match(text(view()), /Create organization/);
   });
 
@@ -373,7 +410,7 @@ describe("founding an organization", () => {
     // Once the payment is recorded, looking again leads to the form.
     context.server.state.orgCreation = "allowed";
     await click(context.view(), "Check again");
-    assert.equal(findAll(context.view(), (node) => node.tag === "form").length, 1);
+    assert.equal(foundingForms(context.view()).length, 1);
     assert.doesNotMatch(text(context.view()), /Buy an organization/);
   });
 
@@ -406,6 +443,126 @@ describe("founding an organization", () => {
     assert.equal(postedGenesis(server), null);
     await submit(view(), { name: "é".repeat(100) });
     assert.equal(app.model.screen, "org", alerts(view()).join());
+  });
+});
+
+describe("joining by invitation", () => {
+  const TOKEN = "pasejo-invite-Ab_9-z";
+  const NEWCOMER = "b7".repeat(16);
+  const redemptions = (server) =>
+    server.requests.filter((request) => request.path === "/v1/invitations/redeem").map((request) => JSON.parse(request.body));
+
+  /** A console signed in as an account that belongs to no organization. */
+  async function newcomer(options = {}, extra = {}) {
+    const { device } = await strangerDevice(40, NEWCOMER);
+    const context = await setup({ user: NEWCOMER, orgs: [], redeemable: { [TOKEN]: { id: ORG, name: "Acme" } }, ...options }, { device, ...extra });
+    await context.app.start();
+    return context;
+  }
+  const join = (view, invitation) => submit(view(), { invitation }, findAll(view(), (node) => node.tag === "form").length - 1);
+  const shownToken = (view) => findAll(view(), (node) => node.attributes.name === "invitation")[0].attributes.value;
+
+  test("a token enrolls this browser, and only the confirmed fingerprint is pinned", async () => {
+    const { app, server, kv, device, view } = await newcomer();
+    assert.equal(app.model.screen, "start");
+    await join(view, ` ${TOKEN} `);
+    assert.deepEqual(redemptions(server), [{ token: TOKEN }]);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+    assert.match(text(view()), /Acme/);
+    assert.deepEqual(server.state.enrolled.map(({ id }) => id), [device.id]);
+    assert.equal(await kv.get(`genesis:${ORG}`), undefined);
+    await click(view(), "The fingerprints match");
+    assert.equal(await kv.get(`genesis:${ORG}`), server.state.log.genesisHash);
+    assert.equal(app.model.screen, "pending");
+    assert.ok(text(view()).includes(t("pending-newcomer")));
+  });
+
+  test("a pasted link joins as its token does, also next to other organizations", async () => {
+    const { app, server, view } = await newcomer({ orgs: [{ id: "c".repeat(32), name: "Other" }] });
+    assert.equal(app.model.screen, "orgs");
+    await join(view, `${ORIGIN}/auth/signup?invitation=${TOKEN}`);
+    assert.deepEqual(redemptions(server), [{ token: TOKEN }]);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+  });
+
+  test("an organization the server does not list opens by its identifier", async () => {
+    const { app, server, view } = await newcomer();
+    server.on("POST /v1/invitations/redeem", () => ({ org: ORG }));
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+    assert.deepEqual(app.model.org, { id: ORG, name: ORG });
+  });
+
+  test("a second submission waits for the first", async () => {
+    const { app, server, view } = await newcomer();
+    await Promise.all([join(view, TOKEN), join(view, TOKEN)]);
+    assert.equal(redemptions(server).length, 1);
+    assert.equal(app.model.screen, "confirm", app.model.message);
+  });
+
+  test("text without a token is refused without a request and stays in the form", async () => {
+    const { server, view } = await newcomer();
+    await join(view, "hello");
+    assert.deepEqual(alerts(view()), [t("invite-token-invalid")]);
+    assert.equal(shownToken(view), "hello");
+    assert.deepEqual(redemptions(server), []);
+  });
+
+  test("a spent token is forgotten", async () => {
+    const kv = memoryStore();
+    const { app, view } = await newcomer({ redeemable: {} }, { kv, fragment: `#invitation=${TOKEN}` });
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "start");
+    assert.deepEqual(alerts(view()), [t("invite-not-working")]);
+    assert.equal(await kv.get("invitation"), undefined);
+    assert.equal(shownToken(view), "");
+  });
+
+  test("a member is sent to the list without an error", async () => {
+    const kv = memoryStore();
+    const { app, server, view } = await newcomer({ redeemable: { [TOKEN]: { status: 400, code: "bad_request" } } }, { kv, fragment: `#invitation=${TOKEN}` });
+    server.state.orgs = [{ id: ORG, name: "Acme" }];
+    await join(view, TOKEN);
+    assert.equal(app.model.screen, "orgs");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(t("invite-member-already")));
+    assert.equal(await kv.get("invitation"), undefined);
+  });
+
+  test("refusals that may pass keep the token", async () => {
+    for (const [refusal, message] of [
+      [{ status: 503, code: "unavailable" }, "invite-unavailable"],
+      [{ status: 402, code: "plan_limit" }, "plan-limit"],
+    ]) {
+      const kv = memoryStore();
+      const { view } = await newcomer({ redeemable: { [TOKEN]: refusal } }, { kv, fragment: `#invitation=${TOKEN}` });
+      await join(view, TOKEN);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(await kv.get("invitation"), TOKEN);
+      assert.equal(shownToken(view), TOKEN);
+    }
+  });
+
+  test("a link's token survives the sign-in, waits in the form and leaves with the account", async () => {
+    const kv = memoryStore();
+    let cleared = 0;
+    const link = { fragment: `#invitation=${TOKEN}`, clearFragment: () => (cleared += 1) };
+    const before = await newcomer({ cookie: false }, { kv, ...link });
+    assert.equal(before.app.model.screen, "sign-in");
+    assert.equal(cleared, 1);
+    const { app, server, view } = await newcomer({}, { kv });
+    assert.equal(app.model.screen, "start");
+    assert.equal(shownToken(view), TOKEN);
+    assert.deepEqual(redemptions(server), []);
+    await click(view(), "Sign out");
+    assert.equal(await kv.get("invitation"), undefined);
+  });
+
+  test("a fragment without a token stays where it is", async () => {
+    let cleared = 0;
+    const { kv } = await newcomer({}, { fragment: "#other", clearFragment: () => (cleared += 1) });
+    assert.equal(cleared, 0);
+    assert.equal(await kv.get("invitation"), undefined);
   });
 });
 
@@ -485,9 +642,23 @@ describe("opening an organization", () => {
     assert.ok(text(view()).includes(fingerprint));
     const code = await deviceApprovalCode(device);
     assert.match(code, /^([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}$/);
-    assert.ok(text(view()).includes(`pasejo org approve --fingerprint ${code}`));
+    assert.ok(text(view()).includes(`pasejo org approve --org ${ORG} --fingerprint ${code}`));
+    assert.ok(text(view()).includes(t("pending-own")));
     await click(view(), "Check again");
     assert.equal(app.model.screen, "pending");
+  });
+
+  test("a newcomer learns that an admin has to add them first", async () => {
+    const newcomer = "e7".repeat(16);
+    const { device } = await strangerDevice(30, newcomer);
+    const { app, view } = await setup({ user: newcomer }, { device });
+    await app.start();
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    assert.equal(app.model.screen, "pending");
+    assert.ok(text(view()).includes(t("pending-newcomer")));
+    assert.ok(text(view()).includes(t("pending-approver")));
+    assert.ok(!text(view()).includes(t("pending-own")));
   });
 
   test("a refused device says so and enrolls again only when asked to", async () => {
@@ -761,6 +932,622 @@ describe("pending actions", () => {
   });
 });
 
+const setRole = (user, role) => ({ operation: "set_role", user, role });
+
+/** The entries this browser tried to append, with those answered by a conflict. */
+const appends = (server) => server.requests.filter((request) => request.method === "POST" && request.path === `/v1/orgs/${ORG}/log`);
+
+/**
+ * Opens the organization with `operations` recorded beforehand, the ones
+ * needing a second admin co-signed by the device of `WRITER`.
+ */
+async function openedAfter(operations, options, extra) {
+  const context = await setup(options, extra);
+  const writer = await keyedDevice("02".repeat(16), 2);
+  for (const operation of operations) {
+    await context.server.record(operation, operation.operation === "change_settings" ? writer : null);
+  }
+  await context.app.start();
+  await click(context.view(), "Open");
+  await click(context.view(), "The fingerprints match");
+  assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
+  return { ...context, writer };
+}
+
+describe("organization roles", () => {
+  test("an admin changes a member's role", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
+    click(rowOf(view(), "Grace"), "Change role");
+    assert.match(text(view()), /Change the role of Grace/);
+    assert.equal(saveDisabled(view(), { role: "member" }), true);
+    assert.equal(saveDisabled(view(), { role: "approver" }), false);
+    await submit(view(), { role: "approver" });
+    assert.deepEqual(postedEntry(appends(server)[0]).body, { user: WRITER, role: "approver" });
+    assert.equal(app.model.log.state.members.get(WRITER), "approver");
+    assert.equal(app.model.editing, null);
+    assert.equal(app.model.busy, false);
+    assert.match(text(view()), /Done\./);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("an unchanged role is not recorded", async () => {
+    const { server, view } = await opened();
+    click(rowOf(view(), "Grace"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(alerts(view()).join(), /Nothing changes/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a member sees roles without controls", async () => {
+    const { view } = await opened({ user: WRITER });
+    assert.match(text(view()), /linus@example\.com/);
+    assert.ok(!buttons(view()).some((node) => ["Change role", "Remove"].includes(text(node))));
+  });
+
+  test("a removal is confirmed with what it takes, and Cancel sends nothing", async () => {
+    const { app, server, view } = await opened();
+    await click(rowOf(view(), "linus"), "Remove");
+    const asked = text(dialog(view()));
+    assert.match(asked, /Remove linus@example\.com from the organization\?/);
+    assert.match(asked, /lose access: 1/);
+    assert.ok(asked.includes(`own grant ends: ${LABEL}`));
+    assert.match(asked, /identity provider/);
+    assert.match(asked, /already fetched/);
+    click(dialog(view()), "Cancel");
+    assert.equal(dialog(view()), undefined);
+    assert.equal(appends(server).length, 0);
+
+    await click(rowOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.log.state.members.has(READER), false);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("two clicks make one change", async () => {
+    const { server, view } = await opened();
+    await click(rowOf(view(), "linus"), "Remove");
+    const card = dialog(view());
+    await Promise.all([click(card, "Remove"), click(card, "Remove")]);
+    assert.equal(appends(server).length, 1);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("a person removed meanwhile is not added back", async () => {
+    const { app, server, view } = await opened({ compete: setRole(READER, "none") });
+    click(rowOf(view(), "linus"), "Change role");
+    await submit(view(), { role: "auditor" });
+    assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+    assert.equal(appends(server).length, 1);
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.log.state.members.has(READER), false);
+    assert.equal(app.model.editing, null);
+  });
+
+  test("actions opened while a change is on its way load again once it is made", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Pending actions");
+    await click(view(), "Members");
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    server.state.actions = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: [app.device.id] }];
+    await made;
+    assert.equal(app.model.tab, "actions");
+    assert.deepEqual(app.model.actions.map(({ action }) => action), server.state.actions);
+    assert.doesNotMatch(text(view()), /Nothing to do\./);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("a change proposed while the actions are open is listed there", async () => {
+    const { app, view } = await openedAfter([
+      setRole(WRITER, "admin"),
+      { operation: "change_settings", settings: { two_admin: true } },
+    ]);
+    click(rowOf(view(), "linus"), "Change role");
+    const proposed = submit(view(), { role: "admin" });
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    await proposed;
+    assert.equal(app.model.proposals.length, 1);
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+  });
+
+  test("a server that lists no actions leaves a change made while they are open", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/actions`]) });
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    await click(view(), "Pending actions");
+    assert.equal(app.model.busy, true);
+    await made;
+    assert.equal(server.state.log.state.members.has(READER), false);
+    assert.equal(app.model.screen, "org");
+    assert.equal(app.model.notice.error, false);
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("a list of actions requested before a change does not replace the one after it", async () => {
+    const { app, server, view } = await opened();
+    const stale = Promise.withResolvers();
+    const late = [{ action: "remove-member", user: READER }];
+    const current = [{ action: "wrap-keys", store: STORE, epoch: 1, devices: [app.device.id] }];
+    let requests = 0;
+    server.on(`GET /v1/orgs/${ORG}/actions`, () => (requests++ === 0 ? stale.promise : { actions: current }));
+    await click(rowOf(view(), "linus"), "Remove");
+    const made = click(dialog(view()), "Remove");
+    const first = click(view(), "Pending actions");
+    await made;
+    stale.resolve({ actions: late });
+    await first;
+    assert.equal(requests, 2);
+    assert.deepEqual(app.model.actions.map(({ action }) => action), current);
+  });
+
+  test("making an admin waits for a second admin where two are required", async () => {
+    const { api, app, server, view, writer } = await openedAfter([
+      setRole(WRITER, "admin"),
+      { operation: "change_settings", settings: { two_admin: true } },
+    ]);
+    click(rowOf(view(), "linus"), "Change role");
+    await submit(view(), { role: "admin" });
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+    assert.equal(app.model.log.state.members.get(READER), "member");
+    assert.equal(appends(server).length, 0);
+    const [proposal] = await proposals(api, ORG);
+    await cosignProposal(api, app.model.log, writer, proposal);
+    assert.equal(server.state.log.state.members.get(READER), "admin");
+  });
+
+  test("the only admin cannot step down", async () => {
+    const { server, view } = await opened();
+    click(rowOf(view(), "Ada"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(alerts(view()).join(), /this is its only one/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("an admin who steps down loses the admin's controls at once", async () => {
+    const { app, view } = await openedAfter([setRole(WRITER, "admin")]);
+    await click(view(), "Plan");
+    assert.notEqual(app.model.plan, null);
+    await click(view(), "Members");
+    click(rowOf(view(), "Ada"), "Change role");
+    await submit(view(), { role: "member" });
+    assert.match(text(dialog(view())), /Change your own role to Member\?.*your own membership/);
+    await click(dialog(view()), "Confirm");
+    assert.equal(app.model.log.state.members.get(ADMIN), "member");
+    assert.equal(app.model.plan, null);
+    const labels = buttons(view()).map(text);
+    for (const label of ["Plan", "Change role", "Remove"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+    assert.match(text(view()), /Done\./);
+  });
+
+  test("an admin who leaves is signed out without another request", async () => {
+    const { app, api, kv, server, view } = await openedAfter([setRole(WRITER, "admin")]);
+    await click(rowOf(view(), "Ada"), "Remove");
+    assert.match(text(dialog(view())), new RegExp(`Nobody administers ${LABEL} afterwards`));
+    await click(dialog(view()), "Remove");
+    assert.equal(server.state.log.state.members.has(ADMIN), false);
+    assert.equal(app.model.screen, "sign-in");
+    assert.match(text(view()), /no longer a member of Example/);
+    assert.equal(server.requests.at(-1), appends(server)[0]);
+    assert.equal(api.session, null);
+    assert.equal(await kv.get("session"), undefined);
+  });
+});
+
+const TEAM = "7".repeat(32);
+const DAY = 86_400_000;
+const grantStore = (principal, role, expires = null) => ({ operation: "grant_store", store: STORE, principal, role, expires });
+const createTeam = { operation: "create_team", team: TEAM, name: "ops" };
+
+/** The list entry of the grant whose text contains `content`. */
+const grantOf = (tree, content) => {
+  const found = findAll(tree, (node) => node.tag === "li" && text(node).includes(content));
+  assert.equal(found.length, 1, content);
+  return found[0];
+};
+
+async function openedStores(operations = [], options = {}, extra) {
+  const context = await openedAfter(operations, options, extra);
+  await click(context.view(), "Stores");
+  return context;
+}
+
+const granted = (server, key) => server.state.log.state.stores.get(STORE).grants.get(key);
+
+describe("store grants", () => {
+  test("a store admin changes a role and keeps the exact expiry", async () => {
+    const expires = NOW + 10 * DAY + 12_345;
+    const { app, server, view } = await openedStores([grantStore({ user: READER }, "reader", expires)], {
+      forbid: new Set([`GET /v1/orgs/${ORG}/actions`]),
+    });
+    const day = new Date(expires - 1).toISOString().slice(0, 10);
+    assert.ok(text(grantOf(view(), "linus")).includes(`until ${t.utcDay(expires - 1)}`));
+    click(grantOf(view(), "linus"), "Change");
+    const [field] = findAll(view(), (node) => node.tag === "input" && node.attributes.name === "day");
+    assert.equal(field.attributes.value, day);
+    assert.equal(saveDisabled(view(), { role: "reader", day }), true);
+    assert.equal(saveDisabled(view(), { role: "writer", day }), false);
+    assert.equal(saveDisabled(view(), { role: "reader", day: "" }), false);
+    await submit(view(), { role: "writer", day });
+    assert.deepEqual(granted(server, `user:${READER}`), { role: "writer", expires });
+    assert.equal(app.model.editing, null);
+    assert.ok(text(view()).includes(`Done. Last day: ${t.utcDay(expires - 1)} (UTC).`));
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("a last day is set, moved and cleared", async () => {
+    const { server, view } = await openedStores();
+    const day = new Date(NOW + 5 * DAY).toISOString().slice(0, 10);
+    const key = `user:${READER}`;
+    for (const [entered, expires] of [
+      [day, Date.parse(day) + DAY],
+      ["2028-02-29", Date.UTC(2028, 2, 1)],
+      ["", null],
+    ]) {
+      click(grantOf(view(), "linus"), "Change");
+      await submit(view(), { role: "reader", day: entered });
+      assert.deepEqual(granted(server, key), { role: "reader", expires });
+    }
+  });
+
+  test("a past day and no day at all are refused in the form", async () => {
+    const { app, server, view } = await openedStores();
+    click(grantOf(view(), "linus"), "Change");
+    await submit(view(), { role: "reader", day: "2020-01-01" });
+    assert.match(alerts(view()).join(), /last day has passed/);
+    await submit(view(), { role: "reader", day: "tomorrow" });
+    assert.match(alerts(view()).join(), /This is no date/);
+    await submit(view(), { role: "reader", day: "" });
+    assert.match(alerts(view()).join(), /Nothing changes/);
+    assert.equal(app.model.editing.kind, "grant");
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a team gets a grant, and its member keeps access without a direct one", async () => {
+    const { server, view } = await openedStores([createTeam, { operation: "set_team_member", team: TEAM, user: READER, member: true }]);
+    click(view(), "Grant access");
+    const options = findAll(view(), (node) => node.tag === "option").map((node) => node.attributes.value);
+    assert.deepEqual(options.slice(0, 1), [`team:${TEAM}`]);
+    await submit(view(), { who: `team:${TEAM}`, role: "writer", day: "" });
+    assert.deepEqual(granted(server, `team:${TEAM}`), { role: "writer", expires: null });
+
+    await click(grantOf(view(), "linus"), "Remove");
+    assert.match(text(dialog(view())), /linus@example\.com keeps the role Writer through a team/);
+    await click(dialog(view()), "Remove");
+    assert.equal(granted(server, `user:${READER}`), undefined);
+    assert.ok(!text(view()).includes("need new keys"));
+  });
+
+  test("ending access names the store whose keys have to change, and granting it who hands them out", async () => {
+    const { server, view } = await openedStores();
+    await click(grantOf(view(), "linus"), "Remove");
+    assert.match(text(dialog(view())), /already fetched/);
+    await click(dialog(view()), "Remove");
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+    click(view(), "Grant access");
+    await submit(view(), { who: `user:${READER}`, role: "reader", day: "" });
+    assert.ok(text(view()).includes(`can open ${LABEL} once a device with full keys`));
+    assert.equal(appends(server).length, 2);
+  });
+
+  test("the only admin's grant may expire after a warning", async () => {
+    const { server, view } = await openedStores();
+    click(grantOf(view(), "Ada"), "Change");
+    await submit(view(), { role: "admin", day: "2028-01-01" });
+    assert.match(text(dialog(view())), /your own access.*Once they lapse, nobody administers the store/);
+    click(dialog(view()), "Cancel");
+    assert.equal(appends(server).length, 0);
+    await submit(view(), { role: "admin", day: "2028-01-01" });
+    await click(dialog(view()), "Confirm");
+    assert.deepEqual(granted(server, `user:${ADMIN}`), { role: "admin", expires: Date.UTC(2028, 0, 2) });
+  });
+
+  test("a change of somebody else's grant asks first when it leaves only a lapsing admin", async () => {
+    const { server, view } = await openedStores([
+      grantStore({ user: WRITER }, "admin"),
+      grantStore({ user: ADMIN }, "admin", NOW + 10 * DAY),
+    ]);
+    click(grantOf(view(), "Grace"), "Change");
+    await submit(view(), { role: "writer", day: "" });
+    assert.match(text(dialog(view())), /Once they lapse, nobody administers the store/);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Confirm");
+    assert.deepEqual(granted(server, `user:${WRITER}`), { role: "writer", expires: null });
+  });
+
+  test("the last admin grant cannot be taken away", async () => {
+    const { server, view } = await openedStores();
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.match(alerts(view()).join(), /only admin grant/);
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("an admin leaving a store to an empty team is warned, and may still rescue it", async () => {
+    const { server, view } = await openedStores([createTeam, grantStore({ team: TEAM }, "admin")]);
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.ok(text(dialog(view())).includes(`Nobody administers ${LABEL} afterwards`));
+    await click(dialog(view()), "Remove");
+    assert.equal(granted(server, `user:${ADMIN}`), undefined);
+    click(view(), "Grant access");
+    await submit(view(), { who: `user:${ADMIN}`, role: "admin", day: "" });
+    assert.deepEqual(granted(server, `user:${ADMIN}`), { role: "admin", expires: null });
+  });
+
+  test("an organization admin without the store's admin role reads who may change its grants", async () => {
+    const { view } = await openedStores([grantStore({ user: WRITER }, "admin"), grantStore({ user: ADMIN }, "none")]);
+    assert.match(text(view()), /Only admins of this store change its grants/);
+    const labels = buttons(view()).map(text);
+    for (const label of ["Grant access", "Change", "Remove"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+  });
+
+  test("a grant somebody else changed meanwhile is not overwritten", async () => {
+    const { app, server, view } = await openedStores([], { compete: grantStore({ user: READER }, "writer") });
+    click(grantOf(view(), "linus"), "Change");
+    await submit(view(), { role: "admin", day: "" });
+    assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+    assert.equal(appends(server).length, 1);
+    assert.deepEqual(granted(server, `user:${READER}`), { role: "writer", expires: null });
+    assert.match(text(grantOf(view(), "linus")), /Writer/);
+    assert.equal(app.model.editing, null);
+  });
+});
+
+describe("teams", () => {
+  const member = (user, joined = true) => ({ operation: "set_team_member", team: TEAM, user, member: joined });
+  const deleteTeam = { operation: "delete_team", team: TEAM };
+  const teamOf = (server) => server.state.log.state.teams.get(TEAM);
+  /** What every entry this browser posted since the organization was opened changes. */
+  const posted = (server) => appends(server).map((request) => postedEntry(request)).map(({ kind, body }) => ({ kind, body }));
+  const chosen = (tree) => findAll(tree, (node) => node.tag === "option").map((node) => node.attributes.value);
+
+  async function openedTeams(operations = [], options = {}) {
+    const context = await openedAfter(operations, options);
+    await click(context.view(), "Teams");
+    return context;
+  }
+
+  /** Expects the change to be refused with `message`, and only somebody else's entry in the log. */
+  async function refused({ app, server, view }, entries, message) {
+    assert.match(alerts(view()).join(), message);
+    assert.equal(appends(server).length, 1);
+    assert.equal(server.state.envelopes.length, entries + 1);
+    assert.equal(app.model.log.state.nextSeq, server.state.log.state.nextSeq);
+    assert.equal(app.model.editing, null);
+    assert.equal(app.model.confirming, null);
+    assert.equal(app.model.busy, false);
+  }
+
+  test("an admin creates a team, adds a member, removes them and deletes the team", async () => {
+    const { app, server, view } = await openedTeams();
+    assert.ok(text(view()).includes("No teams."));
+    assert.ok(text(view()).includes(t("team-provider")));
+
+    click(view(), "Create a team");
+    assert.equal(saveDisabled(view(), { name: "  " }), true);
+    assert.equal(saveDisabled(view(), { name: "é".repeat(101) }), true);
+    assert.equal(saveDisabled(view(), { name: "ops" }), false);
+    await submit(view(), { name: " ops " });
+    const [team] = app.model.log.state.teams.keys();
+    assert.match(team, /^[0-9a-f]{32}$/);
+    assert.equal(app.model.editing, null);
+    assert.match(text(view()), /Done\./);
+
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.match(text(view()), /Add a member to the team ops/);
+    assert.deepEqual(chosen(view()), [ADMIN, WRITER, READER]);
+    await submit(view(), { user: WRITER });
+    assert.ok(text(rowOf(view(), "ops")).includes("Grace"));
+
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.deepEqual(chosen(view()), [ADMIN, READER]);
+    click(view(), "Cancel");
+
+    await click(grantOf(view(), "Grace"), "Remove");
+    assert.match(text(dialog(view())), /Remove Grace from the team ops\?.*already fetched/);
+    await click(dialog(view()), "Remove");
+    await click(rowOf(view(), "ops"), "Delete");
+    await click(dialog(view()), "Delete");
+    assert.ok(text(view()).includes("No teams."));
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual(posted(server), [
+      { kind: "team.create", body: { team, name: "ops" } },
+      { kind: "team.member", body: { team, user: WRITER, member: true } },
+      { kind: "team.member", body: { team, user: WRITER, member: false } },
+      { kind: "team.delete", body: { team } },
+    ]);
+  });
+
+  test("a name that is no name or is taken is refused and stays in the form", async () => {
+    const { server, view } = await openedTeams([createTeam]);
+    click(view(), "Create a team");
+    for (const [name, message] of [
+      ["   ", /A name needs a visible character/],
+      ["é".repeat(101), /A name needs a visible character/],
+      ["a\u0007b", /A name needs a visible character/],
+      ["OPS", /A team named OPS already exists/],
+    ]) {
+      await submit(view(), { name });
+      assert.match(alerts(view()).join(), message);
+      const [field] = findAll(view(), (node) => node.tag === "input" && node.attributes.name === "name");
+      assert.equal(field.attributes.value, name);
+    }
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("nobody is offered once everybody is in the team", async () => {
+    const { server, view } = await openedTeams([createTeam, member(ADMIN), member(WRITER), member(READER)]);
+    click(rowOf(view(), "ops"), "Add a member");
+    assert.ok(text(view()).includes(t("team-member-nobody")));
+    assert.deepEqual(chosen(view()), []);
+    click(view(), "Cancel");
+    assert.ok(!text(view()).includes(t("team-member-nobody")));
+    assert.equal(appends(server).length, 0);
+  });
+
+  test("a deletion is confirmed with what it ends, Cancel sends nothing and two clicks delete once", async () => {
+    const { server, view } = await openedTeams([createTeam, member(WRITER), member(READER), grantStore({ team: TEAM }, "reader")]);
+    await click(rowOf(view(), "ops"), "Delete");
+    const asked = text(dialog(view()));
+    assert.match(asked, /Delete the team ops\?/);
+    assert.match(asked, /Members: 2/);
+    assert.ok(asked.includes(`Stores on which its grants end: ${LABEL}`));
+    assert.ok(asked.includes(t("team-delete-provider")));
+    assert.ok(asked.includes(t("team-delete-known")));
+    click(dialog(view()), "Cancel");
+    assert.equal(dialog(view()), undefined);
+    assert.equal(appends(server).length, 0);
+
+    await click(rowOf(view(), "ops"), "Delete");
+    const card = dialog(view());
+    await Promise.all([click(card, "Delete"), click(card, "Delete")]);
+    assert.equal(appends(server).length, 1);
+    assert.equal(teamOf(server), undefined);
+    assert.equal(granted(server, `team:${TEAM}`), undefined);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("losing a store's only admins through a team is warned about", async () => {
+    const { server, view } = await openedTeams([createTeam, member(ADMIN), grantStore({ team: TEAM }, "admin"), grantStore({ user: ADMIN }, "none")]);
+    const warning = new RegExp(`Nobody administers ${LABEL} afterwards`);
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.match(text(dialog(view())), warning);
+    click(dialog(view()), "Cancel");
+    await click(grantOf(view(), "Ada"), "Remove");
+    assert.match(text(dialog(view())), warning);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Remove");
+    assert.equal(teamOf(server).members.size, 0);
+  });
+
+  test("adding the first member asks first when it leaves a store only lapsing admins", async () => {
+    const { server, view } = await openedTeams([
+      createTeam,
+      grantStore({ team: TEAM }, "admin", NOW + 10 * DAY),
+      grantStore({ user: ADMIN }, "none"),
+    ]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: WRITER });
+    assert.match(text(dialog(view())), /Add Grace to the team ops\?.*Once they lapse, nobody administers the store/);
+    assert.equal(appends(server).length, 0);
+    await click(dialog(view()), "Confirm");
+    assert.ok(teamOf(server).members.has(WRITER));
+  });
+
+  test("a member coming or going names the stores whose keys follow", async () => {
+    const { view } = await openedTeams([createTeam, grantStore({ team: TEAM }, "reader"), grantStore({ user: READER }, "none")]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    assert.ok(text(view()).includes(`can open ${LABEL} once a device with full keys`));
+    await click(grantOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.ok(text(view()).includes(`${LABEL} need new keys`));
+  });
+
+  test("no keys follow a member whose own grant gives the same access", async () => {
+    const { view } = await openedTeams([createTeam, grantStore({ team: TEAM }, "reader")]);
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    assert.match(text(view()), /Done\./);
+    assert.ok(!text(view()).includes("once a device with full keys"));
+    await click(grantOf(view(), "linus"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.match(text(view()), /Done\./);
+    assert.ok(!text(view()).includes("need new keys"));
+  });
+
+  test("a person somebody else removed first is named as outside the team", async () => {
+    for (const [language, message] of [
+      ["en", /This person is not in the team/],
+      ["de", /Diese Person ist nicht im Team/],
+    ]) {
+      const context = await openedTeams([createTeam, member(READER)], { compete: member(READER, false) });
+      const { app, server, view } = context;
+      const entries = server.state.envelopes.length;
+      await click(grantOf(view(), "linus"), "Remove");
+      const card = dialog(view());
+      app.t = translator(language);
+      await click(card, "Remove");
+      await refused(context, entries, message);
+      assert.ok(!text(rowOf(view(), "ops")).includes("linus"));
+    }
+  });
+
+  test("a person somebody else added first is not added again", async () => {
+    const context = await openedTeams([createTeam], { compete: member(READER) });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    await refused(context, entries, /Somebody changed this meanwhile/);
+    assert.ok(text(rowOf(view(), "ops")).includes("linus"));
+  });
+
+  test("a person who left the organization first is not added to the team", async () => {
+    const context = await openedTeams([createTeam], { compete: setRole(READER, "none") });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(rowOf(view(), "ops"), "Add a member");
+    await submit(view(), { user: READER });
+    await refused(context, entries, /no longer a member of the organization/);
+  });
+
+  test("a name somebody else took first is refused", async () => {
+    const context = await openedTeams([], { compete: createTeam });
+    const { app, server, view } = context;
+    const entries = server.state.envelopes.length;
+    click(view(), "Create a team");
+    await submit(view(), { name: "Ops" });
+    await refused(context, entries, /A team named Ops already exists/);
+    assert.deepEqual([...app.model.log.state.teams.keys()], [TEAM]);
+  });
+
+  test("a team somebody else deleted first is neither deleted nor joined", async () => {
+    const deleting = await openedTeams([createTeam], { compete: deleteTeam });
+    let entries = deleting.server.state.envelopes.length;
+    await click(rowOf(deleting.view(), "ops"), "Delete");
+    await click(dialog(deleting.view()), "Delete");
+    await refused(deleting, entries, /The organization has no such team/);
+    assert.ok(text(deleting.view()).includes("No teams."));
+
+    const joining = await openedTeams([createTeam], { compete: deleteTeam });
+    entries = joining.server.state.envelopes.length;
+    click(rowOf(joining.view(), "ops"), "Add a member");
+    await submit(joining.view(), { user: READER });
+    await refused(joining, entries, /This team no longer exists/);
+    assert.ok(text(joining.view()).includes("No teams."));
+  });
+
+  test("a team that got a grant since its deletion was shown is kept", async () => {
+    const context = await openedTeams([createTeam], { compete: grantStore({ team: TEAM }, "writer") });
+    const { server, view } = context;
+    const entries = server.state.envelopes.length;
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.ok(!text(dialog(view())).includes("grants end"));
+    await click(dialog(view()), "Delete");
+    await refused(context, entries, /Somebody changed this meanwhile/);
+    assert.ok(teamOf(server));
+    await click(rowOf(view(), "ops"), "Delete");
+    assert.ok(text(dialog(view())).includes(`grants end: ${LABEL}`));
+  });
+
+  test("a member who is no admin sees the teams without controls", async () => {
+    const { view } = await openedTeams([createTeam, member(READER), member(WRITER)], { user: WRITER });
+    assert.ok(text(rowOf(view(), "ops")).includes("Grace, linus@example.com"));
+    assert.ok(!text(view()).includes(t("team-provider")));
+    const labels = buttons(view()).map(text);
+    for (const label of ["Create a team", "Add a member", "Remove", "Delete"]) {
+      assert.ok(!labels.includes(label), label);
+    }
+  });
+});
+
 describe("pending devices of the same person", () => {
   const enrollment = (record) => ({ device: record, fingerprint: "", requested: NOW, user_name: "Ada", user_email: "ada@example.com" });
 
@@ -815,6 +1602,224 @@ describe("pending devices of the same person", () => {
   });
 });
 
+describe("revoking devices", () => {
+  const laptopOf = (server) => [...server.state.log.state.devices.values()].find(({ record }) => record.user === WRITER).record;
+  /** Opens the confirmation of the device with `fingerprint` through the button in its row. */
+  const ask = (view, fingerprint) => clickInRow(view(), fingerprint, "Revoke");
+  const posts = (server) => server.paths().filter((path) => path === `POST /v1/orgs/${ORG}/log`);
+
+  test("another device is revoked after a confirmation naming it", async () => {
+    const { app, server, view } = await opened();
+    const record = laptopOf(server);
+    const fingerprint = await recordFingerprint(record);
+    await click(view(), "Devices");
+    ask(view, fingerprint);
+    const card = findAll(view(), (node) => node.tag === "section" && node.attributes.class === "card")[0];
+    assert.ok(text(card).includes(`Revoke ${record.label} of Grace?`));
+    assert.ok(text(card).includes(fingerprint));
+    assert.match(text(card), /Grace has no other active device/);
+    assert.match(text(card), /already fetched stay/);
+    assert.doesNotMatch(text(card), /browser you are using/);
+    await click(view(), "Cancel");
+    assert.equal(app.model.revoking, null);
+    assert.deepEqual(posts(server), []);
+
+    ask(view, fingerprint);
+    server.state.actions = [{ action: "rotate-epoch", store: STORE, epoch: 2 }];
+    await click(view(), "Revoke this device");
+    const entry = postedEntry(server.requests.find((request) => request.method === "POST" && request.path === `/v1/orgs/${ORG}/log`));
+    assert.equal(entry.kind, "device.revoke");
+    assert.deepEqual(entry.body, { device: record.id });
+    assert.equal(server.state.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.screen, "org");
+    assert.equal(app.model.actions.length, 1);
+    assert.match(text(view()), /Stores whose keys it held need new keys/);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Revoke this device").length, 0);
+  });
+
+  test("leaving the tab drops the confirmation", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(laptopOf(server)));
+    await click(view(), "Members");
+    assert.equal(app.model.revoking, null);
+  });
+
+  test("a member may revoke their own devices only", async () => {
+    const { app, server, view } = await opened();
+    await click(view(), "Devices");
+    app.set({ user: WRITER });
+    const offered = rows(view()).filter((row) => buttons(row).length > 0);
+    assert.equal(offered.length, 1);
+    assert.ok(text(offered[0]).includes(await recordFingerprint(laptopOf(server))));
+  });
+
+  test("a device somebody else revoked meanwhile is shown revoked with the refusal", async () => {
+    const { api, app, device, server, view } = await opened();
+    const record = laptopOf(server);
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(record));
+    await change(api, app.model.log, device, FACTS, { operation: "revoke_device", device: record.id });
+    await click(view(), "Revoke this device");
+    assert.deepEqual(alerts(view()), ["The log holds no active device of this identifier."]);
+    assert.equal(posts(server).length, 1);
+    assert.equal(app.model.log.state.devices.get(record.id).active, false);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Revoke this device").length, 0);
+  });
+
+  test("revoking this browser ends in the revoked screen without a further request", async () => {
+    const { app, device, kv, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    assert.match(text(view()), /browser you are using/);
+    await click(view(), "Revoke this device");
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(server.state.log.state.devices.get(device.id).active, false);
+    assert.equal(await kv.get("session"), undefined);
+    assert.equal(server.paths().at(-1), `POST /v1/orgs/${ORG}/log`);
+    assert.equal(app.model.labels, undefined);
+  });
+
+  /** The revocation of Ada's only other device, after which this browser's locks everybody out. */
+  const OTHER_ADMIN_DEVICE = { operation: "revoke_device", device: "01".repeat(16) };
+  const LOCKED_OUT = /no active device of an admin or approver remains/;
+
+  for (const [path, meanwhile] of [
+    ["before the click", (server) => server.record(OTHER_ADMIN_DEVICE)],
+    ["as a conflict", (server) => { server.state.compete = OTHER_ADMIN_DEVICE; }],
+  ]) {
+    test(`a lockout that arises ${path} is shown before anything is signed`, async () => {
+      const { app, device, server, view } = await opened();
+      const active = () => server.state.log.state.devices.get(device.id).active;
+      await click(view(), "Devices");
+      ask(view, await deviceFingerprint(device));
+      assert.doesNotMatch(text(view()), LOCKED_OUT);
+      await meanwhile(server);
+      const sent = posts(server).length;
+      await click(view(), "Revoke this device");
+      assert.equal(active(), true);
+      assert.equal(posts(server).length - sent, path === "as a conflict" ? 1 : 0);
+      assert.equal(app.model.screen, "org");
+      assert.equal(app.model.busy, false);
+      assert.match(alerts(view()).join(), /Somebody changed this meanwhile/);
+      assert.match(text(view()), LOCKED_OUT);
+
+      await click(view(), "Revoke this device");
+      assert.equal(active(), false);
+      assert.equal(app.model.screen, "revoked");
+    });
+  }
+
+  test("a second click while the revocation is on its way sends nothing", async () => {
+    const { app, device, server, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    const tree = view();
+    await Promise.all([click(tree, "Revoke this device"), click(tree, "Revoke this device")]);
+    assert.equal(posts(server).length, 1);
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(app.model.notice, undefined);
+  });
+
+  test("leaving the organization while a revocation is on its way reports no failure", async () => {
+    const { app, server, view } = await opened();
+    const record = laptopOf(server);
+    await click(view(), "Devices");
+    ask(view, await recordFingerprint(record));
+    const made = click(view(), "Revoke this device");
+    await app.organizations();
+    await made;
+    assert.equal(server.state.log.state.devices.get(record.id).active, false);
+    assert.equal(app.model.screen, "orgs");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(app.model.notice, null);
+  });
+
+  test("leaving the organization while this browser is revoked still ends in the revoked screen", async () => {
+    const { app, device, kv, view } = await opened();
+    await click(view(), "Devices");
+    ask(view, await deviceFingerprint(device));
+    const made = click(view(), "Revoke this device");
+    await app.organizations();
+    await made;
+    assert.equal(app.model.screen, "revoked");
+    assert.equal(app.model.org.id, ORG);
+    assert.equal(await kv.get("session"), undefined);
+  });
+});
+
+describe("a revoked browser", () => {
+  /** A browser whose device was revoked elsewhere, signed in again with its old keys. */
+  async function revokedElsewhere({ pinned = true } = {}) {
+    const context = await opened();
+    const { api, app, device, kv, server } = context;
+    await change(api, app.model.log, device, FACTS, { operation: "revoke_device", device: device.id });
+    await kv.delete("session");
+    if (!pinned) {
+      await kv.delete(`genesis:${ORG}`);
+    }
+    server.state.cookie = true;
+    await app.start();
+    assert.equal(app.model.screen, "orgs");
+    return context;
+  }
+
+  for (const pinned of [true, false]) {
+    test(`says so ${pinned ? "with" : "without"} a pinned genesis instead of waiting for an approval`, async () => {
+      const { app, server, view } = await revokedElsewhere({ pinned });
+      await click(view(), "Open");
+      assert.equal(app.model.screen, "revoked");
+      assert.match(text(view()), /revoked in store, or your membership there ended/);
+      assert.deepEqual(server.state.enrolled, []);
+      await click(view(), "Organizations");
+      assert.equal(app.model.screen, "orgs");
+    });
+  }
+
+  test("says so without reading the log, which the server refuses to a removed member", async () => {
+    const { app, server, view } = await revokedElsewhere();
+    const before = server.paths().length;
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "revoked");
+    const asked = server.paths().slice(before);
+    assert.ok(asked.includes(`POST /v1/orgs/${ORG}/enrollments`), asked.join());
+    assert.ok(!asked.some((path) => path.startsWith(`GET /v1/orgs/${ORG}/log`)), asked.join());
+  });
+
+  test("a verified log holding the device as revoked decides, whatever the server says of the enrollment", async () => {
+    const { app, device, server, view } = await revokedElsewhere();
+    server.on(`GET /v1/orgs/${ORG}/enrollments/${device.id}`, () => ({ pending: true, active: false }));
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "revoked");
+  });
+
+  test("new keys enroll again under a new identifier once the person signs in", async () => {
+    const { api, app, device, kv, server, view } = await revokedElsewhere();
+    const pins = [`genesis:${ORG}`, "server-key", `pin:${ORG}:${STORE}`];
+    const before = await Promise.all(pins.map((key) => kv.get(key)));
+    assert.ok(before.every((value) => value !== undefined));
+    await click(view(), "Open");
+    await click(view(), "Create new device keys");
+    assert.equal(app.model.screen, "sign-in");
+    assert.equal(server.state.token, null);
+    assert.equal(await kv.get("session"), undefined);
+    const renewed = await kv.get("device");
+    assert.notEqual(renewed.id, device.id);
+    assert.equal(renewed.label, device.label);
+    assert.equal(app.device, renewed);
+    assert.deepEqual(await Promise.all(pins.map((key) => kv.get(key))), before);
+
+    server.state.cookie = true;
+    await app.start();
+    assert.deepEqual(b64(server.state.sessionKey), b64(renewed.signingPublic));
+    assert.ok(api.session);
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "pending");
+    assert.deepEqual(server.state.enrolled.map(({ id }) => id), [renewed.id]);
+  });
+});
+
 describe("access reviews", () => {
   const review = (decision = null) => ({
     id: "7".repeat(32),
@@ -845,6 +1850,171 @@ describe("access reviews", () => {
     const { view } = await opened();
     await click(view(), "Access reviews");
     assert.ok(text(view()).includes("No access reviews."));
+  });
+
+  const TODAY = new Date(NOW).toISOString().slice(0, 10);
+  const TOMORROW = new Date(NOW + DAY).toISOString().slice(0, 10);
+  const END_OF_TOMORROW = Date.parse(TOMORROW) + DAY;
+  const field = (tree, name) => findAll(tree, (node) => node.attributes.name === name)[0];
+  const entered = { store: STORE, [`reviewer:${WRITER}`]: true, [`reviewer:${READER}`]: false, due: TOMORROW };
+
+  async function openedReviews(operations = [], options = {}, extra) {
+    const context = await openedAfter(operations, options, extra);
+    await click(context.view(), "Access reviews");
+    return context;
+  }
+
+  test("an admin opens a review and sees it listed for the day they chose", async () => {
+    const { app, server, view } = await openedReviews();
+    assert.equal(field(view(), "due").attributes.min, TODAY);
+    assert.deepEqual(findAll(field(view(), "store"), (node) => node.tag === "option").map(text), [LABEL]);
+    assert.deepEqual(
+      findAll(view(), (node) => node.tag === "label" && findAll(node, (input) => input.attributes.type === "checkbox").length > 0).map((node) => text(node).trim()),
+      ["Ada", "Grace", "linus@example.com"],
+    );
+    const first = submit(view(), entered);
+    await submit(view(), entered);
+    await first;
+    assert.deepEqual(server.state.openedReviews, [{ store: STORE, reviewers: [WRITER], due: END_OF_TOMORROW }]);
+    const day = t.utcDay(Date.parse(TOMORROW));
+    assert.ok(text(view()).includes(t("review-title", { store: LABEL, date: day })));
+    assert.ok(text(view()).includes(t("review-opened", { store: LABEL, date: day })));
+    assert.equal(app.model.busy, false);
+    assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, false);
+  });
+
+  test("what cannot be a review is refused before it is sent, and stays in the form", async () => {
+    const { server, view } = await openedReviews();
+    for (const [change, message] of [
+      [{ [`reviewer:${WRITER}`]: false }, "review-reviewers-required"],
+      [{ due: "" }, "review-due-invalid"],
+      [{ due: "2027-02-29" }, "review-due-invalid"],
+      [{ due: new Date(NOW - DAY).toISOString().slice(0, 10) }, "review-due-past"],
+    ]) {
+      const values = { ...entered, ...change };
+      await submit(view(), values);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(field(view(), "due").attributes.value, values.due);
+      assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, values[`reviewer:${WRITER}`]);
+    }
+    assert.deepEqual(server.state.openedReviews, []);
+    await submit(view(), { ...entered, due: TODAY });
+    assert.equal(server.state.openedReviews[0].due, Date.parse(TODAY) + DAY);
+  });
+
+  test("the server's refusals are worded and leave the form as it was", async () => {
+    const { app, server, view } = await openedReviews();
+    for (const [status, code, message] of [
+      [403, "forbidden", "review-open-forbidden"],
+      [400, "bad_request", "review-open-invalid"],
+      [404, "unknown_store", "review-open-unknown-store"],
+      [402, "plan_lapsed", "plan-lapsed"],
+    ]) {
+      server.on(`POST /v1/orgs/${ORG}/reviews`, () => errorResponse(status, code, "refused"));
+      await submit(view(), entered);
+      assert.deepEqual(alerts(view()), [t(message)]);
+      assert.equal(app.model.busy, false);
+      assert.equal(field(view(), `reviewer:${WRITER}`).attributes.checked, true);
+    }
+  });
+
+  test("a store admin opens reviews, through a team as well, while the grant lasts", async () => {
+    const demoted = [setRole(WRITER, "admin"), setRole(ADMIN, "member")];
+    const viaTeam = [
+      createTeam,
+      { operation: "set_team_member", team: TEAM, user: ADMIN, member: true },
+      grantStore({ team: TEAM }, "admin", NOW + DAY),
+      grantStore({ user: WRITER }, "admin"),
+      grantStore({ user: ADMIN }, "reader"),
+      ...demoted,
+    ];
+    assert.ok(field((await openedReviews(demoted)).view(), "due"));
+    const { api, view } = await openedReviews(viaTeam);
+    assert.ok(field(view(), "due"));
+    api.now = () => NOW + 2 * DAY;
+    await click(view(), "Members");
+    await click(view(), "Access reviews");
+    assert.equal(field(view(), "due"), undefined);
+  });
+
+  test("nobody else sees the form, nor anybody while the list is unavailable", async () => {
+    const reader = [grantStore({ user: WRITER }, "admin"), grantStore({ user: ADMIN }, "reader"), setRole(WRITER, "admin"), setRole(ADMIN, "member")];
+    const { view } = await openedReviews(reader);
+    assert.ok(text(view()).includes("No access reviews."));
+    assert.equal(field(view(), "due"), undefined);
+    const refused = await openedReviews([], { forbid: new Set([`GET /v1/orgs/${ORG}/reviews`]) });
+    assert.equal(field(refused.view(), "due"), undefined);
+    assert.equal(alerts(refused.view()).length, 1);
+  });
+});
+
+describe("connecting a device", () => {
+  const COMMANDS = (fingerprint) => `pasejo server login ${ORIGIN}\npasejo org join ${ORIGIN} ${ORG} --fingerprint "${fingerprint}"`;
+  const plan = (phase) => ({ ...NO_PLAN, plan: "team", status: "lapsed", phase, lapsed_at: NOW - 1, disabled_from: NOW, deletable_from: NOW + 1 });
+
+  test("each button copies exactly its value, and a refused clipboard leaves the values on screen", async () => {
+    const { app, view } = await opened();
+    await click(view(), "Connect a device");
+    const fingerprint = orgFingerprint(unb64(app.model.log.fingerprintHash));
+    const copied = [];
+    app.copy = async (value) => copied.push(value);
+    for (const label of ["Copy address", "Copy organization id", "Copy fingerprint", "Copy commands"]) {
+      await click(view(), label);
+      assert.ok(text(view()).includes(t("connect-copied")), label);
+    }
+    assert.deepEqual(copied, [ORIGIN, ORG, fingerprint, COMMANDS(fingerprint)]);
+
+    app.copy = () => Promise.reject(new Error("denied"));
+    await click(view(), "Copy commands");
+    assert.match(alerts(view()).join(), /did not allow copying\. Select the text/);
+    assert.deepEqual(connectValues(view()), [ORIGIN, ORG, fingerprint]);
+    assert.deepEqual(connectCommands(view()), [COMMANDS(fingerprint)]);
+  });
+
+  test("a member who is no admin sees the values and the commands", async () => {
+    const { view } = await opened({ user: READER });
+    await click(view(), "Connect a device");
+    assert.equal(connectValues(view()).length, 3);
+    assert.equal(connectCommands(view()).length, 1);
+  });
+
+  test("a member of a disabled organization sees the values without commands", async () => {
+    const { app, view } = await opened({ user: READER, plan: plan("disabled") });
+    assert.equal(app.model.plan, null);
+    await click(view(), "Connect a device");
+    assert.equal(connectValues(view()).length, 3);
+    assert.deepEqual(connectCommands(view()), []);
+    assert.ok(text(view()).includes(t("connect-plan")));
+  });
+
+  test("says what happens to the new device by the organization's approval setting", async () => {
+    const { app, view } = await opened();
+    await click(view(), "Connect a device");
+    const manual = t("connect-approval-manual", { tab: "Pending actions" });
+    assert.ok(text(view()).includes(manual));
+    assert.ok(!text(view()).includes(t("connect-approval-automatic")));
+    app.model.log.state.settings = { ...app.model.log.state.settings, device_approval: "automatic" };
+    app.set({});
+    assert.ok(!text(view()).includes(manual));
+    assert.ok(text(view()).includes(t("connect-approval-automatic")));
+  });
+
+  test("a lapsed or disabled organization shows the values without commands", async () => {
+    for (const phase of ["lapsed", "disabled"]) {
+      const { view } = await opened({ plan: plan(phase) });
+      await click(view(), "Connect a device");
+      assert.equal(connectValues(view()).length, 3, phase);
+      assert.deepEqual(connectCommands(view()), [], phase);
+      assert.ok(text(view()).includes(t("connect-plan")), phase);
+    }
+  });
+
+  test("the confirm screen names where to find the fingerprint to compare with", async () => {
+    const { app, view } = await setup();
+    await app.start();
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "confirm");
+    assert.match(text(view()), /under Connect a device in the console .* or with pasejo server status/);
   });
 });
 
@@ -897,6 +2067,101 @@ describe("integrations", () => {
     const { view } = await opened({ forbid: new Set([`GET /v1/orgs/${ORG}/scim-tokens`, `GET /v1/orgs/${ORG}/webhook`]) });
     await click(view(), "Integrations");
     assert.deepEqual(alerts(view()), ["You may not see this.", "You may not see this."]);
+  });
+});
+
+describe("invitations", () => {
+  const OLD = { id: "a".repeat(32), created_by: WRITER, created: NOW - 5, expires: NOW + 1000, revoked: false };
+  const LIST = `GET /v1/orgs/${ORG}/invitations`;
+  const CREATE = `POST /v1/orgs/${ORG}/invitations`;
+
+  test("a new one is shown once with what to pass on, and copied as token or message", async () => {
+    const context = await opened({ passkeys: true });
+    const { app, server, view } = context;
+    const copied = [];
+    app.copy = async (value) => void copied.push(value);
+    await click(view(), "Integrations");
+    assert.ok(text(view()).includes("No invitations."));
+    await click(view(), "Create invitation");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(`expires on ${t.date(NOW + 7 * 86_400_000)}`));
+    await click(view(), "Copy");
+    await click(view(), "Copy message");
+    assert.equal(copied[0], "pasejo-invite-1");
+    const fingerprint = orgFingerprint(unb64(server.state.log.genesisHash));
+    assert.ok(copied[1].includes(`pasejo org join https://pasejo.example ${ORG} --fingerprint "${fingerprint}" --invitation pasejo-invite-1`));
+    assert.ok(copied[1].includes("https://pasejo.example/auth/signup?invitation=pasejo-invite-1"));
+    assert.ok(text(view()).includes(copied[1]));
+
+    await click(view(), "Members");
+    await click(view(), "Integrations");
+    assert.ok(!text(view()).includes("pasejo-invite-1"));
+    assert.ok(text(view()).includes("1".repeat(32)));
+    await click(view(), "Create token");
+    assert.equal(buttons(view()).filter((node) => text(node) === "Copy message").length, 0);
+  });
+
+  test("only open ones are revoked", async () => {
+    const used = { ...OLD, id: "b".repeat(32), used: NOW - 1, used_by: READER };
+    const expired = { ...OLD, id: "c".repeat(32), expires: NOW };
+    const { server, view } = await opened({ invitations: [{ ...OLD }, used, expired] });
+    await click(view(), "Integrations");
+    const row = (id) => rows(view()).find((node) => text(node).includes(id));
+    assert.match(text(row(used.id)), /Used by linus@example.com/);
+    assert.match(text(row(expired.id)), /Expired/);
+    assert.equal(buttons(row(used.id)).length + buttons(row(expired.id)).length, 0);
+    await clickInRow(view(), OLD.id, "Revoke");
+    assert.equal(server.state.invitations[0].revoked, true);
+    assert.match(text(view()), /Invitation revoked\./);
+    assert.equal(buttons(row(OLD.id)).length, 0);
+  });
+
+  test("one used in the meantime is shown as such instead of revoked", async () => {
+    const { server, view } = await opened({ invitations: [{ ...OLD }] });
+    await click(view(), "Integrations");
+    Object.assign(server.state.invitations[0], { used: NOW, used_by: READER });
+    await clickInRow(view(), OLD.id, "Revoke");
+    assert.deepEqual(alerts(view()), ["The invitation was used or revoked in the meantime."]);
+    assert.match(text(view()), /Used by linus@example.com/);
+  });
+
+  test("a server without invitations says so and offers none", async () => {
+    const { server, view } = await opened({ invitations: null });
+    await click(view(), "Integrations");
+    assert.match(text(view()), /does not offer invitations yet/);
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Create invitation").length, 0);
+    assert.ok(server.paths().includes(LIST));
+  });
+
+  test("a refused creation names the reason", async () => {
+    const { server, view } = await opened();
+    await click(view(), "Integrations");
+    const answers = [
+      ["forbidden", 403, "Only admins with an active device create invitations."],
+      ["plan_limit", 402, t("plan-limit")],
+      ["unavailable", 503, "This server does not offer invitations yet."],
+    ];
+    for (const [code, status, expected] of answers) {
+      server.on(CREATE, () => new Response(JSON.stringify({ code, message: code }), { status }));
+      await click(view(), "Create invitation");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+  });
+
+  test("a server that cannot be reached is an error, not a missing offer", async () => {
+    const { api, server, view } = await opened();
+    await click(view(), "Integrations");
+    api.fetch = (url, init) => (url.endsWith("/invitations") ? Promise.reject(new Error("offline")) : server.fetch(url, init));
+    await click(view(), "Create invitation");
+    assert.deepEqual(alerts(view()), [t("error", { message: "offline" })]);
+  });
+
+  test("a member sees no invitations and the console asks for none", async () => {
+    const { server, view } = await opened({ user: WRITER });
+    await click(view(), "Integrations");
+    assert.ok(!text(view()).includes("Invitations"));
+    assert.ok(!server.paths().includes(LIST));
   });
 });
 
@@ -1037,6 +2302,433 @@ describe("rendering", () => {
   });
 });
 
+const LOG = `POST /v1/orgs/${ORG}/log`;
+const PROPOSALS = `${LOG}/proposals`;
+
+/** Makes `operation` as this browser's device behind the open console's back. */
+const elsewhere = ({ server, api, device }, operation) => change(api, server.state.log.clone(), device, FACTS, operation);
+
+const posted = ({ server }) => server.requests.filter((request) => [LOG, PROPOSALS].includes(`${request.method} ${request.path}`));
+
+/** The items of the lists of changes shown. */
+const changesShown = (tree) => findAll(tree, (node) => node.attributes.class === "changes").flatMap((list) => findAll(list, (node) => node.tag === "li").map(text));
+
+const NOTHING_CHANGES = t("refusal-unchanged");
+
+describe("settings", () => {
+  test("an admin changes one setting after reviewing it, and only that one", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    assert.deepEqual(changesShown(view()), ["Auto-join: no → yes"]);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    const { confirmReview } = context.app.handlers;
+    await Promise.all([confirmReview(), confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.match(text(view()), /Done\./);
+    assert.equal(posted(context).length, 1);
+    const { kind, body } = postedEntry(posted(context)[0]);
+    assert.equal(kind, "org.settings");
+    assert.deepEqual(body.settings, { device_approval: "manual", two_admin: false, auto_join: true });
+    assert.equal(server.state.log.state.settings.auto_join, true);
+
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES), "the form shows the new value");
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("cancelling sends nothing and keeps the choice, which another tab drops", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Cancel");
+    assert.deepEqual(changesShown(view()), []);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"]);
+    await click(view(), "Members");
+    await app.handlers.confirmReview();
+    await click(view(), "Settings");
+    await fill(view());
+    assert.ok(text(view()).includes(NOTHING_CHANGES));
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("every warning is shown before anything is sent", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { device_approval: "automatic", two_admin: "yes", offline_reads: "yes", pq_wrappings: "yes" });
+    const shown = text(view());
+    for (const warning of [t("org-automatic-approval"), t("org-offline-reads"), t("warning-classic-devices", { count: 4 }), t("warning-no-second-admin"), t("change-second-admin")]) {
+      assert.ok(shown.includes(warning), warning);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a change nobody could co-sign is made again once another admin can sign", async () => {
+    const first = await opened();
+    const { server, view } = first;
+    const propose = async () => {
+      await click(view(), "Settings");
+      await fill(view(), { two_admin: "yes" });
+      const warned = text(view()).includes(t("warning-no-second-admin"));
+      await click(view(), "Confirm");
+      assert.match(text(view()), /Proposed; another admin co-signs it/);
+      return warned;
+    };
+    assert.equal(await propose(), true);
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await first.app.refreshLog();
+    assert.equal(await propose(), false);
+    const [stale, again] = posted(first).map(postedEntry).filter(({ kind }) => kind === "org.settings");
+    assert.equal(stale.seq, server.state.log.state.nextSeq - 1, "the appointment took the first proposal's place");
+    assert.equal(again.seq, server.state.log.state.nextSeq);
+  });
+
+  test("a second admin reads the old and new values on the proposal and co-signs it", async () => {
+    const first = await opened();
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await click(first.view(), "Settings");
+    await fill(first.view(), { two_admin: "yes" });
+    // The first admin's log was one entry short, and nobody could co-sign.
+    assert.ok(text(first.view()).includes(t("warning-no-second-admin")));
+    await click(first.view(), "Confirm");
+    assert.deepEqual(alerts(first.view()), [t("change-moved")]);
+    assert.ok(!text(first.view()).includes(t("warning-no-second-admin")));
+    assert.equal(posted(first).length, 1, "only the role change");
+    await click(first.view(), "Confirm");
+    assert.match(text(first.view()), /Proposed; another admin co-signs it/);
+    assert.equal(first.server.state.log.state.settings.two_admin, false);
+
+    const { server } = first;
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const id = "02".repeat(16);
+    const second = await opened({}, { server, device: { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) } });
+    await click(second.view(), "Pending actions");
+    assert.deepEqual(changesShown(second.view()), ["Second admin: no → yes"]);
+    await click(second.view(), "Co-sign");
+    assert.deepEqual(alerts(second.view()), []);
+    assert.equal(server.state.log.state.settings.two_admin, true);
+    await click(second.view(), "Settings");
+    assert.ok(text(second.view()).includes(t("settings-two-admin-on")));
+  });
+
+  test("a conflict keeps another admin's change to a different setting", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    server.state.compete = { operation: "change_settings", settings: { offline_reads: true } };
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    const { settings } = server.state.log.state;
+    assert.deepEqual([settings.auto_join, settings.offline_reads], [true, true]);
+  });
+
+  test("a change somebody else made meanwhile is not made again", async () => {
+    const context = await opened();
+    const { view } = context;
+    await click(view(), "Settings");
+    await fill(view(), { auto_join: "yes" });
+    await elsewhere(context, { operation: "change_settings", settings: { auto_join: true } });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [NOTHING_CHANGES]);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("the operator's stricter value is named, and its refusal says which setting", async () => {
+    const context = await opened({ operatorPolicy: { offline_reads: { scope: "client", value: false }, device_approval: { scope: "client", value: "compared" } } });
+    const { server, view } = context;
+    await click(view(), "Settings");
+    assert.ok(text(view()).includes(t("setting-operator", { value: t("approval-compared") })));
+    server.state.refuseOnce = { status: 403, code: "policy", message: "the server's operator requires a stricter value", policy: "offline_reads" };
+    await fill(view(), { offline_reads: "yes" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-operator-stricter", { key: "Offline reads" })]);
+    await fill(view());
+    assert.deepEqual(changesShown(view()), ["Offline reads: no → yes"], "the refused choice stays in the form");
+  });
+
+  test("a classic recovery recipient is named as what stands in the way", async () => {
+    const context = await opened();
+    await elsewhere(context, { operation: "set_recovery", recipient: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p" });
+    const { app, view } = context;
+    await app.refreshLog();
+    await click(view(), "Settings");
+    await fill(view(), { pq_wrappings: "yes" });
+    assert.deepEqual(alerts(view()), [t("change-classic-recovery")]);
+    assert.equal(app.model.review, null);
+  });
+
+  test("anybody else reads the values without a form", async () => {
+    const { view } = await opened({ user: READER });
+    await click(view(), "Settings");
+    assert.match(text(view()), /Auto-join/);
+    assert.match(text(view()), /manual/);
+    assert.equal(findAll(view(), (node) => ["form", "select"].includes(node.tag)).length, 0);
+  });
+});
+
+describe("the recovery recipient", () => {
+  const { postQuantum, classic, ssh, plugin } = RECIPIENTS;
+  const setRecovery = (recipient) => ({ operation: "set_recovery", recipient });
+  const recoveryOf = ({ server }) => server.state.log.state.recovery;
+  const typed = (tree) => findAll(tree, (node) => node.tag === "textarea")[0].attributes.value;
+
+  /** An open Recovery tab after `operations`. */
+  async function recoveryTab(...operations) {
+    const context = await opened();
+    for (const operation of operations) {
+      await elsewhere(context, operation);
+    }
+    await context.app.refreshLog();
+    context.server.requests.length = 0;
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("an admin sets it after reviewing it in full, and learns who hands out the keys", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    assert.ok(text(view()).includes(t("recovery-none")));
+    await fill(view(), { recipient: `  ${postQuantum}\n` });
+    assert.deepEqual(changesShown(view()), [`Current recipient: none`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-first")));
+    assert.ok(!text(view()).includes(t("recovery-classic")));
+    assert.equal(posted(context).length, 0);
+
+    // The second click finds no review to confirm.
+    await Promise.all([app.handlers.confirmReview(), app.handlers.confirmReview()]);
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(posted(context).length, 1);
+    assert.deepEqual(postedEntry(posted(context)[0]).body, { recipient: postQuantum });
+    assert.equal(recoveryOf(context), postQuantum);
+    assert.equal(app.model.notice.text, `${t("action-done")} ${t("recovery-effect-first")}`);
+    assert.ok(text(view()).includes(t("recovery-kind-post-quantum")));
+    assert.equal(typed(view()), "");
+    assert.ok(!context.server.paths().includes(`GET /v1/orgs/${ORG}/actions`));
+  });
+
+  test("it is replaced and removed with what each means for the stores", async () => {
+    const context = await recoveryTab(setRecovery(classic));
+    const { view } = context;
+    assert.ok(text(view()).includes(classic) && text(view()).includes(t("recovery-kind-classic")));
+    await fill(view(), { recipient: postQuantum });
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.ok(text(view()).includes(t("recovery-effect-replace")));
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), postQuantum);
+
+    await click(view(), "Remove recovery recipient");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, "New recipient: none"]);
+    assert.ok(text(view()).includes(t("recovery-effect-remove")));
+    await click(view(), "Cancel");
+    assert.equal(recoveryOf(context), postQuantum);
+    await click(view(), "Remove recovery recipient");
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), null);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+
+  test("a recipient that is mistyped, unchanged or for the CLI is refused and stays in the form", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { view } = context;
+    for (const [recipient, expected] of [
+      [`${classic.slice(0, -1)}q`, "recovery-invalid"],
+      [`${classic.slice(0, 30)}\n${classic.slice(30)}`, "recovery-invalid"],
+      ["age1hello, this is not a key", "recovery-invalid"],
+      ["", "recovery-invalid"],
+      [postQuantum, "recovery-unchanged"],
+      [ssh, "recovery-cli-only"],
+      [plugin, "recovery-cli-only"],
+    ]) {
+      await fill(view(), { recipient });
+      assert.deepEqual(alerts(view()), [t(expected)], recipient);
+      assert.equal(typed(view()), recipient);
+    }
+    assert.equal(posted(context).length, 0);
+  });
+
+  test("a pasted secret key is told apart, kept nowhere and sent nowhere", async () => {
+    const context = await recoveryTab();
+    const { app, view, shown, server } = context;
+    const secret = "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQY";
+    await fill(view(), { recipient: "age1typo" });
+    for (const pasted of [secret, secret.toLowerCase(), `# public key: ${classic}\n${secret}\n`]) {
+      await fill(view(), { recipient: pasted });
+      assert.deepEqual(alerts(view()), [t("recovery-secret")]);
+      assert.equal(typed(view()), "");
+    }
+    const kept = JSON.stringify([shown, app.model.typed, app.model.notice, app.model.review, server.requests]).toLowerCase();
+    assert.ok(!kept.includes(secret.toLowerCase().slice(16)));
+    assert.equal(server.requests.length, 0);
+  });
+
+  test("a classic key takes a confirmation of its own", async () => {
+    const context = await recoveryTab();
+    const { app, view } = context;
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("recovery-classic")));
+    assert.ok(!buttons(view()).some((node) => text(node) === "Confirm"));
+    await app.handlers.confirmReview();
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Use this classic key anyway");
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Confirm");
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a classic key is refused where only post-quantum keys are allowed", async () => {
+    const context = await recoveryTab({ operation: "change_settings", settings: { pq_wrappings: true } });
+    const { view } = context;
+    assert.ok(text(view()).includes(t("recovery-post-quantum-only")));
+    await fill(view(), { recipient: classic });
+    assert.deepEqual(alerts(view()), [t("recovery-classic-refused")]);
+  });
+
+  test("a recipient somebody else set meanwhile is reviewed again", async () => {
+    const context = await recoveryTab();
+    const { view } = context;
+    await fill(view(), { recipient: postQuantum });
+    await elsewhere(context, setRecovery(classic));
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-moved")]);
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${classic}`, `New recipient: ${postQuantum}`]);
+    assert.equal(recoveryOf(context), classic);
+  });
+
+  test("a second admin reads both recipients in full before co-signing", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    const { server, view } = context;
+    const writer = (await keyedDevice("02".repeat(16), 2));
+    await server.record({ operation: "set_role", user: WRITER, role: "admin" });
+    await server.record({ operation: "change_settings", settings: { two_admin: true } }, writer);
+    await context.app.refreshLog();
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(t("settings-two-admin-on")));
+    await fill(view(), { recipient: classic });
+    assert.ok(text(view()).includes(t("change-second-admin")));
+    await click(view(), "Use this classic key anyway");
+    await click(view(), "Confirm");
+    assert.match(text(view()), /Proposed; another admin co-signs it/);
+    assert.ok(!text(view()).includes(t("recovery-effect-replace")));
+
+    await click(view(), "Pending actions");
+    assert.deepEqual(changesShown(view()), [`Current recipient: ${postQuantum}`, `New recipient: ${classic}`]);
+    assert.ok(text(view()).includes(t("recovery-classic")));
+  });
+
+  test("a member reads it without controls", async () => {
+    const context = await recoveryTab(setRecovery(postQuantum));
+    Object.assign(context.server.state, { user: READER, cookie: true });
+    const { view } = await opened({}, { server: context.server });
+    await click(view(), "Recovery");
+    assert.ok(text(view()).includes(postQuantum));
+    assert.equal(findAll(view(), (node) => ["form", "textarea"].includes(node.tag)).length, 0);
+    assert.equal(buttons(view()).filter((node) => text(node) === "Remove recovery recipient").length, 0);
+  });
+});
+
+describe("the organization archive", () => {
+  const FILE = `pasejo-${ORG}.json`;
+
+  /** An open Recovery tab whose saved files are kept in `saved`. */
+  async function archiveTab(options = {}) {
+    const context = await opened(options);
+    context.saved = [];
+    context.app.save = (name, chunks) => context.saved.push({ name, text: fromUtf8(concat(...chunks)) });
+    await click(context.view(), "Recovery");
+    return context;
+  }
+
+  test("is saved as the server sent it, once per click", async () => {
+    const { app, server, view, saved } = await archiveTab();
+    server.requests.length = 0;
+    await Promise.all([app.handlers.downloadArchive(), app.handlers.downloadArchive()]);
+    assert.deepEqual(server.paths(), [`GET /v1/orgs/${ORG}/export`]);
+    assert.deepEqual(saved, [{ name: FILE, text: archiveOf(server.state.serverKey) }]);
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes(t("archive-saved", { name: FILE })));
+    const [button] = buttons(view()).filter((node) => text(node) === "Download archive");
+    assert.equal(button.attributes.disabled, false);
+  });
+
+  test("shows and copies the import key of the pinned server key", async () => {
+    const { app, server, view } = await archiveTab();
+    const { key } = server.state.serverKey;
+    assert.ok(text(view()).includes(key));
+    const copied = [];
+    app.copy = async (value) => copied.push(value);
+    await click(view(), "Copy import key");
+    assert.deepEqual(copied, [key]);
+    assert.ok(text(view()).includes(t("archive-key-copied")));
+  });
+
+  test("is not saved when it cannot be, and the tab says why", async () => {
+    const context = await archiveTab();
+    const { server, view, saved } = context;
+    const refusal = (status, code) => () => new Response(JSON.stringify({ code, message: "no" }), { status });
+    const other = { ...server.state.serverKey, key: b64(await publicKey(vectorKey(9))) };
+    for (const [archive, expected] of [
+      [() => new Response(archiveOf(other)), t("archive-other-key")],
+      [() => new Response("<html></html>"), t("archive-invalid")],
+      [() => new Response("", { headers: { "content-length": String(256 * 1024 * 1024 + 1) } }), t("archive-too-large", { limit: t.bytes(256 * 1024 * 1024) })],
+      [refusal(403, "forbidden"), t("archive-forbidden")],
+      [refusal(409, "conflict"), t("archive-conflict")],
+      [refusal(503, "unavailable"), t("archive-unoffered")],
+    ]) {
+      server.state.archive = archive;
+      await click(view(), "Download archive");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+    context.app.api.fetch = () => Promise.reject(new Error("offline"));
+    await click(view(), "Download archive");
+    assert.equal(alerts(view()).length, 1);
+    assert.notEqual(alerts(view())[0], t("archive-unoffered"));
+    assert.deepEqual(saved, []);
+  });
+
+  test("is dropped when the person left the organization or signed out meanwhile", async () => {
+    for (const leave of [(app) => app.handlers.back(), (app) => app.handlers.signOut()]) {
+      const { app, server, view, saved } = await archiveTab();
+      let answer;
+      const asked = new Promise((resolve) => {
+        server.state.archive = () => {
+          resolve();
+          return new Promise((respond) => (answer = respond));
+        };
+      });
+      const download = app.handlers.downloadArchive();
+      await asked;
+      assert.ok(text(view()).includes(t("archive-running")));
+      await leave(app);
+      const { screen } = app.model;
+      answer(new Response(archiveOf(server.state.serverKey)));
+      await download;
+      assert.deepEqual(saved, []);
+      assert.equal(app.model.screen, screen);
+      assert.ok(!app.model.notice);
+    }
+  });
+
+  test("can be saved while the organization is disabled", async () => {
+    const { view, saved } = await archiveTab({ plan: { ...NO_PLAN, plan: "team", status: "lapsed", phase: "disabled", lapsed_at: NOW - 1, disabled_from: NOW, deletable_from: NOW + 1 } });
+    await click(view(), "Download archive");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(saved.length, 1);
+  });
+
+  test("is for admins only", async () => {
+    const { view } = await archiveTab({ user: READER });
+    assert.ok(!text(view()).includes(t("archive-title")));
+  });
+});
+
 describe("policies", () => {
   test("shows each policy in force with who set it, and the changes", async () => {
     const { app, api, device, view } = await opened({ operatorPolicy: { clipboard_clear_seconds: { scope: "client", value: 30 } } });
@@ -1081,6 +2773,412 @@ describe("policies", () => {
   });
 });
 
+describe("changing policies", () => {
+  const setPolicy = (set) => ({ operation: "set_policy", set });
+  const client = (value) => ({ scope: "client", value });
+  const removeButton = (tree, key) => buttons(tree).find((node) => node.attributes["aria-label"] === `Remove: ${key}`);
+  const policiesOf = (server) => Object.fromEntries([...server.state.log.state.policy].map(([key, { scope, value }]) => [key, [scope, value]]));
+
+  test("an admin sets policies of every kind in one entry and removes one", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), {
+      unlock_max_seconds: "60",
+      key_protection: "verified",
+      clipboard_allowed: "no",
+      approval_compare: "yes",
+      min_client_version: "2026.12.20",
+      allowed_networks: "10.0.0.0/8\n2001:db8::/32",
+      attestation_required: "none",
+    });
+    assert.deepEqual(changesShown(view()), [
+      'allowed_networks: not set → ["10.0.0.0/8","2001:db8::/32"]',
+      "approval_compare: not set → yes",
+      "attestation_required: not set → none",
+      "clipboard_allowed: not set → no",
+      "key_protection: not set → verified",
+      "min_client_version: not set → 2026.12.20",
+      "unlock_max_seconds: not set → 60",
+    ]);
+    assert.ok(text(view()).includes(t("warning-short-devices", { count: 3 })));
+    assert.equal(posted(context).length, 0);
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(posted(context).length, 1);
+    assert.deepEqual(policiesOf(server), {
+      allowed_networks: ["server", ["10.0.0.0/8", "2001:db8::/32"]],
+      approval_compare: ["client", true],
+      attestation_required: ["server", "none"],
+      clipboard_allowed: ["client", false],
+      key_protection: ["client", "verified"],
+      min_client_version: ["client", "2026.12.20"],
+      unlock_max_seconds: ["client", 60],
+    });
+    assert.match(text(view()), /approval_compare\s*yes\s*entry 11 by/);
+
+    await removeButton(view(), "clipboard_allowed").attributes.on.click();
+    assert.deepEqual(changesShown(view()), ["clipboard_allowed: no → not set"]);
+    await click(view(), "Confirm");
+    assert.equal(server.state.log.state.policy.has("clipboard_allowed"), false);
+    assert.equal(removeButton(view(), "clipboard_allowed"), undefined);
+  });
+
+  test("a policy the console does not know can be removed", async () => {
+    const context = await setup();
+    const { server, app, view } = context;
+    await app.start();
+    // core.wasm drafts no unknown client key, so the log gets one signed by hand.
+    const entry = { org: ORG, seq: 11, prev: server.state.log.head, time: 1200, author: context.device.id, kind: "org.policy", body: { set: { org_future: client(7) } } };
+    const payload = utf8(JSON.stringify(entry));
+    const envelope = { payload, signatures: [{ device: context.device.id, signature: await sign(Context.LogEntry, payload, signerOf(context.device)) }] };
+    await server.state.log.append(envelope);
+    server.state.envelopes.push(envelopeJson(envelope));
+    await click(view(), "Open");
+    await click(view(), "The fingerprints match");
+    await click(view(), "Policies");
+    assert.ok(text(view()).includes(t("policy-remove-lifts")));
+    await removeButton(view(), "org_future").attributes.on.click();
+    assert.deepEqual(changesShown(view()), ["org_future: 7 → not set"]);
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(server.state.log.state.policy.size, 0);
+    assert.ok(!text(view()).includes(t("policy-remove-lifts")));
+  });
+
+  test("the form refuses a release newer than the server's and a cleared policy, and keeps what was typed", async () => {
+    const context = await opened();
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600) }));
+    const { app, view } = context;
+    await app.refreshLog();
+    await click(view(), "Policies");
+    await fill(view(), { min_client_version: "2099.1.1", export_allowed: "no" });
+    assert.deepEqual(alerts(view()), [t("policy-version-newer", { version: "2026.12.20" })]);
+    await fill(view(), { min_client_version: "", unlock_max_seconds: "" });
+    assert.deepEqual(alerts(view()), [t("policy-clear-remove", { key: "unlock_max_seconds" })]);
+    await fill(view(), { unlock_max_seconds: "600" });
+    assert.deepEqual(changesShown(view()), ["export_allowed: not set → no"]);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("a log that moved before the confirmation is reviewed again", async () => {
+    const context = await opened();
+    const { server, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "60" });
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600), export_allowed: client(false) }));
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), [t("change-moved")]);
+    assert.deepEqual(changesShown(view()), ["unlock_max_seconds: 600 → 60"]);
+    assert.equal(posted(context).length, 1);
+    await click(view(), "Confirm");
+    assert.deepEqual(policiesOf(server), { export_allowed: ["client", false], unlock_max_seconds: ["client", 60] });
+  });
+
+  test("a change keeps the deadline of the store names, and a shorter period moves it", async () => {
+    let at = NOW;
+    const timers = [];
+    const context = await opened(
+      { operatorPolicy: { unlock_max_seconds: { scope: "client", value: 60 } } },
+      { schedule: (step, ms) => timers.push(ms), now: () => at },
+    );
+    const { app, view } = context;
+    await click(view(), "Policies");
+    at += 20_000;
+    await fill(view(), { export_allowed: "no" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000]);
+    await fill(view(), { unlock_max_seconds: "30" });
+    await click(view(), "Confirm");
+    assert.deepEqual(timers, [60_000, 40_000, 10_000]);
+    assert.equal(app.model.namesLocked, false);
+
+    at += 5_000;
+    await fill(view(), { unlock_max_seconds: "10" });
+    await click(view(), "Confirm");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(app.model.namesLocked, true);
+    assert.equal(app.model.labels.size, 0);
+    assert.equal(timers.length, 3);
+
+    // Changes made while the names are locked arm nothing; opening them starts a new period.
+    await fill(view(), { export_allowed: "yes" });
+    await click(view(), "Confirm");
+    assert.equal(timers.length, 3);
+    await click(view(), "Stores");
+    await click(view(), "Show store names");
+    assert.deepEqual(timers.slice(3), [10_000]);
+  });
+
+  test("a co-signature keeps the deadline of the store names", async () => {
+    let at = NOW;
+    const timers = [];
+    const first = await opened();
+    const { server } = first;
+    await elsewhere(first, setPolicy({ unlock_max_seconds: client(60) }));
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await elsewhere(first, { operation: "change_settings", settings: { two_admin: true } });
+    const id = "02".repeat(16);
+    const keys = { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) };
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const { view } = await opened({}, { server, device: keys, schedule: (step, ms) => timers.push(ms), now: () => at });
+    await click(view(), "Pending actions");
+    at += 50_000;
+    await click(view(), "Co-sign");
+    assert.deepEqual(alerts(view()), []);
+    assert.deepEqual(timers, [60_000, 10_000]);
+  });
+
+  test("leaving the tab during a confirmation that moved leaves no button disabled and says where to go", async () => {
+    const context = await opened();
+    const { app, view } = context;
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "60" });
+    await elsewhere(context, setPolicy({ unlock_max_seconds: client(600) }));
+    const confirming = click(view(), "Confirm");
+    await click(view(), "Members");
+    await confirming;
+    assert.deepEqual(alerts(view()), [t("change-moved-away", { tab: "Policies" })]);
+    assert.equal(app.model.review, null);
+    assert.ok(buttons(view()).some((node) => text(node) === "Change role"));
+    assert.deepEqual(buttons(view()).filter((node) => node.attributes.disabled).map(text), []);
+    assert.equal(posted(context).length, 1);
+  });
+
+  test("a new unlock period holds at once, set or co-signed", async () => {
+    const timers = [];
+    const schedule = (step, ms) => timers.push(ms);
+    const first = await opened({}, { schedule });
+    await click(first.view(), "Policies");
+    await fill(first.view(), { unlock_max_seconds: "60" });
+    await click(first.view(), "Confirm");
+    assert.deepEqual(timers, [60_000]);
+
+    const { server } = first;
+    await elsewhere(first, { operation: "set_role", user: WRITER, role: "admin" });
+    await elsewhere(first, { operation: "change_settings", settings: { two_admin: true } });
+    const id = "02".repeat(16);
+    const keys = { ...(await strangerDevice(31, WRITER)).device, id, ...(await deviceKeys(id, vectorKey(2))) };
+    Object.assign(server.state, { user: WRITER, cookie: true });
+    const second = await opened({}, { server, device: keys });
+    await click(second.view(), "Pending actions");
+    await click(second.view(), "Co-sign");
+    await change(second.api, server.state.log.clone(), keys, FACTS, setPolicy({ unlock_max_seconds: client(30) }));
+
+    Object.assign(server.state, { user: ADMIN, cookie: true });
+    const third = await opened({}, { server, schedule });
+    await click(third.view(), "Pending actions");
+    assert.deepEqual(changesShown(third.view()), ["unlock_max_seconds: 60 → 30"]);
+    timers.length = 0;
+    await click(third.view(), "Co-sign");
+    assert.deepEqual(alerts(third.view()), []);
+    assert.deepEqual(timers, [30_000]);
+  });
+
+  test("each refusal says what is wrong with the change", async () => {
+    const { server, view } = await opened();
+    await click(view(), "Policies");
+    await fill(view(), { unlock_max_seconds: "5" });
+    assert.deepEqual(alerts(view()), [t("change-invalid-value", { key: "unlock_max_seconds" })]);
+    await fill(view(), { unlock_max_seconds: "" });
+
+    const policy = (key) => ({ status: 403, code: "policy", message: "refused", policy: key });
+    const looser = (key) => t("change-operator-stricter", { key });
+    let values = { unlock_max_seconds: "" };
+    for (const [change, answer, expected] of [
+      [{ attestation_required: "hardware", allowed_networks: "nowhere", export_allowed: "yes" }, { status: 400, code: "rejected", message: "refused" }, t("change-server-value", { keys: "allowed_networks, attestation_required" })],
+      [{ allowed_networks: "10.0.0.0/8" }, policy("allowed_networks"), t("change-own-address")],
+      [{ export_allowed: "yes" }, policy("export_allowed"), looser("export_allowed")],
+      [{ approval_compare: "no" }, policy("device_approval"), looser("approval_compare")],
+      [{ export_allowed: "yes" }, policy("min_client_version"), t("policy-forbidden", { policy: "min_client_version" })],
+      [{ export_allowed: "yes" }, { status: 402, code: "plan_lapsed", message: "refused" }, t("plan-lapsed")],
+    ]) {
+      values = { ...Object.fromEntries(Object.keys(values).map((key) => [key, ""])), ...change };
+      await fill(view(), values);
+      server.state.refuseOnce = answer;
+      await click(view(), "Confirm");
+      assert.deepEqual(alerts(view()), [expected]);
+    }
+    assert.equal(server.state.log.state.policy.size, 0);
+  });
+
+  test("a refusal of the key itself is worded too", () => {
+    const operation = setPolicy({ org_future: client(1) });
+    const refused = (refusal) => changeErrorText(t, new Refused(refusal, "org_future", "refused"), operation);
+    assert.equal(refused("unknown_policy_key"), t("change-unknown-key", { key: "org_future" }));
+    assert.equal(refused("invalid_policy_key"), t("change-invalid-key", { key: "org_future" }));
+  });
+
+  test("a member who is no admin sees the policies, no form and no Remove", async () => {
+    const context = await opened();
+    await elsewhere(context, setPolicy({ approval_compare: client(true) }));
+    Object.assign(context.server.state, { user: READER, cookie: true });
+    const { view } = await opened({}, { server: context.server });
+    await click(view(), "Policies");
+    assert.match(text(view()), /approval_compare\s*yes/);
+    assert.equal(findAll(view(), (node) => node.tag === "form").length, 0);
+    assert.equal(removeButton(view(), "approval_compare"), undefined);
+  });
+});
+
+describe("the plan", () => {
+  const DAY = 86_400_000;
+  const PLAN = {
+    ...NO_PLAN,
+    plan: "team",
+    status: "active",
+    updated: NOW - 90 * DAY,
+    limits: { seats: 3, devices_per_person: 5, stores: 10, storage_bytes: 1024 ** 3 },
+  };
+  const lapsed = (days, phase) => {
+    const lapsed_at = NOW - days * DAY;
+    return { ...PLAN, status: "lapsed", phase, lapsed_at, disabled_from: lapsed_at + 7 * DAY, deletable_from: lapsed_at + 37 * DAY };
+  };
+  const PLAN_PATH = `GET /v1/orgs/${ORG}/plan`;
+  const tabNames = (tree) => findAll(tree, (node) => String(node.attributes.class ?? "").split(" ").includes("tab")).map(text);
+  const cells = (tree) => findAll(tree, (node) => node.tag === "tr").slice(1).map((row) => row.children.map(text));
+
+  test("an admin reads the plan's limits and what is used of them", async () => {
+    const { view } = await opened({ plan: PLAN });
+    assert.doesNotMatch(text(view()), /overdue|lapsed/);
+    await click(view(), "Plan");
+    assert.match(text(view()), /Plan: team The plan is active\./);
+    assert.deepEqual(cells(view()), [
+      ["Seats", "3", "3", "limit reached"],
+      ["Most devices of one person", "2", "5", ""],
+      ["Stores", "1", "10", ""],
+      ["Storage", "1.5\u00a0KiB", "1\u00a0GiB", ""],
+    ]);
+    assert.deepEqual(alerts(view()), []);
+  });
+
+  test("an organization without a plan record reads as unlimited", async () => {
+    const { view } = await opened();
+    await click(view(), "Plan");
+    assert.match(text(view()), /No plan: this server sets the organization no limits/);
+    assert.deepEqual(cells(view()).map((row) => row[2]), Array(4).fill("unlimited"));
+  });
+
+  test("a plan the catalog lacks explains its zero limits", async () => {
+    const { view } = await opened({ plan: { ...PLAN, unknown_plan: true, limits: { seats: 0, devices_per_person: 0, stores: 0, storage_bytes: 0 } } });
+    await click(view(), "Plan");
+    assert.match(alerts(view()).join(), /catalog does not contain this plan/);
+    assert.deepEqual(cells(view()).map((row) => row[3]), Array(4).fill(""));
+  });
+
+  test("users at the device limit are named", async () => {
+    const usage = { ...PLAN.usage, devices_per_person: { most: 5, at_limit: [WRITER] } };
+    const { view } = await opened({ plan: { ...PLAN, usage } });
+    await click(view(), "Plan");
+    assert.match(text(view()), /At the device limit: Grace/);
+  });
+
+  test("an overdue payment and a lapsed subscription are announced outside the tab", async () => {
+    const due = await opened({ plan: { ...PLAN, status: "past_due", phase: "past_due" } });
+    assert.equal(due.app.model.tab, "members");
+    assert.match(text(due.view()), /A payment for this organization is overdue\. Nothing is restricted yet\./);
+
+    const plan = lapsed(2, "lapsed");
+    const { view } = await opened({ plan });
+    await click(view(), "Devices");
+    assert.ok(text(view()).includes(t("plan-phase-lapsed", { lapsed: t.date(plan.lapsed_at), disabled: t.date(plan.disabled_from), deletable: t.date(plan.deletable_from) })));
+  });
+
+  test("an admin opens a disabled organization, reads its plan and reaches the billing portal", async () => {
+    const plan = lapsed(8, "disabled");
+    const kv = memoryStore();
+    const first = await opened({ plan, billingPortal: true }, { kv });
+    const again = await setup({ plan, billingPortal: true, cookie: false }, { kv });
+    again.server.state.token = first.server.state.token;
+    again.server.state.sessionKey = first.server.state.sessionKey;
+    await again.app.start();
+    await click(again.view(), "Open");
+    for (const { app, server, view } of [first, again]) {
+      assert.equal(app.model.screen, "org", alerts(view()).join());
+      assert.ok(text(view()).includes(t("plan-phase-disabled", { lapsed: t.date(plan.lapsed_at), disabled: t.date(plan.disabled_from), deletable: t.date(plan.deletable_from) })));
+      assert.deepEqual(alerts(view()), []);
+      assert.ok(buttons(view()).some((node) => text(node) === "Manage billing"));
+      await click(view(), "Plan");
+      assert.equal(cells(view())[0][2], "3");
+      const refused = server.paths().filter((path) => path.includes(ORG) && !path.endsWith("/log") && path !== PLAN_PATH);
+      assert.deepEqual(refused, [`GET /v1/orgs/${ORG}/enrollments/${app.device.id}`]);
+    }
+  });
+
+  test("a browser that asked to join before still opens a disabled organization", async () => {
+    const context = await opened();
+    await context.kv.put(`enrolled:${ORG}`, context.device.id);
+    context.server.state.plan = lapsed(8, "disabled");
+    await context.app.organizations();
+    await click(context.view(), "Open");
+    assert.equal(context.app.model.screen, "org", alerts(context.view()).join());
+    assert.match(text(context.view()), /The organization is disabled since/);
+  });
+
+  test("a disabled organization names its state to a device it does not know and enrolls nothing", async () => {
+    const { device } = await strangerDevice();
+    const { app, server, view } = await setup({ plan: lapsed(8, "disabled") }, { device });
+    await app.start();
+    await click(view(), "Open");
+    assert.equal(app.model.screen, "failure");
+    assert.deepEqual(alerts(view()), [t("plan-disabled")]);
+    assert.ok(!server.paths().includes(`POST /v1/orgs/${ORG}/enrollments`));
+  });
+
+  test("anyone but an admin gets no tab and no notice, and asks for no plan", async () => {
+    const { server, view } = await opened({ user: READER, plan: { ...PLAN, status: "past_due", phase: "past_due" } });
+    assert.ok(!tabNames(view()).includes("Plan"));
+    assert.ok(tabNames(view()).includes("Policies"));
+    assert.doesNotMatch(text(view()), /overdue/);
+    assert.ok(!server.paths().includes(PLAN_PATH));
+  });
+
+  test("a member of a disabled organization still learns why nothing loads", async () => {
+    const { view } = await opened({ user: READER, plan: lapsed(8, "disabled") });
+    assert.deepEqual(alerts(view()), [t("plan-disabled")]);
+  });
+
+  test("a failing plan request leaves the organization open and shows in its tab", async () => {
+    const { app, server, view } = await opened({ forbid: new Set([PLAN_PATH]) });
+    assert.deepEqual(alerts(view()), []);
+    await click(view(), "Plan");
+    assert.equal(app.model.screen, "org");
+    assert.deepEqual(alerts(view()), ["You may not see this."]);
+    server.state.forbid.clear();
+    await click(view(), "Plan");
+    assert.deepEqual(alerts(view()), []);
+    assert.equal(cells(view()).length, 4);
+  });
+
+  test("the tab shows the figures after a device approval", async () => {
+    const { record } = await strangerDevice(44, WRITER);
+    const enrollment = { device: record, fingerprint: "", requested: NOW, user_name: "Grace", user_email: "grace@example.com" };
+    const { server, view } = await opened({ plan: PLAN, actions: [{ action: "approve-device", enrollment }] });
+    await click(view(), "Pending actions");
+    server.state.actions = [];
+    await submit(view(), { fingerprint: await recordFingerprint(parseRecord(record)) });
+    assert.equal(server.state.log.state.devices.get(record.id)?.active, true, alerts(view()).join());
+    server.state.plan = { ...PLAN, usage: { ...PLAN.usage, devices_per_person: { most: 4, at_limit: [] } } };
+    await click(view(), "Plan");
+    assert.equal(cells(view())[1][1], "4");
+  });
+
+  test("an answer that arrives after the organization was left changes nothing", async () => {
+    const { app, server, view } = await opened({ plan: PLAN });
+    let answer;
+    server.on(PLAN_PATH, () => new Promise((resolve) => (answer = resolve)));
+    const reading = click(view(), "Plan");
+    while (!answer) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await app.organizations();
+    answer(PLAN);
+    await reading;
+    assert.equal(app.model.screen, "orgs");
+    assert.equal(app.model.plan, undefined);
+  });
+});
+
 describe("billing", () => {
   test("an admin leaves for the customer portal the server opens", async () => {
     const context = await opened({ billingPortal: true });
@@ -1116,5 +3214,77 @@ describe("billing", () => {
     await click(context.view(), "Manage billing");
     assert.deepEqual(navigated, []);
     assert.deepEqual(alerts(context.view()), ["The customer portal could not be opened. Try again later."]);
+  });
+});
+
+describe("the account's audit log", () => {
+  const { events, checkpoint } = vectors.audit.account;
+  const SERVED = { accountEvents: events, accountCheckpoints: [{ seq: events.length, checkpoint }] };
+  const OPEN = "Account audit log";
+
+  async function onAccount(options = {}) {
+    const context = await setup({ ...SERVED, ...options });
+    await context.app.start();
+    await click(context.view(), OPEN);
+    assert.equal(context.app.model.screen, "account");
+    return context;
+  }
+
+  test("opens from the organization list, the start screen and an organization, and leads back", async () => {
+    const list = await onAccount();
+    await click(list.view(), "← Organizations");
+    assert.equal(list.app.model.screen, "orgs");
+    const start = await onAccount({ orgs: [] });
+    await click(start.view(), "← Organizations");
+    assert.equal(start.app.model.screen, "start");
+    const { app, view } = await opened(SERVED);
+    await click(view(), OPEN);
+    assert.equal(app.model.screen, "account");
+  });
+
+  test("shows the verified events newest first with address and client", async () => {
+    const { server, view } = await onAccount();
+    await server.signTree([leafOf(`account:${ADMIN}`, events.at(-1)), OTHER_LEAVES[1]]);
+    await click(view(), "Load and verify");
+    assert.deepEqual(alerts(view()), []);
+    assert.ok(text(view()).includes("Verified 3 events and 1 checkpoints."));
+    assert.ok(text(view()).includes("The chain up to event 3 is part of audit tree head 1."));
+    const cells = findAll(view(), (node) => node.tag === "tr").map((row) => findAll(row, (node) => node.tag === "td").map(text)).slice(1);
+    assert.deepEqual(cells.map((row) => row[1]), ["audit.read", "auth.session", "auth.device"]);
+    assert.deepEqual(cells[0].slice(2), ["2001:db8::1", "pasejo/1.0 (Linux)", "ok", "2 events"]);
+  });
+
+  test("a server without the routes shows a notice instead of a failure", async () => {
+    const unavailable = await onAccount({ accountAudit: false });
+    await click(unavailable.view(), "Load and verify");
+    const missing = await onAccount();
+    missing.server.on("GET /v1/me/audit/checkpoints", () => new Response(JSON.stringify({ code: "not_found", message: "no" }), { status: 404 }));
+    await click(missing.view(), "Load and verify");
+    for (const { view } of [unavailable, missing]) {
+      assert.deepEqual(alerts(view()), []);
+      assert.ok(text(view()).includes("This server does not offer the account's audit log."));
+    }
+  });
+
+  test("a server that cannot be reached is a failure, not a missing offer", async () => {
+    const { api, app, view } = await onAccount();
+    api.fetch = () => Promise.reject(new TypeError("network down"));
+    await click(view(), "Load and verify");
+    assert.equal(app.model.accountAudit.state, "error");
+    assert.match(alerts(view()).join(), /network down/);
+  });
+
+  test("a forged checkpoint is a failed verification", async () => {
+    const forged = { ...checkpoint, server_signature: vectors.audit.checkpoint.server_signature };
+    const { view } = await onAccount({ accountCheckpoints: [{ seq: events.length, checkpoint: forged }] });
+    await click(view(), "Load and verify");
+    assert.match(alerts(view()).join(), /Verification failed/);
+  });
+
+  test("a lost session returns to the sign-in screen", async () => {
+    const { app, server, view } = await onAccount();
+    server.state.token = null;
+    await click(view(), "Load and verify");
+    assert.equal(app.model.screen, "sign-in");
   });
 });

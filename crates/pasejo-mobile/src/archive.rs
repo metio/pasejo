@@ -104,8 +104,10 @@ impl Device {
     /// Writes the organization's archive, signed by its server, into
     /// `sink` for `pasejo-server import` on another server. It holds the
     /// log, the encrypted stores and the audit chain, and the server
-    /// records the export. Other calls of this device keep working while
-    /// the archive streams.
+    /// records the export. Other calls of this device keep working during
+    /// the whole export, also while the server builds the archive. The
+    /// export takes as long as bytes keep arriving and ends once the
+    /// connection stays silent for 30 seconds.
     ///
     /// # Errors
     ///

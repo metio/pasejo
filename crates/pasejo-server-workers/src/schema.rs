@@ -159,10 +159,15 @@ pub const ACCOUNT: &[Version] = &[
     (10, &["ALTER TABLE sessions ADD COLUMN ml_dsa_key BLOB"]),
     // Session keys are composite public keys held whole in `signing_key`.
     (11, &["ALTER TABLE sessions DROP COLUMN ml_dsa_key"]),
+    // Whether the account refuses sign-ins with its classic passkeys.
+    (
+        12,
+        &["ALTER TABLE users ADD COLUMN refuse_classic INTEGER NOT NULL DEFAULT 0"],
+    ),
     // When a session last made a request, and the sign-in route that
     // created it.
     (
-        12,
+        13,
         &[
             "ALTER TABLE sessions ADD COLUMN last_used INTEGER",
             "ALTER TABLE sessions ADD COLUMN source TEXT",

@@ -5,13 +5,14 @@
   "license": "0BSD",
   "scripts": {
     "typecheck": "quint typecheck files.qnt && quint typecheck files_test.qnt && quint typecheck device.qnt && quint typecheck device_test.qnt",
-    "test": "./test.sh",
+    "test": "npm run test:traces && ./test.sh",
+    "test:traces": "node --test traces.test.mjs",
     "simulate": "npm run simulate:files && npm run simulate:device",
     "simulate:files": "quint run files.qnt --main files --max-samples 20000 --max-steps 30 --invariant allInvariants --verbosity 1 --witnesses releasedCode mergedSave overtakenCode conflicted neededIdentity rejectedWrite staleReport heldBack refreshed",
     "simulate:device": "quint run device.qnt --main device --max-samples 20000 --max-steps 40 --invariant allInvariants --verbosity 1 --witnesses offlineUnlock offlineRead reportedReads readOfPurgedVersion deletedStoreDropped periodEnded revokedCopyOpens",
     "traces": "./traces.sh"
   },
   "devDependencies": {
-    "@informalsystems/quint": "0.35.0"
+    "@informalsystems/quint": "0.35.1"
   }
 }

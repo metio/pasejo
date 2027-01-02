@@ -324,6 +324,7 @@ async fn members_join_through_enrollment_and_an_admin() {
     let enrollment: Enrollment = bob.enroll(org).await.ok();
     assert_eq!(enrollment.fingerprint, bob.record.fingerprint());
     assert_eq!(enrollment.user_email, "bob@example.com");
+    assert!(!enrollment.user_machine);
     // Enrolling lets bob read the log to verify it before he is added.
     bob.client
         .get(&format!("/v1/orgs/{org}/log"))
@@ -490,6 +491,44 @@ async fn only_devices_append_and_only_as_themselves() {
         .post(&format!("/v1/orgs/{org}/log"), &Append { entry: envelope })
         .await
         .expect(StatusCode::FORBIDDEN, "forbidden");
+}
+
+#[tokio::test]
+async fn a_keyholder_is_neither_appended_nor_proposed() {
+    let harness = Harness::start().await;
+    let alice = harness.member("alice").await;
+    let org = harness.org(&alice, Settings::default()).await;
+    let store = Id::random();
+    alice
+        .append(org, Body::StoreCreate { store })
+        .await
+        .ok::<serde_json::Value>();
+    let recipient = alice.record.recipient.clone();
+    let keyholder = pasejo_protocol::device::keyholder_id(store, &recipient);
+    for body in [
+        Body::KeyholderAdd {
+            store,
+            recipient,
+            label: "host".into(),
+        },
+        Body::KeyholderRemove { store, keyholder },
+    ] {
+        alice
+            .append(org, body.clone())
+            .await
+            .expect(StatusCode::BAD_REQUEST, "rejected");
+        let entry = alice.sealed(org, body).await;
+        let proposed = alice
+            .client
+            .post(&format!("/v1/orgs/{org}/log/proposals"), &Append { entry })
+            .await;
+        assert_eq!(proposed.status, StatusCode::BAD_REQUEST);
+    }
+    assert!(
+        alice.log(org).await.state().stores[&store]
+            .keyholders
+            .is_empty()
+    );
 }
 
 #[tokio::test]

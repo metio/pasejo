@@ -40,6 +40,9 @@ pub enum Error {
     /// know, so the organization uses a newer pasejo.
     #[error("the organization uses a newer pasejo: this release does not know {0} entries")]
     Outdated(String),
+    /// The server cannot store an epoch together with its wrappings.
+    #[error("the server is too old to start an epoch of a store's keys: upgrade it")]
+    ServerOutdated,
     /// The change needs a second admin's signature; propose it instead.
     #[error("this change needs a second admin's signature")]
     NeedsSecondAdmin,
@@ -70,6 +73,18 @@ impl Error {
     #[must_use]
     pub fn is(&self, code: ErrorCode) -> bool {
         self.code() == Some(code)
+    }
+
+    /// Whether the server may have carried out the change although the call
+    /// failed: no usable answer arrived, a proxy answered in its place, or
+    /// the server failed, which it can do after storing the change.
+    #[must_use]
+    pub const fn outcome_unknown(&self) -> bool {
+        match self {
+            Self::Transport(_) | Self::Verification(_) => true,
+            Self::Api { status, code, .. } => *status >= 500 || code.is_none(),
+            _ => false,
+        }
     }
 
     pub(crate) fn verification(message: impl Into<String>) -> Self {
@@ -147,6 +162,14 @@ pub enum Unavailable {
     /// The log entitles the device to no keys of the store.
     #[error("device {0} is not entitled")]
     DeviceNotEntitled(pasejo_protocol::Id),
+    /// An epoch would leave out the device that starts it, for the reason
+    /// given.
+    #[error("this device cannot open the keys it would start: {0}")]
+    RotatingDevice(String),
+    /// An epoch would leave out the organization's recovery recipient, for
+    /// the reason given.
+    #[error("the recovery recipient cannot receive keys: {0}")]
+    RecoveryRecipient(String),
     /// Full keys cannot be wrapped from names-only keys.
     #[error("this device holds names-only keys")]
     NamesOnlyKeys,
@@ -159,8 +182,53 @@ pub enum Unavailable {
     /// The changes write a passkey whose fields do not check.
     #[error("the passkey {0} is unusable: {1}")]
     InvalidPasskey(String, pasejo_protocol::passkey::PasskeyError),
-    /// The organization requires post-quantum wrappings and a recipient is
-    /// classic.
-    #[error("the organization requires post-quantum wrappings")]
+    /// The organization or its server requires post-quantum wrappings and a
+    /// recipient is classic.
+    #[error("the recipient is classic and post-quantum wrappings are required")]
     ClassicWrapping,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_or_failed_answer_leaves_the_outcome_unknown() {
+        let api = |status, code| Error::Api {
+            status,
+            code,
+            message: "detail".into(),
+            current_version: None,
+            policy: None,
+        };
+        for error in [
+            Error::Transport("reset".into()),
+            Error::Verification("no JSON".into()),
+            api(502, None),
+            api(413, None),
+            api(500, Some(ErrorCode::Internal)),
+            api(503, Some(ErrorCode::Unavailable)),
+        ] {
+            assert!(error.outcome_unknown(), "{error}");
+        }
+        for error in [
+            api(403, Some(ErrorCode::Policy)),
+            api(409, Some(ErrorCode::Conflict)),
+            Error::Audit(pasejo_protocol::audit::Failure {
+                kind: pasejo_protocol::audit::FailureKind::Chain,
+                message: "broken".into(),
+            }),
+            Error::Protocol(pasejo_protocol::Error::Encoding("hash")),
+            Error::NoSession,
+            Error::Unavailable(Unavailable::NoWrapping),
+            Error::Outdated("org.future".into()),
+            Error::ServerOutdated,
+            Error::NeedsSecondAdmin,
+            Error::Refused(pasejo_protocol::Rejection::SecondAdminRequired),
+            Error::Declined(pasejo_admin::Refusal::Unchanged),
+            Error::PurgePending("older entries".into()),
+        ] {
+            assert!(!error.outcome_unknown(), "{error}");
+        }
+    }
 }

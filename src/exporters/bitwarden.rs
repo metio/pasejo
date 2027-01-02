@@ -62,10 +62,13 @@ struct Options<'a> {
 
 /// Passkeys the export leaves out, by name: all of them unless asked for,
 /// and those Bitwarden cannot hold, whose algorithm is not ES256.
+/// `prf_secrets` names the passkeys the export carries without their PRF
+/// secret, which Bitwarden's format has no field for.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct OmittedPasskeys {
     pub not_requested: Vec<String>,
     pub unsupported: Vec<String>,
+    pub prf_secrets: Vec<String>,
 }
 
 pub fn omitted_passkeys(store: &PasswordStore, passkeys: bool) -> OmittedPasskeys {
@@ -73,7 +76,11 @@ pub fn omitted_passkeys(store: &PasswordStore, passkeys: bool) -> OmittedPasskey
     for (name, passkey) in &store.passkeys {
         if !passkeys {
             omitted.not_requested.push(name.clone());
-        } else if passkey.algorithm != ES256 {
+        } else if passkey.algorithm == ES256 {
+            if passkey.prf.is_some() {
+                omitted.prf_secrets.push(name.clone());
+            }
+        } else {
             omitted.unsupported.push(name.clone());
         }
     }
@@ -1144,7 +1151,22 @@ mod tests {
         assert_eq!(credential["keyValue"], KEY);
         assert_eq!(credential["counter"], "0");
         assert_eq!(credential["creationDate"], "2026-11-01T10:00:00.250Z");
-        assert_eq!(omitted_passkeys(&store, true).unsupported, ["edward"]);
+        let omitted = omitted_passkeys(&store, true);
+        assert_eq!(omitted.unsupported, ["edward"]);
+        assert!(omitted.prf_secrets.is_empty());
+    }
+
+    #[test]
+    fn an_exported_passkey_leaves_its_prf_secret_behind_and_is_named() {
+        let mut store = store_with_passkeys();
+        let mail = passkey("mail.example", ES256).with_new_prf();
+        let secret = mail.prf.as_ref().unwrap().with_uv.clone();
+        store.passkeys.insert(String::from("mail"), mail);
+        assert_eq!(omitted_passkeys(&store, true).prf_secrets, ["mail"]);
+        assert!(omitted_passkeys(&store, false).prf_secrets.is_empty());
+        let output = json(&store, None, None, None, &[], &[], false, true).unwrap();
+        assert!(output.contains(KEY));
+        assert!(!output.contains(&secret));
     }
 
     #[test]

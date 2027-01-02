@@ -14,7 +14,7 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, post};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::{Id, Millis};
 use pasejo_server_core::api::{org_in_path, refusal};
@@ -81,8 +81,8 @@ pub fn router(state: AppState) -> Router {
         .route("/orgs/{org}/export", get(export::export))
         .route("/orgs/{org}/stores/{store}/keys", get(stores::keys))
         .route(
-            "/orgs/{org}/stores/{store}/epochs/{epoch}",
-            put(stores::upload_epoch),
+            "/orgs/{org}/stores/{store}/epochs",
+            post(stores::start_epoch).layer(DefaultBodyLimit::max(limits.commit_body_bytes)),
         )
         .route(
             "/orgs/{org}/stores/{store}/wrappings",
@@ -209,6 +209,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/auth/passkey/add", post(passkeys::add_passkey))
         .route("/auth/passkey/remove", post(passkeys::remove_passkey))
+        .route("/auth/passkey/classic", post(passkeys::set_classic_refusal))
         .route(
             "/auth/passkey/recovery-codes",
             post(passkeys::replace_recovery_codes),

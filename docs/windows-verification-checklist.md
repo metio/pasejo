@@ -1,9 +1,9 @@
 # Windows verification checklist
 
-CI runs the Windows binaries end to end on every pull request, so a person on
-a real Windows machine checks only what needs a real browser, an interactive
-desktop or a fresh user account. The items below name the CI job that covers
-each automated part; the unchecked boxes are left for the human run.
+CI runs the Windows binaries end to end in the merge queue, before every merge,
+so a person on a real Windows machine checks only what needs a real browser, an
+interactive desktop or a fresh user account. The items below name the CI job
+that covers each automated part; the unchecked boxes are left for the human run.
 
 ## Automated in CI
 

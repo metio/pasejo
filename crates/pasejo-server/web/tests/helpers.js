@@ -20,6 +20,14 @@ const VECTORS = new URL("../../../pasejo-protocol/vectors/console.json", import.
 /** The vectors the Rust test in crates/pasejo-protocol/tests/vectors.rs verifies too. */
 export const vectors = JSON.parse(readFileSync(VECTORS, "utf8"));
 
+/** Recovery recipients of each kind: age's own two, an SSH key and an age plugin's. */
+export const RECIPIENTS = {
+  postQuantum: JSON.stringify(vectors).match(/age1pq1[a-z0-9]{1952}(?![a-z0-9])/)[0],
+  classic: "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p",
+  ssh: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHsKLqeplhpW+uObz5dvMgjz1OxfM/XXUB+VHtZ6isGN",
+  plugin: "age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu",
+};
+
 /** The 97-byte uncompressed P-384 point of a 48-byte scalar. */
 export function ecdsaPoint(scalar) {
   const ecdh = createECDH("secp384r1");

@@ -200,7 +200,10 @@ pub fn visible(
     let store_admin = |store: &Id| state.store_role(*store, user, now) == Some(StoreRole::Admin);
     match action {
         Action::ApproveDevice { enrollment } => {
-            matches!(role, Some(Role::Approver)) || enrollment.device.user == user
+            // The log takes no device of a recorded machine from another
+            // device of the same user.
+            matches!(role, Some(Role::Approver))
+                || (enrollment.device.user == user && !state.workloads.contains_key(&user))
         }
         Action::JoinMember { .. } | Action::RemoveMember { .. } | Action::SyncTeam { .. } => false,
         Action::RotateEpoch { store, .. } | Action::RevokeExpired { store, .. } => {
@@ -217,6 +220,7 @@ pub fn visible(
 mod tests {
     use super::*;
     use crate::api::ReviewItem;
+    use crate::device::DeviceRecord;
     use crate::log::{Body, Principal, StoreRoleChange};
     use crate::rules::fixtures::{Org, TIME};
 
@@ -304,6 +308,36 @@ mod tests {
             names_only: Vec::new(),
         });
         assert!(key_actions(org.log.state(), &policy, &held, TIME).is_empty());
+    }
+
+    #[test]
+    fn a_recorded_machine_approves_no_device_of_its_own() {
+        let mut org = Org::new();
+        let member = org.add_member();
+        let device = DeviceRecord {
+            id: Id::random(),
+            user: member,
+            ..org.log.state().devices[&org.device].record.clone()
+        };
+        let approve = Action::ApproveDevice {
+            enrollment: Box::new(crate::api::Enrollment {
+                fingerprint: device.fingerprint(),
+                device,
+                requested: TIME,
+                user_name: String::new(),
+                user_email: String::new(),
+                user_machine: true,
+            }),
+        };
+        let sees = |org: &Org, role| visible(org.log.state(), member, Some(role), &approve, TIME);
+        assert!(sees(&org, Role::Member));
+        org.append(Body::MemberWorkload(crate::log::MemberWorkload {
+            user: member,
+            spiffe_id: None,
+            devices: Vec::new(),
+        }));
+        assert!(!sees(&org, Role::Member));
+        assert!(sees(&org, Role::Approver));
     }
 
     #[test]

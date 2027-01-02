@@ -21,6 +21,10 @@ $ pasejo org devices --org nope
 ? 1
 Error: 没有已注册的组织与 'nope' 匹配。
 
+$ pasejo org plan --org nope
+? 1
+Error: 没有已注册的组织与 'nope' 匹配。
+
 $ pasejo org join https://other.example fedcba9876543210fedcba9876543210
 ? 1
 Error: https://other.example 处没有已注册的服务器。请运行 'pasejo server login https://other.example'。
@@ -57,13 +61,17 @@ $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m0
 ? 1
 Error: not-an-attestation.pem 中没有 PEM 证书。
 
+$ pasejo server keys https://pasejo.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation not-an-attestation.pem
+? 1
+Error: not-an-attestation.pem 中没有 PEM 证书。
+
 $ pasejo server login https://yubikey.example --recipient age1yubikey1qwsty007m06gpd0cky5ccern8v5tmg8m3n5ec7c64s9n8hzlaqrv6u3njvu --attestation-from-yubikey
 ? 1
 Error: 此 pasejo 构建时未包含 YubiKey 支持。请用 ykman 记录认证，并通过 --attestation 传入。
 
 $ pasejo server login https://yubikey.example --recipient age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p --attestation-from-yubikey
 ? 1
-Error: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p 不是 age-plugin-yubikey 接收者，因此没有 YubiKey 能认证它。
+Error: age1ql3z7hjy54pw3hyw…aqmcac8p 不是 age-plugin-yubikey 接收者，因此没有 YubiKey 能认证它。
 
 $ pasejo org paper-device create --output not-an-attestation.pem
 ? 1

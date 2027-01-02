@@ -13,6 +13,10 @@ pub const FILL_FIELD: &str = "pasejo-fill";
 /// Field that asks the browser extension to confirm before it fills.
 pub const CONFIRM_FIELD: &str = "pasejo-confirm";
 
+/// Field that names a registry whose login the secret is. Only
+/// `pasejo docker-credential` reads it; the browser ignores it.
+pub const REGISTRY_FIELD: &str = "pasejo-registry";
+
 /// Which matches may hand the secret to a browser. Ordered from least to
 /// most restrictive, so combining two values keeps the stricter one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]

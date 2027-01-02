@@ -166,6 +166,7 @@ fn a_store_round_trips_through_writes_rotation_and_a_second_reader() {
         store,
         version: 1,
         prev: None,
+        merges: Vec::new(),
         epoch: 0,
         log_head: log.head(),
         time: 7,
@@ -252,6 +253,7 @@ fn a_store_round_trips_through_writes_rotation_and_a_second_reader() {
     let second_payload = IndexPayload {
         version: 2,
         prev: Some(first.hash()),
+        merges: Vec::new(),
         epoch: 1,
         log_head: log.head(),
         time: 10,

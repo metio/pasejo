@@ -33,6 +33,10 @@ export function errorKey(error) {
       return "pk-refused";
     case "forbidden":
       return "pk-forbidden";
+    case "classic_passkey":
+      return "pk-classic-refused";
+    case "no-post-quantum":
+      return "pk-no-post-quantum";
     case "rate_limited":
       return "pk-rate-limited";
     case "bad_request":
@@ -46,6 +50,14 @@ export function errorKey(error) {
     default:
       return "pk-failed";
   }
+}
+
+const POST_QUANTUM = new Set([-49, -50]);
+
+/** Whether creation options offer post-quantum algorithms only. */
+export function postQuantumOnly(options) {
+  const offered = options?.pubKeyCredParams ?? [];
+  return offered.length > 0 && offered.every(({ alg }) => POST_QUANTUM.has(alg));
 }
 
 /**
@@ -79,6 +91,7 @@ export function settings(dataset) {
     signUp: dataset.signUp === "true",
     oidc: dataset.oidc ?? null,
     invitation: dataset.invitation ?? null,
+    postQuantum: dataset.postQuantum === "true",
   };
 }
 
@@ -129,6 +142,27 @@ export class PasskeyPage {
     }
   }
 
+  /**
+   * Creates a passkey from the server's `options`. A browser may report an
+   * authenticator without any of the offered algorithms as a
+   * `NotSupportedError`; others hide it behind a `NotAllowedError`.
+   */
+  async create(options) {
+    try {
+      return await this.credentials.create(options);
+    } catch (error) {
+      if (error?.name === "NotSupportedError" && postQuantumOnly(options)) {
+        throw new PasskeyError("no-post-quantum", error.message);
+      }
+      throw error;
+    }
+  }
+
+  /** The notice that registering here takes a post-quantum authenticator. */
+  postQuantumNotice() {
+    return this.settings.postQuantum ? h("p", { role: "note" }, this.t("pk-needs-post-quantum")) : null;
+  }
+
   /** Continues with what a finished ceremony answered. */
   finish(finished) {
     if (finished.recovery_codes) {
@@ -176,7 +210,7 @@ export class PasskeyPage {
         request.invitation = this.settings.invitation;
       }
       const { options, token } = await post(this.fetch, "/auth/passkey/sign-up/options", request);
-      const credential = await this.credentials.create(options);
+      const credential = await this.create(options);
       this.finish(await post(this.fetch, "/auth/passkey/sign-up", { token, credential, label: this.t("pk-default-label") }));
     });
   }
@@ -194,7 +228,7 @@ export class PasskeyPage {
         throw new PasskeyError("unsupported", "");
       }
       const { options, token } = this.next["new-passkey"];
-      const credential = await this.credentials.create(options);
+      const credential = await this.create(options);
       this.finish(await post(this.fetch, "/auth/passkey/add", { token, credential, label }));
     });
   }
@@ -208,7 +242,7 @@ export class PasskeyPage {
         throw new PasskeyError("unsupported", "");
       }
       const { options, token } = await post(this.fetch, "/auth/passkey/add/options", {});
-      const credential = await this.credentials.create(options);
+      const credential = await this.create(options);
       const finished = await post(this.fetch, "/auth/passkey/add", { token, credential, label });
       this.added = true;
       if (screen === "account") {
@@ -226,6 +260,18 @@ export class PasskeyPage {
     return this.run(async () => {
       this.added = false;
       this.proceed((await post(this.fetch, "/auth/passkey/remove", { credential })).next);
+    });
+  }
+
+  /**
+   * Makes the account refuse classic passkeys or accept them again. After a
+   * recovery the answer carries new options, which replace the ones offered
+   * before.
+   */
+  refuseClassic(refuse) {
+    return this.run(async () => {
+      this.added = false;
+      this.proceed((await post(this.fetch, "/auth/passkey/classic", { refuse })).next);
     });
   }
 
@@ -305,6 +351,7 @@ export class PasskeyPage {
           "div",
           {},
           h("p", {}, t("pk-recover-intro")),
+          this.postQuantumNotice(),
           h(
             "form",
             {
@@ -356,6 +403,8 @@ export class PasskeyPage {
           "div",
           {},
           h("p", {}, t("pk-new-passkey-intro")),
+          this.postQuantumNotice(),
+          this.recoveryRefusal(),
           h("button", { type: "button", disabled, on: { click: () => this.registerAfterRecovery(t("pk-default-label")) } }, t("pk-register")),
         );
       case "leaving":
@@ -363,6 +412,30 @@ export class PasskeyPage {
       default:
         return this.startScreen();
     }
+  }
+
+  /**
+   * The way out for a person whose account refuses classic passkeys and who
+   * cannot create a post-quantum one. A server that registers no classic
+   * passkey leaves nothing to gain from it.
+   */
+  recoveryRefusal() {
+    if (!this.next["new-passkey"].refuses_classic || this.settings.postQuantum) {
+      return null;
+    }
+    return h("div", {}, h("p", { role: "note" }, this.t("pk-classic-recovery")), this.classicButton(false));
+  }
+
+  classicButton(refuse) {
+    const click = () => this.refuseClassic(refuse);
+    return h("button", { type: "button", disabled: this.busy, on: { click } }, this.t(refuse ? "pk-refuse-classic" : "pk-accept-classic"));
+  }
+
+  /** Whether the account can do without `passkey`, as the server decides it. */
+  removable(passkey) {
+    const { passkeys, refuses_classic: refuses } = this.next.account;
+    const others = passkeys.filter((other) => other !== passkey);
+    return !passkey.current && others.some((other) => !refuses || other.post_quantum);
   }
 
   continueAfterCodes() {
@@ -391,6 +464,7 @@ export class PasskeyPage {
         },
       },
       h("p", {}, t("pk-sign-up-intro")),
+      this.postQuantumNotice(),
       h("label", {}, t("pk-display-name"), " ", h("input", { name: "name", autocomplete: "name", maxlength: "64", required: true })),
       " ",
       h("button", { type: "submit", disabled: this.busy }, t("pk-create")),
@@ -412,7 +486,7 @@ export class PasskeyPage {
 
   account() {
     const t = this.t;
-    const { name, passkeys, recovery_codes_left: left } = this.next.account;
+    const { name, passkeys, recovery_codes_left: left, refuses_classic: refuses, can_change_classic: changeable } = this.next.account;
     return h(
       "div",
       {},
@@ -433,16 +507,21 @@ export class PasskeyPage {
             " · ",
             t(passkey.post_quantum ? "pk-post-quantum" : "pk-classic"),
             passkey.current ? [" · ", t("pk-current")] : null,
-            !passkey.current && passkeys.length > 1
+            this.removable(passkey)
               ? [" ", h("button", { type: "button", disabled: this.busy, on: { click: () => this.removePasskey(passkey.id) } }, t("pk-remove"))]
               : null,
           ),
         ),
       ),
       h("button", { type: "button", disabled: this.busy, on: { click: () => this.addPasskey(t("pk-second-label")) } }, t("pk-add")),
+      h("h2", {}, t("pk-classic-title")),
+      h("p", {}, t(refuses ? "pk-classic-refusing" : "pk-classic-accepted")),
+      h("p", {}, t("pk-classic-about")),
+      changeable ? this.classicButton(!refuses) : h("p", {}, t("pk-classic-needs-sign-in")),
       h("h2", {}, t("pk-recovery-codes")),
       h("p", {}, t("pk-codes-left", { count: left })),
       h("button", { type: "button", disabled: this.busy, on: { click: () => this.replaceCodes() } }, t("pk-replace-codes")),
+      h("p", {}, h("a", { href: "/console/" }, t("pk-open-console"))),
     );
   }
 }

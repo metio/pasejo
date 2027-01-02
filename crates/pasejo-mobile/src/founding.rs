@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: The pasejo Authors
 // SPDX-License-Identifier: 0BSD
 
-//! Whether the signed-in account may found an organization, and its request
-//! to the operator to let it. Servers that sell or grant founding by
-//! invitation answer both in `GET /v1/me`; only such servers take requests.
+//! Whether the signed-in account may found an organization, its request to
+//! the operator to let it, and why a founding is refused. Servers that sell or
+//! grant founding by invitation answer both in `GET /v1/me`; only such servers
+//! take requests.
 
 use pasejo_protocol::api::{
     FoundingRequestStatus, MAX_FOUNDING_NOTE_CHARS, Me, NoteProblem, OrgCreation,
@@ -71,9 +72,22 @@ impl From<&Me> for Founding {
     }
 }
 
-/// Why a founding request was refused.
+/// Why founding an organization, or asking the operator to be let, was
+/// refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FoundingRefusal {
+    /// No founding waits to be finished.
+    NoFounding,
+    /// A founding waits, so this device joins no other organization until
+    /// it is finished or the server is forgotten.
+    Waiting,
+    /// The founding that waits was begun by another user, who has to sign in
+    /// to finish it. Nothing was sent and it still waits.
+    OtherAccount,
+    /// The prepared organization is dated in this phone's future, because
+    /// the phone's clock was ahead when the founding began. Nothing was
+    /// founded and no founding waits any more; the app begins again.
+    ClockSetBack,
     /// The server takes no founding requests; its configuration alone
     /// decides who founds organizations.
     NoRequests,

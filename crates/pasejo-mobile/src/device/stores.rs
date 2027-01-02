@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use pasejo_admin::stores::{EntryKind as AdminEntryKind, exposed, needs_lookup};
 use pasejo_client::keys::KeyRing;
-use pasejo_client::store::Changes;
+use pasejo_client::store::{Changes, Created};
 use pasejo_protocol::Id;
 
 use super::{Device, Inner, Opened, parse_id};
@@ -192,7 +192,7 @@ impl Device {
         let created = inner.with_log(|client, log, policy, facts| {
             client.create_store(log, policy, facts, &label)
         })?;
-        let (ring, snapshot) = inner.checked(created)?;
+        let Created { ring, snapshot, .. } = inner.checked(created)?;
         let store = ring.store;
         if let Some(pin) = snapshot.pin() {
             inner.state.pins.insert(store, pin);

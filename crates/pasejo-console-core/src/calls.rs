@@ -238,6 +238,7 @@ impl From<pasejo_admin::actions::Plan> for PlanView {
                     SkipReason::NotMember => "not-member",
                     SkipReason::Done => "done",
                     SkipReason::ReplaceDevice { .. } => "replace-device",
+                    SkipReason::UnlistedDevice { .. } => "unlisted-device",
                 },
             },
         }
@@ -421,8 +422,11 @@ impl Core {
                     client: actor.client.into(),
                     now: actor.now,
                 };
-                let draft = pasejo_admin::draft(self.log(log)?, &policy, &actor, &operation)?;
-                json(DraftView::from(draft))
+                let log = self.log(log)?;
+                let draft = pasejo_admin::draft(log, &policy, &actor, &operation)?;
+                let consequences = pasejo_admin::consequences(log, &draft, actor.now);
+                let warnings = pasejo_admin::change_warnings(log.state(), &policy, &operation);
+                json(DraftView::new(draft, consequences, warnings))
             }
             Request::Finish {
                 log,

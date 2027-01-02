@@ -9,17 +9,20 @@ use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::envelope::Signer;
 use pasejo_protocol::log::{
-    Approval, Body, OrgLog, PolicySetting, Principal, RoleChange, Settings, StoreRoleChange,
-    genesis, next_entry, seal_entry,
+    Approval, Body, MemberWorkload, OrgLog, PolicySetting, Principal, RoleChange, Settings,
+    SpiffeTrust, StoreRoleChange, genesis, next_entry, seal_entry,
 };
-use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope};
-use pasejo_protocol::{Id, Millis, Rejection};
+use pasejo_protocol::policy::{CalVer, ClientFacts, Policy, Protection, Scope, Source};
+use pasejo_protocol::{Hash, Id, Millis, Rejection};
 use serde_json::json;
 
 use crate::actions::{Plan, SkipReason, plan};
+use crate::view::WorkloadView;
+use crate::workload::resolve;
 use crate::{
-    Actor, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch, SettingsWarning,
-    Signed, classic_exposure, draft, finish, settings_warnings, sign, signature,
+    Actor, ChangeWarning, ClassicExposure, Draft, Operation, Refusal, Route, SettingsPatch,
+    SettingsWarning, Signed, change_warnings, classic_exposure, draft, finish, settings_warnings,
+    sign, signature,
 };
 
 const TIME: Millis = 1_800_000_000_000;
@@ -126,6 +129,7 @@ fn own_pending_devices_are_the_same_persons_others() {
         requested: TIME,
         user_name: String::new(),
         user_email: String::new(),
+        user_machine: false,
     };
     let phone = Device::new(Org::user(&org.c));
     let stranger = Device::new(Id::random());
@@ -484,6 +488,177 @@ fn settings_warn_about_what_they_loosen() {
         ]
     );
     assert_eq!(settings_warnings(state, &state.settings), []);
+}
+
+fn warnings(org: &Org, policy: &Policy, operation: &Operation) -> Vec<ChangeWarning> {
+    change_warnings(org.log.state(), policy, operation)
+}
+
+fn change(settings: SettingsPatch) -> Operation {
+    Operation::ChangeSettings { settings }
+}
+
+fn require_protection(level: &str) -> Operation {
+    Operation::SetPolicy {
+        set: BTreeMap::from([("key_protection".to_owned(), client(json!(level)))]),
+    }
+}
+
+fn policy_of(level: &str) -> Policy {
+    Policy::from_entries(
+        &BTreeMap::from([("key_protection".to_owned(), (Scope::Client, json!(level)))]),
+        Source::Operator,
+    )
+}
+
+#[test]
+fn a_settings_change_warns_about_what_it_loosens_only_when_it_does() {
+    let mut org = Org::new();
+    let classic = DeviceRecord {
+        recipient: CLASSIC_RECIPIENT.into(),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: classic });
+    let loosened = change(SettingsPatch {
+        device_approval: Some(Approval::Automatic),
+        offline_reads: Some(true),
+        pq_wrappings: Some(true),
+        ..SettingsPatch::default()
+    });
+    let policy = Policy::default();
+    assert_eq!(
+        warnings(&org, &policy, &loosened),
+        [
+            ChangeWarning::AutomaticApproval,
+            ChangeWarning::OfflineReads,
+            ChangeWarning::ClassicDevices { count: 1 },
+        ]
+    );
+    let settings = Settings {
+        device_approval: Approval::Automatic,
+        offline_reads: true,
+        pq_wrappings: true,
+        ..org.log.state().settings
+    };
+    org.append_by_a(Body::OrgSettings { settings });
+    assert_eq!(warnings(&org, &policy, &loosened), []);
+    let joining = change(SettingsPatch {
+        auto_join: Some(true),
+        ..SettingsPatch::default()
+    });
+    assert_eq!(warnings(&org, &policy, &joining), []);
+}
+
+#[test]
+fn a_stricter_key_protection_counts_the_devices_it_leaves_short() {
+    let mut org = Org::new();
+    let phone = DeviceRecord {
+        protection: Some(Protection::Hardware),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    let browser = DeviceRecord {
+        protection: Some(Protection::Browser),
+        ..Device::new(Org::user(&org.c)).record
+    };
+    org.append_by_a(Body::DeviceAdd { device: phone });
+    org.append_by_a(Body::DeviceAdd { device: browser });
+    let hardware = require_protection("hardware");
+    assert_eq!(
+        warnings(&org, &Policy::default(), &hardware),
+        [ChangeWarning::ShortDevices { count: 3 }],
+        "browsers receive no data keys and count as meeting every value"
+    );
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert_eq!(
+        warnings(&org, &Policy::default(), &hardware),
+        [ChangeWarning::ShortDevices { count: 2 }],
+        "a revoked device is not counted"
+    );
+    assert_eq!(
+        warnings(&org, &policy_of("hardware"), &hardware),
+        [],
+        "the operator already requires it"
+    );
+    assert_eq!(
+        warnings(&org, &policy_of("hardware"), &require_protection("any")),
+        [],
+        "a looser value leaves nobody short"
+    );
+    let clipboard = Operation::SetPolicy {
+        set: BTreeMap::from([("clipboard_allowed".to_owned(), client(json!(false)))]),
+    };
+    assert_eq!(warnings(&org, &Policy::default(), &clipboard), []);
+}
+
+#[test]
+fn a_change_nobody_can_cosign_warns() {
+    let mut org = Org::new();
+    let policy = Policy::default();
+    let two_admin = |on| {
+        change(SettingsPatch {
+            two_admin: Some(on),
+            ..SettingsPatch::default()
+        })
+    };
+    assert_eq!(warnings(&org, &policy, &two_admin(true)), []);
+
+    org.append_by_a(Body::DeviceAdd {
+        device: DeviceRecord {
+            protection: Some(Protection::Paper),
+            ..Device::new(Org::user(&org.b)).record
+        },
+    });
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    let alone = [ChangeWarning::NoSecondAdmin];
+    assert_eq!(
+        warnings(&org, &policy, &two_admin(true)),
+        alone,
+        "the other admin holds a revoked and a paper device"
+    );
+    assert_eq!(warnings(&org, &policy, &two_admin(false)), []);
+    let unset = Operation::UnsetPolicy {
+        keys: vec!["export_allowed".into()],
+    };
+    assert_eq!(warnings(&org, &policy, &unset), []);
+}
+
+#[test]
+fn while_two_admins_are_required_every_settings_or_policy_change_may_warn() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let policy = Policy::default();
+    let unset = Operation::UnsetPolicy {
+        keys: vec!["export_allowed".into()],
+    };
+    assert_eq!(warnings(&org, &policy, &unset), []);
+
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    let alone = [ChangeWarning::NoSecondAdmin];
+    assert_eq!(warnings(&org, &policy, &unset), alone);
+    assert_eq!(warnings(&org, &policy, &require_protection("any")), alone);
+    let relaxed = change(SettingsPatch {
+        two_admin: Some(false),
+        ..SettingsPatch::default()
+    });
+    assert_eq!(warnings(&org, &policy, &relaxed), alone);
+    let role = Operation::SetRole {
+        user: Org::user(&org.c),
+        role: RoleChange::Approver,
+    };
+    assert_eq!(warnings(&org, &policy, &role), []);
 }
 
 fn client(value: serde_json::Value) -> PolicySetting {
@@ -921,19 +1096,66 @@ fn setting_the_recovery_recipient_records_it() {
     assert_eq!(log.state().recovery.as_deref(), Some(recipient.as_str()));
 }
 
+fn set_recovery(recipient: Option<&str>) -> Operation {
+    Operation::SetRecovery {
+        recipient: recipient.map(ToOwned::to_owned),
+    }
+}
+
 #[test]
-fn an_invalid_recovery_recipient_is_refused() {
+fn a_recovery_recipient_that_does_not_decode_is_refused() {
     let org = Org::new();
-    assert_eq!(
-        refused(
-            &org,
-            &org.a,
-            &Operation::SetRecovery {
-                recipient: Some("not-a-recipient".into())
-            }
-        ),
-        Refusal::Log(Rejection::InvalidRecovery)
-    );
+    let mut mistyped = recipient();
+    let last = if mistyped.pop() == Some('q') {
+        'p'
+    } else {
+        'q'
+    };
+    mistyped.push(last);
+    for refused_recipient in ["not-a-recipient", "age1pq1nonsense", &mistyped] {
+        assert_eq!(
+            refused(&org, &org.a, &set_recovery(Some(refused_recipient))),
+            Refusal::Log(Rejection::InvalidRecovery),
+            "{refused_recipient}"
+        );
+    }
+}
+
+#[test]
+fn the_recovery_recipient_is_replaced_and_removed_but_not_set_again() {
+    let mut org = Org::new();
+    let nothing = set_recovery(None);
+    assert_eq!(refused(&org, &org.a, &nothing), Refusal::Unchanged);
+
+    let (first, second) = (recipient(), recipient());
+    org.log = appended(&org, &org.a, &set_recovery(Some(&first)));
+    let same = set_recovery(Some(&first));
+    assert_eq!(refused(&org, &org.a, &same), Refusal::Unchanged);
+    org.log = appended(&org, &org.a, &set_recovery(Some(&second)));
+    assert_eq!(org.log.state().recovery, Some(second));
+    org.log = appended(&org, &org.a, &nothing);
+    assert_eq!(org.log.state().recovery, None);
+}
+
+#[test]
+fn a_recovery_recipient_waits_for_the_second_admin_where_two_are_required() {
+    let mut org = Org::new();
+    let settings = Settings {
+        two_admin: true,
+        ..org.log.state().settings
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    envelope
+        .add_signature(
+            pasejo_protocol::envelope::Context::LogEntry,
+            org.b.id(),
+            &org.b.key,
+        )
+        .unwrap();
+    org.log.append(envelope).unwrap();
+    let draft = try_draft(&org, &org.a, &set_recovery(Some(&recipient()))).unwrap();
+    assert_eq!(draft.route, Route::Propose);
 }
 
 fn outdated() -> Policy {
@@ -1298,6 +1520,7 @@ mod stores {
                     requested: TIME,
                     user_name: String::new(),
                     user_email: String::new(),
+                    user_machine: false,
                 }),
             },
             Action::JoinMember {
@@ -1459,6 +1682,7 @@ fn enrollment(device: &Device) -> Action {
             requested: TIME,
             user_name: String::new(),
             user_email: String::new(),
+            user_machine: false,
         }),
     }
 }
@@ -1597,4 +1821,653 @@ fn key_checkpoint_and_replacement_actions_are_no_changes_of_the_log() {
     ] {
         assert_eq!(plan(org.log.state(), &action), planned);
     }
+}
+
+mod consequences {
+    use pasejo_protocol::device::DeviceKind;
+    use pasejo_protocol::encoding::Hash;
+    use pasejo_protocol::envelope::Context;
+    use pasejo_protocol::log::StoreRole;
+    use pasejo_protocol::wrapping::hpke_keypair;
+
+    use super::*;
+    use crate::Consequence::{
+        self, KeysRetired, KeysWanted, StoreAdminsExpire, StoreWithoutAdmin, TeamAccess,
+    };
+
+    const LATER: Option<Millis> = Some(TIME + 60_000);
+
+    fn user(device: &Device) -> Principal {
+        Principal::User(Org::user(device))
+    }
+
+    fn grant(
+        store: Id,
+        principal: Principal,
+        role: StoreRoleChange,
+        expires: Option<Millis>,
+    ) -> Operation {
+        Operation::GrantStore {
+            store,
+            principal,
+            role,
+            expires,
+        }
+    }
+
+    const fn set_role(user: Id, role: RoleChange) -> Operation {
+        Operation::SetRole { user, role }
+    }
+
+    fn of(org: &Org, by: &Device, operation: &Operation) -> Vec<Consequence> {
+        let draft = try_draft(org, by, operation).unwrap();
+        crate::consequences(&org.log, &draft, TIME + 1)
+    }
+
+    /// Makes `operation` by `a` part of the log.
+    fn make(org: &mut Org, operation: &Operation) {
+        org.log = appended(org, &org.a, operation);
+    }
+
+    /// Starts the next epoch of `store` for every entitled device.
+    fn epoch(org: &mut Org, store: Id) {
+        let state = org.log.state();
+        let entitled = state.entitled(store, TIME);
+        let epoch = state.stores[&store].epochs.len() as u64;
+        org.append_by_a(Body::StoreEpoch {
+            store,
+            epoch,
+            names_commit: Hash([1; 32]),
+            data_commit: Hash([2; 32]),
+            full: entitled.full.into_iter().collect(),
+            names_only: entitled.names_only.into_iter().collect(),
+        });
+    }
+
+    /// The organization of the other tests, its store with keys.
+    fn org() -> Org {
+        let mut org = Org::new();
+        let store = org.store;
+        epoch(&mut org, store);
+        org
+    }
+
+    fn two_admin(org: &mut Org) {
+        let settings = Settings {
+            two_admin: true,
+            ..org.log.state().settings
+        };
+        let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+        let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+        envelope
+            .add_signature(Context::LogEntry, org.b.id(), &org.b.key)
+            .unwrap();
+        org.log.append(envelope).unwrap();
+    }
+
+    #[test]
+    fn a_new_reader_wants_keys_and_a_removed_one_retires_them() {
+        let mut org = org();
+        let store = org.store;
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), [KeysWanted { store }]);
+        make(&mut org, &reader);
+        let removal = grant(store, user(&org.c), StoreRoleChange::None, None);
+        assert_eq!(of(&org, &org.a, &removal), [KeysRetired { store }]);
+    }
+
+    #[test]
+    fn a_store_without_an_epoch_has_no_keys_to_retire() {
+        let mut org = Org::new();
+        let store = org.store;
+        let operation = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        make(&mut org, &operation);
+        let removal = grant(store, user(&org.c), StoreRoleChange::None, None);
+        assert_eq!(of(&org, &org.a, &removal), []);
+    }
+
+    #[test]
+    fn writer_to_reader_and_a_second_permanent_admin_bring_about_nothing() {
+        let mut org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.c), StoreRoleChange::Writer, None);
+        make(&mut org, &operation);
+        for role in [StoreRoleChange::Reader, StoreRoleChange::Admin] {
+            let operation = grant(store, user(&org.c), role, None);
+            assert_eq!(of(&org, &org.a, &operation), [], "{role:?}");
+        }
+    }
+
+    #[test]
+    fn the_only_admins_expiry_is_announced() {
+        let org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.a), StoreRoleChange::Admin, LATER);
+        assert_eq!(of(&org, &org.a, &operation), [StoreAdminsExpire { store }]);
+    }
+
+    #[test]
+    fn expiring_admins_are_announced_only_for_a_change_of_the_stores_grants() {
+        let mut org = org();
+        let store = org.store;
+        let operation = grant(store, user(&org.a), StoreRoleChange::Admin, LATER);
+        make(&mut org, &operation);
+        let auditor = set_role(Org::user(&org.c), RoleChange::Approver);
+        assert_eq!(of(&org, &org.a, &auditor), []);
+        let reader = grant(store, user(&org.b), StoreRoleChange::Reader, None);
+        assert!(of(&org, &org.a, &reader).contains(&StoreAdminsExpire { store }));
+    }
+
+    #[test]
+    fn an_admin_grant_to_an_empty_team_leaves_the_store_without_an_admin() {
+        let mut org = org();
+        let (store, team) = (org.store, org.team);
+        make(
+            &mut org,
+            &grant(store, Principal::Team(team), StoreRoleChange::Admin, None),
+        );
+        let step_down = grant(store, user(&org.a), StoreRoleChange::None, None);
+        assert_eq!(
+            of(&org, &org.a, &step_down),
+            [StoreWithoutAdmin { store }, KeysRetired { store }]
+        );
+        make(&mut org, &step_down);
+        // Whatever else changes on its grants, the store still has none.
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert!(of(&org, &org.b, &reader).contains(&StoreWithoutAdmin { store }));
+        let rescue = grant(store, user(&org.b), StoreRoleChange::Admin, None);
+        assert_eq!(of(&org, &org.b, &rescue), [KeysWanted { store }]);
+    }
+
+    #[test]
+    fn a_team_keeps_the_access_a_direct_grant_loses() {
+        let mut org = org();
+        let (store, team, member) = (org.store, org.team, Org::user(&org.c));
+        make(
+            &mut org,
+            &Operation::SetTeamMember {
+                team,
+                user: member,
+                member: true,
+            },
+        );
+        make(
+            &mut org,
+            &grant(store, Principal::Team(team), StoreRoleChange::Writer, None),
+        );
+        let operation = grant(store, user(&org.c), StoreRoleChange::Admin, None);
+        make(&mut org, &operation);
+        let access = TeamAccess {
+            store,
+            user: member,
+            role: StoreRole::Writer,
+        };
+        for role in [StoreRoleChange::Reader, StoreRoleChange::None] {
+            let operation = grant(store, user(&org.c), role, None);
+            assert_eq!(of(&org, &org.a, &operation), [access.clone()], "{role:?}");
+        }
+        let writer = grant(store, user(&org.c), StoreRoleChange::Writer, None);
+        assert_eq!(of(&org, &org.a, &writer), []);
+    }
+
+    #[test]
+    fn removing_a_member_names_every_store_left_without_an_admin() {
+        let mut org = org();
+        let (first, second) = (org.store, Id::random());
+        org.append_by_a(Body::StoreCreate { store: second });
+        epoch(&mut org, second);
+        let found = of(&org, &org.b, &set_role(Org::user(&org.a), RoleChange::None));
+        for store in [first, second] {
+            assert!(found.contains(&StoreWithoutAdmin { store }));
+            assert!(found.contains(&KeysRetired { store }));
+        }
+        assert_eq!(found.len(), 4);
+    }
+
+    #[test]
+    fn a_proposal_is_judged_as_if_another_admin_had_signed_it() {
+        let mut org = org();
+        let store = org.store;
+        two_admin(&mut org);
+        let operation = set_role(Org::user(&org.c), RoleChange::Admin);
+        let draft = try_draft(&org, &org.a, &operation).unwrap();
+        assert_eq!(draft.route, Route::Propose);
+        assert_eq!(of(&org, &org.a, &operation), [KeysWanted { store }]);
+
+        let revocation = Operation::RevokeDevice { device: org.b.id() };
+        make(&mut org, &revocation);
+        assert_eq!(of(&org, &org.a, &operation), [], "nobody could co-sign");
+    }
+
+    #[test]
+    fn an_auditor_reads_the_names_of_every_store() {
+        let mut org = org();
+        let store = org.store;
+        let auditor = set_role(Org::user(&org.c), RoleChange::Auditor);
+        assert_eq!(of(&org, &org.a, &auditor), [KeysWanted { store }]);
+        make(&mut org, &auditor);
+        let member = set_role(Org::user(&org.c), RoleChange::Member);
+        assert_eq!(of(&org, &org.a, &member), [KeysRetired { store }]);
+        // Names first, then the data key as well.
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), [KeysWanted { store }]);
+    }
+
+    #[test]
+    fn a_browser_device_wants_names_keys_once() {
+        let mut org = org();
+        let store = org.store;
+        let mut browser = Device::new(Org::user(&org.c));
+        browser.record.kind = DeviceKind::Hpke;
+        browser.record.recipient = pasejo_protocol::encoding::b64(&hpke_keypair().1);
+        let revocation = Operation::RevokeDevice { device: org.c.id() };
+        make(&mut org, &revocation);
+        make(
+            &mut org,
+            &Operation::ApproveDevice {
+                device: browser.record.clone(),
+            },
+        );
+        let auditor = set_role(Org::user(&org.c), RoleChange::Auditor);
+        assert_eq!(of(&org, &org.a, &auditor), [KeysWanted { store }]);
+        make(&mut org, &auditor);
+        let reader = grant(store, user(&org.c), StoreRoleChange::Reader, None);
+        assert_eq!(of(&org, &org.a, &reader), []);
+    }
+
+    #[test]
+    fn a_deleted_store_has_no_consequences() {
+        let org = org();
+        let operation = Operation::DeleteStore { store: org.store };
+        assert_eq!(of(&org, &org.a, &operation), []);
+    }
+}
+
+const CI: &str = "spiffe://example.org/ci";
+
+fn bind(user: Id, spiffe_id: Option<&str>, add: &[Hash], remove: &[Hash]) -> Operation {
+    Operation::BindWorkload {
+        user,
+        spiffe_id: spiffe_id.map(str::to_owned),
+        add: add.to_vec(),
+        remove: remove.to_vec(),
+    }
+}
+
+fn trust(domain: &str) -> Operation {
+    Operation::TrustDomain {
+        trust_domain: domain.into(),
+    }
+}
+
+fn distrust(domain: &str) -> Operation {
+    Operation::DistrustDomain {
+        trust_domain: domain.into(),
+    }
+}
+
+/// An organization trusting `example.org`, where `c` is a machine with the
+/// ID [`CI`] and its one device listed.
+fn with_machine() -> Org {
+    let mut org = Org::new();
+    org.append_by_a(Body::SpiffeTrust(SpiffeTrust {
+        trust_domain: "example.org".parse().unwrap(),
+        trusted: true,
+    }));
+    org.append_by_a(Body::MemberWorkload(MemberWorkload {
+        user: Org::user(&org.c),
+        spiffe_id: Some(CI.parse().unwrap()),
+        devices: vec![org.c.record.digest()],
+    }));
+    org
+}
+
+#[test]
+fn domains_are_trusted_and_distrusted_once() {
+    let mut org = Org::new();
+    let domain = "example.org".parse().unwrap();
+    assert_eq!(
+        refused(&org, &org.a, &distrust("example.org")),
+        Refusal::Unchanged
+    );
+    org.log = appended(&org, &org.a, &trust(" example.org\n"));
+    assert!(org.log.state().trust_domains.contains(&domain));
+    assert_eq!(crate::view::trust_domains(org.log.state()), [domain]);
+    assert_eq!(
+        refused(&org, &org.a, &trust("example.org")),
+        Refusal::Unchanged
+    );
+    org.log = appended(&org, &org.a, &distrust("example.org"));
+    assert!(org.log.state().trust_domains.is_empty());
+}
+
+#[test]
+fn text_that_is_not_canonical_is_refused() {
+    let org = Org::new();
+    for typed in ["Example.org", "spiffe://example.org", ""] {
+        let refusal = Refusal::InvalidTrustDomain(typed.to_owned());
+        assert_eq!(refused(&org, &org.a, &trust(typed)), refusal);
+        assert_eq!(refused(&org, &org.a, &distrust(typed)), refusal);
+    }
+    for typed in [
+        "example.org/ci",
+        "spiffe://example.org",
+        "spiffe://Example.org/ci",
+    ] {
+        assert_eq!(
+            refused(
+                &org,
+                &org.a,
+                &bind(Org::user(&org.c), Some(typed), &[], &[])
+            ),
+            Refusal::InvalidSpiffeId(typed.to_owned())
+        );
+    }
+}
+
+#[test]
+fn a_machine_is_recorded_changed_and_unbound() {
+    let mut org = Org::new();
+    let user = Org::user(&org.c);
+    let (first, second) = (org.c.record.digest(), Hash::of(b"second"));
+    org.log = appended(&org, &org.a, &trust("example.org"));
+    org.log = appended(
+        &org,
+        &org.a,
+        &bind(user, Some(&format!(" {CI} ")), &[first], &[]),
+    );
+    let bound_seq = Some(org.log.state().next_seq - 1);
+    let workload = |org: &Org| {
+        crate::view::members(org.log.state())
+            .into_iter()
+            .find(|member| member.user == user)
+            .unwrap()
+            .workload
+            .unwrap()
+    };
+    let view = |devices: &[Hash]| {
+        let mut devices = devices.to_vec();
+        devices.sort_unstable();
+        WorkloadView {
+            spiffe_id: Some(CI.parse().unwrap()),
+            devices,
+            bound_seq,
+        }
+    };
+    assert_eq!(workload(&org), view(&[first]));
+    org.log = appended(&org, &org.a, &bind(user, None, &[second], &[]));
+    assert_eq!(workload(&org), view(&[first, second]), "the ID stays");
+    org.log = appended(&org, &org.a, &bind(user, None, &[], &[second]));
+    assert_eq!(workload(&org), view(&[first]));
+    org.log = appended(&org, &org.a, &Operation::UnbindWorkload { user });
+    let unbound = workload(&org);
+    assert_eq!((unbound.spiffe_id, unbound.bound_seq), (None, None));
+    assert_eq!(unbound.devices, [first]);
+}
+
+#[test]
+fn a_machine_is_recorded_before_it_has_a_device_or_an_id() {
+    let mut org = Org::new();
+    let user = Id::random();
+    org.append_by_a(Body::MemberRole {
+        user,
+        role: RoleChange::Member,
+    });
+    let log = appended(&org, &org.a, &bind(user, None, &[], &[]));
+    assert!(log.state().workloads.contains_key(&user));
+}
+
+#[test]
+fn records_that_change_nothing_or_name_wrong_devices_are_refused() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    let (listed, other) = (org.c.record.digest(), Hash::of(b"other"));
+    for (operation, refusal) in [
+        (bind(user, None, &[], &[]), Refusal::Unchanged),
+        (bind(user, Some(CI), &[], &[]), Refusal::Unchanged),
+        (
+            bind(user, None, &[listed], &[]),
+            Refusal::ListedDevice(listed),
+        ),
+        (
+            bind(user, None, &[other, other], &[]),
+            Refusal::ListedDevice(other),
+        ),
+        (
+            bind(user, None, &[], &[other]),
+            Refusal::UnlistedDevice(other),
+        ),
+        (
+            bind(user, None, &[], &[listed]),
+            Refusal::Log(Rejection::UnlistedDevice(listed)),
+        ),
+        (
+            bind(user, Some("spiffe://other.org/ci"), &[], &[]),
+            Refusal::Log(Rejection::UntrustedDomain("other.org".parse().unwrap())),
+        ),
+        (
+            bind(Org::user(&org.b), None, &[org.b.record.digest()], &[]),
+            Refusal::Log(Rejection::WorkloadRole),
+        ),
+        (
+            Operation::UnbindWorkload {
+                user: Org::user(&org.b),
+            },
+            Refusal::NotWorkload(Org::user(&org.b)),
+        ),
+    ] {
+        assert_eq!(refused(&org, &org.a, &operation), refusal, "{operation:?}");
+    }
+    org.log = appended(&org, &org.a, &Operation::UnbindWorkload { user });
+    assert_eq!(
+        refused(&org, &org.a, &Operation::UnbindWorkload { user }),
+        Refusal::Unchanged
+    );
+}
+
+#[test]
+fn a_redraft_lists_no_device_revoked_in_between() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    let (first, second) = (org.c.record.digest(), Hash::of(b"second"));
+    let operation = bind(user, None, &[second], &[]);
+    let stale = try_draft(&org, &org.a, &operation).unwrap();
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    let signature = sign(&stale, &org.a.key).unwrap();
+    assert!(finish(&org.log, &stale, signature).is_err());
+    org.log = appended(&org, &org.a, &operation);
+    let devices = &org.log.state().workloads[&user].devices;
+    assert!(devices.contains(&second) && !devices.contains(&first));
+    assert_eq!(
+        refused(&org, &org.a, &bind(user, None, &[first], &[])),
+        Refusal::RevokedDevice(first)
+    );
+}
+
+#[test]
+fn a_device_revoked_while_its_machine_is_first_recorded_is_not_listed() {
+    let mut org = Org::new();
+    let digest = org.c.record.digest();
+    org.append_by_a(Body::DeviceRevoke { device: org.c.id() });
+    assert_eq!(
+        refused(&org, &org.a, &bind(Org::user(&org.c), None, &[digest], &[])),
+        Refusal::RevokedDevice(digest)
+    );
+}
+
+#[test]
+fn a_digest_fingerprint_or_approval_code_names_a_device_of_the_machine() {
+    let org = Org::new();
+    let user = Org::user(&org.c);
+    let waiting = Device::new(user).record;
+    let stranger = Device::new(Id::random()).record;
+    let enrollments = [&waiting, &stranger].map(|device| Enrollment {
+        device: device.clone(),
+        fingerprint: device.fingerprint(),
+        requested: TIME,
+        user_name: String::new(),
+        user_email: String::new(),
+        user_machine: true,
+    });
+    let named = |typed: &str| resolve(org.log.state(), &enrollments, user, typed);
+    for device in [&org.c.record, &waiting] {
+        for typed in [
+            pasejo_protocol::device::digest_text(&device.digest()),
+            device.fingerprint(),
+            device.approval_code().to_lowercase(),
+        ] {
+            assert_eq!(named(&typed), Ok(device.digest()), "{typed}");
+        }
+    }
+    let unknown = Hash::of(b"a device that has not enrolled");
+    assert_eq!(
+        named(&pasejo_protocol::device::digest_text(&unknown)),
+        Ok(unknown)
+    );
+    for typed in [stranger.fingerprint(), org.a.record.approval_code()] {
+        assert_eq!(named(&typed), Err(Refusal::UnknownFingerprint(typed)));
+    }
+}
+
+#[test]
+fn an_unlisted_device_of_a_machine_is_skipped_and_refused() {
+    let mut org = with_machine();
+    let device = Device::new(Org::user(&org.c));
+    let digest = device.record.digest();
+    let approve = Operation::ApproveDevice {
+        device: device.record.clone(),
+    };
+    for approval in [Approval::Manual, Approval::Automatic] {
+        org.append_by_a(Body::OrgSettings {
+            settings: Settings {
+                device_approval: approval,
+                ..Settings::default()
+            },
+        });
+        assert_eq!(
+            plan(org.log.state(), &enrollment(&device)),
+            Plan::Skip(SkipReason::UnlistedDevice { digest })
+        );
+        assert_eq!(
+            refused(&org, &org.a, &approve),
+            Refusal::UnlistedDevice(digest)
+        );
+    }
+    org.log = appended(&org, &org.a, &bind(Org::user(&org.c), None, &[digest], &[]));
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Changes(vec![approve.clone()])
+    );
+    org.append_by_a(Body::OrgSettings {
+        settings: Settings::default(),
+    });
+    assert_eq!(
+        plan(org.log.state(), &enrollment(&device)),
+        Plan::Approve(Box::new(device.record.clone()))
+    );
+    appended(&org, &org.a, &approve);
+}
+
+#[test]
+fn machine_changes_warn_about_older_releases_and_missing_second_admins() {
+    let mut org = Org::new();
+    let user = Org::user(&org.c);
+    let policy = Policy::default();
+    let operations = [
+        trust("example.org"),
+        distrust("example.org"),
+        bind(user, None, &[org.c.record.digest()], &[]),
+        Operation::UnbindWorkload { user },
+    ];
+    for operation in &operations {
+        assert_eq!(
+            warnings(&org, &policy, operation),
+            [ChangeWarning::OlderReleases]
+        );
+    }
+    let removal = Operation::SetRole {
+        user,
+        role: RoleChange::None,
+    };
+    assert!(warnings(&org, &policy, &removal).is_empty());
+    org.log = with_machine_in(&org);
+    for operation in &operations {
+        assert!(warnings(&org, &policy, operation).is_empty());
+    }
+    assert_eq!(
+        warnings(&org, &policy, &removal),
+        [ChangeWarning::DropsWorkload]
+    );
+    let demotion = Operation::SetRole {
+        user,
+        role: RoleChange::Member,
+    };
+    assert!(warnings(&org, &policy, &demotion).is_empty());
+    require_two_admins(&mut org);
+    org.append_by_a(Body::DeviceRevoke { device: org.b.id() });
+    for operation in &operations {
+        assert_eq!(
+            warnings(&org, &policy, operation),
+            [ChangeWarning::NoSecondAdmin]
+        );
+    }
+}
+
+/// The log of `org` after `c` became a recorded machine.
+fn with_machine_in(org: &Org) -> OrgLog {
+    appended(
+        org,
+        &org.a,
+        &bind(Org::user(&org.c), None, &[org.c.record.digest()], &[]),
+    )
+}
+
+/// Turns `two_admin` on, signed by both admins.
+fn require_two_admins(org: &mut Org) {
+    let settings = Settings {
+        two_admin: true,
+        ..Settings::default()
+    };
+    let entry = next_entry(&org.log, org.a.id(), TIME, Body::OrgSettings { settings });
+    let mut envelope = seal_entry(&entry, &org.a.key).unwrap();
+    let cosigned = pasejo_protocol::envelope::sign(
+        pasejo_protocol::envelope::Context::LogEntry,
+        &envelope.payload.0,
+        &org.b.key,
+    )
+    .unwrap();
+    envelope
+        .signatures
+        .push(pasejo_protocol::envelope::Signature {
+            device: org.b.id(),
+            signature: pasejo_protocol::encoding::Bytes(cosigned),
+        });
+    org.log.append(envelope).unwrap();
+}
+
+#[test]
+fn machine_changes_are_proposed_where_two_admins_are_required() {
+    let mut org = with_machine();
+    let user = Org::user(&org.c);
+    require_two_admins(&mut org);
+    for operation in [
+        trust("other.org"),
+        distrust("example.org"),
+        bind(user, None, &[Hash::of(b"second")], &[]),
+        Operation::UnbindWorkload { user },
+    ] {
+        assert_eq!(
+            try_draft(&org, &org.a, &operation).unwrap().route,
+            Route::Propose
+        );
+    }
+    assert_eq!(
+        refused(
+            &org,
+            &org.a,
+            &bind(user, Some("spiffe://other.org/ci"), &[], &[])
+        ),
+        Refusal::Log(Rejection::UntrustedDomain("other.org".parse().unwrap())),
+        "the co-signer never sees an entry the log refuses"
+    );
 }

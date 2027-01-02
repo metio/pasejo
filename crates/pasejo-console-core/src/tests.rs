@@ -454,6 +454,39 @@ fn a_change_needing_a_second_admin_is_proposed() {
 }
 
 #[test]
+fn a_draft_carries_the_warnings_of_the_policy_in_force() {
+    let mut org = Org::new("manual");
+    let settings = json!({
+        "operation": "change_settings",
+        "settings": {"device_approval": "automatic", "pq_wrappings": true, "two_admin": true},
+    });
+    assert_eq!(
+        org.draft(&json!({}), &settings).unwrap()["warnings"],
+        json!([
+            {"warning": "automatic_approval"},
+            {"warning": "classic_devices", "count": 1},
+            {"warning": "no_second_admin"},
+        ])
+    );
+    let role = json!({"operation": "set_role", "user": Id::random(), "role": "member"});
+    assert_eq!(org.draft(&json!({}), &role).unwrap()["warnings"], json!([]));
+
+    let verified = json!({
+        "operation": "set_policy",
+        "set": {"key_protection": {"scope": "client", "value": "verified"}},
+    });
+    assert_eq!(
+        org.draft(&json!({}), &verified).unwrap()["warnings"],
+        json!([{"warning": "short_devices", "count": 1}])
+    );
+    let operator = json!({"key_protection": {"scope": "client", "value": "verified"}});
+    assert_eq!(
+        org.draft(&operator, &verified).unwrap()["warnings"],
+        json!([])
+    );
+}
+
+#[test]
 fn refusals_name_the_check_and_what_it_is_about() {
     let mut org = Org::new("manual");
     let member = json!({"operation": "set_role", "user": Id::random(), "role": "member"});
@@ -829,4 +862,31 @@ fn a_checkpoint_is_cosignable_when_it_is_the_servers_and_names_a_known_log_head(
         message(judge(&unknown, &server)),
         "checkpoint 3 names a membership log head this client never saw"
     );
+}
+
+#[test]
+fn a_draft_carries_what_it_brings_about() {
+    let mut org = Org::new("manual");
+    let (user, store) = (Id::random(), Id::random());
+    org.change(&json!({"operation": "create_store", "store": store}));
+    let own = org.device["user"].clone();
+    let grant = |role: &str, expires: Value| {
+        json!({
+            "operation": "grant_store",
+            "store": store,
+            "principal": {"user": own},
+            "role": role,
+            "expires": expires,
+        })
+    };
+    let expiring = org
+        .draft(&json!({}), &grant("admin", json!(TIME + 60_000)))
+        .unwrap();
+    assert_eq!(
+        expiring["consequences"],
+        json!([{"consequence": "store_admins_expire", "store": store}])
+    );
+    let member = json!({"operation": "set_role", "user": user, "role": "member"});
+    let draft = org.draft(&json!({}), &member).unwrap();
+    assert_eq!(draft["consequences"], json!([]));
 }

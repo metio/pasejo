@@ -3,6 +3,7 @@
 
 use pasejo_match::matcher::has_url_scheme;
 use pasejo_match::passkey::PasskeyMatch;
+use pasejo_protocol::passkey::prf;
 use serde::{Deserialize, Serialize};
 
 use crate::browser::matcher::{Credential, Match, find_lookalikes, find_matches};
@@ -31,9 +32,12 @@ pub const PROTOCOL_VERSION: u32 = 4;
 /// error kinds. `passkeys-ml-dsa` says `passkey_create` creates ML-DSA-87
 /// and ML-DSA-65 passkeys for relying parties that offer them, and
 /// `passkey_get` signs with them; a host without it creates ES256 only.
+/// `passkeys-prf` says both actions serve WebAuthn's `prf` extension; an
+/// assertion releases outputs only after user verification, so the
+/// extension needs [`USER_VERIFICATION`] beside it before it sends one.
 /// [`USER_VERIFICATION`] joins them while this host can verify the person on
 /// this machine.
-pub const FEATURES: &[&str] = &["passkeys", "passkeys-ml-dsa"];
+pub const FEATURES: &[&str] = &["passkeys", "passkeys-ml-dsa", "passkeys-prf"];
 
 /// The feature a host lists while its passkey actions can verify the person
 /// (`user_verification`), so the extension can send it requests that
@@ -74,18 +78,29 @@ pub enum Request {
     /// Signs an assertion with the passkey `name`, after the host re-runs
     /// the passkey query for `rp_id` and `origin` and finds it. `store` is
     /// mandatory for the reason it is in `reveal`.
-    PasskeyGet {
-        store: String,
-        name: String,
-        origin: String,
-        rp_id: String,
-        client_data_hash: ClientDataHash,
-        /// The relying party's `userVerification`.
-        #[serde(default)]
-        user_verification: Requirement,
-    },
+    PasskeyGet(PasskeyGetRequest),
     /// Creates a passkey under `name` and answers its registration.
     PasskeyCreate(PasskeyCreateRequest),
+}
+
+/// An assertion request.
+#[derive(Debug, Deserialize)]
+pub struct PasskeyGetRequest {
+    pub store: String,
+    pub name: String,
+    pub origin: String,
+    pub rp_id: String,
+    pub client_data_hash: ClientDataHash,
+    /// The relying party's `userVerification`.
+    #[serde(default)]
+    pub user_verification: Requirement,
+    /// Credential identifiers from the relying party's `allowCredentials`;
+    /// empty for discoverable credentials.
+    #[serde(default)]
+    pub allow_credentials: Vec<String>,
+    /// The `prf` extension's input, when the page asked for it.
+    #[serde(default)]
+    pub prf: Option<prf::Request>,
 }
 
 /// A registration request. Attestation is `none`, which signs nothing, so
@@ -111,6 +126,10 @@ pub struct PasskeyCreateRequest {
     /// The relying party's `authenticatorSelection.userVerification`.
     #[serde(default)]
     pub user_verification: Requirement,
+    /// The `prf` extension's input, when the page asked for it. The new
+    /// passkey then gets a PRF secret, which no later request can add.
+    #[serde(default)]
+    pub prf: Option<prf::Request>,
 }
 
 /// The origin of the page a `query` or `reveal` is for
@@ -254,6 +273,23 @@ pub struct PasskeyAssertion {
     pub authenticator_data: String,
     pub signature: String,
     pub user_handle: String,
+    /// The `prf` extension's output, for a request that asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prf: Option<PrfAssertion>,
+}
+
+/// The `prf` extension's output of an assertion: empty for a passkey
+/// without a PRF secret and for a request without inputs for it.
+#[derive(Debug, Serialize)]
+pub struct PrfAssertion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results: Option<prf::Outputs>,
+}
+
+/// The `prf` extension's output of a registration.
+#[derive(Debug, Serialize)]
+pub struct PrfRegistration {
+    pub enabled: bool,
 }
 
 /// What the extension needs for `AuthenticatorAttestationResponse`, every
@@ -274,6 +310,9 @@ pub struct PasskeyRegistration {
     pub public_key: String,
     /// The COSE algorithm, for `getPublicKeyAlgorithm()`.
     pub public_key_algorithm: i64,
+    /// The `prf` extension's output, for a request that asked for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prf: Option<PrfRegistration>,
 }
 
 #[derive(Debug, Serialize)]
@@ -468,6 +507,14 @@ pub enum ErrorKind {
     /// The person did not pass the verification; nothing was signed or
     /// written.
     UserVerificationFailed,
+    /// The `prf` input carries `evalByCredential` in a creation or in an
+    /// assertion without `allowCredentials`; WebAuthn has the client throw
+    /// a `NotSupportedError`.
+    PrfNotSupported,
+    /// The `prf` input's `evalByCredential` names a credential that
+    /// `allowCredentials` does not list; WebAuthn has the client throw a
+    /// `SyntaxError`.
+    PrfSyntaxError,
 }
 
 #[cfg(test)]

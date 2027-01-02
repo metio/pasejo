@@ -265,11 +265,18 @@ pub fn admit_genesis(entry: &Entry, operator: &Policy) -> ApiResult<()> {
 ///
 /// # Errors
 ///
-/// Fails with `rejected` for an unknown key or value and with `policy`
-/// naming the policy otherwise.
+/// Fails with `rejected` for an unknown key or value and for the keyholder
+/// kinds, which only file stores have, and with `policy` naming the policy
+/// otherwise.
 pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     let org = Policy::from_log(log);
     match &entry.body {
+        Body::KeyholderAdd { .. } | Body::KeyholderRemove { .. } => {
+            return Err(ApiError::new(
+                ErrorCode::Rejected,
+                "only file stores have keyholders",
+            ));
+        }
         Body::OrgPolicy { set, .. } => {
             if let Some(key) = set
                 .iter()
@@ -339,9 +346,10 @@ pub fn admit(entry: &Entry, log: &OrgLog, operator: &Policy) -> ApiResult<()> {
     Ok(())
 }
 
-/// Refuses an entry that would give an organization a recipient whose
-/// wrappings a classic key opens: a founder or added device with a classic
-/// recipient, a device changing to one, or a classic recovery recipient.
+/// Refuses an entry that brings in a recipient a classic key opens.
+///
+/// Such an entry founds with or adds a device with a classic recipient,
+/// changes a device to one, or sets a classic recovery recipient.
 /// A backend that requires post-quantum recipients of every organization
 /// applies it to every entry and enrollment, whatever the organization's
 /// own `pq_wrappings` setting says, so no device or recovery recipient it
