@@ -3,13 +3,16 @@
 
 #![allow(clippy::unwrap_used)]
 
-use pasejo_protocol::api::{EnrollmentStatus, ErrorBody, LogPage, TokenResponse};
+use pasejo_protocol::api::{
+    AccountSession, AccountSessions, EnrollmentStatus, ErrorBody, LogPage, SessionsEnded,
+    TokenResponse,
+};
 use pasejo_protocol::composite::{CompositeKey, ML_DSA_SIGNATURE_LEN};
 use pasejo_protocol::device::{DeviceKind, DeviceRecord};
 use pasejo_protocol::encoding::sha256;
 use pasejo_protocol::log::{Settings, genesis};
 use pasejo_protocol::request::prove;
-use pasejo_server_core::auth::{account_token, token_account};
+use pasejo_server_core::auth::{LAST_USE_STEP, SessionSource, account_token, token_account};
 use pasejo_server_core::flows::GRANT_LIFETIME;
 use pasejo_server_core::storage::passkeys::PasskeyStorage;
 use pasejo_server_core::storage::{AccountStorage, LogStorage, MemberStorage, NewOrg, NewSession};
@@ -72,6 +75,7 @@ impl Person {
             user: Some(user),
             signing_key: &key.public_key(),
             kind: SessionKind::Person,
+            source: None,
             created: NOW,
             expires: NOW + 3_600_000,
         }))
@@ -86,16 +90,7 @@ impl Person {
 
     /// The check the front sends for a request this person signed.
     fn check(&self, method: &str, path_and_query: &str, body: &[u8]) -> Check {
-        let proof = prove(method, path_and_query, NOW, body, &self.token, &self.key).unwrap();
-        Check {
-            token_sha256: Fixed(sha256(self.token.as_bytes())),
-            method: method.to_owned(),
-            path_and_query: path_and_query.to_owned(),
-            timestamp: proof.timestamp,
-            nonce: proof.nonce,
-            proof: proof.proof,
-            body_sha256: Fixed(sha256(body)),
-        }
+        signed_check(&self.token, &self.key, NOW, method, path_and_query, body)
     }
 
     fn authenticate(&self, check: &Check) -> ApiResult<Authenticated> {
@@ -108,6 +103,28 @@ impl Person {
             ip: "192.0.2.7".parse().unwrap(),
             user_agent: Some("pasejo/2026.12.7".into()),
         }
+    }
+}
+
+/// The check of a request signed at `now` by the holder of `token` and
+/// `key`.
+fn signed_check(
+    token: &str,
+    key: &CompositeKey,
+    now: Millis,
+    method: &str,
+    path_and_query: &str,
+    body: &[u8],
+) -> Check {
+    let proof = prove(method, path_and_query, now, body, token, key).unwrap();
+    Check {
+        token_sha256: Fixed(sha256(token.as_bytes())),
+        method: method.to_owned(),
+        path_and_query: path_and_query.to_owned(),
+        timestamp: proof.timestamp,
+        nonce: proof.nonce,
+        proof: proof.proof,
+        body_sha256: Fixed(sha256(body)),
     }
 }
 
@@ -569,6 +586,7 @@ fn an_approved_grant_yields_one_session_that_names_its_account() {
             &serde_json::to_vec(&PersonSession {
                 user: person.user,
                 signing_key: person.key.public_key(),
+                source: None,
             })
             .unwrap(),
             NOW,
@@ -646,6 +664,7 @@ fn sessions_start_only_for_active_users_the_account_holds() {
         serde_json::to_vec(&PersonSession {
             user,
             signing_key: person.key.public_key(),
+            source: None,
         })
         .unwrap()
     };
@@ -736,6 +755,7 @@ fn sessions_and_logouts_are_recorded_in_the_account_chain() {
     let request = PersonSession {
         user: person.user,
         signing_key: person.key.public_key(),
+        source: None,
     };
     ready(person.account.start_person_session(&request, NOW)).unwrap();
     ready(
@@ -751,6 +771,202 @@ fn sessions_and_logouts_are_recorded_in_the_account_chain() {
         person.user,
         &events
     ));
+}
+
+/// Another session of `person` from `source`: its token and device key.
+fn another_session(person: &Person, source: Option<SessionSource>) -> (String, CompositeKey) {
+    let key = CompositeKey::generate();
+    let session = ready(person.account.start_person_session(
+        &PersonSession {
+            user: person.user,
+            signing_key: key.public_key(),
+            source,
+        },
+        NOW,
+    ))
+    .unwrap();
+    (session.token, key)
+}
+
+/// Sends a request about `person`'s sessions to the account object.
+fn sessions_call(
+    person: &Person,
+    internal: &str,
+    method: &str,
+    path: &str,
+    id: Option<&str>,
+) -> Reply {
+    let call = SessionsCall {
+        check: person.check(method, path, b""),
+        id: id.map(ToOwned::to_owned),
+    };
+    ready(
+        person
+            .account
+            .serve(internal, &serde_json::to_vec(&call).unwrap(), NOW),
+    )
+}
+
+fn listed_sessions(person: &Person) -> Vec<AccountSession> {
+    let reply = sessions_call(person, SESSIONS_PATH, "GET", "/v1/me/sessions", None);
+    assert_eq!(reply.status, 200);
+    serde_json::from_slice::<AccountSessions>(&reply.body)
+        .unwrap()
+        .sessions
+}
+
+fn end_session(person: &Person, id: &str) -> Reply {
+    sessions_call(
+        person,
+        SESSION_END_PATH,
+        "DELETE",
+        &format!("/v1/me/sessions/{id}"),
+        Some(id),
+    )
+}
+
+fn recorded_actions(person: &Person) -> Vec<String> {
+    ready(PasskeyStorage::account_events(&person.account, person.user))
+        .unwrap()
+        .into_iter()
+        .map(|event| event.action)
+        .collect()
+}
+
+#[test]
+fn the_account_object_lists_and_ends_its_sessions() {
+    let person = Person::new();
+    let (phone_token, phone) = another_session(&person, Some(SessionSource::App));
+    let (_, laptop) = another_session(&person, None);
+
+    let listed = listed_sessions(&person);
+    assert_eq!(listed.len(), 3);
+    assert!(listed[0].current);
+    assert_eq!(listed[0].last_used, Some(NOW));
+    let of = |key: &CompositeKey| {
+        listed
+            .iter()
+            .find(|session| session.signing_key == key.public_key())
+            .unwrap()
+    };
+    assert_eq!(of(&phone).source.as_deref(), Some("app"));
+    assert_eq!(of(&phone).last_used, None);
+    assert_eq!(of(&laptop).source, None);
+
+    assert_eq!(end_session(&person, &of(&phone).id).status, 204);
+    let refused = person
+        .authenticate(&signed_check(
+            &phone_token,
+            &phone,
+            NOW,
+            "GET",
+            "/v1/me",
+            b"",
+        ))
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unauthorized);
+    let again = end_session(&person, &of(&phone).id);
+    assert_eq!(again.code, Some(ErrorCode::NotFound));
+
+    let reply = sessions_call(
+        &person,
+        SESSIONS_END_OTHERS_PATH,
+        "POST",
+        "/v1/me/sessions/revoke-others",
+        None,
+    );
+    assert_eq!(reply.status, 200);
+    let ended: SessionsEnded = serde_json::from_slice(&reply.body).unwrap();
+    assert_eq!(ended.ended, 1);
+    assert_eq!(listed_sessions(&person).len(), 1);
+
+    assert_eq!(end_session(&person, &listed[0].id).status, 204);
+    assert!(
+        person
+            .authenticate(&person.check("GET", "/v1/me", b""))
+            .is_err()
+    );
+    assert_eq!(
+        recorded_actions(&person),
+        [
+            "account.session",
+            "account.session",
+            "account.session.end",
+            "account.session.end",
+            "account.logout"
+        ]
+    );
+}
+
+#[test]
+fn an_account_object_ends_no_session_it_cannot_name() {
+    let person = Person::new();
+    let stranger = Person::new();
+    let theirs = listed_sessions(&stranger)[0].id.clone();
+    for id in [theirs.as_str(), "nonsense", ""] {
+        let reply = end_session(&person, id);
+        assert_eq!(reply.code, Some(ErrorCode::NotFound));
+    }
+    let unnamed = sessions_call(
+        &person,
+        SESSION_END_PATH,
+        "DELETE",
+        "/v1/me/sessions/x",
+        None,
+    );
+    assert_eq!(unnamed.code, Some(ErrorCode::NotFound));
+    assert_eq!(listed_sessions(&stranger).len(), 1);
+    assert!(recorded_actions(&person).is_empty());
+}
+
+#[test]
+fn a_session_records_its_use_once_a_minute_and_only_for_valid_proofs() {
+    let person = Person::new();
+    let last_used = || {
+        ready(person.account.session(&sha256(person.token.as_bytes())))
+            .unwrap()
+            .unwrap()
+            .last_used
+    };
+    let at = |now, key: &CompositeKey| {
+        let check = signed_check(&person.token, key, now, "GET", "/v1/me", b"");
+        ready(person.account.authenticate(&check, now))
+    };
+    assert_eq!(
+        at(NOW, &CompositeKey::generate()).unwrap_err().code,
+        ErrorCode::InvalidProof
+    );
+    assert_eq!(last_used(), None);
+    at(NOW, &person.key).unwrap();
+    assert_eq!(last_used(), Some(NOW));
+    at(NOW + LAST_USE_STEP - 1, &person.key).unwrap();
+    assert_eq!(last_used(), Some(NOW));
+    at(NOW + LAST_USE_STEP, &person.key).unwrap();
+    assert_eq!(last_used(), Some(NOW + LAST_USE_STEP));
+}
+
+#[test]
+fn session_paths_name_one_identifier() {
+    assert_eq!(session_in_path("/v1/me/sessions/abc"), Some("abc"));
+    for path in [
+        "/v1/me/sessions",
+        "/v1/me/sessions/",
+        "/v1/me/sessions/a/b",
+        "/v1/me/other/abc",
+    ] {
+        assert_eq!(session_in_path(path), None);
+    }
+}
+
+#[test]
+fn calls_without_a_source_start_a_session_of_unknown_route() {
+    let user = Id::random();
+    let body = serde_json::json!({
+        "user": user,
+        "signing_key": CompositeKey::generate().public_key(),
+    });
+    let request: PersonSession = serde_json::from_value(body).unwrap();
+    assert_eq!(request.source, None);
 }
 
 #[test]

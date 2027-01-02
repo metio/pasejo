@@ -783,6 +783,30 @@ export function describeAction(action, state, names, labels) {
 }
 
 /**
+ * The account's sessions in the server's order, each with the device its
+ * signing key belongs to. `devices` maps a base64url signing key to
+ * `{label, org}`; `ownKey` is this browser's.
+ */
+export function sessionRows(sessions, devices, ownKey) {
+  return sessions.map((session) => {
+    const { key } = session.signing_key;
+    const known = devices.get(key);
+    return {
+      id: session.id,
+      current: session.current,
+      own: key === ownKey,
+      device: known?.label ?? null,
+      org: known?.org ?? "",
+      kind: session.kind,
+      source: session.source ?? null,
+      created: session.created,
+      expires: session.expires,
+      lastUsed: session.last_used ?? null,
+    };
+  });
+}
+
+/**
  * The events of an account's own audit chain, newest first, with the
  * address and client that let a person recognise a foreign sign-in.
  */

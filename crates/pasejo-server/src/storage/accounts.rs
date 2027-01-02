@@ -6,12 +6,12 @@
 use pasejo_protocol::api::UserSummary;
 use pasejo_protocol::envelope::PublicKey;
 use pasejo_protocol::{Id, Millis};
-use pasejo_server_core::auth::{SessionKind, SessionRecord};
+use pasejo_server_core::auth::{SessionKind, SessionRecord, SessionSource};
 use pasejo_server_core::error::is_unique_violation;
 use pasejo_server_core::flows::{DeviceGrant, GrantStatus};
 use pasejo_server_core::storage::{
     AccountStorage, AppLogin, AppReturn, ApprovalFlow, ExpiryCutoffs, NewDeviceGrant, NewSession,
-    NewUser, PendingGrant, SignInFlow, StorageResult, WebLogin,
+    NewUser, PendingGrant, SessionSummary, SignInFlow, StorageResult, WebLogin,
 };
 use sqlx::Row;
 use sqlx::any::AnyRow;
@@ -25,6 +25,29 @@ fn summary(row: &AnyRow) -> anyhow::Result<UserSummary> {
         email: row.try_get("email")?,
         machine: db::uint(row, "machine")? != 0,
         active: db::uint(row, "active")? != 0,
+    })
+}
+
+fn session_kind(row: &AnyRow) -> anyhow::Result<SessionKind> {
+    let kind: String = row.try_get("kind")?;
+    SessionKind::parse(&kind).ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))
+}
+
+fn last_used(row: &AnyRow) -> anyhow::Result<Option<Millis>> {
+    Ok(row.try_get::<Option<i64>, _>("last_used")?.map(db::to_u64))
+}
+
+fn session_summary(row: &AnyRow) -> anyhow::Result<SessionSummary> {
+    Ok(SessionSummary {
+        token_hash: row.try_get("token_hash")?,
+        signing_key: db::public_key(row, "signing_key")?,
+        kind: session_kind(row)?,
+        source: row
+            .try_get::<Option<String>, _>("source")?
+            .and_then(|source| SessionSource::parse(&source)),
+        created: db::uint(row, "created")?,
+        expires: db::uint(row, "expires")?,
+        last_used: last_used(row)?,
     })
 }
 
@@ -137,11 +160,12 @@ impl AccountStorage for Db {
     }
 
     async fn insert_session(&self, session: NewSession<'_>) -> StorageResult<()> {
-        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, 0)"))
+        sqlx::query(self.sql("INSERT INTO sessions (token_hash, user_id, signing_key, kind, source, created, expires, revoked) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)"))
             .bind(session.token_hash.to_vec())
             .bind(session.user.map(|user| user.to_string()))
             .bind(session.signing_key.bytes().to_vec())
             .bind(session.kind.label())
+            .bind(session.source.map(|source| source.label().to_owned()))
             .bind(to_i64(session.created))
             .bind(to_i64(session.expires))
             .execute(self.pool())
@@ -150,26 +174,46 @@ impl AccountStorage for Db {
     }
 
     async fn session(&self, token_hash: &[u8]) -> StorageResult<Option<SessionRecord>> {
-        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
+        let Some(row) = sqlx::query(self.sql("SELECT s.user_id, s.signing_key, s.kind, s.expires, s.last_used, s.revoked, u.active FROM sessions s LEFT JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1"))
             .bind(token_hash.to_vec())
             .fetch_optional(self.pool())
             .await?
         else {
             return Ok(None);
         };
-        let kind: String = row.try_get("kind")?;
         Ok(Some(SessionRecord {
             token_hash: token_hash.to_vec(),
             user: db::optional_id(&row, "user_id")?,
             signing_key: db::public_key(&row, "signing_key")?,
-            kind: SessionKind::parse(&kind)
-                .ok_or_else(|| anyhow::anyhow!("unknown session kind {kind}"))?,
+            kind: session_kind(&row)?,
             expires: db::uint(&row, "expires")?,
+            last_used: last_used(&row)?,
             revoked: db::uint(&row, "revoked")? != 0,
             user_active: row
                 .try_get::<Option<i64>, _>("active")?
                 .map(|active| active == 1),
         }))
+    }
+
+    async fn touch_session(&self, token_hash: &[u8], now: Millis) -> StorageResult<()> {
+        sqlx::query(self.sql("UPDATE sessions SET last_used = $1 WHERE token_hash = $2"))
+            .bind(to_i64(now))
+            .bind(token_hash.to_vec())
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    async fn sessions_of_user(&self, user: Id, now: Millis) -> StorageResult<Vec<SessionSummary>> {
+        let rows = sqlx::query(self.sql("SELECT token_hash, signing_key, kind, source, created, expires, last_used FROM sessions WHERE user_id = $1 AND revoked = 0 AND expires > $2 ORDER BY created DESC"))
+            .bind(user.to_string())
+            .bind(to_i64(now))
+            .fetch_all(self.pool())
+            .await?;
+        Ok(rows
+            .iter()
+            .map(session_summary)
+            .collect::<anyhow::Result<_>>()?)
     }
 
     async fn revoke_session(&self, token_hash: &[u8]) -> StorageResult<()> {
@@ -178,6 +222,23 @@ impl AccountStorage for Db {
             .execute(self.pool())
             .await?;
         Ok(())
+    }
+
+    async fn revoke_other_sessions(
+        &self,
+        user: Id,
+        keep: &[u8],
+        now: Millis,
+    ) -> StorageResult<u64> {
+        Ok(sqlx::query(self.sql(
+            "UPDATE sessions SET revoked = 1 WHERE user_id = $1 AND token_hash <> $2 AND revoked = 0 AND expires > $3",
+        ))
+        .bind(user.to_string())
+        .bind(keep.to_vec())
+        .bind(to_i64(now))
+        .execute(self.pool())
+        .await?
+        .rows_affected())
     }
 
     async fn revoke_sessions_of_user(&self, user: Id) -> StorageResult<u64> {

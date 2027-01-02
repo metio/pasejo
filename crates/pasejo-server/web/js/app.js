@@ -12,7 +12,7 @@ import { confirmedBy, orgFingerprint, recordFingerprint, recordJson, validName }
 import { deviceApprovalCode, deviceFingerprint, replaceDevice, signerOf } from "./devicekeys.js";
 import { b64, randomId, unb64, utf8 } from "./encoding.js";
 import { Refused, activeDevice, effective, mayGrant, parseEntry, parsePrincipalKey } from "./log.js";
-import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
+import { approvalStanding, bringsClassic, connection, dueDay, entryChanges, expiryOf, heldAfter, heldBefore, invitationMessage, invitationToken, isAdmin, lastDay, ownPending, policiesChange, policyProblem, readableStores, recoveryEffect, recoveryInput, revocationWarnings, sessionRows, settingsChange, storeName, typedPolicies, userDisplay, warningsOf } from "./orgview.js";
 import { objectNames } from "./store.js";
 import {
   change,
@@ -21,9 +21,12 @@ import {
   cosignProposal,
   createOrg,
   draftChange,
+  endOtherSessions,
+  endSession,
   enroll,
   enrollmentStatus,
   fetchLog,
+  listSessions,
   loadStore,
   proposals,
   serverKey,
@@ -144,6 +147,9 @@ export class Console {
       revokeInvitation: (id) => this.revokeInvitation(id),
       hideSecret: () => this.hideSecret(),
       openBilling: () => this.openBilling(),
+      openSessions: () => this.openSessions(),
+      endSession: (row) => this.endSession(row),
+      endOtherSessions: () => this.endOtherSessions(),
       reviewSettings: (form) => this.reviewSettings(form),
       reviewPolicies: (form) => this.reviewPolicies(form),
       removePolicy: (key) => this.reviewChange("policies", { operation: "unset_policy", keys: [key] }),
@@ -197,7 +203,10 @@ export class Console {
           join: (text) => this.joinByInvitation(text),
           signOut: () => this.signOut(),
           account: () => this.openAccount(),
+          openSessions: () => this.openSessions(),
         });
+      case "sessions":
+        return views.sessions(t, model, this.handlers);
       case "start":
         return views.startOrganization(t, model.me, model.notice, {
           create: (name) => this.createOrganization(name),
@@ -209,6 +218,7 @@ export class Console {
           checkAgain: () => this.organizations(),
           signOut: () => this.signOut(),
           account: () => this.openAccount(),
+          openSessions: () => this.openSessions(),
         });
       case "account":
         return views.account(t, model, this.handlers);
@@ -489,6 +499,109 @@ export class Console {
       }
       this.model = { screen: "sign-in" };
       this.set({});
+    });
+  }
+
+  /** Shows the account's live sessions, which belong to no organization. */
+  openSessions() {
+    this.model = { screen: "sessions", me: this.me, sessions: { state: "loading" }, unnamedOrgs: [], notice: null };
+    this.set({});
+    return this.guard(() => this.loadSessions());
+  }
+
+  /** Lists the sessions into the screen, unless the person left it meanwhile. */
+  async loadSessions() {
+    const { model } = this;
+    const [listed, names] = await Promise.allSettled([listSessions(this.api), this.deviceNames()]);
+    if (this.model !== model) {
+      return;
+    }
+    if (listed.status === "rejected") {
+      const error = listed.reason;
+      if (unauthorized(error)) {
+        throw error;
+      }
+      this.set({ sessions: unoffered(error) ? { state: "unoffered" } : { state: "error", error } });
+      return;
+    }
+    const { devices, unnamed } = names.value;
+    const rows = sessionRows(listed.value, devices, b64(this.device.signingPublic));
+    this.set({ sessions: { state: "done", rows }, unnamedOrgs: unnamed });
+  }
+
+  /**
+   * The devices in the verified logs of the account's organizations, by
+   * signing key, and the organizations whose log named none: this browser
+   * has not confirmed their fingerprint, or could not read their log.
+   */
+  async deviceNames() {
+    const devices = new Map();
+    const unnamed = [];
+    const read = await Promise.allSettled(
+      this.me.orgs.map(async (org) => {
+        const pinned = await this.kv.get(`genesis:${org.id}`);
+        return pinned ? fetchLog(this.api, org.id, null, pinned) : null;
+      }),
+    );
+    this.me.orgs.forEach((org, index) => {
+      const log = read[index].value;
+      if (!log) {
+        unnamed.push(org.name);
+        return;
+      }
+      for (const { record } of log.state.devices.values()) {
+        devices.set(b64(record.signingKey), { label: record.label, org: org.name });
+      }
+    });
+    return { devices, unnamed };
+  }
+
+  /** Ends a listed session; ending this browser's current one signs out. */
+  endSession(row) {
+    if (row.current) {
+      return this.signOut();
+    }
+    return this.endSessions(async () => {
+      try {
+        await endSession(this.api, row.id);
+        return { text: this.t("sessions-ended", { count: 1 }), error: false };
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return { text: this.t("sessions-gone"), error: true };
+        }
+        throw error;
+      }
+    });
+  }
+
+  endOtherSessions() {
+    return this.endSessions(async () => {
+      const count = await endOtherSessions(this.api);
+      return { text: this.t("sessions-ended", { count }), error: false };
+    });
+  }
+
+  /**
+   * Runs `end`, lists the sessions again and shows the notice it answered.
+   * Once the person left the screen, only a lost session still shows.
+   */
+  endSessions(end) {
+    const { model } = this;
+    const here = () => this.model === model;
+    return this.attempt(async () => {
+      try {
+        const notice = await end();
+        if (here()) {
+          await this.loadSessions();
+        }
+        if (here()) {
+          this.set({ notice });
+        }
+      } catch (error) {
+        if (here() || unauthorized(error)) {
+          throw error;
+        }
+      }
     });
   }
 

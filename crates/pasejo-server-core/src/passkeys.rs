@@ -1032,6 +1032,8 @@ pub mod action {
     pub const SESSION: &str = "account.session";
     /// A session the account ended.
     pub const LOGOUT: &str = "account.logout";
+    /// Other sessions the account ended from its list of sessions.
+    pub const SESSION_END: &str = "account.session.end";
     /// A device grant the account approved.
     pub const DEVICE_APPROVE: &str = "account.device.approve";
     /// A device grant the account denied.

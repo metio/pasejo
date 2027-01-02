@@ -84,6 +84,7 @@ fn session<'a>(
         user,
         signing_key,
         kind,
+        source: None,
         created: 1,
         expires: 100,
     }
@@ -173,6 +174,72 @@ fn sessions_read_back_with_their_user_state_and_revoke_by_count() {
         ready(db.revoke_sessions_of_kind(SessionKind::Machine)).unwrap(),
         0
     );
+}
+
+#[test]
+fn an_account_lists_and_ends_its_live_sessions_only() {
+    let db = open();
+    let (id, other) = (Id::random(), Id::random());
+    ready(db.insert_user(user(id, "a", 1))).unwrap();
+    ready(db.insert_user(user(other, "b", 1))).unwrap();
+    let key = test_key(1);
+    let insert = |hash: &[u8], user, created, expires| {
+        ready(db.insert_session(NewSession {
+            source: Some(SessionSource::Console),
+            created,
+            expires,
+            ..session(hash, Some(user), &key, SessionKind::Person)
+        }))
+        .unwrap();
+    };
+    insert(b"old", id, 1, 100);
+    insert(b"new", id, 2, 100);
+    insert(b"ended", id, 3, 100);
+    insert(b"expired", id, 4, 50);
+    insert(b"theirs", other, 5, 100);
+    ready(db.revoke_session(b"ended")).unwrap();
+    ready(db.touch_session(b"old", 7)).unwrap();
+
+    let listed = ready(db.sessions_of_user(id, 50)).unwrap();
+    let hashes: Vec<_> = listed
+        .iter()
+        .map(|session| session.token_hash.as_slice())
+        .collect();
+    assert_eq!(hashes, [b"new", b"old"]);
+    assert_eq!(listed[1].source, Some(SessionSource::Console));
+    assert_eq!(listed[1].last_used, Some(7));
+    assert_eq!(listed[0].last_used, None);
+    assert_eq!(
+        ready(db.session(b"old")).unwrap().unwrap().last_used,
+        Some(7)
+    );
+
+    assert_eq!(ready(db.revoke_other_sessions(id, b"old", 50)).unwrap(), 1);
+    assert_eq!(ready(db.sessions_of_user(id, 50)).unwrap().len(), 1);
+    assert!(!ready(db.session(b"theirs")).unwrap().unwrap().revoked);
+}
+
+#[test]
+fn sessions_stored_before_their_route_and_use_keep_working() {
+    let db = Database::new(Memory::new());
+    let before: Vec<_> = schema::ACCOUNT
+        .iter()
+        .copied()
+        .filter(|(version, _)| *version < 12)
+        .collect();
+    schema::apply(&db, &before).unwrap();
+    let id = Id::random();
+    db.run(
+        "INSERT INTO sessions (token_hash, user_id, signing_key, kind, created, expires, revoked) VALUES ($1, $2, $3, 'person', 1, 100, 0)",
+        crate::params![b"t1".as_slice(), id, test_key(1).bytes()],
+    )
+    .unwrap();
+    schema::apply(&db, schema::ACCOUNT).unwrap();
+    let account = AccountDatabase { db };
+    let listed = ready(account.sessions_of_user(id, 2)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].source, None);
+    assert_eq!(listed[0].last_used, None);
 }
 
 #[test]
@@ -542,8 +609,10 @@ fn a_passkey_is_removed_unless_it_is_the_last_or_unknown() {
 #[test]
 fn accounts_from_before_the_refusal_accept_classic_passkeys() {
     let db = Database::new(Memory::new());
-    let before = schema::ACCOUNT.len() - 1;
-    assert_eq!(schema::ACCOUNT[before].0, 12);
+    let before = schema::ACCOUNT
+        .iter()
+        .position(|(version, _)| *version == 12)
+        .unwrap();
     schema::apply(&db, &schema::ACCOUNT[..before]).unwrap();
     let id = Id::random();
     db.run(

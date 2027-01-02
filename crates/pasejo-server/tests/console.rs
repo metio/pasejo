@@ -18,7 +18,7 @@ use common::{Harness, Member, Options, totp_now};
 use pasejo_mobile::{generate_mlkem_seed, software_agreement, split_xwing};
 use pasejo_protocol::Id;
 use pasejo_protocol::api::{
-    Action, Actions, Committed, Enrollments, InvitationCreated, LogPage, Redeemed,
+    AccountSessions, Action, Actions, Committed, Enrollments, InvitationCreated, LogPage, Redeemed,
 };
 use pasejo_protocol::composite::{ALGORITHM, CompositeKey};
 use pasejo_protocol::crypto::EpochKeys;
@@ -102,6 +102,10 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
     let phone = Member::new(harness.sign_in("bob").await);
     phone.enroll(org).await.ok::<Value>();
 
+    let spare = harness.sign_in("alice").await;
+    let sessions: AccountSessions = spare.get("/v1/me/sessions").await.ok();
+    let spare_session = sessions.sessions[0].id.clone();
+
     let cookie = console_cookie(&harness, "alice").await;
 
     let break_glass = pasejo_server::auth::break_glass::create(&harness.state, "operator")
@@ -115,6 +119,7 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
             "totp": totp_now(&harness, &break_glass.totp_secret, 0),
         },
         "cookie": cookie,
+        "spare_session": spare_session,
         "org": org,
         "store": store,
         "label": "Production — prod",
@@ -134,6 +139,11 @@ async fn the_console_signs_in_opens_stores_approves_devices_and_verifies_the_aud
         stdout.contains("verified the account audit chain"),
         "{stdout}"
     );
+    assert!(
+        stdout.contains("listed the account's sessions and ended one"),
+        "{stdout}"
+    );
+    assert_eq!(spare.get("/v1/me").await.status, StatusCode::UNAUTHORIZED);
     assert!(
         stdout.contains("verified the server audit chain"),
         "{stdout}"

@@ -45,6 +45,22 @@ expectScreen("orgs");
 assert.ok(text(tree).includes("Signed in as Alice"));
 step("signed in");
 
+await click(tree, "Sessions");
+expectScreen("sessions");
+assert.equal(app.model.sessions.state, "done", alerts(tree).join());
+const current = app.model.sessions.rows.filter((row) => row.current);
+assert.equal(current.length, 1);
+assert.ok(current[0].own);
+assert.match(text(tree), /This browser – this session/);
+const spare = app.model.sessions.rows.find((row) => row.id === config.spare_session);
+assert.equal(spare.source, "device-code");
+await app.handlers.endSession(spare);
+assert.match(text(tree), /Sessions ended: 1/);
+assert.ok(!app.model.sessions.rows.some((row) => row.id === config.spare_session));
+await click(tree, "← Organizations");
+expectScreen("orgs");
+step("listed the account's sessions and ended one");
+
 await click(tree, "Open");
 expectScreen("confirm");
 await click(tree, "The fingerprints match");

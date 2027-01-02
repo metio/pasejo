@@ -23,7 +23,7 @@ use pasejo_protocol::{Id, Millis};
 pub use pasejo_server_core::api::{Authed, OrgAccess};
 pub use pasejo_server_core::auth::{
     BREAK_GLASS_LIFETIME, EMERGENCY_LIFETIME, PAPER_LIFETIME, PERSON_LIFETIME, Session,
-    SessionKind, check_claim,
+    SessionKind, SessionSource, check_claim,
 };
 use pasejo_server_core::auth::{SessionGrant, load_session, start_session, verify_proof};
 use pasejo_server_core::storage::{AccountStorage, ScimStorage};
@@ -31,8 +31,9 @@ use pasejo_server_core::storage::{AccountStorage, ScimStorage};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
 
-/// Creates a session bound to `key` and returns its token. The
-/// session lasts `lifetime`, and never past `ends_by`.
+/// Creates a session bound to `key` for the sign-in route `source` and
+/// returns its token. The session lasts `lifetime`, and never past
+/// `ends_by`.
 ///
 /// # Errors
 ///
@@ -42,6 +43,7 @@ pub async fn create_session(
     user: Option<Id>,
     key: &PublicKey,
     kind: SessionKind,
+    source: SessionSource,
     lifetime: Millis,
     ends_by: Option<Millis>,
 ) -> ApiResult<(String, Millis)> {
@@ -50,6 +52,7 @@ pub async fn create_session(
         user,
         key,
         kind,
+        source: Some(source),
         lifetime,
         ends_by,
     };

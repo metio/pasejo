@@ -6,5 +6,6 @@ pub mod export;
 pub mod invitations;
 pub mod orgs;
 pub mod reviews;
+pub mod sessions;
 pub mod stores;
 pub mod webhooks;

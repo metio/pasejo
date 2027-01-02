@@ -22,7 +22,7 @@ use pasejo_protocol::crypto::EpochKeys;
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::log::{Body, Principal, RoleChange, Settings, StoreRoleChange, genesis};
 use pasejo_protocol::store::IndexPlain;
-use pasejo_server::auth::{SessionKind, create_session};
+use pasejo_server::auth::{SessionKind, SessionSource, create_session};
 use pasejo_server::plans::set_plan;
 use pasejo_server_core::auth::PERSON_LIFETIME;
 use pasejo_server_core::plans::{DAY, Status};
@@ -73,6 +73,7 @@ async fn refresh(harness: &Harness, member: &mut Member) {
         Some(member.user()),
         &member.record.signing_key,
         SessionKind::Person,
+        SessionSource::DeviceCode,
         PERSON_LIFETIME,
         None,
     )

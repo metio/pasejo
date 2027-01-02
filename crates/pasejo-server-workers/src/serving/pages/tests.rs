@@ -247,6 +247,7 @@ impl Setup {
                 &serde_json::to_vec(&PersonSession {
                     user,
                     signing_key: claim.signing_key.clone(),
+                    source: None,
                 })
                 .unwrap(),
                 NOW,
@@ -375,6 +376,7 @@ fn a_device_signs_in_after_its_person_approves_it_with_a_passkey() {
             &serde_json::to_vec(&PersonSession {
                 user,
                 signing_key: setup.device.public_key(),
+                source: None,
             })
             .unwrap(),
             NOW + 10_000,

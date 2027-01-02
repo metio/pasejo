@@ -26,7 +26,7 @@ use pasejo_server_core::paper::{CHALLENGE_LIFETIME, issue_challenge, open_challe
 use pasejo_server_core::storage::{AccountStorage, Directory};
 
 use super::flows::{limit, parse};
-use super::{SessionKind, check_claim, create_session};
+use super::{SessionKind, SessionSource, check_claim, create_session};
 use crate::audit::{self, Event};
 use crate::error::{ApiError, ApiResult};
 use crate::state::{AppState, RequestCtx};
@@ -124,6 +124,7 @@ pub async fn sign_in(
         Some(user),
         &claim.signing_key,
         SessionKind::Paper,
+        SessionSource::Paper,
         PAPER_LIFETIME,
         None,
     )
