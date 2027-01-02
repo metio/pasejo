@@ -16,7 +16,9 @@ use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::filestore::StoreIds;
 use pasejo_protocol::filestore::index::{IndexPin, Pins};
 use pasejo_protocol::filestore::names::FilePath;
-use pasejo_protocol::filestore::sealed::{self, Genesis, Head, HeldKeys, LogPin, Opened, Reader};
+use pasejo_protocol::filestore::sealed::{
+    self, Genesis, Head, HeldKeys, LogPin, Opened, Reader, Skipped,
+};
 use pasejo_protocol::filestore::verified::Verified;
 use pasejo_protocol::log::Entry;
 use pasejo_protocol::wrapping::unwrap_age;
@@ -24,7 +26,7 @@ use pasejo_protocol::{Id, Millis};
 
 use super::access::{Area, StoreFiles};
 use super::limits::{Limits, size_limit};
-use super::load::Loaded;
+use super::load::{Introductions, Loaded, key_sets};
 use super::memory::{Memory, WrappingOutcome};
 use super::refusal::{Refusal, Removable};
 use super::store::{FileStore, Judged, removable, unread_entries};
@@ -90,6 +92,10 @@ pub struct Identities<'a> {
     /// unlocked. Only then does a wrapping that none of them opens count as
     /// one for somebody else, because a hardware key that is not plugged in
     /// looks the same.
+    ///
+    /// It also promises that an identity of the seat's own recipient is
+    /// among them. Without it every real wrapping would be remembered as
+    /// somebody else's for good and listed as junk.
     pub complete: bool,
 }
 
@@ -151,6 +157,30 @@ impl Inputs {
         sealed::open(&reader, &mut self.verified, files)
     }
 
+    /// Why files of a log that does not open do not count.
+    pub fn sift_log(&mut self) -> Vec<Skipped> {
+        let links = self.loaded.links();
+        let reader = Reader {
+            ids: self.ids,
+            device: self.seat.id(self.ids.store),
+            held: &self.held,
+            links: &links,
+            genesis: self.trust.genesis,
+            pin: None,
+        };
+        let files = self.loaded.area(Area::Log).map(|(_, bytes)| bytes);
+        sealed::sift(&reader, &mut self.verified, files)
+    }
+
+    /// Every key set the device reaches, by epoch.
+    pub fn key_sets(&self) -> BTreeMap<u64, Vec<EpochKeys>> {
+        key_sets(self.ids.store, &self.held, &self.loaded.links())
+    }
+
+    fn introductions(&self) -> Introductions {
+        self.loaded.introductions(self.ids, &self.key_sets())
+    }
+
     /// The memory to keep, once the genesis is known.
     pub fn memory(&self) -> Option<Memory> {
         let (Genesis::Pinned(genesis), Some(log)) = (self.trust.genesis, self.trust.head) else {
@@ -171,11 +201,16 @@ impl Inputs {
     }
 
     /// Remembers what the keys of this opening are worth under the accepted
-    /// `log`.
+    /// `log`. Keys another branch was given leave no outcome.
     fn remember(&mut self, log: &Opened) {
+        let introductions = self.introductions();
+        let foreign: BTreeSet<Hash> = log.foreign.iter().map(|entry| entry.hash).collect();
         for (path, held) in self.tried.gave.iter().zip(&self.held) {
             let outcome = WrappingOutcome::of_keys(held, log);
-            if outcome == WrappingOutcome::Opens || !self.loaded.opened_by(self.ids, held) {
+            let on_foreign = introductions
+                .of(held.epoch, &held.keys)
+                .any(|entry| foreign.contains(entry));
+            if outcome == WrappingOutcome::Opens || !on_foreign {
                 self.wrappings.insert(*path, outcome);
             } else {
                 self.wrappings.remove(path);
@@ -208,12 +243,14 @@ impl Inputs {
         }
         if !self.tried.incomplete {
             unproven.extend(&self.tried.failed);
-            // Without the whole log, the entry the keys open may be missing.
-            if !self.loaded.over {
+            // Without the whole log, the entry that brings the keys in may be
+            // missing.
+            if self.loaded.log_whole() {
+                let introductions = self.introductions();
                 let given = self.tried.gave.iter().zip(&self.held);
                 unproven.extend(
                     given
-                        .filter(|(_, held)| !self.loaded.opened_by(self.ids, held))
+                        .filter(|(_, held)| !introductions.any(held.epoch, &held.keys))
                         .map(|(path, _)| *path),
                 );
             }
@@ -466,6 +503,14 @@ fn next_step(at: &Unlocking) -> Step {
     }
 }
 
+/// The branches `refusal` lets the person choose from.
+fn heads_of(refusal: &sealed::Refusal) -> &[Head] {
+    match refusal {
+        sealed::Refusal::Forked { heads } | sealed::Refusal::PinGone { heads, .. } => heads,
+        _ => &[],
+    }
+}
+
 /// Whether more keys could lift `refusal`.
 const fn lacks_keys(refusal: &sealed::Refusal) -> bool {
     !matches!(
@@ -543,7 +588,11 @@ impl<F: StoreFiles> Sealed<F> {
                 Step::Exhausted => break true,
             }
         };
-        if at.log == LogState::LacksKeys {
+        // A branch to choose is a way on that no planted wrapping may hide.
+        let stuck = log
+            .as_ref()
+            .is_err_and(|refusal| lacks_keys(refusal) && heads_of(refusal).is_empty());
+        if stuck {
             if exhausted {
                 let listed = self.inputs.useless_wrappings();
                 if !listed.is_empty() {
@@ -553,7 +602,7 @@ impl<F: StoreFiles> Sealed<F> {
             }
             // Over a limit, files the person can remove help more than
             // another try.
-            let flooded = self.inputs.loaded.over && !removable(&self.inputs, None).is_empty();
+            let flooded = self.inputs.loaded.over && !removable(&mut self.inputs, None).is_empty();
             if let Some(error) = failure.filter(|_| !flooded) {
                 return Err(self.locked(error, Vec::new()));
             }
@@ -590,20 +639,22 @@ impl<F: StoreFiles> Sealed<F> {
     ) -> Result<FileStore<F>, Box<Locked<F>>> {
         let log = match log {
             Ok(log) => log,
-            Err(_) if self.inputs.loaded.over => {
-                let listed = removable(&self.inputs, None);
-                return Err(self.locked(Refusal::TooManyFiles(listed).into(), Vec::new()));
-            }
             Err(refusal) => {
+                let heads = heads_of(&refusal).to_vec();
+                // What a log says that was not read whole may be wrong.
+                let whole = self.inputs.loaded.log_whole();
+                if self.inputs.loaded.over && (!whole || heads.is_empty()) {
+                    let listed =
+                        removable(&mut self.inputs, None).and(self.inputs.useless_wrappings());
+                    if !whole || !listed.is_empty() {
+                        return Err(self.locked(Refusal::TooManyFiles(listed).into(), Vec::new()));
+                    }
+                }
                 let refusal = Refusal::of_log(refusal, self.inputs.held.len());
-                let heads = match &refusal {
-                    Refusal::Forked(heads) | Refusal::PinGone { heads, .. } => heads.clone(),
-                    _ => Vec::new(),
-                };
                 return Err(self.locked(refusal.into(), heads));
             }
         };
-        if !self.inputs.loaded.over {
+        if self.inputs.loaded.log_whole() {
             self.inputs.remember(&log);
         }
         let head = head_of(&log);
@@ -673,6 +724,19 @@ impl<F: StoreFiles> Locked<F> {
     #[must_use]
     pub fn heads(&self) -> &[Head] {
         &self.heads
+    }
+
+    /// The files this opening found of no use, those of the refusal or else
+    /// the wrappings. Beside a choice of [`Self::heads`] they matter when a
+    /// planted wrapping took the turn of a real one: an entry that seems gone
+    /// may then be one this device has no keys for yet.
+    #[must_use]
+    pub fn removable(&self) -> Removable {
+        match &self.error {
+            Error::FileStore(refusal) => refusal.removable().cloned(),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.sealed.inputs.useless_wrappings())
     }
 
     /// What to remember of a store that stays closed, such as wrappings

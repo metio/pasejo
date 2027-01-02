@@ -8,11 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pasejo_protocol::Id;
 use pasejo_protocol::api::ChainLink;
-use pasejo_protocol::crypto::{Chain, EpochKeys, open_chain};
+use pasejo_protocol::crypto::{Chain, EpochKeys, names_commitment, open_chain};
 use pasejo_protocol::encoding::Hash;
 use pasejo_protocol::filestore::StoreIds;
 use pasejo_protocol::filestore::names::FilePath;
 use pasejo_protocol::filestore::sealed::{HeldKeys, epoch_of, unseal};
+use pasejo_protocol::log::{Body, Entry};
 
 use super::access::{Area, StoreFiles};
 use super::limits::{Filling, Limits, size_limit};
@@ -175,12 +176,51 @@ impl Loaded {
         }
     }
 
-    /// Whether `held` opens a log file of its epoch.
-    pub fn opened_by(&self, ids: StoreIds, held: &HeldKeys) -> bool {
-        self.area(Area::Log).any(|(_, bytes)| {
-            epoch_of(bytes).is_ok_and(|epoch| epoch == held.epoch)
-                && unseal(ids, &held.keys, bytes).is_ok()
-        })
+    /// Whether every log file was read.
+    pub const fn log_whole(&self) -> bool {
+        matches!(self.epochs, Epochs::Named(_))
+    }
+
+    /// The epochs that the log files `sets` open start, whoever signed
+    /// them.
+    pub fn introductions(
+        &self,
+        ids: StoreIds,
+        sets: &BTreeMap<u64, Vec<EpochKeys>>,
+    ) -> Introductions {
+        let mut by_commitment: BTreeMap<(u64, Hash), BTreeSet<Hash>> = BTreeMap::new();
+        for (_, bytes) in self.area(Area::Log) {
+            let Ok(sealed_under) = epoch_of(bytes) else {
+                continue;
+            };
+            for keys in sets.get(&sealed_under).into_iter().flatten() {
+                let Ok(envelope) = unseal(ids, keys, bytes) else {
+                    continue;
+                };
+                if let Ok(Entry {
+                    body:
+                        Body::StoreEpoch {
+                            store,
+                            epoch,
+                            names_commit,
+                            ..
+                        },
+                    ..
+                }) = envelope.open()
+                    && store == ids.store
+                    && epoch == sealed_under
+                {
+                    by_commitment
+                        .entry((epoch, names_commit))
+                        .or_default()
+                        .insert(envelope.hash());
+                }
+            }
+        }
+        Introductions {
+            store: ids.store,
+            by_commitment,
+        }
     }
 
     /// A hash over the names of the log files.
@@ -197,6 +237,30 @@ impl Loaded {
         self.area(Area::Chain)
             .filter_map(|(path, bytes)| parse_link(path, bytes))
             .collect()
+    }
+}
+
+/// The log entries that start an epoch and are sealed under the keys they
+/// commit to, as every rotation is. That a planted file opens with planted
+/// keys says nothing for the keys.
+pub(super) struct Introductions {
+    store: Id,
+    by_commitment: BTreeMap<(u64, Hash), BTreeSet<Hash>>,
+}
+
+impl Introductions {
+    /// The entries that bring in `keys` as those of `epoch`.
+    pub fn of(&self, epoch: u64, keys: &EpochKeys) -> impl Iterator<Item = &Hash> {
+        let commitment = names_commitment(self.store, epoch, &keys.names);
+        self.by_commitment
+            .get(&(epoch, commitment))
+            .into_iter()
+            .flatten()
+    }
+
+    /// Whether any entry brings them in.
+    pub fn any(&self, epoch: u64, keys: &EpochKeys) -> bool {
+        self.of(epoch, keys).next().is_some()
     }
 }
 

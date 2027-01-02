@@ -488,7 +488,8 @@ fn withdrawing_an_entry_names_the_versions_resting_on_it() {
     };
     assert_eq!(resting(&index), [f.on_withdrawn.hash, f.child.hash]);
     let version = &index.resting_on(&heads)[0];
-    assert_eq!(version.files, [Hash::of(&f.on_withdrawn.file)]);
+    let files: Vec<Hash> = version.files.iter().map(|file| file.file).collect();
+    assert_eq!(files, [Hash::of(&f.on_withdrawn.file)]);
     assert_eq!(version.payload.changed, f.on_withdrawn.payload.changed);
     // Without the log files alone, the versions are pending, and the same
     // ones are named.

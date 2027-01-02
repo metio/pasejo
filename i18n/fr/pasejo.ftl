@@ -819,6 +819,10 @@ error-file-store-unseen-rotation = { $count ->
         [one] Un fichier du coffre relève
        *[other] { $count } fichiers du coffre relèvent
     } de clés que cet appareil n'a pas ; rien n'est écrit, car quelqu'un a peut-être perdu l'accès sans que cet appareil le sache, ou deux administrateurs ont remplacé les clés en même temps. Attendez que tous les fichiers soient arrivés, ou demandez à un administrateur du coffre de donner les clés à cet appareil.
+error-file-store-newer-release = { $count ->
+        [one] Une version plus récente de pasejo a écrit une entrée
+       *[other] Une version plus récente de pasejo a écrit { $count } entrées
+    } du journal du coffre ; rien n'est écrit, car cette version ne peut pas savoir qui a accès au coffre. Mettez pasejo à jour.
 error-file-store-only-waiting = Les personnes qui ont écrit dans ce coffre n'en ont plus le droit, et personne n'a encore repris leurs versions. Choisissez la version à partir de laquelle continuer.
 error-file-store-not-waiting = La version choisie n'attend pas d'être reprise. Ouvrez à nouveau le coffre.
 error-file-store-lookup-missing = La valeur de '{ $name }' n'est pas encore arrivée, et écrire maintenant ferait perdre ses champs de recherche. Attendez la fin de la synchronisation, puis réessayez.

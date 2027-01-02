@@ -816,6 +816,7 @@ error-file-store-files-missing = 该存储的文件尚未全部到达。请等�
 error-file-store-rotation-due = 失去该存储访问权限的人可能仍持有其密钥，因此在密钥更换之前不会写入任何内容。以下人员可以更换密钥：{ $people }。
 error-file-store-rotation-due-no-admin = 失去该存储访问权限的人可能仍持有其密钥，而该存储没有可以更换密钥的管理员。以下人员可以任命管理员：{ $people }。
 error-file-store-unseen-rotation = 该存储有 { $count } 个文件属于此设备没有的密钥，因此不会写入任何内容：可能有人失去了访问权限而此设备并不知情，也可能有两位管理员同时更换了密钥。请等待所有文件到达，或让该存储的管理员向此设备提供密钥。
+error-file-store-newer-release = 该存储的日志中有 { $count } 条记录由更新版本的 pasejo 写入，因此不会写入任何内容：当前版本无法判断谁有权访问该存储。请升级 pasejo。
 error-file-store-only-waiting = 写入此存储的人已失去写入权限，且尚无人接手他们的版本。请选择要从哪个版本继续。
 error-file-store-not-waiting = 所选版本并不在等待接手。请重新打开存储。
 error-file-store-lookup-missing = '{ $name }' 的值尚未到达，现在写入会丢失其搜索字段。请等待同步完成后重试。

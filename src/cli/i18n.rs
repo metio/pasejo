@@ -3244,6 +3244,11 @@ fn file_store_refusal(loader: &FluentLanguageLoader, refusal: &Refusal) -> Strin
             "error-file-store-unseen-rotation",
             count = entries.len()
         ),
+        Refusal::NewerRelease(entries) => fl!(
+            loader,
+            "error-file-store-newer-release",
+            count = entries.len()
+        ),
         Refusal::OnlyWaiting(_) => fl!(loader, "error-file-store-only-waiting"),
         Refusal::NotWaiting(_) => fl!(loader, "error-file-store-not-waiting"),
         Refusal::LookupMissing(name) => fl!(
@@ -3526,6 +3531,8 @@ mod tests {
             ),
             (Refusal::UnseenRotation(vec![unread]), vec![]),
             (Refusal::UnseenRotation(vec![unread; 3]), vec!["3"]),
+            (Refusal::NewerRelease(vec![unread]), vec!["pasejo"]),
+            (Refusal::NewerRelease(vec![unread; 3]), vec!["3", "pasejo"]),
             (Refusal::OnlyWaiting(vec![hash]), vec![]),
             (Refusal::NotWaiting(hash), vec![]),
             (Refusal::LookupMissing("web/mail".into()), vec!["web/mail"]),

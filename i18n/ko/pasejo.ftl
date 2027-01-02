@@ -816,6 +816,7 @@ error-file-store-files-missing = 저장소의 파일이 아직 도착하지 않�
 error-file-store-rotation-due = 저장소 접근 권한을 잃은 사람이 아직 키를 가지고 있을 수 있으므로, 키가 교체될 때까지 아무것도 쓰지 않습니다. 교체할 수 있는 사람: { $people }.
 error-file-store-rotation-due-no-admin = 저장소 접근 권한을 잃은 사람이 아직 키를 가지고 있을 수 있는데, 키를 교체할 수 있는 관리자가 저장소에 없습니다. 관리자를 지정할 수 있는 사람: { $people }.
 error-file-store-unseen-rotation = 저장소의 파일 { $count }개가 이 장치에 없는 키에 속하므로 아무것도 쓰지 않습니다. 이 장치가 모르는 사이에 누군가 접근 권한을 잃었거나, 두 관리자가 동시에 키를 교체했을 수 있습니다. 모든 파일이 도착할 때까지 기다리거나 저장소 관리자에게 이 장치에 키를 달라고 요청하세요.
+error-file-store-newer-release = 저장소 로그의 항목 { $count }개를 더 새로운 pasejo 릴리스가 썼으므로 아무것도 쓰지 않습니다. 이 릴리스는 누가 저장소에 접근할 수 있는지 판단할 수 없습니다. pasejo를 업그레이드하세요.
 error-file-store-only-waiting = 이 저장소에 쓴 사람들은 쓰기 권한을 잃었고, 아직 아무도 그 버전을 이어받지 않았습니다. 이어서 진행할 버전을 선택하세요.
 error-file-store-not-waiting = 선택한 버전은 이어받기를 기다리고 있지 않습니다. 저장소를 다시 여세요.
 error-file-store-lookup-missing = '{ $name }'의 값이 아직 도착하지 않았으며, 지금 쓰면 검색 필드가 사라집니다. 동기화가 끝날 때까지 기다린 뒤 다시 시도하세요.

@@ -77,6 +77,9 @@ pub enum Refusal {
     /// not told of, or a rotation on another branch.
     #[error("{} files of the log belong to keys this device does not hold", .0.len())]
     UnseenRotation(Vec<UnreadEntry>),
+    /// Log entries of a kind this release does not know.
+    #[error("a newer release wrote {} entries of the log", .0.len())]
+    NewerRelease(Vec<UnreadEntry>),
     /// Every index version waits for somebody to go on from it.
     #[error("every version of the store waits for somebody to adopt it")]
     OnlyWaiting(Vec<Hash>),
@@ -117,7 +120,8 @@ pub struct Person {
     pub devices: Vec<String>,
 }
 
-/// A log file that no key of this device opens.
+/// A log file this device cannot judge: no key of it opens the file, or a
+/// newer release wrote the entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UnreadEntry {
     /// The position its name claims, which nobody signed.

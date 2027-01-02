@@ -301,6 +301,7 @@ fn a_store_over_its_limits_lists_what_can_go_and_loses_nothing_else() {
     );
 
     // Two files that hold no version, and one by somebody unknown.
+    let whole = hand.files.clone();
     let mut junk = BTreeSet::new();
     for byte in [1, 2] {
         let bytes = vec![byte; 9];
@@ -309,32 +310,52 @@ fn a_store_over_its_limits_lists_what_can_go_and_loses_nothing_else() {
     }
     let tip = store.judged.index.get(&store.view().tips[0]).unwrap();
     let stranger = Member::new("Stranger");
-    let envelope = pasejo_protocol::store::sign_index(
-        &tip.payload,
-        stranger.device.id,
-        &*stranger.device.signer,
-    )
-    .unwrap();
+    // It names a log entry that may still be on its way.
+    let mut payload = tip.payload.clone();
+    payload.log_head = Hash([7; 32]);
+    let envelope =
+        pasejo_protocol::store::sign_index(&payload, stranger.device.id, &*stranger.device.signer)
+            .unwrap();
     let bytes = serde_json::to_vec(&envelope).unwrap();
     let file = Hash::of(&bytes);
-    hand.put(FilePath::Index { version: 1, file }, &bytes);
+    let foreign = hand.put(FilePath::Index { version: 1, file }, &bytes);
+    // A limit of four reads four of the five, whose order is by hash. An
+    // open store lists every one of them.
+    let listed = anna
+        .open_new(hand.files.clone())
+        .unwrap()
+        .report()
+        .removable
+        .clone();
+    assert_eq!(listed.junk.iter().copied().collect::<BTreeSet<_>>(), junk);
+    assert_eq!(listed.unproven, [foreign]);
     let refused = why(open(&hand.files));
-    let Refusal::TooManyFiles(listed) = &refused else {
-        panic!("{refused}");
-    };
-    assert!(
-        listed.junk.iter().all(|path| junk.contains(path)),
-        "{listed:?}"
-    );
-    assert!(!listed.junk.is_empty());
-    let count = hand.files.files().count();
-    let removed = remove_listed(&mut hand.files, listed, &listed.junk).unwrap();
-    assert_eq!(hand.files.files().count(), count - removed);
-    for path in &listed.unproven {
-        assert!(hand.files.read(path).unwrap().is_some());
+    let over = flooded(&refused);
+    assert!(!over.junk.is_empty());
+    assert!(over.junk.iter().all(|path| junk.contains(path)));
+    assert!(over.unproven.iter().all(|path| *path == foreign));
+
+    // Taking one list leaves the other.
+    for (taken, left) in [
+        (&listed.junk, &listed.unproven),
+        (&listed.unproven, &listed.junk),
+    ] {
+        let mut files = hand.files.clone();
+        assert_eq!(
+            remove_listed(&mut files, &listed, taken).unwrap(),
+            taken.len()
+        );
+        for path in taken {
+            assert!(files.read(path).unwrap().is_none());
+        }
+        for path in left {
+            assert!(files.read(path).unwrap().is_some());
+        }
+        for (path, _) in whole.files() {
+            assert!(files.read(&path).unwrap().is_some());
+        }
+        assert_eq!(value(&open(&files).unwrap(), "a"), "1");
     }
-    let store = open(&hand.files).unwrap();
-    assert_eq!(value(&store, "a"), "1");
 
     // A store that is simply full has nothing to lose.
     let full = Found::new(shared().2.files, FIRST_USE)

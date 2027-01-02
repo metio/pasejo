@@ -819,6 +819,10 @@ error-file-store-unseen-rotation = { $count ->
         [one] Eine Datei des Speichers gehört
        *[other] { $count } Dateien des Speichers gehören
     } zu Schlüsseln, die dieses Gerät nicht hat; es wird nichts geschrieben, denn jemand könnte den Zugriff verloren haben, ohne dass dieses Gerät es weiß, oder zwei Personen mit Adminrechten haben die Schlüssel gleichzeitig ersetzt. Warten Sie, bis alle Dateien angekommen sind, oder bitten Sie eine Person mit Adminrechten für den Speicher um die Schlüssel.
+error-file-store-newer-release = { $count ->
+        [one] Einen Eintrag im Protokoll des Speichers hat
+       *[other] { $count } Einträge im Protokoll des Speichers hat
+    } eine neuere Version von pasejo geschrieben; es wird nichts geschrieben, denn diese Version kann nicht beurteilen, wer Zugriff auf den Speicher hat. Aktualisieren Sie pasejo.
 error-file-store-only-waiting = Die Personen, die in diesen Speicher geschrieben haben, dürfen es nicht mehr, und niemand hat ihre Versionen bisher übernommen. Wählen Sie die Version, von der aus es weitergeht.
 error-file-store-not-waiting = Die gewählte Version wartet nicht darauf, übernommen zu werden. Öffnen Sie den Speicher erneut.
 error-file-store-lookup-missing = Der Wert von '{ $name }' ist noch nicht angekommen, und beim Schreiben gingen jetzt seine Suchfelder verloren. Warten Sie, bis die Synchronisierung abgeschlossen ist, und versuchen Sie es erneut.

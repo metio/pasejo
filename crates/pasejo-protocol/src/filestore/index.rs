@@ -73,6 +73,18 @@ pub enum Standing {
     Invalid(Fault),
 }
 
+/// A file that holds a version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionFile {
+    pub file: Hash,
+    /// Who it says signed it. Checked when there is no `fault` and the
+    /// accepted log knows the device.
+    pub author: Id,
+    /// What is wrong with this file alone. Another file may still bring the
+    /// same version in.
+    pub fault: Option<Fault>,
+}
+
 /// One index version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
@@ -80,7 +92,7 @@ pub struct Version {
     pub hash: Hash,
     pub payload: IndexPayload,
     /// Every file that holds the payload, by file hash.
-    pub files: Vec<Hash>,
+    pub files: Vec<VersionFile>,
     /// Who signed the files that are not invalid. Of a pending or foreign
     /// version, an author the accepted log does not know is a mere claim.
     pub authors: Vec<Id>,
@@ -266,7 +278,15 @@ pub fn judge<'f>(
             Version {
                 hash,
                 payload: draft.payload.clone(),
-                files: draft.files.iter().map(|file| file.file).collect(),
+                files: draft
+                    .files
+                    .iter()
+                    .map(|file| VersionFile {
+                        file: file.file,
+                        author: file.author,
+                        fault: file.fault,
+                    })
+                    .collect(),
                 authors,
                 standing,
                 at: draft.at,

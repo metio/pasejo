@@ -42,7 +42,7 @@ use crate::crypto::{
 };
 use crate::encoding::{Hash, Id};
 use crate::envelope::{Context, Envelope};
-use crate::log::{Entry, OrgLog, OrgState, Rejection, Signatures, step};
+use crate::log::{Entry, OrgLog, OrgState, Rejection, Signatures, open_entry, step};
 use crate::store::{IndexEntry, ObjectPlain, open_object};
 
 const LABEL: &[u8] = b"pasejo log v1";
@@ -174,6 +174,9 @@ pub enum Skip {
     Unreadable,
     /// It opens, but holds no envelope of a log entry.
     Malformed,
+    /// It opens and holds an entry of a kind this release does not know,
+    /// which a newer one wrote.
+    UnknownKind(String),
     /// Another file holds the same entry; the one with the lower file hash
     /// counts.
     Duplicate,
@@ -467,6 +470,13 @@ impl Skips {
     fn add(&mut self, file: Hash, reason: Skip) {
         self.0.entry(file).or_insert(reason);
     }
+
+    fn into_list(self) -> Vec<Skipped> {
+        self.0
+            .into_iter()
+            .map(|(file, reason)| Skipped { file, reason })
+            .collect()
+    }
 }
 
 /// Opens the sealed log in `files`, in any order, for `reader`.
@@ -493,13 +503,7 @@ pub fn open<'f>(
     let mut skips = Skips::default();
     let candidates = unseal_all(reader.ids, &sets, files, &mut skips);
     let known = entry_files(&candidates);
-    let mut by_prev: BTreeMap<Option<Hash>, Vec<Candidate>> = BTreeMap::new();
-    for candidate in candidates {
-        by_prev
-            .entry(candidate.entry.prev)
-            .or_default()
-            .push(candidate);
-    }
+    let mut by_prev = by_predecessor(candidates);
     let roots = by_prev.remove(&None).unwrap_or_default();
     let root = pick_genesis(reader, verified, roots, &mut skips)?;
     let genesis = root.hash;
@@ -557,15 +561,61 @@ pub fn open<'f>(
         log,
         keys,
         genesis,
-        skipped: skips
-            .0
-            .into_iter()
-            .map(|(file, reason)| Skipped { file, reason })
-            .collect(),
+        skipped: skips.into_list(),
         foreign,
         ahead: sets.range(epochs..).map(|(epoch, _)| *epoch).collect(),
         known,
     })
+}
+
+/// Why files of a log that does not open do not count, by file hash. A file
+/// that is not named extends the genesis and keeps every rule as far as the
+/// files go.
+///
+/// [`Skip::Unchained`] says less here than in [`Opened::skipped`]: the
+/// entry before may be one this device cannot read.
+pub fn sift<'f>(
+    reader: &Reader<'_>,
+    verified: &mut Verified,
+    files: impl IntoIterator<Item = &'f [u8]>,
+) -> Vec<Skipped> {
+    let sets = walk_back(reader);
+    let mut skips = Skips::default();
+    let candidates = unseal_all(reader.ids, &sets, files, &mut skips);
+    let mut by_prev = by_predecessor(candidates);
+    let roots = by_prev.remove(&None).unwrap_or_default();
+    let tree = pick_genesis(reader, verified, roots, &mut skips)
+        .map(|root| grow(reader.ids, verified, root, &mut by_prev, &mut skips));
+    for candidate in by_prev.into_values().flatten() {
+        let seq = candidate.entry.seq;
+        skips.add(candidate.file, Skip::Unchained { seq });
+    }
+    for node in tree.iter().flat_map(|tree| &tree.nodes) {
+        skips.0.remove(&node.file);
+    }
+    skips.into_list()
+}
+
+/// The candidates by the entry each says it follows.
+fn by_predecessor(candidates: Vec<Candidate>) -> BTreeMap<Option<Hash>, Vec<Candidate>> {
+    let mut by_prev: BTreeMap<Option<Hash>, Vec<Candidate>> = BTreeMap::new();
+    for candidate in candidates {
+        by_prev
+            .entry(candidate.entry.prev)
+            .or_default()
+            .push(candidate);
+    }
+    by_prev
+}
+
+/// Whether the entry in `envelope` names the organization `org`, whatever
+/// its kind.
+fn names_org(envelope: &Envelope, org: Id) -> bool {
+    #[derive(Deserialize)]
+    struct Owned {
+        org: Id,
+    }
+    envelope.open::<Owned>().is_ok_and(|entry| entry.org == org)
 }
 
 /// Opens every distinct file that a key set of its epoch opens and that
@@ -599,7 +649,7 @@ fn unseal_all<'f>(
                 continue;
             };
             opened = true;
-            match envelope.open::<Entry>() {
+            match open_entry(&envelope) {
                 Ok(entry) if entry.org == ids.org => candidates.push(Candidate {
                     file,
                     epoch,
@@ -607,6 +657,9 @@ fn unseal_all<'f>(
                     envelope,
                     entry,
                 }),
+                Err(Rejection::UnknownKind(kind)) if names_org(&envelope, ids.org) => {
+                    skips.add(file, Skip::UnknownKind(kind));
+                }
                 _ => skips.add(file, Skip::Malformed),
             }
         }
@@ -839,7 +892,12 @@ fn pick_genesis(
         Genesis::Pinned(hash) => match valid.remove(&hash) {
             Some(node) => node,
             None if valid.is_empty() => return Err(Refusal::NoGenesis),
-            None => return Err(Refusal::GenesisMismatch),
+            None => {
+                for node in valid.into_values() {
+                    skips.add(node.file, Skip::Unchained { seq: 0 });
+                }
+                return Err(Refusal::GenesisMismatch);
+            }
         },
         Genesis::FirstUse => {
             if valid.len() > 1 {

@@ -819,6 +819,10 @@ error-file-store-unseen-rotation = { $count ->
         [one] Un file dell'archivio appartiene
        *[other] { $count } file dell'archivio appartengono
     } a chiavi che questo dispositivo non ha, quindi non viene scritto nulla: qualcuno potrebbe aver perso l'accesso senza che questo dispositivo lo sappia, oppure due amministratori potrebbero aver sostituito le chiavi nello stesso momento. Attendi che siano arrivati tutti i file oppure chiedi a un amministratore dell'archivio di dare le chiavi a questo dispositivo.
+error-file-store-newer-release = { $count ->
+        [one] Una versione più recente di pasejo ha scritto una voce
+       *[other] Una versione più recente di pasejo ha scritto { $count } voci
+    } del registro dell'archivio, quindi non viene scritto nulla: questa versione non può sapere chi ha accesso all'archivio. Aggiorna pasejo.
 error-file-store-only-waiting = Le persone che hanno scritto in questo archivio non hanno più il diritto di farlo e nessuno ha ancora ripreso le loro versioni. Scegli la versione da cui continuare.
 error-file-store-not-waiting = La versione scelta non è in attesa di essere ripresa. Apri di nuovo l'archivio.
 error-file-store-lookup-missing = Il valore di '{ $name }' non è ancora arrivato e scrivere ora farebbe perdere i suoi campi di ricerca. Attendi la fine della sincronizzazione e riprova.

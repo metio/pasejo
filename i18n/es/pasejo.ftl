@@ -819,6 +819,10 @@ error-file-store-unseen-rotation = { $count ->
         [one] Un archivo del almacén pertenece
        *[other] { $count } archivos del almacén pertenecen
     } a claves que este dispositivo no tiene, así que no se escribe nada: alguien puede haber perdido el acceso sin que este dispositivo lo sepa, o dos administradores pueden haber reemplazado las claves al mismo tiempo. Espere a que lleguen todos los archivos o pida a un administrador del almacén que dé las claves a este dispositivo.
+error-file-store-newer-release = { $count ->
+        [one] Una versión más reciente de pasejo escribió una entrada
+       *[other] Una versión más reciente de pasejo escribió { $count } entradas
+    } del registro del almacén, así que no se escribe nada: esta versión no puede saber quién tiene acceso al almacén. Actualice pasejo.
 error-file-store-only-waiting = Las personas que escribieron en este almacén ya no tienen permiso para hacerlo, y nadie ha asumido todavía sus versiones. Elija la versión desde la que continuar.
 error-file-store-not-waiting = La versión elegida no espera a que nadie la asuma. Abra el almacén de nuevo.
 error-file-store-lookup-missing = El valor de '{ $name }' todavía no ha llegado, y escribir ahora perdería sus campos de búsqueda. Espere a que termine la sincronización e inténtelo de nuevo.

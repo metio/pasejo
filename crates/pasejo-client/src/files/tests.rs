@@ -6,6 +6,7 @@
 //! changes who has access.
 
 mod directory;
+mod floods;
 mod founding;
 mod opening;
 mod packs;

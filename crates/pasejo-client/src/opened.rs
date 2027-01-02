@@ -102,6 +102,9 @@ pub enum Block {
     /// Log files are sealed under keys this device lacks, so somebody may
     /// have lost access without this device knowing.
     UnseenRotation(Vec<UnreadEntry>),
+    /// Log entries a newer release wrote, which this one cannot judge. The
+    /// person may set them aside.
+    NewerRelease(Vec<UnreadEntry>),
     /// Every version is by somebody who may no longer write. A commit that
     /// adopts one of them passes.
     OnlyWaiting(Vec<Hash>),

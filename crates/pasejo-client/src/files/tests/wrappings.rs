@@ -45,7 +45,7 @@ impl age::Recipient for Broken {
     }
 }
 
-fn broken_wrapping(hand: &mut Hand, epoch: u64, member: &Member) -> FilePath {
+pub(super) fn broken_wrapping(hand: &mut Hand, epoch: u64, member: &Member) -> FilePath {
     let keys = EpochKeys::generate();
     let bytes = wrap_age(hand.ids.store, epoch, &keys, &Broken).unwrap();
     let file = Hash::of(&bytes);
@@ -73,7 +73,7 @@ fn remembered(opened: &Opened) -> Option<Memory> {
 }
 
 /// A rotated store, and what Bert remembered of it before the rotation.
-fn rotated() -> (Member, Member, Hand, FilePath, Memory) {
+pub(super) fn rotated() -> (Member, Member, Hand, FilePath, Memory) {
     let (anna, bert, mut hand, _) = shared();
     let memory = bert.open_new(hand.files.clone()).unwrap().memory();
     hand.rotate(&anna, &[&anna]);
@@ -275,6 +275,12 @@ fn keys_the_log_does_not_commit_to_are_tried_again_once_its_files_change() {
     let outcome = |path| memory.wrappings.get(path);
     assert_eq!(outcome(&early), Some(&WrappingOutcome::Early { epoch: 1 }));
     assert_eq!(outcome(&uncommitted), Some(&WrappingOutcome::Uncommitted));
+    // Keys of an epoch ahead of the log alone keep nobody from writing.
+    let mut settled = store.clone();
+    settled.set_aside(&store.report().unread);
+    assert_eq!(settled.report().ahead, [1]);
+    assert_eq!(settled.view().access, Access::Writable);
+    write(&mut settled, &secret("b", "2"));
     let listed = |store: &FileStore<PackFiles>| {
         let wrappings = store.report().removable.unproven.iter().copied();
         wrappings
@@ -510,6 +516,56 @@ fn reaches_the_rotation(
             }
         }
     }
+}
+
+/// Keys wrapped for `member` with a log file they open: a copy of the
+/// store's first entry.
+fn planted_pair(hand: &mut Hand, epoch: u64, member: &Member) -> FilePath {
+    let keys = EpochKeys::generate();
+    let envelope = hand.log.entries()[0].clone();
+    let bytes = sealed::seal(hand.ids, epoch, &keys, &envelope).unwrap();
+    let file = Hash::of(&bytes);
+    hand.put(FilePath::Log { seq: 0, file }, &bytes);
+    hand.wrap(epoch, &keys, member.device.id, &member.device.recipient)
+}
+
+#[test]
+fn keys_that_open_only_a_planted_file_are_remembered_and_listed() {
+    let (_, bert, mut hand, real, memory) = rotated();
+    let planted: BTreeSet<FilePath> = (0..24).map(|_| planted_pair(&mut hand, 1, &bert)).collect();
+    let mut memory = memory;
+    for opening in 1.. {
+        assert!(opening <= 7, "four wrappings of an epoch at a time");
+        let store = bert.open(hand.files.clone(), known(memory)).unwrap();
+        memory = store.memory();
+        let wrappings: BTreeSet<FilePath> = store
+            .report()
+            .removable
+            .unproven
+            .iter()
+            .filter(|path| matches!(path, FilePath::Keys { .. }))
+            .copied()
+            .collect();
+        assert!(!wrappings.is_empty() || memory.wrappings.contains_key(&real));
+        assert!(wrappings.is_subset(&planted));
+        if store.log().head() == hand.log.head() {
+            break;
+        }
+    }
+
+    // A new device cannot remember, so it needs the list, and gets it
+    // although its log stays shut.
+    for epoch in 2..18 {
+        planted_pair(&mut hand, epoch, &bert);
+    }
+    for path in &planted {
+        hand.files.remove(path).unwrap();
+    }
+    assert_eq!(
+        reaches_the_rotation(&bert, &hand, &real, None),
+        (2, 1),
+        "one removal"
+    );
 }
 
 #[test]
