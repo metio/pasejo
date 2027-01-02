@@ -14,10 +14,15 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{Harness, NewStore};
+use axum::body::{Body as HttpBody, to_bytes};
+use axum::extract::Request;
+use axum::middleware::{Next, from_fn};
+use common::faults::{Fault, Faults};
+use common::{Harness, NewStore, Options};
 use pasejo_bridge::access::Authorized;
 use pasejo_bridge::bridge::{Bridge, Failure, Part};
 use pasejo_bridge::config::Settings;
@@ -27,7 +32,7 @@ use pasejo_client::session::Poll;
 use pasejo_client::store::Changes;
 use pasejo_client::{Client, Clock, DeviceIdentity};
 use pasejo_protocol::Id;
-use pasejo_protocol::api::ErrorCode;
+use pasejo_protocol::api::{ErrorCode, LogPage};
 use pasejo_protocol::composite::CompositeKey;
 use pasejo_protocol::device::DeviceKind;
 use pasejo_protocol::encoding::b64;
@@ -123,7 +128,24 @@ async fn world() -> World {
 }
 
 async fn world_with(device: BridgeDevice) -> World {
-    let harness = Harness::start().await;
+    world_on(Harness::start().await, device).await
+}
+
+/// Serves a bridge with `settings`, which takes its time from `harness`.
+async fn serve(harness: &Harness, settings: Settings) -> String {
+    let device = BridgeDevice::load(&settings.config.device_file).unwrap();
+    let bridge = Bridge::with_clock(&settings, device, clock(harness));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(AppState {
+        bridge: Arc::new(Mutex::new(bridge)),
+        credentials: Arc::new(settings.credentials),
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+async fn world_on(harness: Harness, device: BridgeDevice) -> World {
     let alice = admin(&harness).await;
     let org = Id::random();
     let mut log = sync(|| alice.client.create_org(org, "Acme", OrgSettings::default())).unwrap();
@@ -160,18 +182,7 @@ async fn world_with(device: BridgeDevice) -> World {
         dir.path().join("token").display(),
         snapshot.store,
     );
-    let settings = Settings::parse(&settings_text).unwrap();
-    let bridge = Bridge::new(
-        &settings,
-        BridgeDevice::load(&settings.config.device_file).unwrap(),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = router(AppState {
-        bridge: Arc::new(Mutex::new(bridge)),
-        credentials: Arc::new(settings.credentials),
-    });
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = serve(&harness, Settings::parse(&settings_text).unwrap()).await;
     World {
         harness,
         alice,
@@ -632,4 +643,87 @@ async fn each_credential_reads_only_the_stores_it_lists() {
     // Credentials still come first.
     let (status, _) = world.get("/v1/secrets/billing/invoices", None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+const READ: &str = "/v1/secrets/prod/db?line=1";
+
+impl World {
+    /// Asserts that `path` answers 503 without the workload token, and
+    /// answers the message.
+    async fn unavailable(&self, path: &str) -> String {
+        let (status, body) = self.get(path, Some(&self.team_a)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+        let token = std::fs::read_to_string(self.dir.path().join("token")).unwrap();
+        assert!(!body.to_string().contains(&token), "{path}: {body}");
+        body["error"].as_str().unwrap().to_owned()
+    }
+
+    /// Lets the bridge enroll and has Alice approve it.
+    async fn admit(&mut self) {
+        let message = self.unavailable(READ).await;
+        assert!(message.contains("waits for approval"), "{message}");
+        sync(|| self.approve());
+        assert_eq!(self.value(READ).await, "hunter2");
+    }
+
+    /// Replaces the bridge by a new process with the configuration `text`.
+    async fn restart(&mut self, text: String) {
+        self.url = serve(&self.harness, Settings::parse(&text).unwrap()).await;
+        self.settings_text = text;
+    }
+}
+
+/// A front that answers every request for a whole log with its first
+/// entries only, once `kept` says how many.
+async fn cut_log(kept: Arc<AtomicUsize>, request: Request, next: Next) -> axum::response::Response {
+    let kept = kept.load(Ordering::SeqCst);
+    let cut = kept > 0
+        && request.method() == "GET"
+        && request.uri().path().ends_with("/log")
+        && request.uri().query().is_none();
+    let response = next.run(request).await;
+    if !cut {
+        return response;
+    }
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let mut page: LogPage = serde_json::from_slice(&body).unwrap();
+    assert!(page.entries.len() > kept);
+    page.entries.truncate(kept);
+    axum::response::Response::new(HttpBody::from(serde_json::to_vec(&page).unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_failed_request_makes_the_bridge_accept_a_log_cut_short() {
+    let faults = Faults::default();
+    let kept = Arc::new(AtomicUsize::new(0));
+    let front = faults.wrap();
+    let counter = Arc::clone(&kept);
+    let options = Options {
+        wrap: Some(Arc::new(move |router| {
+            let kept = Arc::clone(&counter);
+            front(router.layer(from_fn(move |request, next| {
+                cut_log(Arc::clone(&kept), request, next)
+            })))
+        })),
+        ..Options::default()
+    };
+    let harness = Harness::start_with(options).await;
+    let mut world = world_on(harness, BridgeDevice::generate()).await;
+    let founded = world.log.entries().len();
+    world.admit().await;
+    kept.store(founded, Ordering::SeqCst);
+
+    faults.add("GET", "/log", Fault::Coded(ErrorCode::Unavailable));
+    world.unavailable(READ).await;
+    assert_eq!(world.value(READ).await, "hunter2");
+
+    faults.add("GET", "/log", Fault::Coded(ErrorCode::Forbidden));
+    faults.add("POST", "/enrollments", Fault::Coded(ErrorCode::Conflict));
+    assert_eq!(world.value(READ).await, "hunter2");
+    faults.take();
+
+    // The front does cut the log for a bridge that holds none.
+    world.restart(world.settings_text.clone()).await;
+    let message = world.unavailable(READ).await;
+    assert!(message.contains("already active"), "{message}");
 }

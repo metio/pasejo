@@ -8,12 +8,13 @@
 use std::collections::HashMap;
 use std::fs;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pasejo_client::keys::KeyRing;
 use pasejo_client::session::session_valid;
 use pasejo_client::store::{Kind, Snapshot};
-use pasejo_client::transport::{Client, system_clock};
+use pasejo_client::transport::{Client, Clock, system_clock};
 use pasejo_client::workload::{DEFAULT_TOKEN_COMMAND_TIMEOUT, run_token_command};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::log::OrgLog;
@@ -75,7 +76,8 @@ pub struct Bridge {
     org: Id,
     genesis: Hash,
     token: TokenSource,
-    log: Option<OrgLog>,
+    /// The newest log verified.
+    log: Option<Arc<OrgLog>>,
     /// Store labels resolved before, checked again on every use.
     labels: HashMap<String, Id>,
     /// The newest index each store showed, so the server cannot roll one
@@ -86,10 +88,16 @@ pub struct Bridge {
 impl Bridge {
     #[must_use]
     pub fn new(settings: &Settings, device: Device) -> Self {
+        Self::with_clock(settings, device, system_clock())
+    }
+
+    /// A bridge that takes the time from `clock`.
+    #[must_use]
+    pub fn with_clock(settings: &Settings, device: Device, clock: Clock) -> Self {
         let client = Client::new(
             &settings.config.server,
             device.identity(&settings.config.label),
-            system_clock(),
+            clock,
             Duration::from_secs(settings.config.timeout_seconds),
         )
         .identify_as(pasejo_protocol::api::ClientKind::Bridge);
@@ -150,6 +158,14 @@ impl Bridge {
         }
     }
 
+    /// Fetches what the membership log gained. The verified log is replaced
+    /// only by one that extends it, so no failed request makes the bridge
+    /// accept a log the server cut short.
+    fn fetch_log(&self) -> pasejo_client::Result<OrgLog> {
+        self.client
+            .fetch_log(self.org, self.log.as_deref().cloned(), Some(self.genesis))
+    }
+
     /// Signs in, verifies the membership log against the pinned genesis
     /// and checks that the device is active, enrolling it when it is not.
     ///
@@ -157,20 +173,18 @@ impl Bridge {
     ///
     /// `Unavailable` while the device waits for approval or the server
     /// cannot be reached.
-    pub fn ready(&mut self) -> Outcome<&OrgLog> {
+    pub fn ready(&mut self) -> Outcome<Arc<OrgLog>> {
         self.session()?;
-        let fetched = match self
-            .client
-            .fetch_log(self.org, self.log.take(), Some(self.genesis))
-        {
+        let fetched = match self.fetch_log() {
             Err(error) if error.is(ErrorCode::Forbidden) => {
                 // Only members and enrolling devices read the log.
                 self.enroll()?;
-                self.client.fetch_log(self.org, None, Some(self.genesis))
+                self.fetch_log()
             }
             other => other,
         };
-        let log = fetched.map_err(Failure::unavailable)?;
+        let log = Arc::new(fetched.map_err(Failure::unavailable)?);
+        self.log = Some(Arc::clone(&log));
         if log.state().active_device(self.device.id).is_none() {
             let pending = self
                 .client
@@ -179,14 +193,13 @@ impl Bridge {
             if !pending {
                 self.enroll()?;
             }
-            self.log = Some(log);
             return Err(Failure::Unavailable(format!(
                 "device {} waits for approval (fingerprint {})",
                 self.device.id,
                 self.fingerprint()
             )));
         }
-        Ok(self.log.insert(log))
+        Ok(log)
     }
 
     /// Opens `store`'s keys and verified index.
@@ -261,7 +274,7 @@ impl Bridge {
         part: &Part,
     ) -> Outcome<Zeroizing<String>> {
         let tenant = authorized.tenant();
-        let log = self.ready()?.clone();
+        let log = self.ready()?;
         let (ring, snapshot) = self.resolve(&log, authorized.store())?;
         if !snapshot.plain.secrets.contains_key(name) {
             return Err(Failure::NotFound);
