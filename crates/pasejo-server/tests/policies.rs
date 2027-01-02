@@ -681,7 +681,7 @@ async fn a_refused_request_from_outside_the_allowed_networks_is_audited() {
 
 mod attestation {
     use pasejo_protocol::attestation::testing::{
-        Authority, Description, LeafKey, hybrid_recipient,
+        Authority, Description, LeafKey, PivIssuer, hybrid_recipient,
     };
     use pasejo_protocol::attestation::{BootState, DeviceAttestation};
     use pasejo_protocol::device::agreement_key;
@@ -984,6 +984,16 @@ mod attestation {
         let (recipient, key) = yubikey();
         bob.record.recipient = recipient;
         bob.record.attestation = Some(piv(&yubikey().1));
+        refused_by(&bob.enroll(org).await, "attestation_required");
+        bob.record.attestation = Some(DeviceAttestation {
+            agreement: authority.piv_chain_through(
+                &key,
+                &[PivIssuer::new(true), PivIssuer::new(false)],
+                now - DAY,
+                now + DAY,
+            ),
+            ..piv(&key)
+        });
         refused_by(&bob.enroll(org).await, "attestation_required");
         bob.record.attestation = Some(piv(&key));
         bob.enroll(org).await.ok::<Value>();

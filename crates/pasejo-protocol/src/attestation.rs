@@ -45,6 +45,8 @@ const X25519: &str = "1.3.101.110";
 /// The PIN and touch policies of a key a YubiKey attests, which only its
 /// PIV attestation certificates carry.
 const PIV_POLICY: &str = "1.3.6.1.4.1.41482.3.8";
+/// The certificates of a PIV attestation: the slot's and the YubiKey's own.
+const PIV_CHAIN: usize = 2;
 
 /// The attestation evidence of one device: per key, the chain as base64 DER
 /// certificates, leaf first.
@@ -154,6 +156,12 @@ pub enum AttestationError {
     Platform(String),
     #[error("the leaf is no YubiKey PIV attestation")]
     NotPiv,
+    #[error(
+        "a YubiKey PIV attestation holds two certificates, the slot's and the YubiKey's own from slot f9, not {0}"
+    )]
+    PivLength(usize),
+    #[error("a certificate other than the leaf carries a PIN and touch policy")]
+    MisplacedPivPolicy,
 }
 
 /// The trust anchors and revocations a verification uses.
@@ -264,12 +272,12 @@ pub fn verify_android(
         if !signed_by(certificate, issuer) {
             return Err(AttestationError::Signature(index));
         }
-        if index > 0 && key_description(certificate).is_some() {
+        if index > 0 && extension(certificate, KEY_DESCRIPTION).is_some() {
             return Err(AttestationError::MisplacedKeyDescription);
         }
     }
     let leaf = &certificates[0];
-    let description = key_description(leaf).ok_or(AttestationError::KeyDescription)?;
+    let description = extension(leaf, KEY_DESCRIPTION).ok_or(AttestationError::KeyDescription)?;
     let mut attested = parse_key_description(description)?;
     let spki = &leaf.tbs_certificate.subject_public_key_info;
     attested.algorithm = algorithm(leaf);
@@ -286,14 +294,18 @@ pub fn verify_android(
 ///
 /// # Errors
 ///
-/// Fails when any certificate is malformed, expired or not signed by the
-/// next, when no Yubico anchor signed the last, and when the leaf carries
-/// no PIN and touch policy.
+/// Fails when the chain does not hold exactly these two certificates, when
+/// one of them is malformed, expired or not signed by the next, when no
+/// Yubico anchor signed the last, and when the PIN and touch policy is
+/// missing from the leaf or stands on the certificate above it.
 pub fn verify_piv(
     chain: &[String],
     anchors: &Anchors,
     now: u64,
 ) -> Result<Attested, AttestationError> {
+    if chain.len() != PIV_CHAIN {
+        return Err(AttestationError::PivLength(chain.len()));
+    }
     let certificates = certificates(chain)?;
     for (index, certificate) in certificates.iter().enumerate() {
         if !valid_at(certificate, now) {
@@ -314,19 +326,13 @@ pub fn verify_piv(
                 }
             }
         }
+        if index > 0 && extension(certificate, PIV_POLICY).is_some() {
+            return Err(AttestationError::MisplacedPivPolicy);
+        }
     }
     let leaf = &certificates[0];
-    let policy = leaf
-        .tbs_certificate
-        .extensions
-        .as_ref()
-        .and_then(|extensions| {
-            extensions
-                .iter()
-                .find(|extension| extension.extn_id.to_string() == PIV_POLICY)
-        })
-        .ok_or(AttestationError::NotPiv)?;
-    if policy.extn_value.as_bytes().len() != 2 {
+    let policy = extension(leaf, PIV_POLICY).ok_or(AttestationError::NotPiv)?;
+    if policy.len() != 2 {
         return Err(AttestationError::NotPiv);
     }
     Ok(Attested {
@@ -514,14 +520,14 @@ fn signed_by(certificate: &Certificate, issuer: &Certificate) -> bool {
     }
 }
 
-/// The key description extension's value, if the certificate carries one.
-fn key_description(certificate: &Certificate) -> Option<&[u8]> {
+/// The value of the extension `oid`, if the certificate carries one.
+fn extension<'a>(certificate: &'a Certificate, oid: &str) -> Option<&'a [u8]> {
     certificate
         .tbs_certificate
         .extensions
         .as_ref()?
         .iter()
-        .find(|extension| extension.extn_id.to_string() == KEY_DESCRIPTION)
+        .find(|extension| extension.extn_id.to_string() == oid)
         .map(|extension| extension.extn_value.as_bytes())
 }
 

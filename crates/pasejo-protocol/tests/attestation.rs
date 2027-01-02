@@ -133,7 +133,9 @@ fn malformed_chains_are_refused() {
 }
 
 mod authority {
-    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use pasejo_protocol::attestation::testing::{Authority, Description, LeafKey, PivIssuer};
     use pasejo_protocol::attestation::{
         Anchors, AttestationError, BootState, DeviceAttestation, KeyAlgorithm, SecurityLevel,
         verify, verify_android, verify_piv,
@@ -232,6 +234,42 @@ mod authority {
         assert_eq!(
             verify_piv(&reversed, &authority.anchors(), NOW),
             Err(AttestationError::Signature(0))
+        );
+    }
+
+    #[test]
+    fn a_piv_attestation_holds_exactly_two_certificates() {
+        let authority = Authority::new();
+        let key = yubikey();
+        let verified = |chain: &[String]| verify_piv(chain, &authority.anchors(), NOW);
+        let through = |policies: &[bool]| {
+            let issuers: Vec<PivIssuer> = policies.iter().copied().map(PivIssuer::new).collect();
+            authority.piv_chain_through(&key, &issuers, NOW - DAY, NOW + DAY)
+        };
+        let genuine = through(&[false]);
+        assert!(verified(&genuine).is_ok());
+        let with_anchor = [genuine, vec![STANDARD.encode(authority.root())]].concat();
+        for (chain, length) in [
+            (Vec::new(), 0),
+            (through(&[]), 1),
+            (through(&[false, false]), 3),
+            (through(&[true, false]), 3),
+            (with_anchor, 3),
+            (through(&[false; 8]), 9),
+        ] {
+            assert_eq!(chain.len(), length);
+            assert_eq!(verified(&chain), Err(AttestationError::PivLength(length)));
+        }
+    }
+
+    #[test]
+    fn a_policy_above_the_leaf_of_a_piv_attestation_is_refused() {
+        let authority = Authority::new();
+        let chain =
+            authority.piv_chain_through(&yubikey(), &[PivIssuer::new(true)], NOW - DAY, NOW + DAY);
+        assert_eq!(
+            verify_piv(&chain, &authority.anchors(), NOW),
+            Err(AttestationError::MisplacedPivPolicy)
         );
     }
 

@@ -21,6 +21,8 @@ use crate::recipients::read::abbreviate;
 pub enum Problem {
     /// The file holds no PEM certificate.
     Unreadable,
+    /// The chain holds more or fewer certificates than a PIV attestation.
+    Length,
     Invalid(AttestationError),
     /// The chain attests a key other than the recipient's.
     Foreign,
@@ -30,6 +32,7 @@ impl Problem {
     pub const fn reason(&self) -> &'static str {
         match self {
             Self::Unreadable => "unreadable",
+            Self::Length => "length",
             Self::Invalid(_) => "invalid",
             Self::Foreign => "foreign",
         }
@@ -82,14 +85,18 @@ pub fn from_pem(
 ///
 /// # Errors
 ///
-/// Fails with [`Problem::Invalid`] or [`Problem::Foreign`].
+/// Fails with [`Problem::Length`], [`Problem::Invalid`] or
+/// [`Problem::Foreign`].
 pub fn from_chain(
     chain: Vec<String>,
     recipient: &str,
     anchors: &Anchors,
     now: u64,
 ) -> std::result::Result<DeviceAttestation, Problem> {
-    let attested = verify_piv(&chain, anchors, now).map_err(Problem::Invalid)?;
+    let attested = verify_piv(&chain, anchors, now).map_err(|error| match error {
+        AttestationError::PivLength(_) => Problem::Length,
+        error => Problem::Invalid(error),
+    })?;
     if !attests_recipient(&attested, DeviceKind::Age, recipient) {
         return Err(Problem::Foreign);
     }
@@ -124,13 +131,15 @@ pub fn read(path: &Path, recipient: &str) -> Result<DeviceAttestation> {
         let message = i18n::error_remote_attestation_file(&file, problem.reason(), &shown);
         match problem {
             Problem::Invalid(error) => anyhow::Error::new(error).context(message),
-            Problem::Unreadable | Problem::Foreign => anyhow::anyhow!(message),
+            Problem::Unreadable | Problem::Length | Problem::Foreign => anyhow::anyhow!(message),
         }
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use p256::elliptic_curve::sec1::ToEncodedPoint as _;
     use pasejo_protocol::attestation::testing::{Authority, hybrid_recipient};
     use pasejo_protocol::device::yubikey_agreement_key;
@@ -199,6 +208,18 @@ mod tests {
                 NOW
             ),
             Err(Problem::Foreign)
+        );
+    }
+
+    #[test]
+    fn a_file_holding_the_anchor_as_well_has_one_certificate_too_many() {
+        let authority = Authority::new();
+        let (recipient, key) = yubikey();
+        let mut chain = authority.piv_chain(&key, NOW - 60, NOW + 60);
+        chain.push(STANDARD.encode(authority.root()));
+        assert_eq!(
+            from_pem(&pem(&chain), &recipient, &authority.anchors(), NOW),
+            Err(Problem::Length)
         );
     }
 

@@ -329,6 +329,7 @@ error-remote-concurrent-change = Qualcun altro ha modificato '{ $name }' nello s
 error-remote-conflict = Il server ha una versione più recente. Esegui di nuovo il comando.
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } non contiene certificati PEM.
+        [length] { $file } deve contenere esattamente due certificati: l'attestazione dello slot della YubiKey, poi il certificato della YubiKey stessa dallo slot f9.
         [foreign] L'attestazione in { $file } riguarda una chiave diversa dal destinatario { $recipient }.
        *[invalid] L'attestazione in { $file } non è verificabile con le ancore PIV di Yubico.
     }

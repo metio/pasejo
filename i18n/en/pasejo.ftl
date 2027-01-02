@@ -329,6 +329,7 @@ error-remote-concurrent-change = Someone else changed '{ $name }' at the same ti
 error-remote-conflict = The server holds a newer version. Run the command again.
 error-remote-attestation-file = { $reason ->
         [unreadable] { $file } holds no PEM certificates.
+        [length] { $file } must hold exactly two certificates: the attestation of the YubiKey's slot, then the YubiKey's own certificate from slot f9.
         [foreign] The attestation in { $file } is for another key than the recipient { $recipient }.
        *[invalid] The attestation in { $file } does not verify against Yubico's PIV anchors.
     }
