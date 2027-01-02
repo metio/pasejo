@@ -19,6 +19,7 @@ use hmac::{Hmac, Mac};
 use pasejo_protocol::api::ErrorCode;
 use pasejo_protocol::encoding::{b64, random, sha256, unb64};
 use pasejo_protocol::passkey::AppOrigin;
+pub use pasejo_protocol::passkey::post_quantum;
 use pasejo_protocol::{Hash, Id, Millis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1133,12 +1134,6 @@ pub fn cose_algorithm(static_state: &[u8]) -> Option<i64> {
             MlDsaParam::MlDsa87 => -50,
         },
     })
-}
-
-/// Whether COSE algorithm `algorithm` resists a quantum adversary.
-#[must_use]
-pub const fn post_quantum(algorithm: i64) -> bool {
-    matches!(algorithm, -49 | -50)
 }
 
 #[cfg(test)]
