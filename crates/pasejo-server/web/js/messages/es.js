@@ -15,7 +15,7 @@ export default {
   "sign-in-intro": "Inicia sesión con el proveedor de identidad de tu organización. Después, la consola usa claves que este navegador generó y guarda; nunca salen de él.",
   "sign-in": "Iniciar sesión",
   "sign-in-emergency-title": "Inicio de sesión de emergencia",
-  "sign-in-emergency-intro": "El operador del servidor abrió una ventana de emergencia hasta el {date}. Mientras está abierta, un navegador cuyo dispositivo aprobó una organización inicia sesión con su propia clave de dispositivo, sin inicio de sesión único.",
+  "sign-in-emergency-intro": "El operador del servidor abrió una ventana de emergencia hasta el {date}. Mientras está abierta, un navegador cuyo dispositivo fue aprobado por una organización inicia sesión con su propia clave de dispositivo, sin inicio de sesión único.",
   "sign-in-emergency": "Iniciar sesión con la clave de dispositivo de este navegador",
   "sign-in-emergency-closed": "La ventana de emergencia está cerrada. Inicia sesión mediante el inicio de sesión único.",
   "sign-in-emergency-not-admitted": "Ninguna organización registra este navegador como dispositivo activo, o tu cuenta está suspendida. Un navegador que nunca fue aprobado, o cuyas claves guardadas se borraron, no puede usar el inicio de sesión de emergencia; usa un dispositivo aprobado por una organización.",

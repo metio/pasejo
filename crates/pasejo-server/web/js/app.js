@@ -117,6 +117,8 @@ export class Console {
     this.billingPortal = false;
     // The end of the server's emergency window as last read, or null.
     this.emergencyUntil = null;
+    // The latest call to `readServer`, whose answer counts.
+    this.serverRead = null;
     this.lockTimer = null;
     // The latest call to `loadActions`, whose answer counts.
     this.actionsLoad = null;
@@ -266,6 +268,32 @@ export class Console {
     await this.kv.delete("session");
   }
 
+  /**
+   * What `serverKey` answers, and the one place that takes the end of the
+   * emergency window from the server. An answer that a later read overtook
+   * leaves the window alone, and a failed read sets it to `otherwise`.
+   */
+  async readServer(otherwise = null) {
+    const read = Symbol("server");
+    this.serverRead = read;
+    let until = otherwise;
+    try {
+      const pinned = await serverKey(this.api, this.kv);
+      until = pinned.info.emergency_until ?? null;
+      return pinned;
+    } finally {
+      if (this.serverRead === read) {
+        this.emergencyUntil = until;
+      }
+    }
+  }
+
+  /** Stops offering the emergency sign-in, whatever a read still under way answers. */
+  withdrawEmergency() {
+    this.serverRead = null;
+    this.emergencyUntil = null;
+  }
+
   emergencyOpen() {
     return this.emergencyUntil !== null && this.emergencyUntil > this.now();
   }
@@ -285,10 +313,9 @@ export class Console {
     this.model = model;
     this.set({});
     try {
-      const { info } = await serverKey(this.api, this.kv);
-      this.emergencyUntil = info.emergency_until ?? null;
+      await this.readServer();
     } catch {
-      this.emergencyUntil = null;
+      // The screen needs no answer; the sign-in reports what is wrong.
     }
     if (this.model === model) {
       this.set({});
@@ -304,20 +331,19 @@ export class Console {
     const refuse = (text) => this.set({ busy: false, notice: { text, error: true } });
     this.set({ busy: true, notice: null });
     try {
-      const { info } = await serverKey(this.api, this.kv);
-      this.emergencyUntil = info.emergency_until ?? null;
+      await this.readServer(this.emergencyUntil);
       if (!this.emergencyOpen()) {
-        this.emergencyUntil = null;
         refuse(this.t("sign-in-emergency-closed"));
         return;
       }
       await emergencySignIn(this.api, this.device);
       await this.kv.put("session", this.api.session);
     } catch (error) {
-      if (unauthorized(error)) {
+      // Another 401, such as the one for a clock that is off, says nothing about the device.
+      if (unauthorized(error) && error.code === "unauthorized") {
         refuse(this.t("sign-in-emergency-not-admitted"));
       } else if (error instanceof ApiError && error.status === 403 && error.code !== "policy") {
-        this.emergencyUntil = null;
+        this.withdrawEmergency();
         refuse(this.t("sign-in-emergency-closed"));
       } else {
         refuse(views.errorText(this.t, error));
@@ -342,14 +368,13 @@ export class Console {
     this.set({ screen: "loading" });
     return this.guard(async () => {
       await this.keepInvitation();
-      const pinned = await serverKey(this.api, this.kv);
+      const pinned = await this.readServer();
       this.serverKey = pinned.key;
       this.operator = pinned.info.policy ?? {};
       this.facts = consoleFacts(pinned.info.version ?? "");
       this.checkout = pinned.info.checkout === true;
       this.passkeys = pinned.info.passkeys === true;
       this.billingPortal = pinned.info.billing_portal === true;
-      this.emergencyUntil = pinned.info.emergency_until ?? null;
       await this.session();
       await this.organizations();
     });
@@ -740,7 +765,7 @@ export class Console {
       await this.dropSession();
       this.api.signingKey = signerOf(this.device);
       // No organization knows the new keys yet, so the emergency window does not admit them.
-      this.emergencyUntil = null;
+      this.withdrawEmergency();
       this.model = { screen: "sign-in" };
       this.set({});
     });
@@ -1124,12 +1149,14 @@ export class Console {
 
   /**
    * Runs `step` and reports its outcome as the notice, a failure in the
-   * words of `explain`; a lost session still signs out.
+   * words of `explain`; a lost session still signs out. A step that ended on
+   * the sign-in screen, because a part of it lost the session, reports
+   * nothing there.
    */
   async attempt(step, explain = views.errorText) {
     try {
       const text = await step();
-      if (text) {
+      if (text && this.model.screen !== "sign-in") {
         this.set({ notice: { text, error: false } });
       }
     } catch (error) {
@@ -1138,7 +1165,9 @@ export class Console {
         await this.showSignIn();
         return;
       }
-      this.set({ notice: { text: explain(this.t, error), error: true } });
+      if (this.model.screen !== "sign-in") {
+        this.set({ notice: { text: explain(this.t, error), error: true } });
+      }
     }
   }
 
@@ -1612,7 +1641,6 @@ export class Console {
     if (own && operation.role === "none") {
       // The server ended this session with the membership.
       await this.dropSession();
-      this.emergencyUntil = null;
       this.model = { screen: "sign-in", reason: this.t("member-own-removed", { org: model.log.state.name }) };
       this.set({});
       return null;

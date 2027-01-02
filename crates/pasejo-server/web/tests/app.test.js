@@ -234,6 +234,55 @@ describe("emergency sign-in", () => {
     assert.equal(await kv.get("session"), undefined);
   });
 
+  test("a claim refused for its time does not read as a missing device", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    server.route(POST, () => errorResponse(401, "invalid_proof", "the claim's time is off"), { anonymous: true });
+    await click(view(), BUTTON);
+    assert.equal(app.model.screen, "sign-in");
+    assert.deepEqual(alerts(view()), [t("error", { message: "the claim's time is off" })]);
+    assert.ok(offered(view));
+  });
+
+  test("an answer that a later read overtook does not bring the offer back", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    const answer = await (await server.fetch("/v1/server")).json();
+    const slow = Promise.withResolvers();
+    let reads = 0;
+    server.route("GET /v1/server", () => (++reads === 1 ? slow.promise : { ...answer, emergency_until: null }), { anonymous: true });
+    const showing = app.showSignIn();
+    await click(view(), BUTTON);
+    assert.ok(!offered(view));
+    slow.resolve(answer);
+    await showing;
+    assert.equal(reads, 2);
+    assert.ok(!offered(view));
+    assert.match(alerts(view()).join(), /The emergency window is closed/);
+  });
+
+  test("an unanswered read before signing keeps the offer", async () => {
+    const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
+    await app.start();
+    server.route("GET /v1/server", () => errorResponse(500, "internal", "broken"), { anonymous: true });
+    await click(view(), BUTTON);
+    assert.equal(alerts(view()).length, 1);
+    assert.ok(!server.paths().includes(POST));
+    assert.ok(offered(view));
+  });
+
+  test("an action whose reload loses the session reports nothing on the sign-in screen", async () => {
+    const user = "a4".repeat(16);
+    const { app, server, view } = await opened({ actions: [{ action: "join-member", user, name: "Edsger", email: "edsger@example.com" }] });
+    await app.selectTab("actions");
+    server.on(`GET /v1/orgs/${ORG}/actions`, () => errorResponse(401, "unauthorized", "no session"));
+    await app.runAction(0);
+    assert.ok(server.state.log.state.members.has(user));
+    assert.equal(app.model.screen, "sign-in");
+    assert.equal(app.model.notice, null);
+    assert.doesNotMatch(text(view()), /Done\./);
+  });
+
   test("a changed checkpoint key stops the sign-in before anything is signed", async () => {
     const { app, server, view } = await setup({ cookie: false, emergencyUntil: UNTIL });
     await app.start();
@@ -1298,6 +1347,15 @@ describe("organization roles", () => {
       assert.ok(!labels.includes(label), label);
     }
     assert.match(text(view()), /Done\./);
+  });
+
+  test("an admin who leaves while the emergency window is open may sign in through it", async () => {
+    const { server, view } = await openedAfter([setRole(WRITER, "admin")], { emergencyUntil: NOW + 600_000 });
+    await click(rowOf(view(), "Ada"), "Remove");
+    await click(dialog(view()), "Remove");
+    assert.match(text(view()), /no longer a member of Example/);
+    assert.match(text(view()), /Emergency sign-in/);
+    assert.equal(server.requests.at(-1), appends(server)[0]);
   });
 
   test("an admin who leaves is signed out without another request", async () => {

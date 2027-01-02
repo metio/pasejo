@@ -19,7 +19,7 @@ export default {
   "sign-in-emergency": "Mit dem Geräteschlüssel dieses Browsers anmelden",
   "sign-in-emergency-closed": "Das Notfall-Anmeldefenster ist geschlossen. Melde dich über Single Sign-on an.",
   "sign-in-emergency-not-admitted": "Keine Organisation führt diesen Browser als aktives Gerät, oder dein Konto ist gesperrt. Ein Browser, der nie freigegeben wurde oder dessen gespeicherte Schlüssel gelöscht wurden, kann die Notfall-Anmeldung nicht verwenden; nimm ein Gerät, das eine Organisation freigegeben hat.",
-  "session-emergency": "Notfallsitzung, endet {date}",
+  "session-emergency": "Notfallsitzung, endet am {date}",
   "sign-out": "Abmelden",
   "signed-in-as": "Angemeldet als {name}",
   "break-glass-link": "Notfallzugang",

@@ -27,7 +27,8 @@ export async function signIn(api, device) {
 /**
  * Signs in with the device key alone, which the server admits for an active
  * device while its operator holds the emergency window open. The session
- * ends with the window; `emergency` marks it for the console.
+ * ends after an hour or with the window, whichever comes first; `emergency`
+ * marks it for the console.
  */
 export async function emergencySignIn(api, device) {
   const response = await api.anonymous("POST", "/v1/auth/emergency", {
