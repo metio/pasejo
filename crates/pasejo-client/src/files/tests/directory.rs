@@ -253,6 +253,8 @@ mod unix {
 #[test]
 fn directories_behind_junctions_are_never_entered() {
     a_linked_directory_is_never_entered(|to, link| {
+        // mklink takes a forward slash for the start of an option.
+        let link: std::path::PathBuf = link.components().collect();
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
